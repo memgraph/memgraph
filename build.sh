@@ -30,6 +30,8 @@ OPTIONS:
     --split-debug           Extract debug info into sidecar .debug files (requires RelWithDebInfo/Debug)
     --fips                  Build for a FIPS 140-3 approved-mode image (maps to -DMG_FIPS=ON; omits
                             components whose crypto cannot come from the validated OpenSSL)
+    --lto                   Optimize across translation units; for packaged builds, and
+                            several times slower to build
     --mage MODE             MAGE query modules (C++, Python, Rust). MODE is one of:
                               off  = no MAGE (default)
                               on   = build MAGE together with Memgraph
@@ -130,6 +132,7 @@ LINK_JOBS=""
 JOB_MEMORY_CAP=on
 SPLIT_DEBUG=off
 FIPS=off
+LTO=off
 PROFILING=""
 MAGE=off
 CUGRAPH=off
@@ -212,6 +215,10 @@ while [[ $# -gt 0 ]]; do
             FIPS=on
             shift
             ;;
+        --lto)
+            LTO=on
+            shift
+            ;;
         --mage)
             MAGE="$2"
             shift 2
@@ -286,6 +293,10 @@ if [[ ! "$CMAKE_ARGS" =~ MG_PYTHON_SUPPORT ]]; then
     else
         CMAKE_ARGS="$CMAKE_ARGS -DMG_PYTHON_SUPPORT=ON"
     fi
+fi
+
+if [[ "$LTO" == "on" ]]; then
+    CMAKE_ARGS="$CMAKE_ARGS -DMG_ENABLE_LTO=ON"
 fi
 
 if [[ "$MAGE" != "off" && "$MAGE" != "on" && "$MAGE" != "only" ]]; then
