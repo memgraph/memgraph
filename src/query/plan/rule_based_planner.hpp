@@ -1902,7 +1902,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     auto filters = matching.filters;
     std::vector<Symbol> new_symbols;
-    std::unordered_map<Symbol, std::vector<Symbol>> named_paths;
+    auto named_paths = matching.named_paths;
 
     last_op = HandleExpansions(std::move(last_op),
                                matching,
