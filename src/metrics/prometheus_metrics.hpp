@@ -128,6 +128,8 @@ struct GlobalMetricHandles {
   std::array<CounterHandle, kAbortedQueryReasons.size()> aborted_queries;
   // Indexed by QueryOutcome.
   std::array<HistogramHandle, kQueryOutcomes.size()> query_duration_seconds;
+  // Indexed by ReplicationFailureOutcome.
+  std::array<CounterHandle, kReplicationFailureOutcomes.size()> replication_failures;
   prometheus::Counter *failed_query;
   prometheus::Counter *failed_prepare;
   prometheus::Counter *failed_pull;
@@ -470,6 +472,7 @@ class PrometheusMetrics {
   prometheus::Family<prometheus::Counter> &write_write_conflicts_family_;
   prometheus::Family<prometheus::Counter> &transient_errors_family_;
   prometheus::Family<prometheus::Counter> &aborted_queries_family_;
+  prometheus::Family<prometheus::Counter> &replication_failures_family_;
   prometheus::Family<prometheus::Gauge> &unreleased_delta_objects_family_;
 
   // Per-database metric families — TTL

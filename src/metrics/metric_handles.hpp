@@ -71,6 +71,14 @@ inline constexpr std::array<CounterLabelValue, 3> kQueryOutcomes{{
     {.label = "aborted", .info_name = "QueryDurationAborted"},
 }};
 
+enum class ReplicationFailureOutcome : uint8_t { COMMITTED, ABORTED };
+
+// Indexed by ReplicationFailureOutcome.
+inline constexpr std::array<CounterLabelValue, 2> kReplicationFailureOutcomes{{
+    {.label = "committed", .info_name = "ReplicationFailuresCommitted"},
+    {.label = "aborted", .info_name = "ReplicationFailuresAborted"},
+}};
+
 struct CounterHandle {
   prometheus::Counter *counter{nullptr};
 
@@ -218,6 +226,8 @@ struct DatabaseMetricHandles {
   std::array<CounterHandle, kAbortedQueryReasons.size()> aborted_queries;
   // Indexed by QueryOutcome.
   std::array<HistogramHandle, kQueryOutcomes.size()> query_duration_seconds;
+  // Indexed by ReplicationFailureOutcome.
+  std::array<CounterHandle, kReplicationFailureOutcomes.size()> replication_failures;
   GaugeHandle unreleased_delta_objects;
 
   // Query type

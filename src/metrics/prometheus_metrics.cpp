@@ -564,6 +564,11 @@ PrometheusMetrics::PrometheusMetrics()
               .Name("memgraph_aborted_queries_total")
               .Help("Number of queries aborted, by reason. A memory limit hit inside a procedure counts as a failure.")
               .Register(registry_)},
+      replication_failures_family_{prometheus::BuildCounter()
+                                       .Name("memgraph_replication_failures_total")
+                                       .Help("Number of commits whose replication did not fully succeed, by what "
+                                             "happened to the transaction")
+                                       .Register(registry_)},
       unreleased_delta_objects_family_{prometheus::BuildGauge()
                                            .Name("memgraph_unreleased_delta_objects")
                                            .Help("Total number of unreleased delta objects in memory")
@@ -948,6 +953,8 @@ PrometheusMetrics::PrometheusMetrics()
   global.transient_errors = &transient_errors_family_.Add(no_labels);
   global.aborted_queries = AddLabelledCounters(aborted_queries_family_, no_labels, "reason", kAbortedQueryReasons);
   global.query_duration_seconds = AddQueryDurations(query_duration_family_, no_labels);
+  global.replication_failures =
+      AddLabelledCounters(replication_failures_family_, no_labels, "outcome", kReplicationFailureOutcomes);
   global.failed_query = &failed_query_family_.Add(no_labels);
   global.failed_prepare = &failed_prepare_family_.Add(no_labels);
   global.failed_pull = &failed_pull_family_.Add(no_labels);
@@ -1168,6 +1175,8 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
       .transient_errors = {&transient_errors_family_.Add(labels)},
       .aborted_queries = AddLabelledCounters(aborted_queries_family_, labels, "reason", kAbortedQueryReasons),
       .query_duration_seconds = AddQueryDurations(query_duration_family_, labels),
+      .replication_failures =
+          AddLabelledCounters(replication_failures_family_, labels, "outcome", kReplicationFailureOutcomes),
       .unreleased_delta_objects = {&unreleased_delta_objects_family_.Add(labels)},
       .read_query = {&read_query_family_.Add(labels)},
       .write_query = {&write_query_family_.Add(labels)},
@@ -1353,6 +1362,7 @@ void PrometheusMetrics::RemoveHandlesFromFamilies(DatabaseMetricHandles const &h
   transient_errors_family_.Remove(h.transient_errors.get());
   for (auto const &counter : h.aborted_queries) aborted_queries_family_.Remove(counter.get());
   for (auto const &histogram : h.query_duration_seconds) query_duration_family_.Remove(histogram.get());
+  for (auto const &counter : h.replication_failures) replication_failures_family_.Remove(counter.get());
   unreleased_delta_objects_family_.Remove(h.unreleased_delta_objects.get());
   read_query_family_.Remove(h.read_query.get());
   write_query_family_.Remove(h.write_query.get());
@@ -1861,6 +1871,9 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
                    .metric_type = "Counter",
                    .value = static_cast<int64_t>(counter.Value())});
   }
+  for (auto const &[counter, outcome] : rv::zip(h.replication_failures, kReplicationFailureOutcomes)) {
+    out.push_back({std::string{outcome.info_name}, "Transaction", "Counter", static_cast<int64_t>(counter.Value())});
+  }
 
   // QueryType
   out.push_back({"ReadQuery", "QueryType", "Counter", static_cast<int64_t>(h.read_query.Value())});
@@ -1996,6 +2009,7 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
   int64_t total_successful_query = 0;
   int64_t total_write_write_conflicts = 0;
   int64_t total_transient_errors = 0;
+  std::array<int64_t, kReplicationFailureOutcomes.size()> total_replication_failures{};
   int64_t total_read_query = 0;
   int64_t total_write_query = 0;
   int64_t total_read_write_query = 0;
@@ -2094,6 +2108,9 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
       total_successful_query += static_cast<int64_t>(h.successful_query.Value());
       total_write_write_conflicts += static_cast<int64_t>(h.write_write_conflicts.Value());
       total_transient_errors += static_cast<int64_t>(h.transient_errors.Value());
+      for (auto const &[total, counter] : rv::zip(total_replication_failures, h.replication_failures)) {
+        total += static_cast<int64_t>(counter.Value());
+      }
       total_read_query += static_cast<int64_t>(h.read_query.Value());
       total_write_query += static_cast<int64_t>(h.write_query.Value());
       total_read_write_query += static_cast<int64_t>(h.read_write_query.Value());
@@ -2213,6 +2230,11 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
                  "Transaction",
                  "Counter",
                  total_transient_errors + static_cast<int64_t>(global.transient_errors->Value())});
+  for (auto const &[total, counter, outcome] :
+       rv::zip(total_replication_failures, global.replication_failures, kReplicationFailureOutcomes)) {
+    out.push_back(
+        {std::string{outcome.info_name}, "Transaction", "Counter", total + static_cast<int64_t>(counter.Value())});
+  }
   out.push_back({"FailedQuery",
                  "Transaction",
                  "Counter",

@@ -121,6 +121,7 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "transient_errors_total",
     "aborted_queries_total",
     "query_duration_seconds",
+    "replication_failures_total",
     "unreleased_delta_objects",
     "gc_index_sweeps_total",
     # QueryType
