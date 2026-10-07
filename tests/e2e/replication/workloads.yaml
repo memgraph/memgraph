@@ -220,3 +220,7 @@ workloads:
   - name: "Replication failures metric"
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/replication_failures.py"]
+
+  - name: "Replication latency metrics"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/replication_latency_metrics.py"]
