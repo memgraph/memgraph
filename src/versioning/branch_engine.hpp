@@ -126,6 +126,13 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   const ForkPoint &fork() const { return fork_; }
 
+  // Main's approximate counts at the fork (its uncollected deleted vertices and open transactions' objects included)
+  // plus the branch storage's (branch-created objects). Independent of main's later writes. Base vertices the branch
+  // deleted are not subtracted (BranchContext::DeletedBaseVertexCount). The branch storage's edge count also moves
+  // with every base edge a transaction deletes (stock decrements it, an abort adds it back), so it is signed here and
+  // the sum never goes below zero.
+  ObjectCounts ApproximateCounts() const;
+
   // Gids below are base objects, gids at or above are branch-native.
   uint64_t vertex_gid_floor() const { return fork_.vertex_gid_floor; }
 
@@ -360,6 +367,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // vertex: an edge id names no endpoints and main has no fork-time index by edge id.
   std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::Gid from_gid, storage::View view);
 
+  // The edge `edge_gid` by id alone: a base gid through main's own lookup at the fork, at main's cost (nullopt if
+  // deleted on the branch), a native gid through the branch storage; never an overlay. Finds only an edge main still
+  // holds: a base edge main deleted since the fork needs the FROM-vertex overload.
+  std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::View view);
+
   // `vertex` as the query layer holds it: the base vertex when `vertex` is the branch-storage overlay of one (e.g. the
   // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
   storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
@@ -375,6 +387,16 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Same, walking the FROM vertex's adjacency.
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
+
+  // See BranchCore::ApproximateCounts.
+  int64_t VertexCount();
+  int64_t EdgeCount();
+
+  // The base vertices whose overlay is deleted as of `view`.
+  uint64_t DeletedBaseVertexCount(storage::View view);
+
+  // The branch's edge count, not the branch storage's own (which excludes the base edges).
+  uint64_t ApproximateEdgeCount() const override;
 
   // Base vertices (minus branch-deleted ones), then native ones, in gid order.
   class UnionVerticesIterable {
@@ -440,9 +462,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::ExpandedEdges ResolveEdges(storage::Gid vertex_gid, storage::EdgeDirection direction, storage::View view,
                                       bool *vertex_deleted = nullptr,
                                       const storage::VertexAccessor *base_hint = nullptr);
-
-  // The base vertices whose overlay is deleted as of `view`.
-  uint64_t DeletedBaseVertexCount(storage::View view);
 
   // How to expand `vertex` through its own In/OutEdges: the `view` to call it with, which base edges the branch deleted
   // (the caller drops them without charging a hop; inactive when the vertex has no overlay or its overlay never claimed

@@ -2720,6 +2720,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
     });
     EXPECT_EQ(StorageEdgeCount(), 0U) << "the abort's decrements are compensated";
     EXPECT_EQ(DeletedBaseVertices(), 0U);
+    EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 3}));
     Read([&] { EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT).size(), 2U) << "aborted"; });
 
     auto const before = OpenSnapshotReader(Core());
@@ -2742,6 +2743,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
     }
     EXPECT_TRUE(HasOverlay(g.c)) << "an edge delete gives its endpoints an overlay";
     EXPECT_EQ(DeletedBaseVertices(), 0U);
+    EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 1}));
     EXPECT_EQ(static_cast<int64_t>(StorageEdgeCount()), -2) << "the stock delete counts each base edge down, once";
     Read([&] {
       for (auto const view : {ms::View::NEW, ms::View::OLD}) {
@@ -2758,6 +2760,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
     // The vertex delete deletes the one edge left and finds the deleted one already deleted.
     Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)); });
     EXPECT_EQ(DeletedBaseVertices(), 1U);
+    EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 0})) << "the estimate keeps the deleted vertex";
     EXPECT_TRUE(EdgeOverlayDeleted(g.e2));
   }
 
@@ -3083,17 +3086,21 @@ TEST_F(VersioningBranchEdgeWriteTest, PeriodicCommitCountsEachBatchsBaseDeletesO
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1)));
   ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
   EXPECT_EQ(DeletedBaseVertices(), 0U);
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 2}));
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e2)));
   ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
   EXPECT_EQ(DeletedBaseVertices(), 0U);
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 1})) << "an edge counts from its delete, once";
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.c, true));
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)) << "its edges are already deleted";
   ASSERT_TRUE(Ctx().PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   EXPECT_EQ(DeletedBaseVertices(), 2U);
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 0}));
   EndTransaction();
 
   WriteAndAbort([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.b, true)); });
   EXPECT_EQ(DeletedBaseVertices(), 2U) << "an aborted transaction deletes nothing";
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 0}));
 }
 
 // An aborted DETACH leaves its edges claimed at both endpoints; a later plain delete of one of them pops its entries.
@@ -3231,6 +3238,93 @@ TEST_F(VersioningBranchEdgeWriteTest, AnUncommittedDeleteIsInvisibleToOtherTrans
       EXPECT_EQ(gids(Ctx(), view), (std::set<uint64_t>{g.e2.gid.AsUint()}));
     }
   });
+}
+
+TEST_F(VersioningBranchEdgeWriteTest, ADeletedHubTakesEveryEdgeOutOfTheBranchEdgeCount) {
+  auto const hub = CreateMainVertex({}, {});
+  constexpr int kSpokes = 100;
+  for (int i = 0; i < kSpokes; ++i) {
+    auto const leaf = CreateMainVertex({}, {});
+    if (i % 2 == 0) {
+      CreateMainEdge(hub, leaf, "E");
+    } else {
+      CreateMainEdge(leaf, hub, "E");
+    }
+  }
+  Fork();
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{kSpokes + 1, kSpokes}));
+  Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(hub, true)); });
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{kSpokes + 1, 0}));
+  EXPECT_EQ(DeletedBaseVertices(), 1U);
+}
+
+// Main's edge count drops when an edge is deleted, not when the delete commits, so a delete open at the fork leaves
+// the recorded count below the fork-visible edges; the branch's deletes of them clamp at 0.
+TEST_F(VersioningBranchEdgeWriteTest, BranchCountsClampWhenMainHadAnOpenEdgeDeleteAtTheFork) {
+  auto const g = MakeGraph();
+  auto open = storage_->Access(ms::WRITE);
+  {
+    auto from = open->FindVertex(g.loop.from, ms::View::NEW);
+    auto out = from->OutEdges(ms::View::NEW);
+    ASSERT_TRUE(out.has_value());
+    auto victim = *out->edges.begin();
+    ASSERT_TRUE(open->DeleteEdge(&victim).has_value());
+  }
+  Fork();
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 2}));
+  Write([&] {
+    for (auto const &e : {g.e1, g.e2, g.loop}) ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(e)));
+  });
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 0}));
+  open->Abort();
+}
+
+// An overlay is main's object under a new head, so writing one adds nothing; native objects, even on an overlay, count.
+TEST_F(VersioningBranchEdgeWriteTest, OverlaysAreNotNativeObjectsInTheBranchCounts) {
+  auto const x = Prop("x");
+  auto const g = MakeGraph();
+  Fork();
+  Write([&] {
+    auto a = *Ctx().FindBaseVertex(g.a);
+    ASSERT_TRUE(Ctx().SetProperty(a, x, Int(1)).has_value());
+    auto e1 = BaseEdge(g.e1);
+    ASSERT_TRUE(Ctx().SetProperty(e1, x, Int(2)).has_value());
+  });
+  EXPECT_NE(Core().edge_overlay_index().Find(g.e1.gid), nullptr);
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 3}));
+
+  Write([&] {
+    auto n1 = Ctx().CreateVertex();
+    auto n2 = Ctx().CreateVertex();
+    ASSERT_TRUE(Ctx().CreateEdge(&n1, &n2, storage_->NameToEdgeType("N")).has_value());
+    auto overlay = Ctx().FindStorageVertex(g.a);
+    ASSERT_TRUE(overlay.has_value());
+    ASSERT_TRUE(Ctx().CreateEdge(&*overlay, &n1, storage_->NameToEdgeType("N")).has_value());
+  });
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{5, 5}));
+}
+
+TEST_F(VersioningBranchEdgeWriteTest, MainsChangesAfterTheForkDoNotMoveTheBranchCounts) {
+  auto const g = MakeGraph();
+  Fork();
+  auto const extra = CreateMainVertex({}, {});
+  CreateMainEdge(extra, g.a, "E");
+  {
+    auto acc = storage_->Access(ms::WRITE);
+    auto b = *acc->FindVertex(g.b, ms::View::NEW);
+    auto c = *acc->FindVertex(g.c, ms::View::NEW);
+    ASSERT_TRUE(acc->DetachDelete({&b, &c}, {}, true).has_value());
+    Commit(*acc);
+  }
+  storage_->FreeMemory({}, false);
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 3}));
+  Read([&] {
+    EXPECT_EQ(Ctx().VertexCount(), 3);
+    EXPECT_EQ(Ctx().EdgeCount(), 3);
+  });
+  Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)); });
+  EXPECT_EQ(Core().ApproximateCounts(), (mv::ObjectCounts{3, 1}));
+  EXPECT_EQ(DeletedBaseVertices(), 1U);
 }
 
 }  // namespace
