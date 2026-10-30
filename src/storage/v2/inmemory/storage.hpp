@@ -876,6 +876,10 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
+  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` atomically with a snapshot's retention
+  // pass, so the files that rebuild the fork base survive. Lock order: retention_floor_mutex_, then engine_lock_.
+  uint64_t RegisterBranchForkPin();
+
   // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
@@ -978,6 +982,12 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t EdgeStoreSize() const { return edges_.size(); }
 
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
+
+#ifdef MG_ENTERPRISE
+  /// Files left out of the recovered state by `config.durability.recovery_history_bound`. Moves them out: the second
+  /// call, and any call without a bound, returns nullopt.
+  [[nodiscard]] std::optional<durability::RecoveryTail> TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
+#endif
 
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
   // isolation reader freezes as its own boundary at BEGIN.
@@ -1144,6 +1154,10 @@ class InMemoryStorage final : public Storage {
 
   memory::ArenaAwareUniquePtr<durability::WalFile> wal_file_;
   uint64_t wal_unsynced_transactions_{0};
+
+#ifdef MG_ENTERPRISE
+  std::optional<durability::RecoveryTail> recovery_tail_;
+#endif
 
   utils::FileRetainer file_retainer_;
 
