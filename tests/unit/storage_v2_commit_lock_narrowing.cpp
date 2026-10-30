@@ -1171,4 +1171,53 @@ TEST_F(LockFreeReadSnapshotRecovery, ForkPinBlocksGcIdleShortcut_ON) {
   RunGc(*store);
   EXPECT_EQ(store->VertexStoreSize(), 0U);
 }
+
+// A commit minted after the fork and still unpublished while a historical reader opens stays invisible at the fork once
+// it publishes: historical readers keep commit_lock_narrowing off and plain `ts < fork_ts` visibility excludes it.
+TEST_F(LockFreeReadSnapshotRecovery, HistoricalReadAtForkStableWhenInFlightCommitPublishes_ON) {
+  auto store = MakeWalStorageManualGc(storage_directory);
+  const auto gid = CreateVertexWithProp(*store, 1);
+  const auto fork_ts = store->RegisterForkPin();
+
+  std::binary_semaphore minted{0};
+  std::binary_semaphore resume{0};
+  bool parked = false;
+  std::thread committer{[&] {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto vertex = acc->FindVertex(gid, View::OLD);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
+    const auto park = [&] {
+      if (std::exchange(parked, true)) return;
+      minted.release();
+      AcquireOrFail(resume);
+    };
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::storage::CommitArgs::make_replica_write(
+                                               store->LastCommittedMvccTimestamp() + 1, false, park))
+                    .has_value());
+  }};
+
+  AcquireOrFail(minted);
+  auto historical = store->HistoricalAccess(fork_ts);
+  ASSERT_TRUE(historical.has_value());
+  EXPECT_FALSE((*historical)->GetTransaction()->commit_lock_narrowing);
+  EXPECT_EQ(ReadProp(**historical, gid), 1);
+
+  resume.release();
+  committer.join();
+  ASSERT_GT(store->LastCommittedMvccTimestamp(), fork_ts) << "the parked commit did not publish above the fork";
+  EXPECT_EQ(ReadProp(**historical, gid), 1) << "the in-flight commit turned visible at the fork once published";
+  {
+    auto fresh = store->HistoricalAccess(fork_ts);
+    ASSERT_TRUE(fresh.has_value());
+    EXPECT_EQ(ReadProp(**fresh, gid), 1);
+  }
+  {
+    auto reader = store->Access(memgraph::storage::READ);
+    EXPECT_EQ(ReadProp(*reader, gid), 2);
+  }
+
+  historical->reset();
+  store->ReleaseForkPin(fork_ts);
+}
 #endif  // MG_ENTERPRISE

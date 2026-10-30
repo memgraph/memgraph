@@ -590,6 +590,16 @@ class Accessor {
   /// constructor takes the hold with TakeHold() as its last step.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
 
+#ifdef MG_ENTERPRISE
+  // Tag for opening a read-only accessor on an explicit historical Transaction (see InMemoryStorage::HistoricalAccess).
+  static constexpr struct HistoricalAccess {
+  } historical_access;
+
+  // SHARED (READ) guard, not READ_ONLY: coexists with writers and GC, excludes UNIQUE ops (DDL, Clear, SetStorageMode).
+  // `build_transaction` runs after `guard_` is held (member order), so its snapshot cannot race UNIQUE ops.
+  Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction,
+           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+#endif
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
   Accessor &operator=(Accessor &&other) = delete;
