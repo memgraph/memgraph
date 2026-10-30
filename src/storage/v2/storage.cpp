@@ -147,6 +147,16 @@ Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> over
 }
 
 void Storage::Accessor::TakeHold(LentHold hold) noexcept { guard_ = std::move(hold.guard); }
+#ifdef MG_ENTERPRISE
+Storage::Accessor::Accessor(HistoricalAccess /* tag */, Storage *storage,
+                            std::function<Transaction()> build_transaction,
+                            const std::optional<std::chrono::milliseconds> timeout)
+    : storage_(storage),
+      guard_(AcquireGuardOrThrow(storage, StorageAccessType::READ, timeout)),
+      transaction_(build_transaction()),
+      is_transaction_active_(true),
+      original_access_type_(StorageAccessType::READ) {}
+#endif
 
 Storage::Accessor::Accessor(Accessor &&other) noexcept
     : storage_(other.storage_),
