@@ -126,6 +126,11 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   const ForkPoint &fork() const { return fork_; }
 
+  // Main's approximate counts at the fork (its uncollected deleted vertices and open transactions' objects included),
+  // plus the branch storage's (branch-created objects), minus the base vertices and edges deleted by committed
+  // branch transactions; never below zero. Independent of main's later writes.
+  ObjectCounts ApproximateCounts() const;
+
   // The base vertices and edges deleted by the committed branch transactions so far.
   ObjectCounts BaseDeletes() const noexcept {
     return {.vertices = deleted_base_vertices_.load(std::memory_order_relaxed),
@@ -402,6 +407,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // vertex: an edge id names no endpoints and main has no fork-time index by edge id.
   std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::Gid from_gid, storage::View view);
 
+  // The edge `edge_gid` by id alone: a base gid through main's own lookup at the fork, at main's cost (nullopt if
+  // deleted on the branch), a native gid through the branch storage; never an overlay. Finds only an edge main still
+  // holds: a base edge main deleted since the fork needs the FROM-vertex overload.
+  std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::View view);
+
   // `vertex` as the query layer holds it: the base vertex when `vertex` is the branch-storage overlay of one (e.g. the
   // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
   storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
@@ -417,6 +427,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Same, walking the FROM vertex's adjacency.
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
+
+  // See BranchCore::ApproximateCounts.
+  int64_t VertexCount();
+  int64_t EdgeCount();
 
   // Base vertices (minus branch-deleted ones), then native ones, in gid order.
   class UnionVerticesIterable {
