@@ -82,11 +82,13 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   // with a `branch_id` and a WAL-enabled main: its WAL is then under <main storage dir>/branches/<branch_id>/wal/. The
   // engine has properties_on_edges and heavy edges whatever main's config says, so code that interprets an EdgeRef read
   // from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
-  // (Branch::fork_ts()). `branch_id` (0 if none) and `name` identify the registered branch the core belongs to.
-  static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
-                                                                      const ForkPoint &fork, uint64_t fork_ts,
-                                                                      std::optional<uint64_t> branch_id = std::nullopt,
-                                                                      std::string name = {});
+  // (Branch::fork_ts()). `timeout` bounds the wait for main's READ guard (throws like main's accessors); a build under
+  // an open transaction must pass it, or it can wait forever behind a queued UNIQUE. `branch_id` (0 if none) and `name`
+  // identify the registered branch the core belongs to.
+  static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(
+      storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts,
+      std::optional<uint64_t> branch_id = std::nullopt, std::optional<std::chrono::milliseconds> timeout = std::nullopt,
+      std::string name = {});
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;
