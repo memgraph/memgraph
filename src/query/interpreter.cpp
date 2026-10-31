@@ -9204,6 +9204,12 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
   auto *db_handler = interpreter_context->dbms_handler;
 
   const bool is_replica = interpreter_context->repl_state->ReadLock()->IsReplica();
+  const bool versioning_enabled = db_handler->default_config().experimental_versioning;
+  const auto throw_if_reserved = [versioning_enabled](std::string_view name) {
+    if (dbms::IsReservedDatabaseName(name, versioning_enabled)) {
+      throw QueryException("Database name '{}' is invalid: '@' is reserved for <database>@<branch> addressing.", name);
+    }
+  };
 
   switch (query->action_) {
     case MultiDatabaseQuery::Action::CREATE: {
@@ -9211,6 +9217,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("Query forbidden on the replica!");
       }
       if (!IsValidDatabaseName(query->db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      throw_if_reserved(query->db_name_);
       return PreparedQuery{
           .header = {"STATUS"},
           .privileges = std::move(parsed_query.required_privileges),
@@ -9339,6 +9346,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("New database name is required for RENAME DATABASE query.");
       }
       if (!IsValidDatabaseName(*query->new_db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      throw_if_reserved(*query->new_db_name_);
 
       return PreparedQuery{
           .header = {"STATUS"},
@@ -9734,7 +9742,14 @@ PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
           case kDropped:
             break;
         }
-        if (on_it) current_db.LeaveBranch();
+        if (on_it) {
+          // A client-pinned session never falls back to main; its next query reports the dropped branch.
+          if (current_db.in_explicit_db_) {
+            current_db.ReleaseDroppedBranch();
+          } else {
+            current_db.LeaveBranch();
+          }
+        }
         if (force && info) {
           // Best effort, like DROP DATABASE ... FORCE: an unterminated transaction keeps running.
           const auto db_name = (*current_db.db_acc_)->name();
@@ -11398,6 +11413,20 @@ void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_ex
   }
   current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db);
 }
+
+void Interpreter::SelectPinnedBranch(std::optional<std::string> const &branch) {
+  DMG_ASSERT(current_db_.db_acc_, "A branch pin needs the session's database.");
+  if (!branch) {
+    current_db_.LeaveBranch();
+    return;
+  }
+  // The pin is by name: re-selecting the current one (a Configure with changed metadata) keeps the checkout, even a
+  // dead one, so a dropped branch is never followed to a re-created namesake.
+  if (current_db_.CurrentVersion() == *branch) return;
+  auto &db_acc = *current_db_.db_acc_;
+  auto *version_store = CheckBranchPrerequisites(interpreter_context_, db_acc, versioning::GateOperation::kObserve);
+  EnterSessionBranch(current_db_, version_store, db_acc->storage(), *branch);
+}
 #else
 // Default database only
 void Interpreter::SetCurrentDB() { current_db_.SetCurrentDB(interpreter_context_->dbms_handler->Get(), false); }
@@ -11651,6 +11680,14 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
         !IsUseBranchQuery(parsed_query.query)) [[unlikely]] {
       if (current_db_.BranchGone()) {
         current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
+      }
+      // A db-pinned session cannot USE BRANCH, so its attach is checked again here; USE BRANCH is checked once.
+      if (current_db_.in_explicit_db_ && user_or_role_ && current_db_.db_acc_) {
+        const auto db = std::optional<std::string>{(*current_db_.db_acc_)->name()};
+        if (!user_or_role_->IsAuthorized({AuthQuery::Privilege::BRANCH_USE}, db, &query::session_long_policy)) {
+          Abort();
+          ThrowMissingBranchPrivileges("BRANCH_USE", db);
+        }
       }
       // Under USING BRANCH the query's target decides (below).
       if ((parsed_query.using_schema_assert && branch_target == nullptr) ||
