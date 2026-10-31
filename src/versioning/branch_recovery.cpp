@@ -519,7 +519,7 @@ std::expected<NativeGidEnds, std::string> RecoverBranch(VersionStore &store, sto
     const auto &info = (*branch)->info();
     NativeGidEnds ends;
     const auto core = (*branch)->GetOrBuildCore([&]() -> CoreResult {
-      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, name);
+      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, std::nullopt, name);
       if (!built) return std::unexpected(std::move(built.error().message));
       auto replayed = ReplayWithMainGids(*built, wal_dir, main_gids, name);
       if (!replayed) return std::unexpected(std::move(replayed.error()));
