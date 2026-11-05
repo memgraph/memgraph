@@ -177,7 +177,8 @@ class InMemoryStorage final : public Storage {
                            durability::HistoryFloor history_floor = {}
 #ifdef MG_ENTERPRISE
                            ,
-                           RetainedGidFloors retained_gid_floors = {}
+                           RetainedGidFloors retained_gid_floors = {},
+                           std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper = nullptr
 #endif
   );
 
