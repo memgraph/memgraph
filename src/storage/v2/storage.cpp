@@ -77,7 +77,12 @@ utils::ResourceLockGuard AcquireGuardOrThrow(Storage *storage, StorageAccessType
 Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr invalidator,
                  metrics::DatabaseMetricHandles metric_handles, memory::ArenaPool *db_arena_pool,
                  utils::MemoryTracker *db_embedding_memory_tracker,
-                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory)
+                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory
+#ifdef MG_ENTERPRISE
+                 ,
+                 std::shared_ptr<NameIdMapper> shared_name_id_mapper
+#endif
+                 )
     : name_id_mapper_(std::make_unique<NameIdMapper>()),
       config_(config),
       isolation_level_(config.transaction.isolation_level),
@@ -101,6 +106,10 @@ Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr inv
         };
         return std::make_unique<DefaultDatabaseProtector>();
       }} {
+#ifdef MG_ENTERPRISE
+  // Versioning branch storages share main's mapper; swap before any member or derived-class code can see the own one.
+  if (shared_name_id_mapper) name_id_mapper_ = std::move(shared_name_id_mapper);
+#endif
   spdlog::info("Created database with {} storage mode.", StorageModeToString(storage_mode));
 }
 
