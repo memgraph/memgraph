@@ -143,8 +143,10 @@ class VertexAccessor final {
     return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
   }
 
-  // Unlike its siblings, not branch-redirected: index metadata comes from impl_'s transaction.
+  // The Bolt encoder omits these when storage.omit_vector_index_properties_on_return is set.
   std::vector<storage::PropertyId> VectorIndexedProperties(std::span<storage::LabelId const> labels) const {
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchVectorIndexedProperties(labels);
     return impl_.VectorIndexedProperties(labels);
   }
 #else
@@ -274,6 +276,8 @@ class VertexAccessor final {
   storage::Result<void> BranchReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
                                                  std::span<storage::PropertyValue> out, storage::View view) const;
   storage::Result<size_t> BranchDegree(storage::EdgeDirection direction, storage::View view) const;
+  // A branch-native vertex reads main's vector indexes: the branch storage mirrors none.
+  std::vector<storage::PropertyId> BranchVectorIndexedProperties(std::span<storage::LabelId const> labels) const;
 
   // Branch writes: forwarders to the BranchContext write resolver, which writes a base vertex's overlay and a native
   // vertex directly. A write to a vertex the branch deleted fails with DELETED_OBJECT.
