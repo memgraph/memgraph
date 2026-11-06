@@ -35,6 +35,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/key_bloom.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/result.hpp"
 #include "storage/v2/schema_info_types.hpp"
@@ -47,6 +48,7 @@
 #include "versioning/branch_info.hpp"
 #include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
+#include "versioning/index_key_parts.hpp"
 #include "versioning/overlay_index.hpp"
 
 namespace memgraph::versioning {
@@ -126,6 +128,9 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   const ForkPoint &fork() const { return fork_; }
 
+  // The parts of the label+property keys of the indexes the branch storage mirrors.
+  const IndexKeyParts &key_parts() const noexcept { return key_parts_; }
+
   // Main's approximate counts at the fork (its uncollected deleted vertices and open transactions' objects included),
   // plus the branch storage's (branch-created objects), minus the base vertices and edges deleted by committed
   // branch transactions; never below zero. Independent of main's later writes.
@@ -171,6 +176,10 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   bool MayHaveVertexDeleted(storage::Gid gid) const noexcept { return change_filters_.MayHaveVertexDeleted(gid); }
 
+  storage::GidBloomProbe VertexChangeProbe() const noexcept { return change_filters_.VertexChangeProbe(); }
+
+  storage::GidBloomProbe VertexDroppedProbe() const noexcept { return change_filters_.VertexDroppedProbe(); }
+
   bool MayHaveAnyVertexDeleted() const noexcept { return change_filters_.MayHaveAnyVertexDeleted(); }
 
   // Clear: the branch never added or removed the label on a base vertex.
@@ -208,6 +217,10 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
     return change_filters_.MayHaveBaseEdgeDeleted(edge_gid);
   }
 
+  // False if no entry whose label+property key hashes to `key_hash` (storage::KeyHash) was ever inserted into the
+  // branch storage's indexes: a lookup of that key then has nothing to find there.
+  bool MayHaveBranchKey(uint64_t key_hash) const noexcept { return lookup_key_bloom_.MayContain(key_hash); }
+
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
@@ -223,6 +236,7 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   ForkPoint fork_;
   uint64_t fork_ts_;
   // Set once by Build, before the core is shared.
+  IndexKeyParts key_parts_;
   uint64_t id_{0};
   std::string name_;
   // The branch storage's unreleased-delta gauge, unregistered; declared before the engine so it outlives it.
@@ -233,6 +247,10 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   std::atomic<uint64_t> deleted_base_edges_{0};
 
   BranchChangeFilters change_filters_;
+
+  // Fed by the branch storage's label+property indexes (SetKeyBloom, in the constructor); its 64 KiB are allocated on
+  // the first entry.
+  storage::KeyBloom lookup_key_bloom_{8192};
 
   // Own the overlays the branch storage's deltas and indexes point at. Declared after branch_storage_ and
   // teardown_scope_, so they are destroyed before the scope and after the engine, which ~BranchCore resets first.
@@ -590,7 +608,8 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<std::vector<storage::EdgeAccessor>> VisibleBaseEdges(const storage::VertexAccessor &base_vertex);
 
   // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to the overlay of
-  // `base`, a base vertex or edge, in one overlay::WriteProperties. Returns the overlay's old entries.
+  // `base`, a base vertex or edge, in one overlay::WriteProperties, after copying the base's other parts of any
+  // mirrored index key a vertex write moves. Returns the overlay's old entries.
   template <typename Object, typename Overlay, typename Writes>
   storage::Result<overlay::OldEntries> WriteProperties(const Object &base, const Overlay &overlay,
                                                        const Writes &writes);
