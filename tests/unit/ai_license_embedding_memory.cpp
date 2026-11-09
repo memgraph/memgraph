@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "cache_properties_flag_guard.hpp"
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "flags/general.hpp"
 #include "interpreter_faker.hpp"
@@ -75,6 +76,7 @@ memgraph::storage::Config MakeConfig(
     memgraph::storage::StorageMode mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
   memgraph::storage::Config config{};
   config.transaction.isolation_level = isolation;
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.salient.storage_mode = mode;
   config.durability.storage_directory = dir;
   config.disk.main_storage_directory = dir / "disk";
