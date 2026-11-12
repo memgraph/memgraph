@@ -19,6 +19,8 @@
 #include <array>
 #include <cmath>
 
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,6 +29,7 @@
 #include "dbms/constants.hpp"
 #include "flags/coord_flag_env_handler.hpp"
 #include "flags/general.hpp"
+#include "license/license.hpp"
 #include "utils/build_info.hpp"
 #include "utils/logging.hpp"
 #include "utils/memory_tracker.hpp"
@@ -821,6 +824,10 @@ PrometheusMetrics::PrometheusMetrics()
                                  .Name("memgraph_memory_tracked_bytes")
                                  .Help("Memory tracked against the memory limit, in bytes")
                                  .Register(registry_)},
+      license_expiry_family_{prometheus::BuildGauge()
+                                 .Name("memgraph_license_expiry_timestamp_seconds")
+                                 .Help("Unix time the licence expires; +Inf if it never expires")
+                                 .Register(registry_)},
       memory_limit_bytes_{memory_limit_family_.Add({})},
       memory_tracked_bytes_{memory_tracked_family_.Add({})}
 #ifdef MG_ENTERPRISE
@@ -1344,6 +1351,16 @@ void PrometheusMetrics::UpdateGauges() {
   global.memory_res_bytes->Set(static_cast<double>(utils::GetMemoryRES()));
   memory_limit_bytes_.Set(static_cast<double>(utils::total_memory_tracker.HardLimit()));
   memory_tracked_bytes_.Set(static_cast<double>(utils::total_memory_tracker.Amount()));
+
+  auto const valid_until = license::global_license_checker.GetLicenseInfo().WithLock([](auto const &info) {
+    return info && info->is_valid ? std::optional{info->license.valid_until} : std::nullopt;
+  });
+  if (valid_until) {
+    license_expiry_family_.Add({}).Set(*valid_until == 0 ? std::numeric_limits<double>::infinity()
+                                                         : static_cast<double>(*valid_until));
+  } else if (license_expiry_family_.Has({})) {
+    license_expiry_family_.Remove(&license_expiry_family_.Add({}));
+  }
 
 #ifdef MG_ENTERPRISE
   std::vector<coordination::InstanceStatus> instances;
