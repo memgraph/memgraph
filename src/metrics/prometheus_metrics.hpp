@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -128,8 +127,7 @@ struct GlobalMetricHandles {
   std::array<CounterHandle, kAbortedQueryReasons.size()> aborted_queries;
   // Indexed by QueryOutcome.
   std::array<HistogramHandle, kQueryOutcomes.size()> query_duration_seconds;
-  // Indexed by ReplicationFailureOutcome.
-  std::array<CounterHandle, kReplicationFailureOutcomes.size()> replication_failures;
+  ReplicationFailureCounters replication_failures;
   prometheus::Counter *failed_query;
   prometheus::Counter *failed_prepare;
   prometheus::Counter *failed_pull;
