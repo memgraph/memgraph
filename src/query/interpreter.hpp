@@ -402,6 +402,14 @@ struct CurrentDB {
     current_version_.reset();
   }
 
+  // Releases a dropped branch's core and checkout but keeps the session on its name, so ThrowIfBranchGone refuses the
+  // next query. The id stays, so SHOW BRANCHES does not count the session under main.
+  void ReleaseDroppedBranch() {
+    const auto id = foreign_branch_id();
+    ClearBranch();
+    foreign_branch_id_.store(id, std::memory_order_release);
+  }
+
   // Caller contract: `checkout` is the checkout of the core's branch, and any previous branch was released or parked.
   // The core must be built with the branch's name (AttachBranchOf reads it).
   void SetBranch(std::shared_ptr<versioning::BranchCore> core, versioning::BranchCheckout checkout) {
