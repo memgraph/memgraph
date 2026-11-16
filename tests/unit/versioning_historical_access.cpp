@@ -215,7 +215,7 @@ TEST_F(VersioningHistoricalAccessTest, TransientReadsDoNotReleaseSharedForkTimes
   const uint64_t fork_ts = Mem()->RegisterForkPin();
 
   auto real_reader = storage->Access(ms::READ);
-  ASSERT_EQ(real_reader->GetStartTimestamp(), std::optional<uint64_t>{fork_ts})
+  ASSERT_EQ(real_reader->GetStartTimestamp(), fork_ts)
       << "test precondition: the plain reader must start exactly at fork_ts";
 
   for (int i = 0; i < 5; ++i) {
