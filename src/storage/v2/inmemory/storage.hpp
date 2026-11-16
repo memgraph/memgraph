@@ -169,7 +169,12 @@ class InMemoryStorage final : public Storage {
                            metrics::DatabaseMetricHandles metric_handles = {},
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
-                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr);
+                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr
+#ifdef MG_ENTERPRISE
+                           ,
+                           durability::HistoryBounds history_bounds = {}
+#endif
+  );
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -876,8 +881,8 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
-  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` atomically with a snapshot's retention
-  // pass, so the files that rebuild the fork base survive. Lock order: retention_floor_mutex_, then engine_lock_.
+  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` in the mint's engine_lock_ hold; a
+  // snapshot's retention pass reads it after its transaction starts.
   uint64_t RegisterBranchForkPin();
 
   // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
@@ -984,8 +989,8 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
 #ifdef MG_ENTERPRISE
-  /// Files left out of the recovered state by `config.durability.recovery_history_bound`. Moves them out: the second
-  /// call, and any call without a bound, returns nullopt.
+  /// Files left out of the recovered state by `HistoryBounds::recover_only_to_floor`. Moves them out: the
+  /// second call, and any call without a bound, returns nullopt.
   [[nodiscard]] std::optional<durability::RecoveryTail> TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
 #endif
 
@@ -1308,6 +1313,8 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
+  uint64_t RegisterForkPinImpl(bool lower_retention_floor);
+
   // A historical reader's own commit-log id, minted at open and finished when its transaction ends. Pin ids are not
   // readers to GC's free horizon; this id is what holds freeing back for as long as the reader may walk a chain.
   uint64_t MintHistoricalReaderId();
