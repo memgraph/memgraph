@@ -1142,9 +1142,8 @@ class InMemoryStorage final : public Storage {
 
   void PrepareForNewEpoch() override;
 
-  // Applies one transaction's deltas read from `decoder` (a replication stream or a WAL file, see
-  // WalApplyOptions::mode). The count of consumed deltas also includes skipped (already applied) ones.
-  // Returns nullopt if applying a delta failed.
+  // Applies one transaction's deltas read from `decoder` (a stream or WAL file, see WalApplyOptions::mode); the
+  // consumed count includes skipped ones. Returns nullopt if a delta failed; throws BasicException on a bad delta.
   std::optional<SingleTxnDeltasProcessingResult> ApplyWalTransaction(durability::BaseDecoder *decoder, uint64_t version,
                                                                      const WalApplyOptions &options);
 
