@@ -83,7 +83,11 @@ Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr inv
                  std::shared_ptr<NameIdMapper> shared_name_id_mapper
 #endif
                  )
+#ifdef MG_ENTERPRISE
+    : name_id_mapper_(shared_name_id_mapper ? std::move(shared_name_id_mapper) : std::make_shared<NameIdMapper>()),
+#else
     : name_id_mapper_(std::make_unique<NameIdMapper>()),
+#endif
       config_(config),
       isolation_level_(config.transaction.isolation_level),
       storage_mode_(storage_mode),
@@ -106,10 +110,6 @@ Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr inv
         };
         return std::make_unique<DefaultDatabaseProtector>();
       }} {
-#ifdef MG_ENTERPRISE
-  // Versioning branch storages share main's mapper; swap before any member or derived-class code can see the own one.
-  if (shared_name_id_mapper) name_id_mapper_ = std::move(shared_name_id_mapper);
-#endif
   spdlog::info("Created database with {} storage mode.", StorageModeToString(storage_mode));
 }
 

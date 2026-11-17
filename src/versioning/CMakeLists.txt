@@ -12,13 +12,13 @@ target_sources(mg-versioning
         edge_overlay_index.hpp
         gate.hpp
         gid_table.hpp
-        index_key_parts.hpp
         overlay_state.hpp
         overlay_index.hpp
         version_store.hpp
 
         PRIVATE
         branch_engine.cpp
+        branch_info.cpp
         branch_ledger.cpp
         gate.cpp
         version_store.cpp
