@@ -1290,8 +1290,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
  private:
   template <class TRecordAccessor>
   std::map<storage::PropertyId, storage::PropertyValue> GetAllProperties(const TRecordAccessor &record_accessor) {
-    // Reading an embedding as a reference leaves the coordinates in the index, and CachedPropertyValue
-    // wraps what comes back, so the cached map never holds them either.
+    // Reading an embedding as a reference leaves its coordinates in the index, and the caller wraps
+    // each value it takes from here, so what this answers with never holds them itself.
     const auto read = [&](storage::View view) {
       return ctx_->lazy_vector_refs ? record_accessor.PropertiesCompact(view) : record_accessor.Properties(view);
     };
