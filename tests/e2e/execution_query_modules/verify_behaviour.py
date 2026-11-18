@@ -204,5 +204,21 @@ def test_batched_query_from_after_commit_trigger_completes(connection):
         execute_and_fetch_all(cursor, "DROP TRIGGER nested_batches")
 
 
+def test_failed_prepare_releases_database_access(connection):
+    cursor = connection.cursor()
+
+    execute_and_fetch_all(cursor, "CREATE DATABASE mg2;")
+    execute_and_fetch_all(cursor, "USE DATABASE mg2;")
+
+    with pytest.raises(DatabaseError):
+        execute_and_fetch_all(
+            cursor, "CALL execution_module.execute_fetch_headers('THIS IS NOT CYPHER') YIELD output RETURN output;"
+        )
+
+    execute_and_fetch_all(cursor, "USE DATABASE memgraph;")
+    # A nested interpreter leaked by the failed Prepare would keep mg2 in use and refuse the drop.
+    execute_and_fetch_all(cursor, "DROP DATABASE mg2;")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))
