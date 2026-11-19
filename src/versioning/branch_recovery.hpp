@@ -17,9 +17,12 @@
 #include <memory>
 #include <string>
 
+#include "storage/v2/inmemory/storagefwd.hpp"
+
 namespace memgraph::versioning {
 
 class BranchCore;
+class VersionStore;
 
 // Replays the branch WAL in `wal_dir` into `core` (just built from the branch's ForkPoint, no session yet) once main is
 // recovered to the fork point. Base-object records go through the BranchContext write resolver as the live write did;
@@ -30,5 +33,12 @@ class BranchCore;
 // a CRC failure or an inapplicable record is an error. No file is renamed, deleted or written. Never throws.
 [[nodiscard]] std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
                                                                const std::filesystem::path &wal_dir);
+
+// Startup only, after VersionStore::Restore and before the database serves: replays every available branch that has WAL
+// files into a core the store keeps, then raises main's id counters to at least the gids each branch holds. A branch
+// that cannot be recovered (a missing file, a replay error) is marked unavailable (VersionStore::MarkUnavailable) and
+// the start goes on; main is never changed by a failing branch. A missing branch or WAL directory is such a failure
+// (CREATE BRANCH makes both); a branch with no WAL file has nothing to replay. Never throws.
+void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main);
 
 }  // namespace memgraph::versioning
