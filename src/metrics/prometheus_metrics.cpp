@@ -2087,6 +2087,9 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
                    .metric_type = "Counter",
                    .value = h.replication_failures.Total(static_cast<ReplicationFailureOutcome>(index))});
   }
+  AppendHistogramPercentiles(out, "TransactionBeginLatency", "Transaction", *h.transaction_begin_seconds.get());
+  AppendHistogramPercentiles(out, "CommitLockWaitLatency", "Transaction", *h.commit_lock_wait_seconds.get());
+  AppendHistogramPercentiles(out, "CommitLatency", "Transaction", *h.commit_seconds.get());
 
   // QueryType
   out.push_back({"ReadQuery", "QueryType", "Counter", static_cast<int64_t>(h.read_query.Value())});
