@@ -15,8 +15,10 @@
 #error "versioning/overlay_state.hpp is enterprise-only"
 #endif
 
+#include <concepts>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -48,8 +50,9 @@
 // all branch transactions.
 //
 // STOCK: labels (CopyBaseLabels copies the full base label set, so AddLabel/RemoveLabel apply), vertex delete and edge
-// delete (the stock delete of the edge overlay once its entries sit in both endpoints' adjacency), and the delete
-// checks (VertexAccessor::IsVisible, IsEdgeVisible).
+// delete (stock DetachDelete). A base edge's delete is the stock delete of its edge overlay between the endpoints'
+// overlays, once ClaimBaseEdge has put it into their adjacency, so a detach of an overlay vertex deletes its native
+// edges and its claimed base edges alike. The delete checks are VertexAccessor::IsVisible and IsEdgeVisible.
 //
 // OVERLAY-SPECIFIC: only WriteProperties, because a key is absent (the base's value stands), an explicit null (the
 // base's value is removed) or a value. Stock erases a null and its abort restores a plain Null, so WriteProperties sets
@@ -102,12 +105,24 @@ void SetOverlayProperty(Object *overlay, const std::optional<storage::PropertyVa
   }
 }
 
+// `writes` as given, or, when it is a callable, what it returns for the locked overlay's own entries (an explicit null
+// as a Null): for a write decided by the state it overwrites, under the same lock.
+template <typename Writes, typename Object>
+decltype(auto) WritesOf(const Writes &writes, const Object &overlay) {
+  if constexpr (std::invocable<const Writes &, std::map<storage::PropertyId, storage::PropertyValue>>) {
+    return writes(overlay.properties.Properties());
+  } else {
+    return (writes);
+  }
+}
+
 }  // namespace detail
 
 // Writes every (key, value) of `writes` to a vertex overlay as stock UpdateProperties writes a vertex: one lock, one
-// conflict and delete check, then every delta and index update in one block; an empty `writes` only checks. Keeps stock
-// index upkeep but skips schema-info and constraint upkeep. SERIALIZATION_ERROR on a conflicting writer, DELETED_OBJECT
-// on a marked-deleted overlay. Past the check this transaction holds the overlay, so the old entries are its own view.
+// conflict and delete check, then every delta and index update in one block; an empty `writes` only checks. `writes`
+// may be a callable of the overlay's own entries (detail::WritesOf), run after the check. Keeps stock index upkeep but
+// skips schema-info and constraint upkeep. SERIALIZATION_ERROR on a conflicting writer, DELETED_OBJECT on a
+// marked-deleted overlay. Past the check this transaction holds the overlay, so the old entries are its own view.
 // @throw utils::OutOfMemoryException
 template <typename Writes>
 storage::Result<OldEntries> WriteProperties(storage::Transaction *transaction, storage::Storage &engine,
@@ -119,9 +134,10 @@ storage::Result<OldEntries> WriteProperties(storage::Transaction *transaction, s
   auto guard = std::unique_lock{overlay->lock};
   if (!storage::PrepareForWrite(transaction, overlay)) return std::unexpected{storage::Error::SERIALIZATION_ERROR};
   if (overlay->deleted()) return std::unexpected{storage::Error::DELETED_OBJECT};
+  decltype(auto) batch = detail::WritesOf(writes, *overlay);
   OldEntries old;
   utils::AtomicMemoryBlock([&] {
-    for (auto const &[key, value] : writes) {
+    for (auto const &[key, value] : batch) {
       auto const &entry = old.emplace_back(overlay->properties.FindProperty(key));
       auto const before = entry.value_or(storage::PropertyValue{});
       storage::CreateAndLinkDelta(transaction, overlay, storage::Delta::SetPropertyTag(), key, before);
@@ -148,14 +164,17 @@ storage::Result<OldEntries> WriteProperties(storage::Transaction *transaction, s
   auto guard = std::unique_lock{overlay->lock};
   if (!storage::PrepareForWrite(transaction, overlay)) return std::unexpected{storage::Error::SERIALIZATION_ERROR};
   if (overlay->deleted()) return std::unexpected{storage::Error::DELETED_OBJECT};
+  decltype(auto) batch = detail::WritesOf(writes, *overlay);
   OldEntries old;
   utils::AtomicMemoryBlock([&] {
-    for (auto const &[key, value] : writes) {
+    for (auto const &[key, value] : batch) {
       auto const &entry = old.emplace_back(overlay->properties.FindProperty(key));
       storage::CreateAndLinkDelta(
           transaction, overlay, storage::Delta::SetPropertyTag(), from, key, entry.value_or(storage::PropertyValue{}));
-      // Mirrors stock CreateAndLinkDeltaForEdgeSetProperty (file-local in edge_accessor.cpp): asked after the delta.
-      if (old.size() == 1 &&
+      // Stock CreateAndLinkDeltaForEdgeSetProperty (file-local in edge_accessor.cpp) records the edge once per write,
+      // after its delta: once per batch here, at its first key.
+      bool const first_key = old.size() == 1;
+      if (first_key &&
           engine.config_.durability.snapshot_wal_mode ==
               storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL &&
           transaction->commit_info &&
