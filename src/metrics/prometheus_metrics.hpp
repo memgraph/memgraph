@@ -97,8 +97,8 @@ using WorkerPoolResolver = std::function<WorkerPoolStats()>;
 /// Age in seconds of the oldest open transaction per database, keyed by database uuid.
 using TransactionAgeResolver = std::function<std::map<utils::UUID, double>()>;
 
-/// Retrieves this instance's `ReplicationHealth`, or `std::nullopt` if it
-/// cannot be read without blocking.
+/// Retrieves this instance's `ReplicationHealth`, or `std::nullopt` if a lock it
+/// tries is busy. A `std::nullopt` snapshot leaves the replication gauges at their previous values.
 using ReplicationHealthResolver = std::function<std::optional<ReplicationHealth>()>;
 
 #ifdef MG_ENTERPRISE
