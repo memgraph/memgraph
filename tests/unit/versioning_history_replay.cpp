@@ -87,6 +87,7 @@ struct Recovered {
                 nullptr,
                 nullptr,
                 nullptr,
+                nullptr,
                 ms::durability::HistoryFloor{.floor = bound.value_or(ms::durability::kNoRetentionFloor),
                                              .recover_only_to_floor = bound.has_value()}},
         tail{storage.TakeRecoveryTail()} {}
