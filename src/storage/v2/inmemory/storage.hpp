@@ -73,6 +73,12 @@ namespace memgraph::replication {
 struct ReplicationHandler;
 }  // namespace memgraph::replication
 
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+
+#endif
 namespace memgraph::storage {
 
 using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>;
@@ -236,6 +242,9 @@ class InMemoryStorage final : public Storage {
   class InMemoryAccessor : public Storage::Accessor {
    private:
     friend class InMemoryStorage;
+#ifdef MG_ENTERPRISE
+    friend class versioning::BranchContext;
+#endif
 
     /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
@@ -903,6 +912,12 @@ class InMemoryStorage final : public Storage {
 #endif
 
     void DowngradeToReadIfValid();
+
+#ifdef MG_ENTERPRISE
+    /// Finds out-edge `edge_gid` by scanning the adjacency of `from`, for versioning overlays that live in neither
+    /// vertices_ nor edges_ and so are invisible to FindEdge. Returns nullopt if absent or properties_on_edges is off.
+    std::optional<EdgeAccessor> FindEdgeFrom(Gid edge_gid, const VertexAccessor &from, View view);
+#endif
 
    protected:
     // TODO Better naming
