@@ -1006,7 +1006,6 @@ PrometheusMetrics::PrometheusMetrics()
   global.transient_errors = &transient_errors_family_.Add(no_labels);
   global.aborted_queries = AddLabelledCounters(aborted_queries_family_, no_labels, "reason", kAbortedQueryReasons);
   global.query_duration_seconds = AddQueryDurations(query_duration_family_, no_labels);
-  global.replication_failures = {.family = &replication_failures_family_};
   global.failed_query = &failed_query_family_.Add(no_labels);
   global.failed_prepare = &failed_prepare_family_.Add(no_labels);
   global.failed_pull = &failed_pull_family_.Add(no_labels);

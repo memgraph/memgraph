@@ -127,7 +127,6 @@ struct GlobalMetricHandles {
   std::array<CounterHandle, kAbortedQueryReasons.size()> aborted_queries;
   // Indexed by QueryOutcome.
   std::array<HistogramHandle, kQueryOutcomes.size()> query_duration_seconds;
-  ReplicationFailureCounters replication_failures;
   prometheus::Counter *failed_query;
   prometheus::Counter *failed_prepare;
   prometheus::Counter *failed_pull;
