@@ -1096,6 +1096,55 @@ INSTANTIATE_TEST_SUITE_P(EdgeConfigs, NativeGidClashTest,
                                                                              : "NoPropertiesOnEdges"};
                          });
 
+// A start without versioning recovers main alone, and main hands out the gid the branch created natively. The next
+// start with versioning sets the branch aside until it is dropped; main keeps everything.
+TEST_F(VersioningBranchRecoveryTest, AStartWithoutVersioningThatReusesANativeGidSetsTheBranchAside) {
+  uint64_t native = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env{db, *ctx, base}.Txn([&](mv::BranchContext &c) { native = c.CreateVertex().Gid().AsUint(); });
+  }
+
+  std::vector<ms::Gid> main_vertices;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true, {.versioning = false})};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    ASSERT_EQ(db.version_store(), nullptr);
+    auto acc = db.Access(ms::WRITE);
+    for (auto v : acc->Vertices(ms::View::OLD)) main_vertices.push_back(v.Gid());
+    ASSERT_EQ(main_vertices.size(), 4U);
+    for (int i = 0; i < 2; ++i) main_vertices.push_back(acc->CreateVertex().Gid());
+    Commit(*acc);
+  }
+  ASSERT_TRUE(std::ranges::contains(main_vertices, ms::Gid::FromUint(native))) << "main reused the native gid";
+
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    EXPECT_EQ(UnavailableReason(db, "b"),
+              fmt::format("gid conflict with main: vertex {} exists in main, which reused it while this branch was not "
+                          "recovered; only DROP BRANCH resolves it",
+                          native));
+    EXPECT_FALSE(db.version_store()->Checkout("b").has_value());
+    {
+      auto acc = db.Access(ms::READ);
+      EXPECT_EQ(acc->ApproximateVertexCount(), main_vertices.size());
+      for (const auto gid : main_vertices) EXPECT_TRUE(acc->FindVertex(gid, ms::View::OLD)) << gid.AsUint();
+    }
+    EXPECT_EQ(db.version_store()->DropBranch("b"), mv::DropResult::kDropped);
+    EXPECT_FALSE(db.version_store()->Exists("b"));
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_FALSE(db.version_store()->Exists("b")) << "the drop is durable";
+  EXPECT_EQ(db.Access(ms::READ)->ApproximateVertexCount(), main_vertices.size());
+}
+
 // CREATE BRANCH makes the branch's directory and its WAL directory, so one gone at the restart means lost writes, not a
 // branch that never wrote.
 TEST_F(VersioningBranchRecoveryTest, ABranchWhoseDirectoryOrWalDirectoryIsMissingIsUnavailable) {
