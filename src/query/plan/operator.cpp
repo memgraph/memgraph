@@ -5855,12 +5855,15 @@ void Produce::ProduceCursor::Shutdown() { input_cursor_->Shutdown(); }
 void Produce::ProduceCursor::Reset() { input_cursor_->Reset(); }
 
 CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
-                                 std::vector<CachedProperty> cached_properties)
-    : CacheProperties(input, std::vector<CachedPropertyGroup>{
-                                 CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}}) {}
+                                 std::vector<CachedProperty> cached_properties, storage::View view)
+    : CacheProperties(
+          input,
+          std::vector<CachedPropertyGroup>{CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}},
+          view) {}
 
-CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups)
-    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)) {}
+CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups,
+                                 storage::View view)
+    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)), view_(view) {}
 
 ACCEPT_WITH_INPUT(CacheProperties)
 
@@ -5888,6 +5891,7 @@ std::unique_ptr<LogicalOperator> CacheProperties::Clone(AstStorage *storage) con
   auto object = std::make_unique<CacheProperties>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->groups_ = groups_;
+  object->view_ = view_;
   return object;
 }
 
@@ -6004,12 +6008,12 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      // NEW so that the row sees writes made earlier in this same transaction, as a
-      // property lookup evaluated at this point would.
-      auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW)
-                                       : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW);
+      // The view the operator this pass reads for evaluates at, so a slot holds what that operator's
+      // own lookup would have read of a record this command has written.
+      auto const read =
+          reads_a_vertex
+              ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_)
+              : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_);
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
@@ -6027,9 +6031,9 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
         }
         if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
           if (value.IsVectorIndexId()) {
-            auto const ref =
-                reads_a_vertex ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
-                               : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
+            auto const ref = reads_a_vertex
+                                 ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, self_.view_}
+                                 : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, self_.view_};
             frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
             continue;
           }
