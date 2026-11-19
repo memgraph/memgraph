@@ -29,7 +29,7 @@
 #include "versioning/overlay_state.hpp"
 
 // An overlay's delete mark is the stock `deleted` flag with the stock RECREATE_OBJECT undo. An overlay vertex is
-// deleted by stock non-detach DeleteVertex, which is valid because an overlay's adjacency holds only native edges.
+// deleted by stock DetachDelete: its adjacency holds only native edges, which a detach deletes with it.
 namespace memgraph::versioning::overlay {
 
 // Stock MarkEdgeAsDeleted minus its edge_count_ decrement (a base edge never incremented it). False if already deleted.

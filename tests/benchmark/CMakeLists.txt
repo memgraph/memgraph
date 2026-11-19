@@ -74,6 +74,11 @@ target_link_libraries(${test_prefix}expression_lowering mg-query)
 if(MG_ENTERPRISE)
     add_benchmark(query/property_permission.cpp)
     target_link_libraries(${test_prefix}property_permission mg-query mg-glue mg-auth)
+
+    # Run by hand: compares branch write paths across changes; nothing tracks a baseline for it.
+    add_local_benchmark(versioning_branch_writes.cpp)
+    target_link_libraries(${test_prefix}versioning_branch_writes mg::versioning mg::storage mg-memory-utils)
+    target_include_directories(${test_prefix}versioning_branch_writes PRIVATE ${CMAKE_SOURCE_DIR}/tests/unit)
 endif()
 
 add_benchmark(query/planner.cpp)
