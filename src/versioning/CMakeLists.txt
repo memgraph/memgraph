@@ -9,11 +9,13 @@ target_sources(mg-versioning
         branch_engine.hpp
         branch_info.hpp
         branch_ledger.hpp
+        deleted_base_edges.hpp
         edge_overlay_index.hpp
         gate.hpp
         gid_table.hpp
         overlay_state.hpp
         overlay_index.hpp
+        overlay_merge.hpp
         version_store.hpp
 
         PRIVATE
