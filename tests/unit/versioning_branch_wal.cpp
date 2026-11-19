@@ -320,7 +320,7 @@ TEST_F(VersioningBranchWalTest, NativeEdgeOnAnOverlayIsAStockCreateEdge) {
   uint64_t native_vertex = 0;
   auto const out = RunBranch([&](Fixture &f) {
     BranchTxn(*f.core, [&](mv::BranchContext &c) {
-      auto overlay = c.StorageVertex(f.base.v2);
+      auto overlay = c.FindStorageVertex(f.base.v2);
       ASSERT_TRUE(overlay.has_value());
       auto vertex = c.CreateVertex();
       native_vertex = vertex.Gid().AsUint();

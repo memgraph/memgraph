@@ -132,10 +132,14 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
   storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
+  bool const durable =
+      branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
+                                       storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+  // A durable branch's directory holds its own WAL, which the replay reads after a restart: never moved aside.
+  config.durability.keep_existing_files = durable;
   // A durable branch keeps its WAL in its own directory; BranchStorageConfig's snapshot interval stays empty because no
   // thread snapshots a branch, whose WAL is all its durable state.
-  if (branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
-                                   storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL) {
+  if (durable) {
     config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config.durability.storage_directory =
         main.config_.durability.storage_directory / "branches" / std::to_string(*branch_id);
@@ -519,12 +523,17 @@ storage::Result<storage::EdgeAccessor> BranchContext::CreateEdge(storage::Vertex
                                                                  storage::EdgeTypeId edge_type) {
   auto from_vertex = StorageVertex(*from);
   auto to_vertex = StorageVertex(*to);
-  core_->RecordEdgeChange(from_vertex.Gid(), storage::EdgeDirection::OUT);
-  core_->RecordEdgeChange(to_vertex.Gid(), storage::EdgeDirection::IN);
-  // Plain fetch_add on main's counter; CreateEdgeEx raises the branch storage's own counter past the gid by fetch_max,
-  // so concurrent creators are safe.
   auto const gid = storage::Gid::FromUint(main().edge_id_.fetch_add(1, std::memory_order_acq_rel));
-  return CreateEdgeEx(&from_vertex, &to_vertex, edge_type, gid);
+  return CreateEdgeAt(gid, from_vertex, to_vertex, edge_type);
+}
+
+storage::Result<storage::EdgeAccessor> BranchContext::CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
+                                                                   storage::VertexAccessor &to,
+                                                                   storage::EdgeTypeId edge_type) {
+  core_->RecordEdgeChange(from.Gid(), storage::EdgeDirection::OUT);
+  core_->RecordEdgeChange(to.Gid(), storage::EdgeDirection::IN);
+  // CreateEdgeEx raises the branch storage's own counter past the gid by fetch_max, so concurrent creators are safe.
+  return CreateEdgeEx(&from, &to, edge_type, gid);
 }
 
 storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, storage::LabelId label) {
