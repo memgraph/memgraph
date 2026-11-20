@@ -6007,13 +6007,19 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // One answer governs both the read and what the slots are then written as. A slot read as a
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
+    //
+    // Whichever kind of record the row holds is asked once too, so that the read and any reference
+    // it hands back reach the same record without either of them naming both kinds.
+    auto const of_the_record = [&](auto &&with) {
+      return reads_a_vertex ? with(input_value.ValueVertex().impl_) : with(input_value.ValueEdge().impl_);
+    };
+
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
       // The view the operator this pass reads for evaluates at, so a slot holds what that operator's
       // own lookup would have read of a record this command has written.
-      auto const read =
-          reads_a_vertex
-              ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_)
-              : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_);
+      auto const read = of_the_record([&](auto const &accessor) {
+        return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_);
+      });
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
@@ -6031,9 +6037,8 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
         }
         if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
           if (value.IsVectorIndexId()) {
-            auto const ref = reads_a_vertex
-                                 ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, self_.view_}
-                                 : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, self_.view_};
+            auto const ref = of_the_record(
+                [&](auto const &accessor) { return VectorRefValue{accessor, cached.property_id, self_.view_}; });
             frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
             continue;
           }
