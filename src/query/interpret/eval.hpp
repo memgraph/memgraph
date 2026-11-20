@@ -1218,14 +1218,20 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 
   /// How a value read at this evaluator's view is to be handed back.
   PropertyValueShape ValueShape() {
-    return PropertyValueShape{
-        .view = view_, .references_wanted = ctx_->lazy_vector_refs, .names = GetNameIdMapper(), .memory = ctx_->memory};
+    return PropertyValueShape{.view = view_, .names = GetNameIdMapper(), .memory = ctx_->memory};
   }
 
+  /// The answer this evaluator's reads were given is only known while running, so it picks which
+  /// rule to use rather than handing the answer along as a value.
   template <class TRecordAccessor, class TPropertyValue>
   TypedValue MakePropertyValue(const TRecordAccessor &record_accessor, storage::PropertyId prop_id,
                                TPropertyValue &&raw) {
-    return PropertyAsValue(std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueShape());
+    if (ctx_->lazy_vector_refs) {
+      return PropertyAsValue<storage::EmbeddingRead::Reference>(
+          std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueShape());
+    }
+    return PropertyAsValue<storage::EmbeddingRead::Value>(
+        std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueShape());
   }
 
   template <class TRecordAccessor>

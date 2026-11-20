@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "query/typed_value.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/view.hpp"
@@ -26,9 +27,6 @@ struct PropertyValueShape {
   /// The view the read was made at, which a reference has to be read at too for it to answer what
   /// the read would have.
   storage::View view;
-  /// Whether a value the read left as an index id should stay a reference to the record rather than
-  /// becoming the floats behind it.
-  bool references_wanted;
   storage::NameIdMapper *names;
   utils::MemoryResource *memory;
 };
@@ -37,14 +35,21 @@ struct PropertyValueShape {
 /// property is made.
 ///
 /// Every value a read hands back comes through here, because the two faults that prevents are
-/// opposite. A compact read whose values skip this answers with an embedding of nothing, since such
-/// a read leaves the floats behind. A read that was not compact and skips this is held whole by
-/// every row that keeps it, which is what a reference exists to avoid.
-template <class TRecordAccessor, class TPropertyValue>
+/// opposite. A value from a read that left an embedding a reference answers with an embedding of
+/// nothing if it skips this, the coordinates having been left in the index. A value from a read that
+/// fetched them and skips this is held whole by every row that keeps it, which is what a reference
+/// exists to avoid.
+///
+/// `kEmbeddings` is the answer the read itself was given. It is a parameter rather than a field of
+/// the shape because it belongs to the read: no value can be asked which read produced it, so
+/// nothing here could check a field against the value in hand.
+template <storage::EmbeddingRead kEmbeddings, class TRecordAccessor, class TPropertyValue>
 TypedValue PropertyAsValue(TPropertyValue &&raw, TRecordAccessor const &record, storage::PropertyId property,
                            PropertyValueShape const &shape) {
-  if (shape.references_wanted && raw.IsVectorIndexId()) {
-    return TypedValue(VectorRefValue{record.impl_, property, shape.view}, shape.memory);
+  if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
+    if (raw.IsVectorIndexId()) {
+      return TypedValue(VectorRefValue{record.impl_, property, shape.view}, shape.memory);
+    }
   }
   return TypedValue(std::forward<TPropertyValue>(raw), shape.names, shape.memory);
 }

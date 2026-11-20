@@ -53,10 +53,20 @@ namespace {
 
 /// How a function's reads of a record's properties are to hand their values back.
 PropertyValueShape ValueShapeOf(const FunctionContext &ctx) {
-  return PropertyValueShape{.view = ctx.view,
-                            .references_wanted = ctx.lazy_vector_refs,
-                            .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
-                            .memory = ctx.memory};
+  return PropertyValueShape{
+      .view = ctx.view, .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), .memory = ctx.memory};
+}
+
+/// As with an evaluator, a function knows the answer its reads were given only while running, so it
+/// picks which rule to use for each value it hands back.
+template <class TRecordAccessor, class TPropertyValue>
+TypedValue PropertyAsValueFor(const FunctionContext &ctx, TPropertyValue &&raw, TRecordAccessor const &record,
+                              storage::PropertyId property, PropertyValueShape const &shape) {
+  if (ctx.lazy_vector_refs) {
+    return PropertyAsValue<storage::EmbeddingRead::Reference>(
+        std::forward<TPropertyValue>(raw), record, property, shape);
+  }
+  return PropertyAsValue<storage::EmbeddingRead::Value>(std::forward<TPropertyValue>(raw), record, property, shape);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -492,7 +502,8 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
     for (const auto &property : *maybe_props) {
       auto key = TypedValue::TString(dba->PropertyToName(property.first), ctx.memory);
       if (is_allowed(property.first)) {
-        properties.emplace(std::move(key), PropertyAsValue(property.second, record_accessor, property.first, shape));
+        properties.emplace(std::move(key),
+                           PropertyAsValueFor(ctx, property.second, record_accessor, property.first, shape));
       } else {
         properties.emplace(std::move(key), TypedValue(ctx.memory));
       }
@@ -1037,7 +1048,7 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
     }
     const auto shape = ValueShapeOf(ctx);
     for (const auto &[key, value] : *maybe_props) {
-      if (is_allowed(key)) values.emplace_back(PropertyAsValue(value, record_accessor, key, shape));
+      if (is_allowed(key)) values.emplace_back(PropertyAsValueFor(ctx, value, record_accessor, key, shape));
     }
     return TypedValue(std::move(values));
   };

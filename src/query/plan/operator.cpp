@@ -60,6 +60,7 @@
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
+#include "query/interpret/property_as_value.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
@@ -6010,13 +6011,16 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
     auto const of_the_record = [&](auto &&with) {
-      return reads_a_vertex ? with(input_value.ValueVertex().impl_) : with(input_value.ValueEdge().impl_);
+      return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
     };
+
+    auto const shape =
+        PropertyValueShape{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
 
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
       auto const read_at = [&](storage::View view) {
-        return of_the_record([&](auto const &accessor) {
-          return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, view);
+        return of_the_record([&](auto const &record) {
+          return record.impl_.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, view);
         });
       };
 
@@ -6041,18 +6045,11 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
 #endif
         if (value.IsNull()) {
           frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
-          continue;
+        } else {
+          frame_writer.Write(cached.output_symbol, of_the_record([&](auto const &record) {
+                               return PropertyAsValue<kEmbeddings>(std::move(value), record, cached.property_id, shape);
+                             }));
         }
-        if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
-          if (value.IsVectorIndexId()) {
-            auto const ref = of_the_record(
-                [&](auto const &accessor) { return VectorRefValue{accessor, cached.property_id, self_.view_}; });
-            frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
-            continue;
-          }
-        }
-        frame_writer.Write(cached.output_symbol,
-                           TypedValue(std::move(value), name_id_mapper, context.evaluation_context.memory));
       }
     };
 
