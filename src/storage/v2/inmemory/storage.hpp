@@ -82,6 +82,15 @@ using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex 
 // The paper implements a fully serializable storage, in our implementation we
 // only implement snapshot isolation for transactions.
 
+#ifdef MG_ENTERPRISE
+// A branch storage only: gids below a floor are overlays (owned outside the engine's vertices_/edges_) that a
+// collection pass unlinks the deltas of but never retires. 0 retains nothing, as on main.
+struct RetainedGidFloors {
+  uint64_t vertex{0};
+  uint64_t edge{0};
+};
+#endif
+
 class InMemoryStorage final : public Storage {
   friend struct memgraph::replication::ReplicationHandler;
   friend class memgraph::dbms::InMemoryReplicationHandlers;
@@ -165,7 +174,12 @@ class InMemoryStorage final : public Storage {
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
                            utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
-                           durability::HistoryFloor history_floor = {});
+                           durability::HistoryFloor history_floor = {}
+#ifdef MG_ENTERPRISE
+                           ,
+                           RetainedGidFloors retained_gid_floors = {}
+#endif
+  );
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -1351,8 +1365,8 @@ class InMemoryStorage final : public Storage {
   utils::Synchronized<BatchedList<Edge *>, utils::SpinLock> deleted_edges_;
 
 #ifdef MG_ENTERPRISE
-  // Config::retained_gid_floors, fixed before the GC thread starts. A deleted object below a floor is an overlay: the
-  // collection pass unlinks its deltas but never retires it. A floor of 0 retains nothing.
+  // The ctor's retained_gid_floors, fixed before the GC thread starts. A deleted object below a floor is an overlay:
+  // the collection pass unlinks its deltas but never retires it. A floor of 0 retains nothing.
   const uint64_t retained_vertex_floor_;
   const uint64_t retained_edge_floor_;
 #endif
