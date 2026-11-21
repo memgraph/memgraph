@@ -130,7 +130,7 @@ class PlanChecker : public virtual HierarchicalLogicalOperatorVisitor {
   PRE_VISIT(ConstructNamedPath);
   PRE_VISIT(EmptyResult);
   PRE_VISIT(Produce);
-  PRE_VISIT(CacheProperties);
+  PRE_VISIT(PrefetchProperties);
   PRE_VISIT(SetProperty);
   PRE_VISIT(SetProperties);
   PRE_VISIT(SetLabels);
@@ -344,36 +344,37 @@ class ExpectScanAllById : public OpChecker<ScanAllById> {
   bool expects_string_id_;
 };
 
-class ExpectCacheProperties : public OpChecker<CacheProperties> {
+class ExpectPrefetchProperties : public OpChecker<PrefetchProperties> {
  public:
-  ExpectCacheProperties(std::string input_symbol_name, size_t cached_count)
-      : groups_{{std::move(input_symbol_name), cached_count}} {}
+  ExpectPrefetchProperties(std::string input_symbol_name, size_t prefetched_count)
+      : per_record_{{std::move(input_symbol_name), prefetched_count}} {}
 
   /// One pass may read several symbols, each with its own properties, in the order they were met.
-  explicit ExpectCacheProperties(std::vector<std::pair<std::string, size_t>> groups) : groups_(std::move(groups)) {}
+  explicit ExpectPrefetchProperties(std::vector<std::pair<std::string, size_t>> per_record)
+      : per_record_(std::move(per_record)) {}
 
   /// Which properties one symbol's pass reads, for a test that a pass of the same size reading
   /// other properties would otherwise satisfy. Unordered, since a pass settles its read order from
   /// the properties rather than from the lookups it was built from.
-  ExpectCacheProperties(std::string input_symbol_name, std::vector<storage::PropertyId> properties)
-      : groups_{{std::move(input_symbol_name), properties.size()}}, exactly_{std::move(properties)} {}
+  ExpectPrefetchProperties(std::string input_symbol_name, std::vector<storage::PropertyId> properties)
+      : per_record_{{std::move(input_symbol_name), properties.size()}}, exactly_{std::move(properties)} {}
 
-  void ExpectOp(CacheProperties &op, const SymbolTable &) override {
-    ASSERT_EQ(op.groups_.size(), groups_.size());
-    for (size_t group = 0; group != groups_.size(); ++group) {
-      EXPECT_EQ(op.groups_[group].input_symbol().name(), groups_[group].first);
-      EXPECT_EQ(op.groups_[group].properties().size(), groups_[group].second);
+  void ExpectOp(PrefetchProperties &op, const SymbolTable &) override {
+    ASSERT_EQ(op.per_record_.size(), per_record_.size());
+    for (size_t at = 0; at != per_record_.size(); ++at) {
+      EXPECT_EQ(op.per_record_[at].input_symbol().name(), per_record_[at].first);
+      EXPECT_EQ(op.per_record_[at].properties().size(), per_record_[at].second);
     }
 
     if (!exactly_) return;
-    ASSERT_EQ(op.groups_.size(), 1U) << "the properties are named for one symbol";
+    ASSERT_EQ(op.per_record_.size(), 1U) << "the properties are named for one symbol";
     auto read = std::vector<storage::PropertyId>{};
-    for (auto const &cached : op.groups_[0].properties()) read.push_back(cached.property_id);
+    for (auto const &prefetched : op.per_record_[0].properties()) read.push_back(prefetched.property_id);
     EXPECT_THAT(read, ::testing::UnorderedElementsAreArray(*exactly_));
   }
 
  private:
-  std::vector<std::pair<std::string, size_t>> groups_;
+  std::vector<std::pair<std::string, size_t>> per_record_;
   std::optional<std::vector<storage::PropertyId>> exactly_;
 };
 

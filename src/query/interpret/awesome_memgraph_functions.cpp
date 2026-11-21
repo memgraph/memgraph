@@ -62,7 +62,7 @@ PropertyValueContext ValueContextOf(const FunctionContext &ctx) {
 template <class TRecordAccessor, class TPropertyValue>
 TypedValue PropertyAsValueFor(const FunctionContext &ctx, TPropertyValue &&raw, TRecordAccessor const &record,
                               storage::PropertyId property, PropertyValueContext const &value_context) {
-  if (ctx.lazy_vector_refs) {
+  if (ctx.compact_property_values) {
     return PropertyAsValue<storage::EmbeddingRead::Reference>(
         std::forward<TPropertyValue>(raw), record, property, value_context);
   }
@@ -485,8 +485,8 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
   auto get_properties = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TMap properties(ctx.memory);
     // With lazy refs on, embeddings stay lazy VectorRefs: a retained map costs O(references), not O(N*dim) floats.
-    auto maybe_props =
-        ctx.lazy_vector_refs ? record_accessor.PropertiesCompact(ctx.view) : record_accessor.Properties(ctx.view);
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -1033,8 +1033,8 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
   auto get_values = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector values(ctx.memory);
     // Like properties(n): with lazy refs on, embeddings stay VectorRefs.
-    auto maybe_props =
-        ctx.lazy_vector_refs ? record_accessor.PropertiesCompact(ctx.view) : record_accessor.Properties(ctx.view);
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
