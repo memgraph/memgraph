@@ -3810,7 +3810,7 @@ PullPlan::PullPlan(const std::shared_ptr<PlanWrapper> plan, const Parameters &pa
   ctx_.symbol_table = plan->symbol_table();
   ctx_.evaluation_context.timestamp = QueryTimestamp();
   ctx_.evaluation_context.parameters = parameters;
-  ctx_.evaluation_context.lazy_vector_refs = EmbeddingsMayStayReferences(plan->rw_type(), dba);
+  ctx_.evaluation_context.compact_property_values = EmbeddingsMayStayReferences(plan->rw_type(), dba);
   // Nothing a plan without an accessor can evaluate resolves an id, so there is nothing to resolve.
   if (dba != nullptr) {
     ctx_.evaluation_context.properties = NamesToProperties(plan->ast_storage().properties_, dba);
