@@ -328,7 +328,7 @@ TEST_F(VersioningBranchCoreNoEdgePropertiesTest, BranchStorageForcesPropertiesOn
       core_->overlay_index().GetOrCreate(ms::Gid::FromUint(0), nullptr, [] { return std::span<const ms::LabelId>{}; });
   auto *to =
       core_->overlay_index().GetOrCreate(ms::Gid::FromUint(1), nullptr, [] { return std::span<const ms::LabelId>{}; });
-  auto *edge = core_->edge_overlay_index().GetOrCreate(ms::Gid::FromUint(0));
+  auto *edge = core_->edge_overlay_index().GetOrCreate(ms::Gid::FromUint(0), ms::EdgeRef{ms::Gid::FromUint(0)});
   auto accessor = ms::EdgeAccessor::Create(
       ms::EdgeRef{edge}, core_->NameToEdgeType("E"), from, to, &BranchStorage(), acc->GetTransaction(), ms::View::NEW);
   ASSERT_TRUE(accessor.has_value());
@@ -407,10 +407,11 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
 
   core_->RecordLabelChange(gid);
   core_->RecordPropertyChange(gid);
-  core_->RecordEdgeChange(gid);
+  core_->RecordEdgeChange(gid, ms::EdgeDirection::OUT);
   EXPECT_TRUE(core_->MayHaveLabelChange(gid));
   EXPECT_TRUE(core_->MayHavePropertyChange(gid));
-  EXPECT_TRUE(core_->MayHaveEdgeChange(gid));
+  EXPECT_TRUE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::OUT));
+  EXPECT_FALSE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::IN)) << "an OUT record is no IN record";
 }
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
@@ -433,13 +434,14 @@ void WriteThroughOverlays(mv::BranchCore &core, ms::InMemoryStorage &branch_stor
   ms::VertexAccessor va{vertex_overlay, &branch_storage, acc->GetTransaction()};
   ASSERT_TRUE(va.AddLabel(label).has_value());
   ASSERT_TRUE(va.SetProperty(pid, ms::PropertyValue{1}).has_value());
-  auto accessor = ms::EdgeAccessor::Create(ms::EdgeRef{core.edge_overlay_index().GetOrCreate(ms::Gid::FromUint(0))},
-                                           core.NameToEdgeType("E"),
-                                           vertex_overlay,
-                                           other_overlay,
-                                           &branch_storage,
-                                           acc->GetTransaction(),
-                                           ms::View::NEW);
+  auto accessor = ms::EdgeAccessor::Create(
+      ms::EdgeRef{core.edge_overlay_index().GetOrCreate(ms::Gid::FromUint(0), ms::EdgeRef{ms::Gid::FromUint(0)})},
+      core.NameToEdgeType("E"),
+      vertex_overlay,
+      other_overlay,
+      &branch_storage,
+      acc->GetTransaction(),
+      ms::View::NEW);
   ASSERT_TRUE(accessor.has_value());
   ASSERT_TRUE(accessor->SetProperty(pid, ms::PropertyValue{2}).has_value());
   ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
