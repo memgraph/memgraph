@@ -118,7 +118,7 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   void RecordPropertyChange(storage::Gid gid) { change_filters_.RecordPropertyChange(gid); }
 
   // Call the Record* before the overlay write; a rolled-back write leaves the bit set (superset, never a miss).
-  void RecordVertexDeleted(storage::Gid gid) noexcept { change_filters_.RecordVertexDeleted(gid); }
+  void RecordVertexDeleted(storage::Gid gid) { change_filters_.RecordVertexDeleted(gid); }
 
   void RecordPropertyField(storage::Gid gid, storage::PropertyId pid) { change_filters_.RecordPropertyField(gid, pid); }
 
