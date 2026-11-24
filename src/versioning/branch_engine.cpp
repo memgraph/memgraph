@@ -118,7 +118,7 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
 }
 
 std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
-    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, std::optional<uint64_t> branch_number) {
+    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, std::optional<uint64_t> branch_id) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -133,11 +133,11 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
   // A durable branch keeps its WAL in its own directory; BranchStorageConfig's snapshot interval stays empty because no
   // thread snapshots a branch, whose WAL is all its durable state.
-  if (branch_number.has_value() && main.config_.durability.snapshot_wal_mode ==
-                                       storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL) {
+  if (branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
+                                   storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL) {
     config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config.durability.storage_directory =
-        main.config_.durability.storage_directory / "branches" / std::to_string(*branch_number);
+        main.config_.durability.storage_directory / "branches" / std::to_string(*branch_id);
     config.durability.root_data_directory = config.durability.storage_directory;
   }
   // The branch counts its own deltas, apart from main's gauge.
