@@ -13,6 +13,7 @@
 // it (warm). Main rewrites every vertex `history` times after the fork, which is what a base lookup by gid walks.
 //   SetProperty        a vertex the caller resolved by gid, then one property write
 //   VertexForWrite     the branch-storage vertex a write goes to, by gid alone (recovery, edge creation by gid)
+//   CreateEdge         a branch-created edge between two base vertices, by gid
 
 #include <benchmark/benchmark.h>
 
@@ -49,6 +50,7 @@ struct Fixture {
                                                  nullptr,
                                                  pool.get());
     property = main->NameToProperty("p");
+    edge_type = main->NameToEdgeType("E");
     {
       auto acc = main->Access(ms::WRITE);
       for (int64_t i = 0; i < kVertices; ++i) {
@@ -100,6 +102,7 @@ struct Fixture {
   std::shared_ptr<mv::BranchCore> core;
   uint64_t fork_ts{0};
   ms::PropertyId property;
+  ms::EdgeTypeId edge_type;
   std::vector<ms::Gid> gids;
 };
 
@@ -127,6 +130,20 @@ void BM_VertexForWrite(benchmark::State &state) {
   }
 }
 
+void BM_CreateEdge(benchmark::State &state) {
+  Fixture fixture{state.range(0)};
+  if (state.range(1) != 0) fixture.Warm();
+  auto ctx = fixture.core->Access(ms::WRITE);
+  size_t i = 0;
+  for (auto _ : state) {
+    auto from = ctx->VertexForWrite(fixture.gids[i]);
+    auto to = ctx->VertexForWrite(fixture.gids[(i + 1) % fixture.gids.size()]);
+    ++i;
+    auto edge = ctx->CreateEdge(&*from, &*to, fixture.edge_type);
+    benchmark::DoNotOptimize(edge);
+  }
+}
+
 void Args(benchmark::internal::Benchmark *bench) {
   bench->ArgNames({"history", "warm"})
       ->ArgsProduct({{0, 8}, {0, 1}})
@@ -138,6 +155,7 @@ void Args(benchmark::internal::Benchmark *bench) {
 
 BENCHMARK(BM_SetProperty)->Apply(Args);
 BENCHMARK(BM_VertexForWrite)->Apply(Args);
+BENCHMARK(BM_CreateEdge)->Apply(Args);
 
 }  // namespace
 
