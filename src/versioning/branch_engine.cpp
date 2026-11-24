@@ -84,7 +84,6 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   config.salient.items.storage_light_edge = false;
   // Main's telemetry label counts are not the branch storage's.
   config.track_label_counts = false;
-  // Narrowing is unbenched on the branch storage, so branch commits keep the full commit lock.
   config.experimental_commit_lock_narrowing = false;
   // config.gc stays main's: the branch storage needs its own GC or committed branch deltas are never freed while
   // another transaction is active. The branch storage is never durable: no WAL, snapshot or recovery (a recovery
