@@ -130,6 +130,20 @@ void BM_FindStorageVertex(benchmark::State &state) {
   }
 }
 
+void BM_CreateEdge(benchmark::State &state) {
+  Fixture fixture{state.range(0)};
+  if (state.range(1) != 0) fixture.Warm();
+  auto ctx = fixture.core->Access(ms::WRITE);
+  size_t i = 0;
+  for (auto _ : state) {
+    auto from = ctx->FindStorageVertex(fixture.gids[i]);
+    auto to = ctx->FindStorageVertex(fixture.gids[(i + 1) % fixture.gids.size()]);
+    ++i;
+    auto edge = ctx->CreateEdge(&*from, &*to, fixture.edge_type);
+    benchmark::DoNotOptimize(edge);
+  }
+}
+
 void Args(benchmark::internal::Benchmark *bench) {
   bench->ArgNames({"history", "warm"})
       ->ArgsProduct({{0, 8}, {0, 1}})
@@ -141,6 +155,7 @@ void Args(benchmark::internal::Benchmark *bench) {
 
 BENCHMARK(BM_SetProperty)->Apply(Args);
 BENCHMARK(BM_FindStorageVertex)->Apply(Args);
+BENCHMARK(BM_CreateEdge)->Apply(Args);
 
 }  // namespace
 
