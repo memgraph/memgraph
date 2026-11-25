@@ -113,9 +113,10 @@ std::expected<void, std::string> BranchLedger::Write(const LedgerContents &conte
 }
 
 std::expected<std::optional<LedgerContents>, std::string> BranchLedger::Read() const {
-  const auto value = store_.Get(key_);
-  if (!value) return std::optional<LedgerContents>{};
-  auto parsed = Deserialize(*value);
+  const auto value = store_.GetOrError(key_);
+  if (!value) return std::unexpected(fmt::format("Branch ledger '{}' cannot be read: {}.", key_, value.error()));
+  if (!value->has_value()) return std::optional<LedgerContents>{};
+  auto parsed = Deserialize(**value);
   if (!parsed) return std::unexpected(fmt::format("Branch ledger '{}' is unreadable: {}.", key_, parsed.error()));
   return std::optional<LedgerContents>{std::move(*parsed)};
 }
