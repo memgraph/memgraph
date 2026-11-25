@@ -236,29 +236,32 @@ TEST(VersioningBranchStorageConfig, OverridesOnlyDurabilityAutoCreationAndPerCom
 }
 
 // What only a live engine shows: the arena, the gauge, and settings that take effect at construction.
-TEST_F(VersioningBranchCoreConfigTest, BranchStorageSharesMainsArenaAndGaugeAndDefaultsEverythingElseOff) {
+TEST_F(VersioningBranchCoreConfigTest, BranchStorageSharesMainsArenaButNotItsGaugeAndDefaultsEverythingElseOff) {
   EXPECT_EQ(BranchStorage().DbArenaPool(), pool_.get());
-  EXPECT_EQ(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, &delta_gauge_);
+  EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, nullptr);
+  EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, &delta_gauge_);
   EXPECT_TRUE(storage_->config_.salient.items.storage_light_edge);
   EXPECT_FALSE(BranchStorage().config_.salient.items.storage_light_edge) << "heavy while main is light";
   EXPECT_FALSE(BranchStorage().Access(ms::WRITE)->GetTransaction()->commit_lock_narrowing);
   EXPECT_FALSE(static_cast<ms::Storage &>(BranchStorage()).GetInfo().durability_snapshot_enabled);
 }
 
-TEST_F(VersioningBranchCoreConfigTest, BranchStorageNeverAutoCreatesIndexes) {
-  {
-    auto acc = BranchStorage().Access(ms::WRITE);
-    auto from = acc->CreateVertex();
-    auto to = acc->CreateVertex();
-    ASSERT_TRUE(from.AddLabel(core_->NameToLabel("Fresh")).has_value());
-    ASSERT_TRUE(acc->CreateEdge(&from, &to, core_->NameToEdgeType("FRESH_EDGE")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-  BranchStorage().GetAsyncIndexer().CompleteRemaining();
-  const auto indices = BranchStorage().Access(ms::READ)->ListAllIndices();
-  const auto fresh = core_->NameToLabel("Fresh");
-  EXPECT_FALSE(std::ranges::contains(indices.label, fresh));
-  EXPECT_FALSE(std::ranges::contains(indices.edge_type, core_->NameToEdgeType("FRESH_EDGE")));
+// Main's gauge counts main's deltas and the core's counts the branch storage's (overlays and native objects), never
+// each other's. The writes stay open so that no release can change a count.
+TEST_F(VersioningBranchCoreTest, MainAndTheBranchCountTheirOwnUnreleasedDeltas) {
+  const double main_before = delta_gauge_.Value();
+  ASSERT_EQ(core_->UnreleasedDeltas(), 0U);
+
+  auto branch_write = BranchStorage().Access(ms::WRITE);
+  branch_write->CreateVertex();
+  const auto branch_after_branch_write = core_->UnreleasedDeltas();
+  EXPECT_GT(branch_after_branch_write, 0U);
+  EXPECT_EQ(delta_gauge_.Value(), main_before) << "a branch write is not main's";
+
+  auto main_write = storage_->Access(ms::WRITE);
+  main_write->CreateVertex();
+  EXPECT_GT(delta_gauge_.Value(), main_before);
+  EXPECT_EQ(core_->UnreleasedDeltas(), branch_after_branch_write) << "a main write is not the branch's";
 }
 
 TEST_F(VersioningBranchCoreTest, BranchStorageSharesMainsNameIdMapperAndReportsMainsName) {
