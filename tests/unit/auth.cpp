@@ -2436,6 +2436,12 @@ TEST(AuthWithoutStorage, PropertyAccessPermissionsWeakDenyOverriddenOnOtherMatch
   named_weak_under_wildcard.Deny({"A"}, "foo", read, MatchingMode::ANY, DenyStrength::WEAK);
   EXPECT_EQ(Merge(weak_wildcard, named_weak_under_wildcard).Has(a, "foo", read), PermissionLevel::DENY);
 
+  PropertyAccessPermissions wildcard_denying_other;
+  wildcard_denying_other.Grant({"A"}, "*", read);
+  wildcard_denying_other.Deny({"A"}, "bar", read);
+  EXPECT_EQ(Merge(weak_wildcard, wildcard_denying_other).Has(a, "foo", read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(weak_wildcard, wildcard_denying_other).Has(a, "bar", read), PermissionLevel::DENY);
+
   EXPECT_NE(self, Merge(weak, grant));
 }
 
@@ -2853,6 +2859,12 @@ TEST(AuthWithFineGrainedTest, WeakDenyOverriddenOnOtherMatchingRule) {
   grant_set_label.Grant({"A"}, set_label);
   EXPECT_EQ(Merge(weak_update, grant_set_label).Has(a, set_label), PermissionLevel::GRANT);
   EXPECT_EQ(Merge(weak_update, grant_set_label).Has(a, remove_label), PermissionLevel::DENY);
+  EXPECT_EQ(Merge(weak_update, grant_set_label).Has(a, set_label | remove_label), PermissionLevel::GRANT);
+
+  FineGrainedAccessPermissions grant_denying_elsewhere = grant;
+  grant_denying_elsewhere.Deny({"C"}, read);
+  EXPECT_EQ(Merge(weak, grant_denying_elsewhere).Has(a, read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(weak, grant_denying_elsewhere).Has(std::array{"A"s, "C"s}, read), PermissionLevel::DENY);
 }
 
 TEST(AuthWithFineGrainedTest, EdgeTypeWeakDenyOverriddenOnOtherMatchingRule) {

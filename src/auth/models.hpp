@@ -419,9 +419,11 @@ class FineGrainedAccessPermissions final {
   std::optional<uint64_t> global_strong_denies_;
   std::vector<FineGrainedAccessRule> rules_;
   uint64_t global_weak_denies_{0};
-  // The unmerged permissions a merge with weak denies was built from, and the rule grants per symbol across them.
+  // The unmerged permissions a merge with weak denies was built from, the rule grants per symbol across them, and the
+  // subset of those grants made by a source that cannot deny the permission on any node.
   std::vector<FineGrainedAccessPermissions> sources_;
   std::unordered_map<std::string, FineGrainedPermission> rule_grants_;
+  std::unordered_map<std::string, FineGrainedPermission> vouched_;
 };
 
 bool operator==(const FineGrainedAccessPermissions &first, const FineGrainedAccessPermissions &second);
@@ -543,10 +545,11 @@ class PropertyAccessPermissions final {
 
   std::vector<PropertyAccessRule> rules_;
   std::unordered_map<std::string, PropertyPermission> global_;
-  // The unmerged permissions a merge with weak denies was built from, and the rule grants per entity and property
-  // across them.
+  // The unmerged permissions a merge with weak denies was built from, the rule grants per entity and property across
+  // them, and the subset of those grants made by a source that cannot deny the permission on any node.
   std::vector<PropertyAccessPermissions> sources_;
   std::unordered_map<std::string, std::unordered_map<std::string, PropertyPermissionType>> rule_grants_;
+  std::unordered_map<std::string, std::unordered_map<std::string, PropertyPermissionType>> vouched_;
 };
 
 class PropertyAccessHandler final {

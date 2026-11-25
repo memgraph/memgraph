@@ -9,6 +9,8 @@
 #include "auth/models.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <functional>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -113,15 +115,17 @@ PermissionLevel ResolveWeak(Mask const grants, Mask const strong_denies, Mask co
 }
 
 // A merged weak deny holds on each symbol it names, unless some source vouches for that symbol: it grants on a rule
-// that matches the symbols and names the symbol, and denies on no rule that matches them.
-template <typename Source, typename CouldVouch, typename DeniesNode, typename GrantsSymbol>
+// that matches the symbols and names the symbol, and denies on no rule that matches them. `vouched` is a sufficient
+// condition precomputed at merge time for a single permission bit; `could_vouch` is a necessary one.
+template <typename Source, typename Vouched, typename CouldVouch, typename DeniesNode, typename GrantsSymbol>
 bool OverriddenBySources(std::vector<Source> const &sources, std::unordered_set<std::string> const &denied,
-                         std::span<std::string const> symbols, CouldVouch const &could_vouch,
+                         std::span<std::string const> symbols, Vouched const &vouched, CouldVouch const &could_vouch,
                          DeniesNode const &denies_node, GrantsSymbol const &grants_symbol) {
   auto const is_denied = [&](std::string const &symbol) { return denied.contains(symbol); };
   if (r::none_of(symbols, is_denied) || !r::all_of(symbols | std::views::filter(is_denied), could_vouch)) {
     return false;
   }
+  if (r::all_of(symbols | std::views::filter(is_denied), vouched)) return true;
   return r::all_of(symbols | std::views::filter(is_denied), [&](std::string const &symbol) {
     return r::any_of(sources,
                      [&](Source const &source) { return grants_symbol(source, symbol) && !denies_node(source); });
@@ -310,6 +314,19 @@ FineGrainedAccessPermissions Merge(FineGrainedAccessPermissions const &first,
     for (auto const &rule : merged.rules_) {
       for (auto const &symbol : rule.symbols) merged.rule_grants_[symbol] |= rule.grants;
     }
+    // A source denies no node a permission when none of its rules deny it; then every grant it makes on an ANY rule
+    // naming a symbol vouches for that symbol.
+    for (auto const &source : merged.sources_) {
+      auto const denies = r::fold_left(
+          source.rules_ | std::views::transform([](auto const &rule) { return rule.strong_denies | rule.weak_denies; }),
+          FineGrainedPermission::NONE,
+          std::bit_or<>{});
+      for (auto const &rule : source.rules_ | std::views::filter([](auto const &rule) {
+                                return rule.matching_mode == MatchingMode::ANY;
+                              })) {
+        for (auto const &symbol : rule.symbols) merged.vouched_[symbol] |= rule.grants & ~denies;
+      }
+    }
   }
   return merged;
 }
@@ -463,9 +480,14 @@ PermissionLevel FineGrainedAccessPermissions::Has(std::span<std::string const> s
 bool FineGrainedAccessPermissions::WeakDenyOverridden(FineGrainedAccessRule const &rule,
                                                       std::span<std::string const> symbols,
                                                       FineGrainedPermission const fine_grained_permission) const {
-  auto const could_vouch = [&](std::string const &symbol) {
-    auto const it = rule_grants_.find(symbol);
-    return it != rule_grants_.end() && (it->second & fine_grained_permission) != FineGrainedPermission::NONE;
+  auto const granted_in = [&](std::unordered_map<std::string, FineGrainedPermission> const &grants_by_symbol) {
+    return [&](std::string const &symbol) {
+      auto const it = grants_by_symbol.find(symbol);
+      return it != grants_by_symbol.end() && (it->second & fine_grained_permission) != FineGrainedPermission::NONE;
+    };
+  };
+  auto const vouched = [&, in_vouched = granted_in(vouched_)](std::string const &symbol) {
+    return std::has_single_bit(std::to_underlying(fine_grained_permission)) && in_vouched(symbol);
   };
   auto const level_in = [&](FineGrainedAccessRule const &other) {
     if (!RuleMatches(other.symbols, other.matching_mode, symbols)) return PermissionLevel::NEUTRAL;
@@ -479,7 +501,8 @@ bool FineGrainedAccessPermissions::WeakDenyOverridden(FineGrainedAccessRule cons
       return other.symbols.contains(symbol) && level_in(other) == PermissionLevel::GRANT;
     });
   };
-  return OverriddenBySources(sources_, rule.symbols, symbols, could_vouch, denies_node, grants_symbol);
+  return OverriddenBySources(
+      sources_, rule.symbols, symbols, vouched, granted_in(rule_grants_), denies_node, grants_symbol);
 }
 
 PermissionLevel FineGrainedAccessPermissions::HasGlobal(const FineGrainedPermission fine_grained_permission) const {
@@ -913,14 +936,16 @@ bool PropertyAccessPermissions::WeakDenyOverridden(PropertyAccessRule const &rul
     auto const it = properties.find(key);
     return it != properties.end() && CheckBit(it->second, type) == PermissionLevel::GRANT;
   };
-  auto const could_vouch = [&](std::string const &entity) {
-    auto const it = rule_grants_.find(entity);
-    if (it == rule_grants_.end()) return false;
-    auto const granted = [&](std::string const &key) {
-      auto const bits = it->second.find(key);
-      return bits != it->second.end() && (bits->second & type) != PropertyPermissionType::NONE;
+  auto const granted_in = [&](auto const &grants_by_entity) {
+    return [&](std::string const &entity) {
+      auto const it = grants_by_entity.find(entity);
+      if (it == grants_by_entity.end()) return false;
+      auto const granted = [&](std::string const &key) {
+        auto const bits = it->second.find(key);
+        return bits != it->second.end() && (bits->second & type) != PropertyPermissionType::NONE;
+      };
+      return granted(property) || (wildcard && granted("*"));
     };
-    return granted(property) || (wildcard && granted("*"));
   };
   auto const level_in = [&](PropertyAccessRule const &other) {
     if (!RuleMatches(other.entities, other.matching_mode, entities)) return PermissionLevel::NEUTRAL;
@@ -935,7 +960,11 @@ bool PropertyAccessPermissions::WeakDenyOverridden(PropertyAccessRule const &rul
              (wildcard || grants(other.properties, property));
     });
   };
-  return OverriddenBySources(sources_, rule.entities, entities, could_vouch, denies_node, grants_entity);
+  auto const vouched = [&, in_vouched = granted_in(vouched_)](std::string const &entity) {
+    return std::has_single_bit(std::to_underlying(type)) && in_vouched(entity);
+  };
+  return OverriddenBySources(
+      sources_, rule.entities, entities, vouched, granted_in(rule_grants_), denies_node, grants_entity);
 }
 
 PermissionLevel PropertyAccessPermissions::HasGlobal(std::string const &property, PropertyPermissionType type) const {
@@ -1095,6 +1124,26 @@ PropertyAccessPermissions Merge(PropertyAccessPermissions const &first, Property
     for (auto const &rule : merged.rules_) {
       for (auto const &entity : rule.entities) {
         for (auto const &[property, perm] : rule.properties) merged.rule_grants_[entity][property] |= perm.grants;
+      }
+    }
+    // A source denies no node a permission on a property when none of its rules deny that permission on the property
+    // or on `*`; then every grant it makes on an ANY rule naming an entity vouches for that entity.
+    for (auto const &source : merged.sources_) {
+      std::unordered_map<std::string, PropertyPermissionType> denies;
+      for (auto const &rule : source.rules_) {
+        for (auto const &[property, perm] : rule.properties) denies[property] |= perm.strong_denies | perm.weak_denies;
+      }
+      auto const denies_wildcard = denies["*"];
+      auto const denies_any = r::fold_left(denies | std::views::values, PropertyPermissionType::NONE, std::bit_or<>{});
+      for (auto const &rule : source.rules_ | std::views::filter([](auto const &rule) {
+                                return rule.matching_mode == MatchingMode::ANY;
+                              })) {
+        for (auto const &entity : rule.entities) {
+          for (auto const &[property, perm] : rule.properties) {
+            auto const blocked = property == "*" ? denies_any : denies[property] | denies_wildcard;
+            merged.vouched_[entity][property] |= perm.grants & ~blocked;
+          }
+        }
       }
     }
   }
