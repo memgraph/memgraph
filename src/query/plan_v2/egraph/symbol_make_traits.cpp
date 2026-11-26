@@ -97,6 +97,23 @@ auto ProvableRangeLength(planner::core::EGraph<symbol, analysis> const &eg,
   return static_cast<std::size_t>(span + 1);
 }
 
+/// Joins a fact derived from an e-node's children into its class, through the
+/// same rule merge applies: a fact the class already holds must agree, or
+/// merge throws PlannerBug. Answers whether the class gained the fact. Joining
+/// rather than skipping a class that already knows its fact keeps a
+/// contradiction from going unnoticed depending on which e-node refreshes first.
+auto JoinLength(ExpressionAnalysis &expr, std::size_t length) -> bool {
+  auto const had = expr.known_length.has_value();
+  expr.merge(ExpressionAnalysis{.known_length = KnownLength{.of = LengthOf::List, .value = length}});
+  return !had;
+}
+
+auto JoinConstant(ExpressionAnalysis &expr, storage::ExternalPropertyValue value) -> bool {
+  auto const had = expr.known_constant_value.has_value();
+  expr.merge(ExpressionAnalysis{.known_constant_value = std::move(value)});
+  return !had;
+}
+
 }  // namespace
 
 auto symbol_make_traits<Function>::update(planner::core::EGraph<symbol, analysis> const &eg, storage_type const &s,
@@ -113,18 +130,15 @@ auto symbol_make_traits<Function>::update(planner::core::EGraph<symbol, analysis
 
   switch (info.kind) {
     case BuiltinKind::Range: {
-      if (expr->known_length) return false;
       auto const length = ProvableRangeLength(eg, args);
       if (!length) return false;
-      expr->known_length = KnownLength{.of = LengthOf::List, .value = *length};
-      return true;
+      return JoinLength(*expr, *length);
     }
     case BuiltinKind::Size: {
-      if (expr->known_constant_value || args.size() != 1) return false;
+      if (args.size() != 1) return false;
       auto const length = eg.analysis_of(args[0]).known_list_length();
       if (!length) return false;
-      expr->known_constant_value = storage::ExternalPropertyValue{static_cast<int64_t>(*length)};
-      return true;
+      return JoinConstant(*expr, storage::ExternalPropertyValue{static_cast<int64_t>(*length)});
     }
     case BuiltinKind::Unknown:
       return false;
@@ -136,14 +150,13 @@ auto symbol_make_traits<Add>::update(planner::core::EGraph<symbol, analysis> con
                                      std::span<planner::core::EClassId const> children, std::uint64_t /*disambiguator*/,
                                      analysis &out) -> bool {
   auto *expr = out.expression_for_update();
-  if (expr == nullptr || expr->known_length || children.size() != 2) return false;
+  if (expr == nullptr || children.size() != 2) return false;
   // Both reads answer only for a list's length, so this sums two list lengths
   // rather than inferring list-ness from the presence of a count.
   auto const lhs = eg.analysis_of(children[0]).known_list_length();
   auto const rhs = eg.analysis_of(children[1]).known_list_length();
   if (!lhs || !rhs) return false;
-  expr->known_length = KnownLength{.of = LengthOf::List, .value = *lhs + *rhs};
-  return true;
+  return JoinLength(*expr, *lhs + *rhs);
 }
 
 auto symbol_make_traits<Unwind>::make(storage_type & /*s*/, planner::core::EClassId input, planner::core::EClassId sym,
