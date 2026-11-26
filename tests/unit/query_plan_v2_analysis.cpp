@@ -399,6 +399,26 @@ TEST_F(RefreshAnalysis, AppendingANonListFixesNoLength) {
   EXPECT_FALSE(Expression(appended)->known_length.has_value());
 }
 
+TEST_F(RefreshAnalysis, ContradictoryDerivedLengthsInOneClassThrow) {
+  // Two concatenations proved equal while their tails were unknown, then each
+  // tail proved a list of a different length: the class's two e-nodes now
+  // derive lengths 3 and 5. The refresh must report the contradiction rather
+  // than keep whichever length it derived first.
+  auto const tail_a = eg_.MakeParameterLookup(0);
+  auto const tail_b = eg_.MakeParameterLookup(1);
+  auto const concat_a = eg_.MakeAdd(ListLiteral(2), tail_a);
+  auto const concat_b = eg_.MakeAdd(ListLiteral(2), tail_b);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  core.merge(id(concat_a), id(concat_b));
+  core.merge(id(tail_a), id(ListLiteral(1)));
+  core.merge(id(tail_b), id(ListLiteral(3)));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
 TEST_F(RefreshAnalysis, AConcatenationOverAnUnknownListFixesNoLength) {
   auto const concat = eg_.MakeAdd(ListLiteral(2), eg_.MakeParameterLookup(0));
   eg_.RefreshAnalysis();
