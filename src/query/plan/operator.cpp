@@ -6225,9 +6225,8 @@ StorageProperty CloneProperty(const StorageProperty &property, AstStorage *stora
   return property;
 }
 
-/// The property this row writes: the id named in the query, or the `n[key]` key evaluated now. The key's type
-/// is checked before a null subject skips the row, its emptiness after. Empty when the subject is null, or
-/// when `intern` is false and no property of that name was ever stored.
+/// The id this row writes: the static id, or `n[key]` evaluated now (type checked before the null skip,
+/// emptiness after). Empty for a null subject, or an unstored key when `intern` is false.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
                                                  ExpressionEvaluator &evaluator, DbAccessor &dba, bool intern) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
@@ -6239,15 +6238,6 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (key.ValueString().empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
   if (intern) return dba.NameToProperty(key.ValueString());
   return dba.NameToPropertyIfExists(key.ValueString());
-}
-
-/// Whether the fine-grained checks of a write run for this query.
-bool FineGrainedChecksApply([[maybe_unused]] const ExecutionContext &context) {
-#ifdef MG_ENTERPRISE
-  return license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker;
-#else
-  return false;
-#endif
 }
 }  // namespace
 
@@ -6311,8 +6301,8 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
   const auto maybe_property = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true);
-  TypedValue rhs = self_.rhs_->Accept(evaluator);
-  if (!maybe_property) return true;  // a null subject under a dynamic key
+  TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
+  if (!maybe_property) return true;                // a null subject under a dynamic key
   const auto property = *maybe_property;
 
   switch (lhs.type()) {
@@ -7072,8 +7062,8 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  // A REMOVE never interns a key, except where the fine-grained checks need its id, as the static spelling has.
-  const bool fine_grained = FineGrainedChecksApply(context);
+  // Intern the key only when the fine-grained checks need its id; the static spelling interns at plan time.
+  const bool fine_grained = FineGrainedChecksActive(context);
   const auto maybe_property =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained);
 

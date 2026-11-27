@@ -876,10 +876,9 @@ bool SymbolGenerator::PreVisit(NamedExpression &named_expression) {
 }
 
 bool SymbolGenerator::PostVisit(SetProperty &set_property) {
-  auto &scope = scopes_.back();
-
   // `n[key]` writes one top-level property; there is no nested path to rewrite.
   if (set_property.dynamic_lookup_) return true;
+  auto &scope = scopes_.back();
   if (set_property.property_lookup_->property_path_.size() <= 1 &&
       set_property.property_lookup_->lookup_mode_ == PropertyLookup::LookupMode::REPLACE) {
     return true;
@@ -909,10 +908,9 @@ bool SymbolGenerator::PostVisit(SetProperty &set_property) {
 }
 
 bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
-  auto &scope = scopes_.back();
-
   // `n[key]` writes one top-level property; there is no nested path to rewrite.
   if (remove_property.dynamic_lookup_) return true;
+  auto &scope = scopes_.back();
   if (remove_property.property_lookup_->property_path_.size() <= 1) {
     return true;
   }
