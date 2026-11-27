@@ -6210,9 +6210,21 @@ void Delete::DeleteCursor::Reset() {
   pulled_ = 0;
 }
 
+SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+                         Expression *rhs)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject), rhs_(rhs) {}
+
 SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                          PropertyLookup *lhs, Expression *rhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs), rhs_(rhs) {}
+    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {}
+
+namespace {
+/// Clones the key expression of `n[key]`; a property id is copied.
+StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
+  if (const auto *key = std::get_if<Expression *>(&property)) return (*key)->Clone(storage);
+  return property;
+}
+}  // namespace
 
 ACCEPT_WITH_INPUT(SetProperty)
 
@@ -6230,8 +6242,8 @@ std::vector<Symbol> SetProperty::ModifiedSymbols(const SymbolTable &table) const
 std::unique_ptr<LogicalOperator> SetProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<SetProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
   object->rhs_ = rhs_ ? rhs_->Clone(storage) : nullptr;
   return object;
 }
@@ -6272,7 +6284,8 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto property = std::get<storage::PropertyId>(self_.property_);
   TypedValue rhs = self_.rhs_->Accept(evaluator);
 
   switch (lhs.type()) {
@@ -6287,13 +6300,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueVertex(),
-                                       self_.property_,
+                                       property,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6302,7 +6315,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // rhs cannot be moved because it was created with the allocator that is only valid during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueVertex(),
-            self_.property_,
+            property,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6317,13 +6330,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
               "Setting edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueEdge(),
-                                       self_.property_,
+                                       property,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6333,7 +6346,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueEdge(),
-            self_.property_,
+            property,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6981,9 +6994,13 @@ void SetLabels::SetLabelsCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void SetLabels::SetLabelsCursor::Reset() { input_cursor_->Reset(); }
 
+RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property,
+                               Expression *subject)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject) {}
+
 RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                                PropertyLookup *lhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs) {}
+    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {}
 
 ACCEPT_WITH_INPUT(RemoveProperty)
 
@@ -7001,8 +7018,8 @@ std::vector<Symbol> RemoveProperty::ModifiedSymbols(const SymbolTable &table) co
 std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<RemoveProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
   return object;
 }
 
@@ -7022,9 +7039,10 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto property = std::get<storage::PropertyId>(self_.property_);
 
-  auto remove_prop = [property = self_.property_, &context](auto *record) {
+  auto remove_prop = [property, &context](auto *record) {
     auto maybe_old_value = record->RemoveProperty(property);
     if (!maybe_old_value) {
       switch (maybe_old_value.error()) {
@@ -7063,7 +7081,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
@@ -7080,7 +7098,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }

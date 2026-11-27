@@ -408,6 +408,8 @@ class Once : public memgraph::query::plan::LogicalOperator {
 
 using PropertiesMapList = std::vector<std::pair<storage::PropertyId, Expression *>>;
 using StorageLabelType = std::variant<storage::LabelId, Expression *>;
+/// A property named in the query, or the key expression of `n[key]` evaluated per row.
+using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
 
 struct NodeCreationInfo {
@@ -1487,12 +1489,15 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
 
   SetProperty() = default;
 
+  SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+              Expression *rhs);
   SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property, PropertyLookup *lhs,
               Expression *rhs);
 
   std::shared_ptr<LogicalOperator> input_;
-  storage::PropertyId property_;
-  PropertyLookup *lhs_;
+  StorageProperty property_;
+  /// The node or relationship written to.
+  Expression *subject_;
   Expression *rhs_;
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
@@ -1669,11 +1674,13 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
 
   RemoveProperty() = default;
 
+  RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject);
   RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property, PropertyLookup *lhs);
 
   std::shared_ptr<LogicalOperator> input_;
-  storage::PropertyId property_;
-  PropertyLookup *lhs_;
+  StorageProperty property_;
+  /// The node or relationship written to.
+  Expression *subject_;
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;

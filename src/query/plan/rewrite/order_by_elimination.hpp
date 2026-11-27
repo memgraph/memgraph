@@ -208,11 +208,14 @@ class OrderByEliminator {
       return std::ranges::any_of(ctx.entries, [prop](const auto &entry) { return entry.may_overlap(prop); });
     };
 
+    // A key evaluated per row (`n[key]`) may name any property.
     if (const auto *sp = dynamic_cast<const SetProperty *>(&op)) {
-      return !property_overlaps_order_by(sp->property_);
+      const auto *id = std::get_if<storage::PropertyId>(&sp->property_);
+      return id && !property_overlaps_order_by(*id);
     }
     if (const auto *rp = dynamic_cast<const RemoveProperty *>(&op)) {
-      return !property_overlaps_order_by(rp->property_);
+      const auto *id = std::get_if<storage::PropertyId>(&rp->property_);
+      return id && !property_overlaps_order_by(*id);
     }
     return false;
   }
