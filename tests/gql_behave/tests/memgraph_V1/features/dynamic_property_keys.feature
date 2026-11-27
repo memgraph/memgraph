@@ -282,15 +282,29 @@ Feature: Dynamic property keys
         Given an empty graph
         And having executed:
             """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
+            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1, v: 2}]->(:B {n: 'b'})
             """
         When executing query:
             """
-            MATCH ()-[r:R]->() REMOVE r['w'] RETURN r.w AS w
+            MATCH ()-[r:R]->() REMOVE r['w'] RETURN r.w AS w, r.v AS v
             """
         Then the result should be:
-            | w    |
-            | null |
+            | w    | v |
+            | null | 2 |
+
+    Scenario: REMOVE a list element's property by key
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A', a: 1})
+            """
+        When executing query:
+            """
+            MATCH (n:A) WITH [n] AS ns REMOVE ns[0]['l'] RETURN ns[0].l AS l, ns[0].n AS v
+            """
+        Then the result should be:
+            | l    | v   |
+            | null | 'a' |
 
     Scenario: REMOVE n[key] on a null node does nothing
         # Pre-flight: new
@@ -404,21 +418,7 @@ Feature: Dynamic property keys
             """
             MATCH (n:A) SET n[0..1] = 1 RETURN 1 AS x
             """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: n[key] += is refused
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) SET n['q'] += {x: 1} RETURN 1 AS x
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
+        # The error text is asserted in tests/unit/cypher_main_visitor.cpp (DynamicPropertyKeyRefusals).
         Then an error should be raised
 
     Scenario: An empty key on a null node does nothing

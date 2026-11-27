@@ -2378,11 +2378,15 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
     ASSERT_TRUE(key) << text;
     EXPECT_EQ(key->name_, "k") << text;
   }
-  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("SET ns[0][k] = 1"));
-  auto *subject = dynamic_cast<SubscriptOperator *>(
-      dynamic_cast<SetProperty *>(query->single_query_->clauses_[0])->dynamic_lookup_->expression1_);
-  ASSERT_TRUE(subject);
-  EXPECT_TRUE(dynamic_cast<Identifier *>(subject->expression1_));
+  auto subject_of = [&](const char *text) -> Expression * {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    auto *set = query ? dynamic_cast<SetProperty *>(query->single_query_->clauses_[0]) : nullptr;
+    return set && set->dynamic_lookup_ ? set->dynamic_lookup_->expression1_ : nullptr;
+  };
+  EXPECT_TRUE(dynamic_cast<Identifier *>(subject_of("SET (n)[k] = 1")));
+  EXPECT_TRUE(dynamic_cast<SubscriptOperator *>(subject_of("SET ns[0][k] = 1")));
+  EXPECT_TRUE(dynamic_cast<PropertyLookup *>(subject_of("SET mp.m[k] = 1")));
+  EXPECT_TRUE(dynamic_cast<Function *>(subject_of("SET head([n])[k] = 1")));
 }
 
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
@@ -2396,6 +2400,7 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
       EXPECT_EQ(e.what(), refusal) << text;
     }
   }
+  // Guard: the grammar has no `<expr>[key] +=`; master raises the same syntax error.
   EXPECT_THROW(ast_generator.ParseQuery("SET n['q'] += {x: 1}"), SyntaxException);
   EXPECT_THROW(ast_generator.ParseQuery("SET n[k] += {x: 1}"), SyntaxException);
 }
@@ -11212,6 +11217,7 @@ TEST(CypherParserTest, DynamicPropertyKeyNeedsNoFullContextPrediction) {
                             "MATCH (n) SET head([n])['a'] = 1",
                             "MATCH (n) REMOVE n[k]",
                             "MATCH (n) REMOVE n[k], n.a",
+                            "MATCH (n) REMOVE mp.m['q']",
                             "MATCH (n) SET n.a = 1",
                             "MATCH (n) SET n.a.b = 1",
                             "MATCH (n) SET n = {}",

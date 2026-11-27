@@ -260,6 +260,7 @@ def test_remove_never_stored_dynamic_key_denied_like_static():
         admin, "DENY SET PROPERTY {neverStoredFga} ON NODES CONTAINING LABELS :Employee TO user;"
     )
     try:
+        # Dynamic first: the static spelling interns the name at plan time, which hides the restricted-intern path.
         with pytest.raises(Exception) as dynamic_error:
             common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) REMOVE n['neverStoredFga'];")
         with pytest.raises(Exception) as static_error:
