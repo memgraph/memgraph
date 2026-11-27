@@ -14,12 +14,13 @@ module;
 #include <algorithm>
 #include <cassert>
 #include <concepts>
+#include <cstdint>
 #include <span>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <boost/container/small_vector.hpp>
-#include <boost/unordered/unordered_flat_set.hpp>
 
 export module memgraph.planner.core.egraph:eclass;
 
@@ -28,18 +29,93 @@ import memgraph.planner.core.eids;
 export namespace memgraph::planner::core {
 
 namespace detail {
+
+/**
+ * The e-nodes that have an e-class as a child: the e-class's parents.
+ *
+ * A vector, since the e-graph only appends and scans: an e-node is added once
+ * per distinct child when it is created, and congruence repair reads the whole
+ * list. While a rebuild is pending the list may hold an e-node twice (a merge
+ * joined two classes sharing that parent) or an e-node rebuild found to
+ * duplicate another. `compact` removes both, and rebuild compacts every list
+ * it disturbed before it returns.
+ */
+class ParentList {
+ public:
+  using value_type = ENodeId;
+  using const_iterator = std::vector<ENodeId>::const_iterator;
+
+  /// Records `id` as a parent. A new e-node is added to each of its children
+  /// in turn, so one naming this class as several children is the last entry
+  /// each time.
+  inline void add(ENodeId id) {
+    if (ids_.empty() || ids_.back() != id) ids_.push_back(id);
+  }
+
+  /// Takes every parent of `other`, keeping the larger buffer.
+  inline void absorb(ParentList &other) {
+    if (other.ids_.size() > ids_.size()) {
+      ids_.swap(other.ids_);
+      std::swap(may_repeat_, other.may_repeat_);
+    }
+    if (other.ids_.empty()) return;
+    ids_.insert(ids_.end(), other.ids_.begin(), other.ids_.end());
+    may_repeat_ = true;
+    other.ids_.clear();
+  }
+
+  /// In the e-node marks `compact` reads: set for an e-node rebuild has found
+  /// to duplicate another.
+  static constexpr std::uint8_t kDead = 1;
+  /// Scratch bit `compact` sets and clears again before returning.
+  static constexpr std::uint8_t kKept = 2;
+
+  /// Drops repeated entries and dead e-nodes, keeping first-seen order.
+  /// `marks` holds a byte per e-node id. Linear in the list's length: a class
+  /// read by many e-nodes is compacted each time rebuild repairs it, and any
+  /// quadratic dedup would make merging two such classes prohibitively slow.
+  inline void compact(std::span<std::uint8_t> marks) {
+    std::size_t kept = 0;
+    if (may_repeat_) {
+      for (auto const id : ids_) {
+        auto &mark = marks[id.value_of()];
+        if ((mark & (kDead | kKept)) != 0) continue;
+        mark |= kKept;
+        ids_[kept++] = id;
+      }
+      ids_.resize(kept);
+      for (auto const id : ids_) marks[id.value_of()] &= ~kKept;
+      may_repeat_ = false;
+      return;
+    }
+    for (auto const id : ids_) {
+      if ((marks[id.value_of()] & kDead) == 0) ids_[kept++] = id;
+    }
+    ids_.resize(kept);
+  }
+
+  [[nodiscard]] inline auto ids() const -> std::span<ENodeId const> { return ids_; }
+
+  [[nodiscard]] inline auto begin() const -> const_iterator { return ids_.begin(); }
+
+  [[nodiscard]] inline auto end() const -> const_iterator { return ids_.end(); }
+
+  [[nodiscard]] inline auto size() const -> std::size_t { return ids_.size(); }
+
+  [[nodiscard]] inline auto empty() const -> bool { return ids_.empty(); }
+
+ private:
+  std::vector<ENodeId> ids_;
+  bool may_repeat_ = false;
+};
+
 struct EClassBase {
   explicit EClassBase(ENodeId initial_enode_id);
 
   /**
    * @brief Add a parent reference (needed for congruence maintenance)
    */
-  inline void add_parent(ENodeId parent_enode_id) { parents_.insert(parent_enode_id); }
-
-  /**
-   * @brief Remove a parent reference
-   */
-  inline void remove_parent(ENodeId parent_enode_id) { parents_.erase(parent_enode_id); }
+  inline void add_parent(ENodeId parent_enode_id) { parents_.add(parent_enode_id); }
 
   /**
    * @brief Remove an e-node from this class (used for duplicate removal)
@@ -55,21 +131,19 @@ struct EClassBase {
 
   [[nodiscard]] inline auto representative() const -> ENodeId { return nodes_.front(); }
 
-  // TODO: does this need to be a set? do we use O(1) contains/lookup?
-  //       maybe needed for ematching later, leave for now
-  [[nodiscard]] inline auto parents() const -> boost::unordered_flat_set<ENodeId> const & { return parents_; }
+  [[nodiscard]] inline auto parents() const -> ParentList const & { return parents_; }
+
+  /// For the e-graph's rebuild, which compacts the list.
+  [[nodiscard]] inline auto parents_for_rebuild() -> ParentList & { return parents_; }
 
   void merge_with(EClassBase &other);
 
  private:
   boost::container::small_vector<ENodeId, 4> nodes_;
-  boost::unordered_flat_set<ENodeId> parents_;
+  ParentList parents_;
 };
 
-inline EClassBase::EClassBase(ENodeId initial_enode_id) {
-  parents_.reserve(16);
-  nodes_.push_back(initial_enode_id);
-}
+inline EClassBase::EClassBase(ENodeId initial_enode_id) { nodes_.push_back(initial_enode_id); }
 
 inline void EClassBase::remove_node(ENodeId enode_id) {
   auto it = std::ranges::find(nodes_, enode_id);
@@ -79,18 +153,17 @@ inline void EClassBase::remove_node(ENodeId enode_id) {
 }
 
 inline void EClassBase::merge_with(EClassBase &other) {
-  // Simple optimization: swap if other is significantly larger
+  // Fold the smaller container into the larger, each on its own size: a class
+  // with few e-nodes can still be read by many parents.
   if (other.nodes_.size() > nodes_.size()) {
     nodes_.swap(other.nodes_);
-    parents_.swap(other.parents_);
   }
 
   // Append other's nodes. Duplicates are structurally impossible:
   // each e-node belongs to exactly one e-class, and merge transfers ownership.
   nodes_.insert(nodes_.end(), other.nodes_.begin(), other.nodes_.end());
 
-  // TODO: should parents ever be made canonical to reduce the set of equivalent parents
-  parents_.insert(other.parents_.begin(), other.parents_.end());
+  parents_.absorb(other.parents_);
 }
 
 }  // namespace detail
@@ -122,7 +195,6 @@ struct EClass : private detail::EClassBase {
   using EClassBase::nodes;
   using EClassBase::parents;
   using EClassBase::remove_node;
-  using EClassBase::remove_parent;
   using EClassBase::representative;
   using EClassBase::size;
 

@@ -197,6 +197,12 @@ struct EGraphBase {
   boost::unordered_flat_set<EClassId> analysis_dirty_;
   bool tracks_analysis_ = true;
   size_t num_dead_nodes_ = 0;
+  // Indexed by e-node id: ParentList::kDead once rebuild finds the e-node
+  // duplicates another. Parent lists drop such e-nodes lazily, when rebuild
+  // compacts them. ParentList::compact also uses the byte as scratch.
+  std::vector<std::uint8_t> dead_enodes_;
+  // Children of e-nodes that died since the last compaction.
+  std::vector<EClassId> parents_to_compact_;
 };
 }  // namespace detail
 
@@ -637,7 +643,7 @@ struct EGraph : private detail::EGraphBase {
    */
   auto repair_hashcons_enode(ENodeId enode_id, EClassId eclass_id) -> RepairResult;
 
-  void process_parents(EClass<Analysis> const &eclass, ProcessingContext<Symbol> &ctx);
+  void process_parents(EClass<Analysis> &eclass, ProcessingContext<Symbol> &ctx);
 
   /// Bulk merge multiple e-classes. Takes sorted, deduplicated canonical IDs.
   /// Returns the merged canonical e-class ID.
@@ -646,6 +652,12 @@ struct EGraph : private detail::EGraphBase {
   void merge_eclasses(EClass<Analysis> &destination, EClassId other_id);
 
   void remove_duplicate_enode(ENode<Symbol> const &enode, ENodeId enode_id, EClassId eclass_id);
+
+  /// Drops repeated and dead e-nodes from `parents`.
+  void compact_parents(detail::ParentList &parents) { parents.compact(dead_enodes_); }
+
+  /// Compacts the parent lists of every class that lost a parent this rebuild.
+  void compact_disturbed_parents();
 
   auto intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol>;
 
@@ -728,6 +740,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 
 template <typename Symbol, typename Analysis>
 auto EGraph<Symbol, Analysis>::intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol> {
+  dead_enodes_.push_back(0);
   return ENodeRef{enode_storage_.emplace_back(std::move(enode))};
 }
 
@@ -778,6 +791,8 @@ void EGraph<Symbol, Analysis>::clear() {
   enode_storage_.clear();
   canonical_eclasses_.clear();
   num_dead_nodes_ = 0;
+  dead_enodes_.clear();
+  parents_to_compact_.clear();
 }
 
 // ========================================================================
@@ -827,6 +842,19 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
     // ensure we process remaining incomplete chunk
     chunk_processor();
   }
+  compact_disturbed_parents();
+}
+
+template <typename Symbol, typename Analysis>
+void EGraph<Symbol, Analysis>::compact_disturbed_parents() {
+  for (auto &id : parents_to_compact_) id = canonical_eclass(union_find_, id);
+  std::ranges::sort(parents_to_compact_);
+  auto const [first, last] = std::ranges::unique(parents_to_compact_);
+  parents_to_compact_.erase(first, last);
+  for (auto const id : parents_to_compact_) {
+    if (auto *eclass = classes_.find(id); eclass != nullptr) compact_parents(eclass->parents_for_rebuild());
+  }
+  parents_to_compact_.clear();
 }
 
 template <typename Symbol, typename Analysis>
@@ -899,7 +927,11 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId 
 }
 
 template <typename Symbol, typename Analysis>
-void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> const &eclass, ProcessingContext<Symbol> &ctx) {
+void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> &eclass, ProcessingContext<Symbol> &ctx) {
+  // Repairing a dead e-node would re-point its hashcons entry, which belongs
+  // to the e-node it duplicates.
+  compact_parents(eclass.parents_for_rebuild());
+
   // A single parent forms a group of one, which the loop below resolves
   // through the hashcons alone; take that path without building the groups.
   if (eclass.parents().size() == 1) {
@@ -1001,12 +1033,11 @@ void EGraph<Symbol, Analysis>::remove_duplicate_enode(ENode<Symbol> const &enode
   // Remove it from the e-class and from children's parent sets.
   // Note: enode has already been canonicalized via canonicalize_in_place(), so children are canonical.
 
-  // Remove from each child's parent set
+  // Children drop it from their parent lists when rebuild compacts them.
+  dead_enodes_[enode_id.value_of()] |= detail::ParentList::kDead;
   for (auto child_id : enode.children()) {
     assert(child_id == canonical_eclass(union_find_, child_id) && "enode children must be canonical");
-    if (auto *child = classes_.find(child_id); child != nullptr) {
-      child->remove_parent(enode_id);
-    }
+    parents_to_compact_.push_back(child_id);
   }
 
   // Remove from the e-class's nodes list
