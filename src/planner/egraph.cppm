@@ -101,11 +101,11 @@ class EClassSet {
     return idx < id_to_index_.size() && id_to_index_[idx] != kNotPresent;
   }
 
-  [[nodiscard]] auto data() const -> std::span<EClassId const> { return buffer_; }
+  [[nodiscard]] inline auto data() const -> std::span<EClassId const> { return buffer_; }
 
-  [[nodiscard]] auto size() const -> std::size_t { return buffer_.size(); }
+  [[nodiscard]] inline auto size() const -> std::size_t { return buffer_.size(); }
 
-  [[nodiscard]] auto empty() const -> bool { return buffer_.empty(); }
+  [[nodiscard]] inline auto empty() const -> bool { return buffer_.empty(); }
 
  private:
   std::vector<EClassId> buffer_;
@@ -117,34 +117,34 @@ struct EGraphBase {
   /**
    * @brief Find canonical representative of an e-class
    */
-  auto find(EClassId id) const -> EClassId { return canonical_eclass(union_find_, id); }
+  inline auto find(EClassId id) const -> EClassId { return canonical_eclass(union_find_, id); }
 
-  auto find(ENodeId id) const -> EClassId { return canonical_eclass(union_find_, id); }
+  inline auto find(ENodeId id) const -> EClassId { return canonical_eclass(union_find_, id); }
 
   /**
    * @brief Get the total number of e-nodes ever created
    */
-  auto num_nodes() const -> size_t { return union_find_.Size(); }
+  inline auto num_nodes() const -> size_t { return union_find_.Size(); }
 
   /**
    * @brief Get the number of dead (duplicate) e-nodes removed during rebuild
    */
-  auto num_dead_nodes() const -> size_t { return num_dead_nodes_; }
+  inline auto num_dead_nodes() const -> size_t { return num_dead_nodes_; }
 
   /**
    * @brief Get the number of live e-nodes (total - dead)
    */
-  auto num_live_nodes() const -> size_t { return num_nodes() - num_dead_nodes_; }
+  inline auto num_live_nodes() const -> size_t { return num_nodes() - num_dead_nodes_; }
 
   /**
    * @brief Check if rebuilding is needed
    */
-  [[nodiscard]] auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
+  [[nodiscard]] inline auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
 
   /**
    * @brief Get the number of e-classes awaiting rebuilding
    */
-  [[nodiscard]] auto worklist_size() const -> size_t { return rebuild_worklist_.size(); }
+  [[nodiscard]] inline auto worklist_size() const -> size_t { return rebuild_worklist_.size(); }
 
   /**
    * @brief Canonical e-classes changed since the last clear_touched().
@@ -162,7 +162,7 @@ struct EGraphBase {
   }
 
   /// Forget the touched-set; the next pass starts from empty.
-  void clear_touched() { touched_.clear(); }
+  inline void clear_touched() { touched_.clear(); }
 
  protected:
   /// Record that `id` is new or newly merged. Both arming and the analysis
@@ -183,7 +183,7 @@ struct EGraphBase {
   /// safe without saying anything: recording when nothing derives facts wastes
   /// a visit the refresh discards, while failing to record strands a fact a
   /// rewrite may already have been allowed to read.
-  void set_tracks_analysis(bool tracks) { tracks_analysis_ = tracks; }
+  inline void set_tracks_analysis(bool tracks) { tracks_analysis_ = tracks; }
 
  protected:
   mutable UnionFind union_find_;
@@ -288,7 +288,7 @@ class ClassTable {
     return index < slots_.size() ? slots_[index].get() : nullptr;
   }
 
-  [[nodiscard]] auto contains(EClassId id) const -> bool { return find(id) != nullptr; }
+  [[nodiscard]] inline auto contains(EClassId id) const -> bool { return find(id) != nullptr; }
 
   void emplace(EClassId id, std::unique_ptr<EClass<Analysis>> eclass) {
     auto const index = static_cast<std::size_t>(id.value_of());
@@ -305,11 +305,11 @@ class ClassTable {
     --size_;
   }
 
-  [[nodiscard]] auto size() const -> std::size_t { return size_; }
+  [[nodiscard]] inline auto size() const -> std::size_t { return size_; }
 
-  [[nodiscard]] auto empty() const -> bool { return size_ == 0; }
+  [[nodiscard]] inline auto empty() const -> bool { return size_ == 0; }
 
-  void reserve(std::size_t capacity) { slots_.reserve(capacity); }
+  inline void reserve(std::size_t capacity) { slots_.reserve(capacity); }
 
   void clear() {
     slots_.clear();
@@ -423,7 +423,7 @@ struct EGraph : private detail::EGraphBase {
    * The one place "canonicalise then fetch analysis" lives; a fact-gated read
    * takes the arm it needs off the returned Analysis.
    */
-  auto analysis_of(EClassId id) const -> Analysis const & { return eclass(find(id)).analysis(); }
+  inline auto analysis_of(EClassId id) const -> Analysis const & { return eclass(find(id)).analysis(); }
 
   /// Which e-classes an analysis refresh starts from. `Everything` reaches the
   /// same fixpoint by definition, so it is the reference a harness holds the
@@ -532,12 +532,12 @@ struct EGraph : private detail::EGraphBase {
   /**
    * @brief Get the number of distinct e-classes
    */
-  auto num_classes() const -> size_t { return classes_.size(); }
+  inline auto num_classes() const -> size_t { return classes_.size(); }
 
   /**
    * @brief Check if the e-graph contains no e-classes
    */
-  auto empty() const -> bool { return classes_.empty(); }
+  inline auto empty() const -> bool { return classes_.empty(); }
 
   /**
    * @brief Remove all e-classes and reset to empty state
@@ -550,14 +550,14 @@ struct EGraph : private detail::EGraphBase {
    * Returns a contiguous span suitable for efficient iteration.
    * Maintained incrementally during emplace() and merge operations.
    */
-  auto canonical_eclass_ids() const -> std::span<EClassId const> { return canonical_eclasses_.data(); }
+  inline auto canonical_eclass_ids() const -> std::span<EClassId const> { return canonical_eclasses_.data(); }
 
   /**
    * @brief Get range of all canonical e-classes
    *
    * Uses std::views instead of range-v3 so ADL works with C++20 modules.
    */
-  auto canonical_classes() const { return classes_.entries(); }
+  inline auto canonical_classes() const { return classes_.entries(); }
 
   /**
    * @brief Reserve capacity for expected number of e-classes
@@ -608,7 +608,7 @@ struct EGraph : private detail::EGraphBase {
   /**
    * @brief checks if a rebuild is required
    */
-  auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
+  inline auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
 
   /**
    * @brief Checks that congruence has been maintained post rebuild. Only used in test code.

@@ -149,7 +149,7 @@ struct UnionFind {
    *
    * @complexity O(1)
    */
-  [[nodiscard]] auto Size() const -> std::size_t { return parent_.size(); }
+  [[nodiscard]] inline auto Size() const -> std::size_t { return parent_.size(); }
 
   /**
    * @brief Get number of distinct set
@@ -183,17 +183,9 @@ struct UnionFind {
 };
 }  // namespace memgraph::planner::core
 
-module :private;
-
 namespace memgraph::planner::core {
 
-// Static assertion to ensure UnionFind::rank_t rank storage is sufficient
-// Maximum rank in a union-find is O(log n)
-static_assert(std::bit_width(std::numeric_limits<UnionFind::id_t>::max()) <
-                  std::numeric_limits<UnionFind::rank_t>::max(),
-              "8-bit rank storage insufficient for expected maximum tree depth");
-
-auto UnionFind::MakeSet() -> id_t {
+inline auto UnionFind::MakeSet() -> id_t {
   auto id = static_cast<id_t>(parent_.size());
   parent_.push_back(id);
   rank_.push_back(0);
@@ -201,7 +193,7 @@ auto UnionFind::MakeSet() -> id_t {
   return id;
 }
 
-auto UnionFind::Find(id_t id) -> id_t {
+inline auto UnionFind::Find(id_t id) -> id_t {
   // TODO: C++26 contract
   assert(id < parent_.size());
 
@@ -217,7 +209,7 @@ auto UnionFind::Find(id_t id) -> id_t {
   return current;
 }
 
-auto UnionFind::Find(id_t id) const -> id_t {
+inline auto UnionFind::Find(id_t id) const -> id_t {
   // TODO: C++26 contract
   assert(id < parent_.size());
 
@@ -231,7 +223,7 @@ auto UnionFind::Find(id_t id) const -> id_t {
   return current;
 }
 
-auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
+inline auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
   auto root_a = Find(a);
   auto root_b = Find(b);
 
@@ -253,6 +245,18 @@ auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
   }
   return parent_root;
 }
+
+}  // namespace memgraph::planner::core
+
+module :private;
+
+namespace memgraph::planner::core {
+
+// Static assertion to ensure UnionFind::rank_t rank storage is sufficient
+// Maximum rank in a union-find is O(log n)
+static_assert(std::bit_width(std::numeric_limits<UnionFind::id_t>::max()) <
+                  std::numeric_limits<UnionFind::rank_t>::max(),
+              "8-bit rank storage insufficient for expected maximum tree depth");
 
 auto UnionFind::UnionSets(std::span<id_t const> ids, UnionFindContext &ctx) -> id_t {
   // TODO: C++26 contract
