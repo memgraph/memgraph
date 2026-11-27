@@ -1024,6 +1024,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     } else if (auto *del = utils::Downcast<query::Delete>(clause)) {
       return std::make_unique<plan::Delete>(std::move(input_op), del->expressions_, del->detach_);
     } else if (auto *set = utils::Downcast<query::SetProperty>(clause)) {
+      if (auto *dynamic = set->dynamic_lookup_) {
+        return std::make_unique<plan::SetProperty>(
+            std::move(input_op), StorageProperty{dynamic->expression2_}, dynamic->expression1_, set->expression_);
+      }
       if (!set->property_lookup_->use_nested_property_update_) {
         return std::make_unique<plan::SetProperty>(std::move(input_op),
                                                    GetProperty(set->property_lookup_->property_),
@@ -1043,6 +1047,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       const auto &input_symbol = symbol_table.at(*set->identifier_);
       return std::make_unique<plan::SetLabels>(std::move(input_op), input_symbol, GetLabelIds(set->labels_));
     } else if (auto *rem = utils::Downcast<query::RemoveProperty>(clause)) {
+      if (auto *dynamic = rem->dynamic_lookup_) {
+        return std::make_unique<plan::RemoveProperty>(
+            std::move(input_op), StorageProperty{dynamic->expression2_}, dynamic->expression1_);
+      }
       if (rem->property_lookup_->property_path_.size() == 1) {
         return std::make_unique<plan::RemoveProperty>(
             std::move(input_op), GetProperty(rem->property_lookup_->property_), rem->property_lookup_);

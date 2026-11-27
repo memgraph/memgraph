@@ -6224,6 +6224,31 @@ StorageProperty CloneProperty(const StorageProperty &property, AstStorage *stora
   if (const auto *key = std::get_if<Expression *>(&property)) return (*key)->Clone(storage);
   return property;
 }
+
+/// The property this row writes: the id named in the query, or the `n[key]` key evaluated now. The key's type
+/// is checked before a null subject skips the row, its emptiness after. Empty when the subject is null, or
+/// when `intern` is false and no property of that name was ever stored.
+std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba, bool intern) {
+  if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
+    return *id;
+  }
+  const auto key = std::get<Expression *>(property)->Accept(evaluator);
+  if (!key.IsString()) throw QueryRuntimeException("A dynamic property key must be a STRING, got {}.", key.type());
+  if (subject.IsNull()) return std::nullopt;
+  if (key.ValueString().empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
+  if (intern) return dba.NameToProperty(key.ValueString());
+  return dba.NameToPropertyIfExists(key.ValueString());
+}
+
+/// Whether the fine-grained checks of a write run for this query.
+bool FineGrainedChecksApply([[maybe_unused]] const ExecutionContext &context) {
+#ifdef MG_ENTERPRISE
+  return license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker;
+#else
+  return false;
+#endif
+}
 }  // namespace
 
 ACCEPT_WITH_INPUT(SetProperty)
@@ -6285,8 +6310,10 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto property = std::get<storage::PropertyId>(self_.property_);
+  const auto maybe_property = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true);
   TypedValue rhs = self_.rhs_->Accept(evaluator);
+  if (!maybe_property) return true;  // a null subject under a dynamic key
+  const auto property = *maybe_property;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
@@ -6356,6 +6383,11 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       // Skip setting properties on Null (can occur in optional match).
       break;
     case TypedValue::Type::Map:
+      if (std::holds_alternative<Expression *>(self_.property_)) {
+        throw QueryRuntimeException(
+            "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
+      }
+      [[fallthrough]];
     default:
       throw QueryRuntimeException("Properties can only be set on edges and vertices.");
   }
@@ -7040,9 +7072,12 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto property = std::get<storage::PropertyId>(self_.property_);
+  // A REMOVE never interns a key, except where the fine-grained checks need its id, as the static spelling has.
+  const bool fine_grained = FineGrainedChecksApply(context);
+  const auto maybe_property =
+      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained);
 
-  auto remove_prop = [property, &context](auto *record) {
+  auto remove_prop = [&context](auto *record, storage::PropertyId property) {
     auto maybe_old_value = record->RemoveProperty(property);
     if (!maybe_old_value) {
       switch (maybe_old_value.error()) {
@@ -7071,8 +7106,9 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
+      if (!maybe_property) break;  // no element ever had this key
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (fine_grained) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -7081,33 +7117,41 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, *maybe_property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex());
+      remove_prop(&lhs.ValueVertex(), *maybe_property);
 
       break;
     case TypedValue::Type::Edge:
+      if (!maybe_property) break;  // no element ever had this key
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (fine_grained) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), *maybe_property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge());
+      remove_prop(&lhs.ValueEdge(), *maybe_property);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
       break;
+    case TypedValue::Type::Map:
+      if (std::holds_alternative<Expression *>(self_.property_)) {
+        throw QueryRuntimeException(
+            "Properties can only be removed from vertices and edges. To remove a key inside a map property, use "
+            "n.a.b.");
+      }
+      [[fallthrough]];
     default:
       throw QueryRuntimeException("Properties can only be removed from vertices and edges.");
   }

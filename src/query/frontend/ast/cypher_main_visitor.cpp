@@ -4548,6 +4548,14 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
   return set_items;
 }
 
+SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
+  auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
+  if (subscript == nullptr) {
+    throw SyntaxException("SET and REMOVE take a property as 'n.key' or 'n[key]', or labels as 'n:Label'.");
+  }
+  return subscript;
+}
+
 antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ctx) {
   // SetProperty
   if (ctx->propertyExpression()) {
@@ -4557,6 +4565,13 @@ antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ct
     if (!ctx->getTokens(MemgraphCypher::PLUS_EQ).empty()) {
       set_property->property_lookup_->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
     }
+    return static_cast<Clause *>(set_property);
+  }
+
+  if (auto *target = ctx->expression2b()) {
+    auto *set_property = storage_->Create<SetProperty>();
+    set_property->dynamic_lookup_ = DynamicPropertyTarget(target);
+    set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     return static_cast<Clause *>(set_property);
   }
 
@@ -4592,6 +4607,11 @@ antlrcpp::Any CypherMainVisitor::visitRemoveItem(MemgraphCypher::RemoveItemConte
   if (ctx->propertyExpression()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
     remove_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    return static_cast<Clause *>(remove_property);
+  }
+  if (auto *target = ctx->expression2b()) {
+    auto *remove_property = storage_->Create<RemoveProperty>();
+    remove_property->dynamic_lookup_ = DynamicPropertyTarget(target);
     return static_cast<Clause *>(remove_property);
   }
 

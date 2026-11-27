@@ -117,6 +117,7 @@ setItem : ( propertyExpression '=' expression )
         | ( variable '=' expression )
         | ( variable '+=' expression )
         | ( variable nodeLabels )
+        | ( expression2b '=' expression )
         ;
 
 cypherDelete : DETACH? DELETE expression ( ',' expression )* ;
@@ -125,6 +126,7 @@ remove : REMOVE removeItem ( ',' removeItem )* ;
 
 removeItem : ( variable nodeLabels )
            | propertyExpression
+           | expression2b
            ;
 
 with : WITH ( DISTINCT )? returnBody ( where )? ;

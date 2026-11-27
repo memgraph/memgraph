@@ -2909,17 +2909,21 @@ class SetProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor) && expression_->Accept(visitor);
+      (property_lookup_ ? property_lookup_->Accept(visitor) : dynamic_lookup_->Accept(visitor)) &&
+          expression_->Accept(visitor);
     }
     return visitor.PostVisit(*this);
   }
 
+  /// Exactly one of the two is set: `n.key` or `n[key]`.
   memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  memgraph::query::SubscriptOperator *dynamic_lookup_{nullptr};
   memgraph::query::Expression *expression_{nullptr};
 
   SetProperty *Clone(AstStorage *storage) const override {
     SetProperty *object = storage->Create<SetProperty>();
     object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->dynamic_lookup_ = dynamic_lookup_ ? dynamic_lookup_->Clone(storage) : nullptr;
     object->expression_ = expression_ ? expression_->Clone(storage) : nullptr;
     return object;
   }
@@ -3017,16 +3021,19 @@ class RemoveProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor);
+      property_lookup_ ? property_lookup_->Accept(visitor) : dynamic_lookup_->Accept(visitor);
     }
     return visitor.PostVisit(*this);
   }
 
+  /// Exactly one of the two is set: `n.key` or `n[key]`.
   memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  memgraph::query::SubscriptOperator *dynamic_lookup_{nullptr};
 
   RemoveProperty *Clone(AstStorage *storage) const override {
     RemoveProperty *object = storage->Create<RemoveProperty>();
     object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->dynamic_lookup_ = dynamic_lookup_ ? dynamic_lookup_->Clone(storage) : nullptr;
     return object;
   }
 
