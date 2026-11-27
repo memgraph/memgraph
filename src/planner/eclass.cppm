@@ -34,12 +34,12 @@ struct EClassBase {
   /**
    * @brief Add a parent reference (needed for congruence maintenance)
    */
-  void add_parent(ENodeId parent_enode_id) { parents_.insert(parent_enode_id); }
+  inline void add_parent(ENodeId parent_enode_id) { parents_.insert(parent_enode_id); }
 
   /**
    * @brief Remove a parent reference
    */
-  void remove_parent(ENodeId parent_enode_id) { parents_.erase(parent_enode_id); }
+  inline void remove_parent(ENodeId parent_enode_id) { parents_.erase(parent_enode_id); }
 
   /**
    * @brief Remove an e-node from this class (used for duplicate removal)
@@ -49,15 +49,15 @@ struct EClassBase {
   /**
    * @brief Get the number of e-nodes in this class
    */
-  [[nodiscard]] auto size() const -> size_t { return nodes_.size(); }
+  [[nodiscard]] inline auto size() const -> size_t { return nodes_.size(); }
 
-  [[nodiscard]] auto nodes() const -> std::span<ENodeId const> { return nodes_; }
+  [[nodiscard]] inline auto nodes() const -> std::span<ENodeId const> { return nodes_; }
 
-  [[nodiscard]] auto representative() const -> ENodeId { return nodes_.front(); }
+  [[nodiscard]] inline auto representative() const -> ENodeId { return nodes_.front(); }
 
   // TODO: does this need to be a set? do we use O(1) contains/lookup?
   //       maybe needed for ematching later, leave for now
-  [[nodiscard]] auto parents() const -> boost::unordered_flat_set<ENodeId> const & { return parents_; }
+  [[nodiscard]] inline auto parents() const -> boost::unordered_flat_set<ENodeId> const & { return parents_; }
 
   void merge_with(EClassBase &other);
 
@@ -65,6 +65,34 @@ struct EClassBase {
   boost::container::small_vector<ENodeId, 4> nodes_;
   boost::unordered_flat_set<ENodeId> parents_;
 };
+
+inline EClassBase::EClassBase(ENodeId initial_enode_id) {
+  parents_.reserve(16);
+  nodes_.push_back(initial_enode_id);
+}
+
+inline void EClassBase::remove_node(ENodeId enode_id) {
+  auto it = std::ranges::find(nodes_, enode_id);
+  if (it != nodes_.end()) {
+    nodes_.erase(it);
+  }
+}
+
+inline void EClassBase::merge_with(EClassBase &other) {
+  // Simple optimization: swap if other is significantly larger
+  if (other.nodes_.size() > nodes_.size()) {
+    nodes_.swap(other.nodes_);
+    parents_.swap(other.parents_);
+  }
+
+  // Append other's nodes. Duplicates are structurally impossible:
+  // each e-node belongs to exactly one e-class, and merge transfers ownership.
+  nodes_.insert(nodes_.end(), other.nodes_.begin(), other.nodes_.end());
+
+  // TODO: should parents ever be made canonical to reduce the set of equivalent parents
+  parents_.insert(other.parents_.begin(), other.parents_.end());
+}
+
 }  // namespace detail
 
 /**
@@ -88,7 +116,7 @@ struct EClass : private detail::EClassBase {
 
   /// The e-class's analysis facts. Every writer only ever adds a fact, so a
   /// reader never sees one it was told about withdrawn.
-  [[nodiscard]] auto analysis() const -> Analysis const & { return analysis_data; }
+  [[nodiscard]] inline auto analysis() const -> Analysis const & { return analysis_data; }
 
   using EClassBase::add_parent;
   using EClassBase::nodes;
@@ -118,7 +146,7 @@ struct EClass : private detail::EClassBase {
   /// never retracted, since retracting one unsays something a rewrite has
   /// already been allowed to rely on. Granted rather than published, because
   /// anyone holding a mutable graph reaches every e-class through it.
-  auto analysis_for_refresh() -> Analysis & { return analysis_data; }
+  inline auto analysis_for_refresh() -> Analysis & { return analysis_data; }
 
   template <typename S, typename A>
   friend struct EGraph;
