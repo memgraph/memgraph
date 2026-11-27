@@ -79,7 +79,7 @@ struct SetIter {
 };
 
 /// Iterating parent e-nodes
-using ParentsIter = SetIter<boost::unordered_flat_set<ENodeId>>;
+using ParentsIter = SpanIter<ENodeId>;
 
 /// Iterating e-classes by symbol
 using SymbolEClassesIter = SetIter<boost::unordered_flat_set<EClassId>>;
@@ -135,7 +135,7 @@ struct VMState {
   // The compiler statically determines which type each register uses
   // When an iteration exhausts, its state is naturally inert; fresh iterations overwrite
   std::vector<ENodesIter> enodes_iters;                   // E-node iterations (span-based)
-  std::vector<ParentsIter> parents_iters;                 // Parent iterations (set-based)
+  std::vector<ParentsIter> parents_iters;                 // Parent iterations
   std::vector<AllEClassesIter> eclasses_iters;            // All e-classes iterations (span-based)
   std::vector<SymbolEClassesIter> symbol_eclasses_iters;  // Symbol-filtered e-class iterations (set-based)
 
@@ -146,9 +146,7 @@ struct VMState {
   void start_enode_iter(uint8_t reg, std::span<ENodeId const> nodes) { enodes_iters[reg] = ENodesIter{nodes}; }
 
   /// Start a parent iteration on a register
-  void start_parent_iter(uint8_t reg, boost::unordered_flat_set<ENodeId> const &parents) {
-    parents_iters[reg] = ParentsIter{parents};
-  }
+  void start_parent_iter(uint8_t reg, std::span<ENodeId const> parents) { parents_iters[reg] = ParentsIter{parents}; }
 
   /// Start an all-eclasses iteration on a register (uses span of e-class IDs)
   void start_all_eclasses_iter(uint8_t reg, std::span<EClassId const> eclasses) {
