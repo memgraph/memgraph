@@ -3541,6 +3541,85 @@ TYPED_TEST(InterpreterTest, UncacheableQueryDetachingARegexMatchOverAnIdentifier
   EXPECT_EQ(stream.GetResults()[1][1].ValueInt(), 1);
 }
 
+// The texts a bad dynamic property key raises. The key's type is checked before a null subject skips the row,
+// its emptiness after.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
+  this->Interpret("CREATE (:A {a: 1, m: {x: 1}})");
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::query::QueryRuntimeException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, 42 AS k SET n[k] = 1"), "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n[k] = 1"), "A dynamic property key must not be empty.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k REMOVE n[k]"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k REMOVE n[k]"), "A dynamic property key must not be empty.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k REMOVE n[k]"),
+            "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k SET n[k] = 1"), "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n[k]"), "<no error>");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH {m: {}} AS mp SET mp.m['q'] = 1"),
+            "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
+  EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"),
+            "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
+  EXPECT_EQ(error_of("WITH {x: 1} AS mp REMOVE mp['x']"),
+            "Properties can only be removed from vertices and edges. To remove a key inside a map property, use "
+            "n.a.b.");
+  EXPECT_EQ(error_of("WITH 1 AS x SET x['q'] = 1"), "Properties can only be set on edges and vertices.");
+}
+
+// A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
+  }
+  this->Interpret("CREATE (:A {gone: 1})");
+  this->Interpret(
+      "CREATE TRIGGER setLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexProperties AS e CREATE (:SetLog "
+      "{key: e.key, new: e.new})");
+  this->Interpret(
+      "CREATE TRIGGER removeLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND removedVertexProperties AS e CREATE "
+      "(:RemoveLog {key: e.key, old: e.old})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k, 'gone' AS g SET n[k] = 7 REMOVE n[g]");
+  {
+    auto stream = this->Interpret("MATCH (l:SetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "written");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 7);
+  }
+  {
+    auto stream = this->Interpret("MATCH (l:RemoveLog) RETURN l.key AS key, l.old AS old");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "gone");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);
+  }
+  this->Interpret("DROP TRIGGER setLog");
+  this->Interpret("DROP TRIGGER removeLog");
+}
+
+// A REMOVE of a key no element ever had removes nothing and does not add the name to the database.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyDoesNotInternIt) {
+  this->Interpret("CREATE (:A {a: 1})");
+  auto property_exists = [this](std::string_view name) {
+    return this->db->storage()->NameToPropertyIfExists(name).has_value();
+  };
+  this->Interpret("MATCH (n:A) REMOVE n['neverStored']");
+  EXPECT_FALSE(property_exists("neverStored"));
+  this->Interpret("MATCH (n:A) WITH n, 'setOnce' AS k SET n[k] = 2");
+  EXPECT_TRUE(property_exists("setOnce"));
+  auto stream = this->Interpret("MATCH (n:A) RETURN n.setOnce AS v");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 2);
+}
+
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {
   constexpr std::size_t kMaxSize = 2;
   memgraph::query::AstCache cache{kMaxSize};

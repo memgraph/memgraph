@@ -2320,6 +2320,86 @@ TEST_P(CypherMainVisitorTest, Remove) {
   CheckRWType(query, kWrite);
 }
 
+// `SET <expr>[key] = value` and `REMOVE <expr>[key]` keep the subscript whole; the planner splits it.
+TEST_P(CypherMainVisitorTest, SetAndRemoveDynamicPropertyKey) {
+  auto &ast_generator = *GetParam();
+  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("SET n[k] = v, n.a = 1 REMOVE n[k], n.a"));
+  ASSERT_TRUE(query);
+  auto &clauses = query->single_query_->clauses_;
+  ASSERT_EQ(clauses.size(), 4U);
+  auto expect_n_of_k = [](SubscriptOperator *lookup) {
+    ASSERT_TRUE(lookup);
+    auto *subject = dynamic_cast<Identifier *>(lookup->expression1_);
+    ASSERT_TRUE(subject);
+    EXPECT_EQ(subject->name_, "n");
+    auto *key = dynamic_cast<Identifier *>(lookup->expression2_);
+    ASSERT_TRUE(key);
+    EXPECT_EQ(key->name_, "k");
+  };
+  auto *set_dynamic = dynamic_cast<SetProperty *>(clauses[0]);
+  ASSERT_TRUE(set_dynamic);
+  EXPECT_FALSE(set_dynamic->property_lookup_);
+  expect_n_of_k(set_dynamic->dynamic_lookup_);
+  auto *value = dynamic_cast<Identifier *>(set_dynamic->expression_);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(value->name_, "v");
+  auto *set_static = dynamic_cast<SetProperty *>(clauses[1]);
+  ASSERT_TRUE(set_static);
+  EXPECT_TRUE(set_static->property_lookup_);
+  EXPECT_FALSE(set_static->dynamic_lookup_);
+  auto *remove_dynamic = dynamic_cast<RemoveProperty *>(clauses[2]);
+  ASSERT_TRUE(remove_dynamic);
+  EXPECT_FALSE(remove_dynamic->property_lookup_);
+  expect_n_of_k(remove_dynamic->dynamic_lookup_);
+  auto *remove_static = dynamic_cast<RemoveProperty *>(clauses[3]);
+  ASSERT_TRUE(remove_static);
+  EXPECT_TRUE(remove_static->property_lookup_);
+  EXPECT_FALSE(remove_static->dynamic_lookup_);
+  CheckRWType(query, kWrite);
+}
+
+// The subject is any expression whose last access is a subscript.
+TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
+  auto &ast_generator = *GetParam();
+  for (const auto *text : {"SET (n)[k] = 1",
+                           "SET ns[0][k] = 1",
+                           "SET mp.m[k] = 1",
+                           "SET head([n])[k] = 1",
+                           "REMOVE ns[0][k]",
+                           "REMOVE mp.m[k]"}) {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    ASSERT_TRUE(query) << text;
+    auto *clause = query->single_query_->clauses_[0];
+    SubscriptOperator *lookup = nullptr;
+    if (auto *set = dynamic_cast<SetProperty *>(clause)) lookup = set->dynamic_lookup_;
+    if (auto *remove = dynamic_cast<RemoveProperty *>(clause)) lookup = remove->dynamic_lookup_;
+    ASSERT_TRUE(lookup) << text;
+    auto *key = dynamic_cast<Identifier *>(lookup->expression2_);
+    ASSERT_TRUE(key) << text;
+    EXPECT_EQ(key->name_, "k") << text;
+  }
+  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("SET ns[0][k] = 1"));
+  auto *subject = dynamic_cast<SubscriptOperator *>(
+      dynamic_cast<SetProperty *>(query->single_query_->clauses_[0])->dynamic_lookup_->expression1_);
+  ASSERT_TRUE(subject);
+  EXPECT_TRUE(dynamic_cast<Identifier *>(subject->expression1_));
+}
+
+TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
+  auto &ast_generator = *GetParam();
+  const std::string refusal = "SET and REMOVE take a property as 'n.key' or 'n[key]', or labels as 'n:Label'.";
+  for (const auto *text : {"SET n[0..1] = 1", "SET (n) = 1", "SET head(n) = 1", "REMOVE n", "REMOVE n[0..1]"}) {
+    try {
+      ast_generator.ParseQuery(text);
+      ADD_FAILURE() << text << " parsed";
+    } catch (const SyntaxException &e) {
+      EXPECT_EQ(e.what(), refusal) << text;
+    }
+  }
+  EXPECT_THROW(ast_generator.ParseQuery("SET n['q'] += {x: 1}"), SyntaxException);
+  EXPECT_THROW(ast_generator.ParseQuery("SET n[k] += {x: 1}"), SyntaxException);
+}
+
 TEST_P(CypherMainVisitorTest, With) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n AS m RETURN 1"));
@@ -11117,6 +11197,30 @@ TEST(CypherParserTest, DynamicLabelConjunctNeedsNoFullContextPrediction) {
                             "MATCH (n:A&B) RETURN n",
                             "MATCH (n:A|B|C) RETURN n",
                             "MATCH (n:(A|B)&!C) RETURN n"}) {
+    ::frontend::opencypher::Parser parser(query);
+    ASSERT_TRUE(parser.tree()) << query;
+    EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
+  }
+}
+
+TEST(CypherParserTest, DynamicPropertyKeyNeedsNoFullContextPrediction) {
+  for (const auto *query : {"MATCH (n) SET n[k] = 1",
+                            "MATCH (n) SET n['a'] = 1, n.b = n['a']",
+                            "MATCH (n) SET ns[0]['q'] = 1",
+                            "MATCH (n) SET mp.m['q'] = 1",
+                            "MATCH (n) SET (n)['a'] = 1",
+                            "MATCH (n) SET head([n])['a'] = 1",
+                            "MATCH (n) REMOVE n[k]",
+                            "MATCH (n) REMOVE n[k], n.a",
+                            "MATCH (n) SET n.a = 1",
+                            "MATCH (n) SET n.a.b = 1",
+                            "MATCH (n) SET n = {}",
+                            "MATCH (n) SET n += {}",
+                            "MATCH (n) SET n.a += {}",
+                            "MATCH (n) REMOVE n.a",
+                            "MATCH (n) REMOVE n.a.b",
+                            "MATCH (n) SET n:A",
+                            "MATCH (n) REMOVE n:A:B"}) {
     ::frontend::opencypher::Parser parser(query);
     ASSERT_TRUE(parser.tree()) << query;
     EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
