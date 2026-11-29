@@ -26,6 +26,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -7075,24 +7076,30 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   const auto maybe_property =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained, last_key_);
 
-  auto remove_prop = [&context](auto *record, storage::PropertyId property) {
-    auto maybe_old_value = record->RemoveProperty(property);
-    if (!maybe_old_value) {
-      switch (maybe_old_value.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
-        case storage::Error::SERIALIZATION_ERROR:
-          context.metric_handles->write_write_conflicts.Increment();
-          throw TransactionSerializationException();
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException(
-              "Can't remove property because properties on edges are "
-              "disabled.");
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw QueryRuntimeException("Unexpected error when removing property.");
-      }
+  auto throw_remove_error = [&context](storage::Error error) {
+    switch (error) {
+      case storage::Error::DELETED_OBJECT:
+        throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
+      case storage::Error::SERIALIZATION_ERROR:
+        context.metric_handles->write_write_conflicts.Increment();
+        throw TransactionSerializationException();
+      case storage::Error::PROPERTIES_DISABLED:
+        throw QueryRuntimeException(
+            "Can't remove property because properties on edges are "
+            "disabled.");
+      case storage::Error::VERTEX_HAS_EDGES:
+      case storage::Error::NONEXISTENT_OBJECT:
+        throw QueryRuntimeException("Unexpected error when removing property.");
     }
+  };
+  // A key no element has: write nothing, but storage still raises the errors a write raises.
+  auto check_writable = [&throw_remove_error](auto *record) {
+    std::map<storage::PropertyId, storage::PropertyValue> none;
+    if (auto res = record->InitProperties(none); !res) throw_remove_error(res.error());
+  };
+  auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
+    auto maybe_old_value = record->RemoveProperty(property);
+    if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
 
     if (context.trigger_context_collector) {
       context.trigger_context_collector->RegisterRemovedObjectProperty(
@@ -7104,7 +7111,10 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
-      if (!maybe_property) break;  // no element ever had this key
+      if (!maybe_property) {
+        check_writable(&lhs.ValueVertex());
+        break;
+      }
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(
@@ -7124,7 +7134,10 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
       break;
     case TypedValue::Type::Edge:
-      if (!maybe_property) break;  // no element ever had this key
+      if (!maybe_property) {
+        check_writable(&lhs.ValueEdge());
+        break;
+      }
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
