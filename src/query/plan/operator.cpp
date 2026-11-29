@@ -7092,7 +7092,8 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         throw QueryRuntimeException("Unexpected error when removing property.");
     }
   };
-  // A key no element has: write nothing, but storage still raises the errors a write raises.
+  // A key no element has: write nothing, but storage raises a write's errors. Relies on InitProperties
+  // running SetProperty's pre-write checks (lock, PrepareForWrite, deleted, edge properties on).
   auto check_writable = [&throw_remove_error](auto *record) {
     std::map<storage::PropertyId, storage::PropertyValue> none;
     if (auto res = record->InitProperties(none); !res) throw_remove_error(res.error());
