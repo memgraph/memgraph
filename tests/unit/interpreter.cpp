@@ -3615,9 +3615,10 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyDoesNotInternIt) {
   EXPECT_FALSE(property_exists("neverStored"));
   this->Interpret("MATCH (n:A) WITH n, 'setOnce' AS k SET n[k] = 2");
   EXPECT_TRUE(property_exists("setOnce"));
-  auto stream = this->Interpret("MATCH (n:A) RETURN n.setOnce AS v");
+  auto stream = this->Interpret("MATCH (n:A) RETURN n.setOnce AS v, n.a AS a");
   ASSERT_EQ(stream.GetResults().size(), 1U);
   EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 2);
+  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);  // the miss left the other properties
 }
 
 // A REMOVE of a never-stored key writes nothing, but raises the errors the static spelling raises.
