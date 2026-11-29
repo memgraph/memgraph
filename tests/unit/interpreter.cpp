@@ -3566,6 +3566,10 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
             "A dynamic property key must be a STRING, got int.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k SET n[k] = 1"), "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n[k]"), "<no error>");
+  // The value is evaluated before a null subject skips the row, as for the static spelling.
+  const auto static_rhs_error = error_of("OPTIONAL MATCH (n:Nope) SET n.q = 1 / 0");
+  EXPECT_NE(static_rhs_error, "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
   EXPECT_EQ(error_of("MATCH (n:A) WITH {m: {}} AS mp SET mp.m['q'] = 1"),
             "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"),
@@ -3642,7 +3646,7 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
   EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverE").has_value());
 }
 
-// A trigger's deleted objects refuse a never-stored-key REMOVE as they refuse the static spelling.
+// A trigger's deleted objects refuse a never-stored-key REMOVE with the static spelling's error.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnATriggerDeletedObjectErrors) {
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
     GTEST_SKIP() << "Triggers are tested on in-memory storage.";
@@ -3651,23 +3655,40 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnATriggerDeletedObjectErrors
     auto stream = this->Interpret(query);
     return stream.GetResults()[0][0].ValueInt();
   };
+  // The trigger's error names the trigger, so both spellings run under one name.
+  auto error_with_trigger = [this](const std::string &event, const std::string &body, const std::string &query) {
+    this->Interpret("CREATE TRIGGER onDeleted " + event + " BEFORE COMMIT EXECUTE " + body);
+    std::string error = "<no error>";
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::utils::BasicException &e) {
+      error = e.what();
+    }
+    this->Interpret("DROP TRIGGER onDeleted");
+    return error;
+  };
   this->Interpret("CREATE (:V)-[:E]->(:W)");
-  this->Interpret(
-      "CREATE TRIGGER onDeletedV ON () DELETE BEFORE COMMIT EXECUTE UNWIND deletedVertices AS v REMOVE v['neverTV']");
-  EXPECT_THROW(this->Interpret("MATCH (n:V) DETACH DELETE n"), memgraph::utils::BasicException);
+  const auto static_v = error_with_trigger(
+      "ON () DELETE", "UNWIND deletedVertices AS v REMOVE v.staticTV", "MATCH (n:V) DETACH DELETE n");
+  ASSERT_NE(static_v, "<no error>");
+  EXPECT_EQ(error_with_trigger(
+                "ON () DELETE", "UNWIND deletedVertices AS v REMOVE v['neverTV']", "MATCH (n:V) DETACH DELETE n"),
+            static_v);
   EXPECT_EQ(count("MATCH (n:V) RETURN count(n)"), 1);
-  this->Interpret("DROP TRIGGER onDeletedV");
-  this->Interpret(
-      "CREATE TRIGGER onDeletedE ON --> DELETE BEFORE COMMIT EXECUTE UNWIND deletedEdges AS e REMOVE e['neverTE']");
-  EXPECT_THROW(this->Interpret("MATCH ()-[r:E]->() DELETE r"), memgraph::utils::BasicException);
+  const auto static_e =
+      error_with_trigger("ON --> DELETE", "UNWIND deletedEdges AS e REMOVE e.staticTE", "MATCH ()-[r:E]->() DELETE r");
+  ASSERT_NE(static_e, "<no error>");
+  EXPECT_EQ(error_with_trigger(
+                "ON --> DELETE", "UNWIND deletedEdges AS e REMOVE e['neverTE']", "MATCH ()-[r:E]->() DELETE r"),
+            static_e);
   EXPECT_EQ(count("MATCH ()-[r:E]->() RETURN count(r)"), 1);
-  this->Interpret("DROP TRIGGER onDeletedE");
 }
 
-// A never-stored-key REMOVE on an element another transaction is writing conflicts, as the static spelling does.
+// With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does. It writes no delta,
+// so unlike the static spelling it does not block a writer that comes after it.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyConflictsWithAConcurrentWriter) {
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "On-disk storage detects conflicts at commit.";
+    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
   }
   this->Interpret("CREATE (:A)");
   InterpreterFaker writer{&this->interpreter_context, this->db};
