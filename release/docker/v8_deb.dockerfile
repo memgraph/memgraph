@@ -120,7 +120,7 @@ RUN --mount=type=secret,id=ubuntu_sources,target=/ubuntu.sources,required=false 
     /openssl/libssl3t64*.deb \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt-get install -y \
-    libcurl4 libseccomp2 python3 python3-pip libpython3.12 libatomic1 adduser ca-certificates \
+    libcurl4 libseccomp2 python3 python3-pip python3-venv libpython3.12 libatomic1 adduser ca-certificates \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt install -y libxmlsec1 && \
   groupadd -g 103 memgraph && \
@@ -149,7 +149,8 @@ RUN --mount=type=bind,from=mgagent,source=/memgraph-agent.deb,target=/memgraph-a
   if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
     echo "path-include=/usr/share/doc/memgraph-agent/*" >> /etc/dpkg/dpkg.cfg.d/excludes; \
   fi && \
-  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb
+  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb && \
+  install -d -o memgraph -g memgraph -m 0755 /home/memgraph/.mgagent
 
 # Memgraph listens for Bolt Protocol on this port by default.
 EXPOSE 7687

@@ -116,7 +116,7 @@ RUN --mount=type=secret,id=ubuntu_sources,target=/ubuntu.sources,required=false 
     /openssl/*.deb \
     --no-install-recommends; \
   fi && \
-  /mirrors/retry.sh -- apt-get install adduser libxmlsec1 python3 libpython3.12 python3-pip -y --no-install-recommends && \
+  /mirrors/retry.sh -- apt-get install adduser libxmlsec1 python3 libpython3.12 python3-pip python3-venv -y --no-install-recommends && \
   /install_runtime_requirements.sh --ci --target-arch ${TARGETARCH} \
     --py-version ${PY_VERSION} --cuda ${CUDA} && \
   groupadd -g 103 memgraph && \
@@ -149,7 +149,8 @@ RUN --mount=type=bind,from=mgagent,source=/memgraph-agent.deb,target=/memgraph-a
   if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
     echo "path-include=/usr/share/doc/memgraph-agent/*" >> /etc/dpkg/dpkg.cfg.d/excludes; \
   fi && \
-  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb
+  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb && \
+  install -d -o memgraph -g memgraph -m 0755 /home/memgraph/.mgagent
 
 FROM base AS prod
 
@@ -172,6 +173,7 @@ COPY --from=python-base /usr/local/lib/python${PY_VERSION}/dist-packages /usr/lo
 ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 
 USER memgraph
+WORKDIR /home/memgraph
 EXPOSE 7687
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
@@ -233,6 +235,7 @@ RUN --mount=type=bind,source="./heaptrack",target=/heaptrack,ro \
 COPY run_with_gdb.sh /usr/lib/memgraph/run_with_gdb.sh
 
 USER memgraph
+WORKDIR /home/memgraph
 EXPOSE 7687
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
