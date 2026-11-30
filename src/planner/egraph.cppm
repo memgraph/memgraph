@@ -189,10 +189,10 @@ struct EGraphBase {
   /// refresh want both cases, so one entry point keeps a change site from
   /// feeding only one of them.
   void mark_changed(EClassId id) {
-    touched_.insert(id);
-    // Nothing reads the set unless some symbol recomputes facts, and this runs
+    touched_.push_back(id);
+    // Nothing reads the list unless some symbol recomputes facts, and this runs
     // on every e-class created and every merge.
-    if (tracks_analysis_) analysis_dirty_.insert(id);
+    if (tracks_analysis_) analysis_dirty_.push_back(id);
   }
 
  public:
@@ -208,15 +208,19 @@ struct EGraphBase {
  protected:
   mutable UnionFind union_find_;
   boost::unordered_flat_set<EClassId> rebuild_worklist_;
-  // Raw (pre-canonicalization) ids of e-classes changed since clear_touched();
-  // see touched_eclasses_into() for the read contract.
-  boost::unordered_flat_set<EClassId> touched_;
+  // Raw (pre-canonicalization) ids of e-classes changed since clear_touched(),
+  // repeats included; see touched_eclasses_into() for the read contract.
+  // Vectors here and below, as each is only appended to, read whole and
+  // cleared: a flat set's clear() costs its capacity, which construction
+  // grows to the size of the graph, and every refresh and pass would pay it.
+  std::vector<EClassId> touched_;
   // Ids absorbed by a merge since clear_retired(); see retired_eclasses().
   std::vector<EClassId> retired_;
   // Changes awaiting an analysis refresh. Separate from the touched set because
   // a driver may hold that one across passes or clear it each pass, which would
-  // leave the refresh's result depending on the driver in use.
-  boost::unordered_flat_set<EClassId> analysis_dirty_;
+  // leave the refresh's result depending on the driver in use. Repeats are
+  // allowed; the refresh canonicalises and dedupes before walking.
+  std::vector<EClassId> analysis_dirty_;
   bool tracks_analysis_ = true;
   size_t num_dead_nodes_ = 0;
   // Indexed by e-node id: ParentList::kDead once rebuild finds the e-node
@@ -548,7 +552,7 @@ struct EGraph : private detail::EGraphBase {
       ++changed_total;
       // Announced to arming only. The e-nodes reading this class are queued
       // right here, so re-dirtying it would buy a repeat walk finding nothing.
-      touched_.insert(canonical);
+      touched_.push_back(canonical);
       worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
     }
     return changed_total;
