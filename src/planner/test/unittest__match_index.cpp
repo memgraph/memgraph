@@ -36,9 +36,8 @@ namespace {
 
 /// Every id the index reports for `sym`, in no particular order.
 auto EntriesFor(TestMatcherIndex const &index, Op sym) -> std::vector<EClassId> {
-  auto const *set = index.eclasses_set_for_symbol(sym);
-  if (set == nullptr) return {};
-  return {set->begin(), set->end()};
+  auto const ids = index.eclasses_for_symbol(sym);
+  return {ids.begin(), ids.end()};
 }
 
 class MatchIndexTest : public EGraphTestBase {};

@@ -205,9 +205,8 @@ class VMExecutor {
   /// Intersect the root-symbol candidates with the active set (see execute()'s
   /// `active`). Cold: only reached on an incremental pass with a sparse change.
   /// Returns the set to iterate (the original `set` when filtering would not pay).
-  [[nodiscard]] [[gnu::noinline]] auto active_restricted_roots(Symbol sym,
-                                                               boost::unordered_flat_set<EClassId> const *set)
-      -> boost::unordered_flat_set<EClassId> const *;
+  [[nodiscard]] [[gnu::noinline]] auto active_restricted_roots(Symbol sym, std::span<EClassId const> carriers)
+      -> std::span<EClassId const>;
 
   [[nodiscard]] [[gnu::always_inline]] auto exec_next_symbol_eclass(Instruction instr) -> bool;
 
@@ -244,9 +243,9 @@ class VMExecutor {
 
   // Root iteration draws only from these when set (see execute()'s `active`).
   boost::unordered_flat_set<EClassId> const *active_root_set_{nullptr};
-  // Scratch for the active-restricted root set (active intersect carriers of the
-  // root symbol), kept as a member so the root SetIter can reference it.
-  boost::unordered_flat_set<EClassId> root_candidates_;
+  // Scratch for the active-restricted roots (active intersect carriers of the
+  // root symbol), kept as a member so the root iteration can reference it.
+  std::vector<EClassId> root_candidates_;
 
   // Dev mode only: combined stats and tracing (zero overhead when DevMode=false)
   struct NoDevState {};
@@ -492,51 +491,55 @@ auto VMExecutor<Symbol, Analysis, DevMode>::exec_next_parent(Instruction instr) 
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
-auto VMExecutor<Symbol, Analysis, DevMode>::active_restricted_roots(Symbol sym,
-                                                                    boost::unordered_flat_set<EClassId> const *set)
-    -> boost::unordered_flat_set<EClassId> const * {
+auto VMExecutor<Symbol, Analysis, DevMode>::active_restricted_roots(Symbol sym, std::span<EClassId const> carriers)
+    -> std::span<EClassId const> {
   // Intersect only when the active set is the smaller side (else the result is
-  // most of the symbol set anyway - match it directly). The caller enables this
-  // only for root-entry patterns (RewriteRule::supports_active_root_restriction),
-  // so `sym` is the pattern's root symbol and a new match's root is always in the
-  // active set; this only prunes, it never drops a match.
-  if (set == nullptr || active_root_set_->size() >= set->size()) return set;
+  // most of the symbol's carriers anyway - match them directly). The caller
+  // enables this only for root-entry patterns
+  // (RewriteRule::supports_active_root_restriction), so `sym` is the pattern's
+  // root symbol and a new match's root is always in the active set; this only
+  // prunes, it never drops a match.
+  if (carriers.empty() || active_root_set_->size() >= carriers.size()) return carriers;
   root_candidates_.clear();
   for (auto const active_id : *active_root_set_) {
     auto const canonical = egraph_->find(active_id);
     for (auto const enode_id : egraph_->eclass(canonical).nodes()) {
       if (egraph_->get_enode(enode_id).symbol() == sym) {
-        root_candidates_.insert(canonical);
+        root_candidates_.push_back(canonical);
         break;
       }
     }
   }
-  return &root_candidates_;
+  // Ascending and distinct, as the index's own lists are.
+  std::ranges::sort(root_candidates_);
+  auto const [first, last] = std::ranges::unique(root_candidates_);
+  root_candidates_.erase(first, last);
+  return root_candidates_;
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
 auto VMExecutor<Symbol, Analysis, DevMode>::exec_iter_symbol_eclasses(Instruction instr) -> bool {
   assert(matcher_index_ && "MatcherIndex must be set for IterSymbolEClasses");
   auto const sym = symbols_[instr.arg];
-  auto const *set = matcher_index_->eclasses_set_for_symbol(sym);
+  auto carriers = matcher_index_->eclasses_for_symbol(sym);
 
   // When an active set is supplied, restrict the root candidates to it. This is
   // off the hot path (only incremental passes with a sparse change set it), so the
   // work lives in a cold, non-inlined helper - the common case leaves the
   // dispatch loop's code untouched.
   if (active_root_set_ != nullptr) [[unlikely]] {
-    set = active_restricted_roots(sym, set);
+    carriers = active_restricted_roots(sym, carriers);
   }
 
   if constexpr (DevMode) {
-    collector_.on_iter_symbol_eclasses_start(state_.pc, set ? set->size() : 0);
+    collector_.on_iter_symbol_eclasses_start(state_.pc, carriers.size());
   }
 
-  if (!set || set->empty()) [[unlikely]] {
+  if (carriers.empty()) [[unlikely]] {
     return false;
   }
 
-  state_.start_symbol_eclasses_iter(instr.dst, *set);
+  state_.start_symbol_eclasses_iter(instr.dst, carriers);
   // Canonicalise: a merge earlier in this pass is not retired until it ends.
   state_.eclass_regs[instr.dst] = egraph_->find(state_.get_symbol_eclasses_iter(instr.dst).current());
   return true;

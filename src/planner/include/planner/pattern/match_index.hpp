@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -123,32 +125,56 @@ class MatcherIndex {
   }
 
   /**
-   * @brief Get the internal set of e-classes for a symbol (zero-copy access)
+   * @brief The e-classes holding a symbol, ascending by id, without copying
    *
-   * Returns a pointer to the internal set of e-classes containing the given symbol,
-   * or nullptr if no e-classes have this symbol. The returned pointer is valid
-   * until the next index modification (rebuild or incremental update).
+   * Empty if no e-class holds it. Valid until the next index modification
+   * (rebuild, incremental update or retire).
    *
-   * Used by VMExecutor for IterSymbolEClasses - allows zero-copy iteration.
+   * Used by VMExecutor for IterSymbolEClasses. Ascending, so a root loop walks
+   * the e-classes, and the e-nodes they hold, in the order they were created:
+   * neighbouring ids share cache lines, where hash order reached each one cold.
    *
    * @pre E-graph must be in canonical state (rebuild() called after merges)
-   * @param sym The symbol to look up
-   * @return Pointer to internal e-class set, or nullptr if symbol not in index
    */
-  [[nodiscard]] auto eclasses_set_for_symbol(Symbol sym) const -> boost::unordered_flat_set<EClassId> const * {
-    if (auto it = index_.find(sym); it != index_.end()) {
-      return &it->second;
-    }
-    return nullptr;
+  [[nodiscard]] auto eclasses_for_symbol(Symbol sym) const -> std::span<EClassId const> {
+    if (auto it = index_.find(sym); it != index_.end()) return it->second;
+    return {};
   }
 
  private:
   void rebuild_index_full();
 
-  using IndexType = boost::unordered_flat_map<Symbol, boost::unordered_flat_set<EClassId>>;
+  /// Appends `id` to `ids`, which stays ascending and distinct unless `id`
+  /// sorts before its last element; `unsorted` collects those lists.
+  void append(std::vector<EClassId> &ids, EClassId id) {
+    if (!ids.empty() && ids.back() >= id) {
+      if (ids.back() == id) return;
+      unsorted_.push_back(&ids);
+    }
+    ids.push_back(id);
+  }
+
+  /// Sorts and dedupes every list an append left out of order.
+  void restore_order() {
+    for (auto *ids : unsorted_) {
+      std::ranges::sort(*ids);
+      auto const [first, last] = std::ranges::unique(*ids);
+      ids->erase(first, last);
+    }
+    unsorted_.clear();
+  }
+
+  /// Each symbol's e-classes, ascending and distinct between operations.
+  using IndexType = boost::unordered_flat_map<Symbol, std::vector<EClassId>>;
 
   EGraph<Symbol, Analysis> const *egraph_;
   IndexType index_;
+  // Scratch reused across calls.
+  std::vector<std::vector<EClassId> *> unsorted_;
+  std::vector<EClassId> retiring_;
+  std::vector<EClassId> hits_;
+  std::vector<EClassId> survivors_;
+  std::vector<EClassId> kept_;
 };
 
 // ========================================================================
@@ -164,14 +190,13 @@ template <typename Symbol, typename Analysis>
 void MatcherIndex<Symbol, Analysis>::rebuild_index_full() {
   index_.clear();
 
-  // Scan all canonical e-classes
+  // Canonical e-classes come in id order, so each list is built ascending.
   for (auto const &[eclass_id, eclass] : egraph_->canonical_classes()) {
-    // Each e-node in the e-class contributes its symbol to the index
     for (auto const &enode_id : eclass.nodes()) {
-      auto const &enode = egraph_->get_enode(enode_id);
-      index_[enode.symbol()].insert(eclass_id);
+      append(index_[egraph_->get_enode(enode_id).symbol()], eclass_id);
     }
   }
+  restore_order();
 }
 
 template <typename Symbol, typename Analysis>
@@ -181,11 +206,10 @@ void MatcherIndex<Symbol, Analysis>::rebuild_index(std::span<EClassId const> new
     auto canonical_id = egraph_->find(eclass_id);
     auto const &eclass = egraph_->eclass(canonical_id);
     for (auto const &enode_id : eclass.nodes()) {
-      auto const &enode = egraph_->get_enode(enode_id);
-      // Set insert handles duplicates naturally
-      index_[enode.symbol()].insert(canonical_id);
+      append(index_[egraph_->get_enode(enode_id).symbol()], canonical_id);
     }
   }
+  restore_order();
 }
 
 template <typename Symbol, typename Analysis>
@@ -193,13 +217,24 @@ void MatcherIndex<Symbol, Analysis>::retire(std::span<EClassId const> retired) {
   if (retired.empty()) return;
 
   // The merge erased the absorbed class, so which symbols its id was indexed
-  // under is no longer answerable and the erase has to try every symbol.
-  // Rebuilding the index instead measures worse, even for a large batch.
-  // One set at a time, so each stays in cache for the whole batch.
-  for (auto &[_, eclasses] : index_) {
-    for (auto id : retired) {
-      if (eclasses.erase(id) != 0) eclasses.insert(egraph_->find(id));
+  // under is no longer answerable and every list has to be searched. A list
+  // holding none of the ids costs a binary search per id; only a list holding
+  // some is rewritten, once, however many it holds.
+  retiring_.assign(retired.begin(), retired.end());
+  std::ranges::sort(retiring_);
+  for (auto &[_, ids] : index_) {
+    hits_.clear();
+    for (auto const id : retiring_) {
+      if (std::ranges::binary_search(ids, id)) hits_.push_back(id);
     }
+    if (hits_.empty()) continue;
+    survivors_.clear();
+    for (auto const id : hits_) survivors_.push_back(egraph_->find(id));
+    std::ranges::sort(survivors_);
+    kept_.clear();
+    std::ranges::set_difference(ids, hits_, std::back_inserter(kept_));
+    ids.clear();
+    std::ranges::set_union(kept_, survivors_, std::back_inserter(ids));
   }
 }
 
