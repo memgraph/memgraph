@@ -54,7 +54,15 @@ def set_organization_name(cursor, organization_name):
     execute(cursor, f"SET DATABASE SETTING 'organization.name' TO '{organization_name}';")
 
 
-def test_tenant_read_only_without_licence(request):
+def refusal(cursor, query):
+    try:
+        execute(cursor, query)
+    except mgclient.DatabaseError as error:
+        return str(error)
+    return None
+
+
+def start_unlicensed(request):
     description = {
         "main": {
             "args": ["--bolt-port=7687", "--log-level=TRACE"],
@@ -65,7 +73,14 @@ def test_tenant_read_only_without_licence(request):
     with patch.dict(os.environ):
         del os.environ["MEMGRAPH_ENTERPRISE_LICENSE"]
         del os.environ["MEMGRAPH_ORGANIZATION_NAME"]
-        interactive_mg_runner.start(description, "main")
+        interactive_mg_runner.start(
+            description, "main", procdir=os.path.join(interactive_mg_runner.BUILD_DIR, "query_modules")
+        )
+    return description
+
+
+def test_tenant_read_only_without_licence(request):
+    description = start_unlicensed(request)
     connection = mgclient.connect(host="localhost", port=7687)
     connection.autocommit = True
     cursor = connection.cursor()
@@ -83,7 +98,7 @@ def test_tenant_read_only_without_licence(request):
     execute(cursor, "USE DATABASE tenant;")
     assert execute(cursor, "SHOW DATABASE;")[0][0] == "tenant"
     assert execute(cursor, "MATCH (n) RETURN count(n);")[0][0] == 10
-    for write in [
+    writes = [
         "CREATE ();",
         "CREATE INDEX ON :Label;",
         "CREATE CONSTRAINT ON (n:Label) ASSERT n.prop IS UNIQUE;",
@@ -92,16 +107,21 @@ def test_tenant_read_only_without_licence(request):
         "CREATE TRIGGER trigger ON () CREATE AFTER COMMIT EXECUTE RETURN 1;",
         'SET PARAMETER tenant_parameter = "value";',
         "UNSET PARAMETER tenant_parameter;",
+        "DELETE ALL PARAMETERS;",
+        "CALL schema.assert({}, {}) YIELD * RETURN *;",
         "SET GLOBAL TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
-    ]:
-        with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
-            execute(cursor, write)
+    ]
+    assert [
+        (write, error)
+        for write in writes
+        if "read-only without a valid license" not in (error := refusal(cursor, write) or "")
+    ] == []
     log_dir = os.path.join(
         interactive_mg_runner.BUILD_DIR, "e2e", "logs", os.path.dirname(description["main"]["log_file"])
     )
     with open(glob.glob(f"{log_dir}/main*.log")[0]) as log:
         assert 'query="CREATE INDEX ON :Label;"' in log.read()
-    for read in [
+    reads = [
         "SHOW TRIGGERS;",
         "SHOW STREAMS;",
         "RETURN 1;",
@@ -109,9 +129,12 @@ def test_tenant_read_only_without_licence(request):
         "CREATE SNAPSHOT;",
         "DUMP DATABASE;",
         'SET GLOBAL PARAMETER global_parameter = "value";',
+        "SHOW PARAMETERS;",
+        "SHOW CONFIG;",
+        "SHOW STORAGE INFO ON DATABASE tenant;",
         "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;",
-    ]:
-        execute(cursor, read)
+    ]
+    assert [(read, error) for read in reads if (error := refusal(cursor, read))] == []
     reader = mgclient.connect(host="localhost", port=7687)
     reader.autocommit = True
     reader_cursor = reader.cursor()
@@ -120,6 +143,9 @@ def test_tenant_read_only_without_licence(request):
     execute(reader_cursor, "MATCH (n) RETURN count(n);")
     with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
         execute(cursor, "CREATE INDEX ON :Label;")
+    reader.rollback()
+    with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
+        execute(reader_cursor, "CREATE ();")
     reader.rollback()
     with GraphDatabase.driver("bolt://localhost:7687", auth=("", "")) as driver:
         with driver.session(database="tenant") as session:
@@ -137,6 +163,42 @@ def test_tenant_read_only_without_licence(request):
     execute(cursor, "USE DATABASE tenant;")
     execute(cursor, "CREATE ();")
     assert execute(cursor, "MATCH (n) RETURN count(n);")[0][0] == 11
+
+
+def test_user_sees_only_granted_tenants_without_licence(request):
+    start_unlicensed(request)
+    setup = mgclient.connect(host="localhost", port=7687)
+    setup.autocommit = True
+    setup_cursor = setup.cursor()
+    set_organization_name(setup_cursor, ORGANIZATION_NAME)
+    execute(setup_cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{LICENSE_KEY}';")
+    execute(setup_cursor, "CREATE USER owner IDENTIFIED BY 'owner';")
+    execute(setup_cursor, "GRANT ALL PRIVILEGES TO owner;")
+    execute(setup_cursor, "GRANT DATABASE * TO owner;")
+    owner = mgclient.connect(host="localhost", port=7687, username="owner", password="owner")
+    owner.autocommit = True
+    cursor = owner.cursor()
+    for tenant in ["granted", "hidden"]:
+        execute(cursor, f"CREATE DATABASE {tenant};")
+    execute(cursor, "CREATE USER alice IDENTIFIED BY 'alice';")
+    execute(cursor, "GRANT MULTI_DATABASE_USE, MATCH, CREATE, STATS TO alice;")
+    execute(cursor, "GRANT DATABASE granted TO alice;")
+
+    set_organization_name(cursor, ORGANIZATION_NAME + "-invalid")
+
+    alice = mgclient.connect(host="localhost", port=7687, username="alice", password="alice")
+    alice.autocommit = True
+    alice_cursor = alice.cursor()
+    assert sorted(row[0] for row in execute(alice_cursor, "SHOW DATABASES;")) == ["granted", "memgraph"]
+    execute(alice_cursor, "SHOW STORAGE INFO ON DATABASE granted;")
+    with pytest.raises(mgclient.DatabaseError, match="not authorized"):
+        execute(alice_cursor, "SHOW STORAGE INFO ON DATABASE hidden;")
+    with pytest.raises(mgclient.DatabaseError):
+        execute(alice_cursor, "USE DATABASE hidden;")
+    execute(alice_cursor, "USE DATABASE granted;")
+    assert execute(alice_cursor, "MATCH (n) RETURN count(n);")[0][0] == 0
+    with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
+        execute(alice_cursor, "CREATE ();")
 
 
 if __name__ == "__main__":

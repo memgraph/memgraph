@@ -3483,16 +3483,25 @@ Callback HandleSettingQuery(SettingQuery *setting_query, const Parameters &param
 #ifdef MG_ENTERPRISE
 namespace {
 // Whether a tenant without a valid license accepts the query before it is planned: one that leaves the tenant's data
-// and durable state alone, reads them, or copies them out. A Cypher, PROFILE or EXPLAIN query is accepted here and
-// refused after planning if the planner types it as a write.
+// and durable state alone, reads them, or copies them out. Each accepted kind is named, so a new kind of query is
+// refused until it is added. A Cypher, PROFILE or EXPLAIN query is accepted here and refused after planning if the
+// planner types it as a write.
 bool AllowedOnUnlicensedTenant(Query *query) {
   if (auto const *parameter_query = utils::Downcast<ParameterQuery>(query)) {
-    return parameter_query->is_global_scope_;
+    switch (parameter_query->action_) {
+      case ParameterQuery::Action::SHOW_PARAMETERS:
+        return true;
+      case ParameterQuery::Action::SET_PARAMETER:
+      case ParameterQuery::Action::UNSET_PARAMETER:
+        return parameter_query->is_global_scope_;
+      case ParameterQuery::Action::DELETE_ALL_PARAMETERS:
+        break;
+    }
+    return false;
   }
   if (auto const *isolation_level_query = utils::Downcast<IsolationLevelQuery>(query)) {
     return isolation_level_query->isolation_level_scope_ != IsolationLevelQuery::IsolationLevelScope::GLOBAL;
   }
-  if (!query->Traits().operates_on_graph_data) return true;
   if (auto const *trigger_query = utils::Downcast<TriggerQuery>(query)) {
     return trigger_query->action_ == TriggerQuery::Action::SHOW_TRIGGERS;
   }
@@ -3506,7 +3515,17 @@ bool AllowedOnUnlicensedTenant(Query *query) {
          utils::Downcast<ExplainQuery>(query) || utils::Downcast<DatabaseInfoQuery>(query) ||
          utils::Downcast<ShowEnumsQuery>(query) || utils::Downcast<ShowSnapshotsQuery>(query) ||
          utils::Downcast<ShowNextSnapshotQuery>(query) || utils::Downcast<CreateSnapshotQuery>(query) ||
-         utils::Downcast<DumpQuery>(query) || utils::Downcast<ShowSchemaInfoQuery>(query);
+         utils::Downcast<DumpQuery>(query) || utils::Downcast<ShowSchemaInfoQuery>(query) ||
+         utils::Downcast<CoordinatorQuery>(query) || utils::Downcast<FreeMemoryQuery>(query) ||
+         utils::Downcast<LockPathQuery>(query) || utils::Downcast<MultiDatabaseQuery>(query) ||
+         utils::Downcast<ReloadSSLQuery>(query) || utils::Downcast<ReplicationInfoQuery>(query) ||
+         utils::Downcast<ReplicationQuery>(query) || utils::Downcast<SessionQuery>(query) ||
+         utils::Downcast<SessionSettingQuery>(query) || utils::Downcast<SessionTraceQuery>(query) ||
+         utils::Downcast<SettingQuery>(query) || utils::Downcast<ShowConfigQuery>(query) ||
+         utils::Downcast<ShowDatabaseQuery>(query) || utils::Downcast<ShowDatabasesQuery>(query) ||
+         utils::Downcast<ShowMemoryInfoQuery>(query) || utils::Downcast<ShowQueryCallableMappingsQuery>(query) ||
+         utils::Downcast<SystemInfoQuery>(query) || utils::Downcast<TransactionQueueQuery>(query) ||
+         utils::Downcast<UseDatabaseQuery>(query) || utils::Downcast<VersionQuery>(query);
 }
 
 // Whether an unlicensed instance in FIPS mode accepts the query: SHOW LICENSE INFO, so a client can tell why it is
@@ -8303,10 +8322,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       if (info_query->database_) {
         if (auto cold = dbms_handler->GetColdShowInfo(*info_query->database_)) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
           handler = [db_name,
                      cold = std::move(*cold)]() -> std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult> {
             const auto &s = cold.stats;
@@ -8346,10 +8361,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       auto resolve_database = [&]() -> std::optional<dbms::DatabaseAccess> {
         if (info_query->database_) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
 #ifdef MG_ENTERPRISE
           auto db = dbms_handler->Get(db_name);
 #else
@@ -8532,7 +8543,8 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
         }
         return std::nullopt;
       },
-      .rw_type = RWType::NONE};
+      .rw_type = RWType::NONE,
+      .db = info_query->database_};
 }
 
 PreparedQuery PrepareConstraintQuery(ParsedQuery parsed_query, bool in_explicit_transaction,
@@ -9340,13 +9352,14 @@ PreparedQuery PrepareShowDatabasesQuery(ParsedQuery parsed_query, InterpreterCon
       // User has a subset of accessible dbs; this is synched with the SessionContextHandler
       const auto &db_priv =
           auth->GetDatabasePrivileges(user_or_role->username().value(), user_or_role->rolenames(), nullptr);
-      const auto &allowed = db_priv[0][0];
-      const auto &denied = db_priv[0][1].ValueList();
-      if (allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
+      if (db_priv.empty()) {
+        gen_status(std::vector<TypedValue>{}, std::vector<TypedValue>{});
+      } else if (const auto &allowed = db_priv[0][0];
+                 allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
         // All databases are allowed
-        gen_status(std::move(all_names), denied);
+        gen_status(std::move(all_names), db_priv[0][1].ValueList());
       } else {
-        gen_status(allowed.ValueList(), denied);
+        gen_status(allowed.ValueList(), db_priv[0][1].ValueList());
       }
     }
 
@@ -10873,11 +10886,13 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
 
 #ifdef MG_ENTERPRISE
-    // Without a license, databases other than the default are read-only. A query the allowlist refuses is refused
-    // before it waits for storage access; a Cypher write is refused once planning has typed it.
+    // Without a license, databases other than the default are read-only. A query the allowlist refuses, a Cypher
+    // query with a writing clause, or a schema.assert call is refused before it waits for storage access; any other
+    // write, such as a call to a writing procedure, is refused once planning has typed it.
     bool const on_unlicensed_tenant = current_db_.db_acc_ && current_db_.db_acc_->get()->name() != dbms::kDefaultDB &&
                                       !license::global_license_checker.IsEnterpriseValidFast();
-    if (on_unlicensed_tenant && !AllowedOnUnlicensedTenant(parsed_query.query)) {
+    if (on_unlicensed_tenant && (!AllowedOnUnlicensedTenant(parsed_query.query) || !parsed_query.is_cypher_read ||
+                                 parsed_query.using_schema_assert)) {
       throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
     }
 #endif
