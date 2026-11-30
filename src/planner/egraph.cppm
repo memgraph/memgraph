@@ -777,7 +777,7 @@ struct EGraph : private detail::EGraphBase {
   auto intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol>;
 
   ClassTable<Analysis> classes_;
-  boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo> hashcons_;
+  boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo, ENodeRefHash<Symbol>> hashcons_;
   StableVector<ENode<Symbol>> enode_storage_;
   EClassSet canonical_eclasses_;
 };
@@ -1030,9 +1030,11 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId 
     // remove stale hashcons entry
     hashcons_.erase(old_it);
 
-    // Check if canonical form already exists (duplicate detection)
-    auto existing_it = hashcons_.find(ENodeRef{enode});
-    if (existing_it != hashcons_.end()) {
+    // Enter the canonical form, or find the e-node that already holds it: one
+    // probe, where looking up and then inserting took two.
+    auto const [existing_it, inserted] =
+        hashcons_.try_emplace(ENodeRef{enode}, ENodeInfo{.current_eclassid = eclass_id, .enode_id = enode_id});
+    if (!inserted) {
       // Duplicate! This enode canonicalizes to the same form as an existing one.
       // The duplicate's e-class should be merged with the existing e-node's e-class.
       auto existing_eclass = canonical_eclass(union_find_, existing_it->second.current_eclassid);
@@ -1040,8 +1042,6 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId 
       auto merge_target = (existing_eclass != eclass_id) ? std::optional{existing_eclass} : std::nullopt;
       return {.merge_target = merge_target, .duplicate_enode = enode_id};
     }
-
-    hashcons_[ENodeRef{enode}] = ENodeInfo{.current_eclassid = eclass_id, .enode_id = enode_id};
   } else {
     // ensure updated eclass
     old_it->second.current_eclassid = eclass_id;
