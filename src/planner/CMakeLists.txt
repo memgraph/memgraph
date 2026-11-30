@@ -6,7 +6,6 @@ target_sources(mg-planner
     FILE_SET CXX_MODULES FILES
     strong_type.cppm
     concepts.cppm
-    constants.cppm
     eids.cppm
     union_find.cppm
     enode.cppm
