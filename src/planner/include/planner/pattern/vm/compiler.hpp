@@ -88,10 +88,11 @@ class PatternsCompilerBase {
   };
 
   /// Pre-computed emission plan: ordered fragments from all patterns.
-  /// All eclass fragments emit before all enode fragments.
+  /// A joined entry's e-class fragments emit early, ahead of earlier entries' enode
+  /// fragments; an entry with no join var waits until those are emitted.
   struct EmitPlan {
     std::vector<PatternEntry> entries;  // Per-pattern entry decisions (stable storage)
-    std::vector<Fragment> fragments;    // Ordered for emission (eclass first, enode last)
+    std::vector<Fragment> fragments;    // Ordered for emission
   };
 
   /// Result of emitting eclass-level iteration + optional root binding.

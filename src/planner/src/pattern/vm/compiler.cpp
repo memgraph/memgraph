@@ -164,8 +164,15 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
 
     // A join var an earlier entry binds below its entry node gets its register
     // only in that entry's EnodeVerify, so emit pending ones until it is bound.
+    // An entry with no join var cannot prune the loops above it, so open its
+    // loop only after every pending EnodeVerify; nested above them, it would
+    // repeat their checks once per e-class it iterates.
     if (auto const *jv = std::get_if<JoinVar>(&plan.entries[i].entry.binding)) {
       for (std::size_t k = 0; k < i && !eclass_available.contains(jv->var) && !fully_bound.contains(jv->var); ++k) {
+        if (eclass_done[k] && !enode_done[k]) emit_enode_frag(k);
+      }
+    } else {
+      for (std::size_t k = 0; k < i; ++k) {
         if (eclass_done[k] && !enode_done[k]) emit_enode_frag(k);
       }
     }
@@ -173,7 +180,7 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
     emit_eclass_frags(i);
 
     for (std::size_t j = i + 1; j < n; ++j) {
-      if (!eclass_done[j] && eclass_deps_met(j)) {
+      if (!eclass_done[j] && std::holds_alternative<JoinVar>(plan.entries[j].entry.binding) && eclass_deps_met(j)) {
         emit_eclass_frags(j);
       }
     }
