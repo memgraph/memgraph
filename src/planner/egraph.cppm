@@ -564,6 +564,11 @@ struct EGraph : private detail::EGraphBase {
   template <AnalysisScope Scope = AnalysisScope::Changed, typename UpdateNode>
   auto refresh_analysis(BaseProcessingContext &ctx, UpdateNode &&update_node) -> std::size_t {
     auto &worklist = ctx.analysis_worklist_container();
+    // Appended one by one: an e-class holds a handful of e-nodes and parents,
+    // and vector's range insert is an out-of-line general path for that.
+    auto const queue = [&worklist](auto const &ids) {
+      for (auto const id : ids) worklist.push_back(id);
+    };
     if constexpr (Scope == AnalysisScope::Changed) {
       // Both the class's own e-nodes and the e-nodes reading it: a new class
       // holds facts only `update` can establish, and a merged class can make
@@ -594,13 +599,13 @@ struct EGraph : private detail::EGraphBase {
         auto const *found = classes_.find(EClassId{raw_id});
         if (found == nullptr) continue;
         auto const &eclass = *found;
-        worklist.insert(worklist.end(), eclass.nodes().begin(), eclass.nodes().end());
-        worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
+        queue(eclass.nodes());
+        queue(eclass.parents());
       }
     } else {
       for (auto const id : canonical_eclass_ids()) {
         auto const &eclass = this->eclass(id);
-        worklist.insert(worklist.end(), eclass.nodes().begin(), eclass.nodes().end());
+        queue(eclass.nodes());
       }
     }
     // Either scope leaves nothing pending: the sweep covers every class the
@@ -635,7 +640,7 @@ struct EGraph : private detail::EGraphBase {
       // Announced to arming only. The e-nodes reading this class are queued
       // right here, so re-dirtying it would buy a repeat walk finding nothing.
       touched_.push_back(canonical);
-      worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
+      queue(eclass.parents());
     }
     return changed_total;
   }
