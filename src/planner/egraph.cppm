@@ -28,6 +28,7 @@ module;
 
 #endif
 
+#include <bit>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -271,6 +272,10 @@ struct BaseProcessingContext {
   /// The parents process_parents repairs, copied out of the class first.
   std::vector<ENodeId> parents_snapshot;
 
+  /// A byte per e-class id, zero between uses: the refresh marks each class it
+  /// has queued, and clears its marks before returning.
+  std::vector<std::uint8_t> class_marks;
+
   /// The analysis refresh's worklist, kept here so a pass reuses the storage a
   /// previous one grew instead of building the buffer again each time.
   auto analysis_worklist_container() -> std::vector<ENodeId> & {
@@ -486,16 +491,22 @@ struct EGraph : private detail::EGraphBase {
       // the root each merge produced, so a congruence cascade leaves an entry
       // per merge having collapsed them into far fewer surviving classes, and
       // queueing per entry pushes a class's e-nodes once for every merge that
-      // reached it. Sorted rather than hashed, reusing the scratch congruence
-      // dedupes through for the same reason: a hash table sized to the change
-      // set costs more than it saves where a class has many readers.
+      // reached it. Deduped by marking a byte per class id, which is linear in
+      // the change set where sorting it was not, and the change set after a
+      // cascade is the size of everything the cascade merged.
       auto &canonical_ids = ctx.canonical_eclass_ids;
+      auto &marks = ctx.class_marks;
+      // Grown with headroom: a pass adds classes before every refresh, and
+      // growing to the exact size each time would copy the whole array then.
+      if (marks.size() < union_find_.Size()) marks.resize(std::bit_ceil(union_find_.Size()));
       canonical_ids.clear();
-      canonical_ids.reserve(analysis_dirty_.size());
-      for (auto const id : analysis_dirty_) canonical_ids.push_back(find(id).value_of());
-      std::ranges::sort(canonical_ids);
-      auto const [duplicates_first, duplicates_last] = std::ranges::unique(canonical_ids);
-      canonical_ids.erase(duplicates_first, duplicates_last);
+      for (auto const id : analysis_dirty_) {
+        auto const canonical = find(id).value_of();
+        if (marks[canonical] != 0) continue;
+        marks[canonical] = 1;
+        canonical_ids.push_back(canonical);
+      }
+      for (auto const raw_id : canonical_ids) marks[raw_id] = 0;
 
       for (auto const raw_id : canonical_ids) {
         auto const *found = classes_.find(EClassId{raw_id});
