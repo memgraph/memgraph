@@ -20,6 +20,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -990,9 +991,40 @@ bool SymbolGenerator::PostVisit(Pattern &) {
   return true;
 }
 
+namespace {
+
+constexpr std::string_view kDynamicLabelReadRefusal =
+    "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET "
+    "and REMOVE.";
+constexpr std::string_view kLegacyLabelRefusal =
+    "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
+    "whose name contains a dot, put the name in backticks.";
+
+[[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) {
+  throw SemanticException(leaf.legacy ? kLegacyLabelRefusal : kDynamicLabelReadRefusal);
+}
+
+}  // namespace
+
+bool SymbolGenerator::PreVisit(LabelsTest &labels_test) {
+  if (const auto *term = labels_test.Term()) term->ForEachDynamic(RefuseLabelRead);
+  return true;
+}
+
 bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   auto &scope = scopes_.back();
   const auto labels = node_atom.LabelConjunction();
+  if (scope.in_create || scope.in_merge) {
+    bool any_of_several = false;
+    if (node_atom.label_term_) {
+      node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
+        any_of_several = any_of_several || leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny;
+      });
+    }
+    if (any_of_several) {
+      throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+    }
+  }
   if ((scope.in_create || scope.in_merge) && !labels) {
     throw SemanticException(
         "Only label conjunctions are allowed when creating or merging a node; '|', '!' and '%' are for MATCH and "
@@ -1011,17 +1043,11 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
 
   scope.in_node_atom = true;
 
-  bool has_expressions = false;
-  for (const auto &label : labels.value_or(std::vector<QueryLabelType>{})) {
-    if (auto *const *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-      has_expressions = true;
-    }
-  }
-  if (!scope.in_create && has_expressions) {
-    throw SemanticException(
-        "A label named by an expression can only be written by CREATE, not matched or tested. For a label "
-        "whose name contains a dot, put the name in backticks.");
+  if (node_atom.label_term_) {
+    node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
+      if (!scope.in_create) RefuseLabelRead(leaf);
+      leaf.expression->Accept(*this);
+    });
   }
 
   check_node_semantic();
