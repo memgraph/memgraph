@@ -205,6 +205,8 @@ void LicenseChecker::RevalidateLicense(utils::Settings &settings) {
         listener();
       } catch (std::exception const &e) {
         spdlog::error("A license validity listener failed: {}", e.what());
+      } catch (...) {
+        spdlog::error("A license validity listener failed with an unrecognised exception");
       }
     }
   }};

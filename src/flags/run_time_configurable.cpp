@@ -307,14 +307,15 @@ class PeriodicObservable : public memgraph::utils::Observable<memgraph::utils::S
 void LogCronScheduleWithoutLicense() {
   if (!snapshot_periodic_.IsCron() || memgraph::license::global_license_checker.IsEnterpriseValidFast()) return;
   auto const as_period = snapshot_periodic_.Effective();
+  auto const *period = std::get_if<memgraph::utils::SchedulerInterval::PeriodStartTime>(&as_period.period_or_cron);
+  if (!period) return;  // The license became valid after the check above.
   if (!as_period) {
     spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
     return;
   }
-  auto const period = std::get<memgraph::utils::SchedulerInterval::PeriodStartTime>(as_period.period_or_cron).period;
   spdlog::error("{} Until the license is valid, snapshots are taken every {} seconds.",
                 kCronSnapshotNeedsLicense,
-                std::chrono::duration_cast<std::chrono::seconds>(period).count());
+                std::chrono::duration_cast<std::chrono::seconds>(period->period).count());
 }
 
 auto ToLLEnum(std::string_view val) {
@@ -388,6 +389,7 @@ bool ValidPeriodicSnapshot(const std::string_view def) {
     // NOTE: Cron is an enterprise feature
     const auto cron = cron::make_cron(def);
     if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
+      // At startup an unlicensed cron schedule is kept and runs on its period until the license is valid.
       if constexpr (FATAL) return true;
       spdlog::error(kCronSnapshotNeedsLicense);
       return false;

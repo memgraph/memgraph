@@ -149,8 +149,8 @@ void SnapshotPeriodicDetach(std::shared_ptr<utils::Observer<utils::SchedulerInte
 void SnapshotPeriodicRefresh(std::shared_ptr<utils::Observer<utils::SchedulerInterval>> const &observer);
 
 /**
- * @brief The snapshot schedule to run: the configured one, or none while a cron schedule lacks a valid enterprise
- * license.
+ * @brief The snapshot schedule to run: the configured one, or the cron schedule's period while it lacks a valid
+ * enterprise license.
  */
 auto GetEffectiveSnapshotInterval() -> utils::SchedulerInterval;
 

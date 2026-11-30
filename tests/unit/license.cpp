@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -139,6 +140,20 @@ TEST_F(LicenseTest, ValidityChangeListener) {
   ASSERT_EQ(changes, 1);
   settings->SetValue("organization.name", fmt::format("{}modified", organization_name));
   ASSERT_EQ(changes, 2);
+}
+
+TEST_F(LicenseTest, ThrowingValidityListenerDoesNotStopTheOthers) {
+  const std::string organization_name{"Memgraph"};
+  memgraph::license::License license{organization_name, 0, 0, memgraph::license::LicenseType::ENTERPRISE};
+  int changes = 0;
+  license_checker->OnEnterpriseValidityChange([] { throw std::runtime_error{"listener failed"}; });
+  license_checker->OnEnterpriseValidityChange([] { throw 1; });
+  license_checker->OnEnterpriseValidityChange([&changes] { ++changes; });
+
+  settings->SetValue("enterprise.license", memgraph::license::Encode(license));
+  ASSERT_TRUE(settings->SetValue("organization.name", organization_name));
+  ASSERT_EQ(changes, 1);
+  CheckLicenseValidity(true);
 }
 
 TEST_F(LicenseTest, Expiration) {

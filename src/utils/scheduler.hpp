@@ -52,7 +52,8 @@ struct SchedulerInterval {
 
   explicit operator bool() const;
 
-  // A cron schedule as a period: the shortest gap between its fires, starting at its next fire after `now`.
+  // A cron schedule as a period: the shortest gap its seconds, minutes, or hours allow, else a day, starting at its
+  // next fire after `now`. A cron that never fires has no period.
   SchedulerInterval AsPeriod(std::chrono::system_clock::time_point now) const;
 
   void Execute(auto &&overloaded) const {
