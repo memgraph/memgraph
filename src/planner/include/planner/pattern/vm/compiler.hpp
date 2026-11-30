@@ -446,9 +446,14 @@ void PatternsCompiler<Symbol>::build_slot_map(std::span<Pattern<Symbol> const> p
       }
     }
 
-    // Multi-pattern: assign slots sequentially, deduplicating shared variables
+    // Multi-pattern: assign slots sequentially, deduplicating shared variables.
+    // Each pattern's variables go in its own slot order, so the numbering does
+    // not depend on the slot map's iteration order.
     for (auto const &pattern : patterns) {
-      for (auto const &[var, _] : pattern.var_slots()) {
+      auto vars = std::vector<std::pair<SlotIdx, PatternVar>>{};
+      for (auto const &[var, slot] : pattern.var_slots()) vars.emplace_back(slot, var);
+      std::ranges::sort(vars);
+      for (auto const &[_, var] : vars) {
         if (!slot_map_.contains(var)) {
           slot_map_[var] = SlotIdx{static_cast<uint8_t>(slot_map_.size())};
         }
