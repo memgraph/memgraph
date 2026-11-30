@@ -31,6 +31,7 @@
 #include "replication/epoch.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/metadata.hpp"
+#include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/edge.hpp"
@@ -137,7 +138,7 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
-    if (!ValidateDurabilityFile(item)) continue;
+    if (!ValidateDurabilityFile(item) || IsSnapshotTmpFile(item.path())) continue;
 
     try {
       auto info = ReadSnapshotInfo(item.path());
@@ -157,6 +158,24 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 
   std::ranges::sort(snapshot_files);
   return snapshot_files;
+}
+
+void DeleteInterruptedSnapshotFiles(const std::filesystem::path &snapshot_directory) {
+  std::error_code error_code;
+  for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
+    if (!item.is_regular_file() || !IsSnapshotTmpFile(item.path())) continue;
+    spdlog::warn("Deleting interrupted snapshot file {}", item.path());
+    std::error_code remove_error_code;
+    std::filesystem::remove(item.path(), remove_error_code);
+    if (remove_error_code) {
+      spdlog::warn("Couldn't delete interrupted snapshot file {}: {}", item.path(), remove_error_code.message());
+    }
+  }
+  if (error_code) {
+    spdlog::warn("Couldn't list snapshot directory {} to delete interrupted snapshot files: {}",
+                 snapshot_directory,
+                 error_code.message());
+  }
 }
 
 std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem::path &wal_directory,
