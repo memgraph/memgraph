@@ -406,8 +406,7 @@ class Rewriter {
    */
   [[nodiscard]] auto num_rules() const -> std::size_t { return rules_.size(); }
 
-  /// The symbol index the matcher iterates. Every entry names a live e-class:
-  /// the pass drops what its merges absorbed.
+  /// Every entry names a live e-class: the pass drops what its merges absorbed.
   [[nodiscard]] auto matcher_index() const -> MatcherIndex<Symbol, Analysis> const & { return matcher_; }
 
   /**

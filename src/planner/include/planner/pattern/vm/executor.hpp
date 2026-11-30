@@ -542,8 +542,7 @@ auto VMExecutor<Symbol, Analysis, DevMode>::exec_iter_symbol_eclasses(Instructio
   }
 
   state_.start_symbol_eclasses_iter(instr.dst, *set);
-  // Canonicalise: a merge earlier in this pass is not retired from the index
-  // until the pass ends, and its absorbed id no longer names a class.
+  // Canonicalise: a merge earlier in this pass is not retired until it ends.
   state_.eclass_regs[instr.dst] = egraph_->find(state_.get_symbol_eclasses_iter(instr.dst).current());
   return true;
 }

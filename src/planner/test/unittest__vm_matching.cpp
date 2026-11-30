@@ -102,10 +102,8 @@ TEST_P(PatternVM_MatchingParam, Case) {
   }
 }
 
-// The match set must not depend on how a rule lists its patterns. Reversing them
-// can pick a different anchor, and so a different traversal, because
-// compute_join_plan ranks by variable count and breaks ties on declaration order.
-// Equality here includes duplicates.
+// Reversing a rule's patterns can change which one anchors, and so the
+// traversal: the match set it yields, duplicates included, must not change.
 TEST_P(PatternVM_MatchingParam, PatternOrderDoesNotChangeMatches) {
   auto const &test_case = GetParam();
   if (!(test_case.tags & Multi)) {

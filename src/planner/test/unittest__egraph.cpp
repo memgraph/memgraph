@@ -234,8 +234,6 @@ TEST(EGraph_Touched, RecordsMergeSurvivorCanonicalized) {
   EXPECT_TRUE(touched.contains(egraph.find(b)));
 }
 
-// The retired-set is the touched-set's counterpart: the ids a consumer holding
-// its own id-keyed structures must drop, because they no longer name a class.
 TEST(EGraph_Retired, RecordsTheAbsorbedIdNotTheSurvivor) {
   TestEGraph egraph;
   auto a = egraph.emplace(Op::A).eclass_id;
