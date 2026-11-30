@@ -1556,35 +1556,45 @@ TEST_P(DurabilityTest, SnapshotOnExit) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TEST_P(DurabilityTest, SnapshotInterruptedFilesIgnoredByRecoveryAndDeleted) {
+  auto const items = memgraph::storage::SalientConfig::Items{.properties_on_edges = GetParam(),
+                                                             .storage_light_edge = GetParam().light_edge};
   {
-    memgraph::storage::Config config{
-        .durability = {.storage_directory = storage_directory, .snapshot_on_exit = true},
-        .salient = {.items = {.properties_on_edges = GetParam(), .storage_light_edge = GetParam().light_edge}}};
+    memgraph::storage::Config config{.durability = {.storage_directory = storage_directory, .snapshot_on_exit = true},
+                                     .salient = {.items = items}};
     memgraph::dbms::Database db{config};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
     CreateBaseDataset(db.storage(), GetParam());
   }
+  auto const complete_snapshots = GetSnapshotsList();
+  ASSERT_EQ(complete_snapshots.size(), 1);
 
-  auto const snapshots = GetSnapshotsList();
-  ASSERT_EQ(snapshots.size(), 1);
-  auto const &snapshot = snapshots.front();
-  ASSERT_FALSE(memgraph::storage::durability::IsSnapshotTmpFile(snapshot));
-
-  // A newer snapshot interrupted half-way, and one of its parallel parts.
+  // A newer, valid snapshot with more data, left under its temporary name as if the rename never happened.
+  {
+    memgraph::storage::Config config{
+        .durability = {.storage_directory = storage_directory, .recover_on_startup = true, .snapshot_on_exit = true},
+        .salient = {.items = items}};
+    memgraph::dbms::Database db{config};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateExtendedDataset(db.storage());
+  }
+  auto snapshots = GetSnapshotsList();
+  ASSERT_EQ(snapshots.size(), 2);
+  std::erase(snapshots, complete_snapshots.front());
+  auto const interrupted = memgraph::storage::durability::MakeSnapshotTmpPath(snapshots.front());
+  std::filesystem::rename(snapshots.front(), interrupted);
   auto const snapshot_directory = storage_directory / memgraph::storage::durability::kSnapshotDirectory;
-  auto const interrupted = memgraph::storage::durability::MakeSnapshotTmpPath(
-      snapshot_directory / memgraph::storage::durability::MakeSnapshotName(1'000'000));
-  std::filesystem::copy_file(snapshot, interrupted);
-  std::filesystem::resize_file(interrupted, std::filesystem::file_size(interrupted) / 2);
   auto const interrupted_part =
       snapshot_directory /
       fmt::format("{}_vertex_part_0{}", interrupted.stem().string(), memgraph::storage::durability::kSnapshotTmpSuffix);
-  std::ofstream{interrupted_part} << "partial";
+  std::filesystem::copy_file(interrupted, interrupted_part);
 
-  memgraph::storage::Config config{
-      .durability = {.storage_directory = storage_directory, .recover_on_startup = true},
-      .salient = {.items = {.properties_on_edges = GetParam(), .storage_light_edge = GetParam().light_edge}},
-  };
+  auto const listed = memgraph::storage::durability::GetSnapshotFiles(snapshot_directory);
+  ASSERT_TRUE(listed.has_value());
+  ASSERT_EQ(listed->size(), 1);
+  ASSERT_EQ(listed->front().path, complete_snapshots.front());
+
+  memgraph::storage::Config config{.durability = {.storage_directory = storage_directory, .recover_on_startup = true},
+                                   .salient = {.items = items}};
   {
     memgraph::dbms::Database db{config};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
@@ -1594,7 +1604,7 @@ TEST_P(DurabilityTest, SnapshotInterruptedFilesIgnoredByRecoveryAndDeleted) {
   memgraph::storage::durability::DeleteInterruptedSnapshotFiles(snapshot_directory);
   ASSERT_FALSE(std::filesystem::exists(interrupted));
   ASSERT_FALSE(std::filesystem::exists(interrupted_part));
-  ASSERT_EQ(GetSnapshotsList(), snapshots);
+  ASSERT_EQ(GetSnapshotsList(), complete_snapshots);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
