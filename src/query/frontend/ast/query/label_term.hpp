@@ -91,9 +91,6 @@ struct LabelTerm {
   /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
-  /// Whether a `$(...)` leaf (not the legacy `variable.prop`) appears anywhere in the term.
-  bool HasRuntimeLeaf() const;
-
   /// Calls `fn` on every `Dynamic` leaf, in written order.
   template <typename Fn>
   void ForEachDynamic(const Fn &fn) const;

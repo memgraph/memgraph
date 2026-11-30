@@ -1016,16 +1016,13 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   auto const scope_idx = scopes_.size() - 1;
   auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
-  if (scope.in_create || scope.in_merge) {
-    bool any_of_several = false;
-    if (node_atom.label_term_) {
-      node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
-        any_of_several = any_of_several || leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny;
-      });
-    }
-    if (any_of_several) {
-      throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
-    }
+  if ((scope.in_create || scope.in_merge) && node_atom.label_term_) {
+    node_atom.label_term_->ForEachDynamic([](const LabelTerm::Dynamic &leaf) {
+      if (leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny) {
+        throw SemanticException(
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+      }
+    });
   }
   if ((scope.in_create || scope.in_merge) && !labels) {
     throw SemanticException(
