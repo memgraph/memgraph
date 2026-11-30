@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -504,6 +505,12 @@ int StrippedQuery::MatchParameter(int start) const {
   max_len = std::max(max_len, MatchKeyword(after_ws));
   max_len = std::max(max_len, MatchDecimalInt(after_ws));
   if (max_len == 0) return 0;
+  // `$all(` and `$any(` open a dynamic label, not a parameter.
+  if (auto const name = std::string_view{original_}.substr(after_ws, max_len);
+      utils::IEquals(name, "all") || utils::IEquals(name, "any")) {
+    int const next = after_ws + max_len + MatchWhitespaceAndComments(after_ws + max_len);
+    if (next < len && original_[next] == '(') return 0;
+  }
   return 1 + ws + max_len;
 }
 

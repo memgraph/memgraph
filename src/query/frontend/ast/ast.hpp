@@ -1230,20 +1230,6 @@ class LabelsTest : public Expression {
     }
   }
 
-  LabelsTest(Expression *expression, const std::vector<QueryLabelType> &labels) : expression_(expression) {
-    auto &cnf = std::get<LabelCnf>(test_);
-    cnf.labels.reserve(labels.size());
-    for (const auto &label : labels) {
-      if (const auto *label_ix = std::get_if<LabelIx>(&label)) {
-        cnf.labels.push_back(*label_ix);
-      } else {
-        throw SemanticException(
-            "A label named by an expression can only be written by CREATE, not matched or tested. For a "
-            "label whose name contains a dot, put the name in backticks.");
-      }
-    }
-  }
-
   LabelsTest(Expression *expression, LabelTerm term) : expression_(expression), test_(std::move(term)) {}
 
  private:
