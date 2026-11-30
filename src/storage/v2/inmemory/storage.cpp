@@ -402,9 +402,6 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
               "storage directory, please stop it first before starting this "
               "process!",
               config_.durability.storage_directory);
-
-    // Holding the lock, no snapshot can be in progress, so every temporary snapshot file was interrupted.
-    durability::DeleteInterruptedSnapshotFiles(recovery_.snapshot_directory_);
   }
 
   if (config_.durability.recover_on_startup) {

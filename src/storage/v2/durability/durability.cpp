@@ -161,6 +161,7 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 }
 
 void DeleteInterruptedSnapshotFiles(const std::filesystem::path &snapshot_directory) {
+  if (!utils::DirExists(snapshot_directory)) return;
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
     if (!item.is_regular_file() || !IsSnapshotTmpFile(item.path())) continue;

@@ -1555,7 +1555,7 @@ TEST_P(DurabilityTest, SnapshotOnExit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(DurabilityTest, SnapshotInterruptedFilesDeletedOnStartup) {
+TEST_P(DurabilityTest, SnapshotInterruptedFilesIgnoredByRecoveryAndDeleted) {
   {
     memgraph::storage::Config config{
         .durability = {.storage_directory = storage_directory, .snapshot_on_exit = true},
@@ -1585,10 +1585,13 @@ TEST_P(DurabilityTest, SnapshotInterruptedFilesDeletedOnStartup) {
       .durability = {.storage_directory = storage_directory, .recover_on_startup = true},
       .salient = {.items = {.properties_on_edges = GetParam(), .storage_light_edge = GetParam().light_edge}},
   };
-  memgraph::dbms::Database db{config};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  VerifyDataset(db.storage(), DatasetType::ONLY_BASE, GetParam(), config.salient.items.enable_schema_info);
+  {
+    memgraph::dbms::Database db{config};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    VerifyDataset(db.storage(), DatasetType::ONLY_BASE, GetParam(), config.salient.items.enable_schema_info);
+  }
 
+  memgraph::storage::durability::DeleteInterruptedSnapshotFiles(snapshot_directory);
   ASSERT_FALSE(std::filesystem::exists(interrupted));
   ASSERT_FALSE(std::filesystem::exists(interrupted_part));
   ASSERT_EQ(GetSnapshotsList(), snapshots);

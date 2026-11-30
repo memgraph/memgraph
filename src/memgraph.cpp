@@ -303,6 +303,10 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   auto const mg_db_repl_tmp = data_directory / memgraph::storage::durability::kReplicationTmpDirectory;
   spdlog::trace("Deleting dir: {}", mg_db_repl_tmp);
   memgraph::utils::DeleteDir(mg_db_repl_tmp);
+  // A snapshot is written under a temporary name and renamed once complete; a crash mid-write leaves the temporary
+  // file behind.
+  memgraph::storage::durability::DeleteInterruptedSnapshotFiles(data_directory /
+                                                                memgraph::storage::durability::kSnapshotDirectory);
   // Optionally clean .old directories if flag set to false
   if (!FLAGS_storage_backup_dir_enabled) {
     // Delete .old for snapshots of the default db
@@ -320,6 +324,8 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   for (auto const &db : std::filesystem::directory_iterator(dbs, ec)) {
     memgraph::utils::DeleteDir(db.path() / "tmp");
     memgraph::utils::DeleteDir(db.path() / memgraph::storage::durability::kReplicationTmpDirectory);
+    memgraph::storage::durability::DeleteInterruptedSnapshotFiles(db.path() /
+                                                                  memgraph::storage::durability::kSnapshotDirectory);
     if (!FLAGS_storage_backup_dir_enabled) {
       auto const db_snp_old = db.path() / "snapshots" / ".old";
       auto const db_wal_old = db.path() / "wal" / ".old";
@@ -563,7 +569,6 @@ int main(int argc, char **argv) {
   }
 
   auto data_directory = std::filesystem::path(FLAGS_data_directory);
-  CleanDataDir(data_directory);
   memgraph::flags::CleanLogsDir();
 
   memgraph::utils::EnsureDirOrDie(data_directory);
@@ -586,6 +591,9 @@ int main(int argc, char **argv) {
             FLAGS_data_dir_lock_acquisition_timeout_sec);
 
   spdlog::trace("Successfully acquired lock on data directory");
+  // Only once the lock is held, so a second process started on the same directory can't delete files the running
+  // instance is still writing.
+  CleanDataDir(data_directory);
 
   const auto memory_limit = memgraph::flags::GetMemoryLimit();
   // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
