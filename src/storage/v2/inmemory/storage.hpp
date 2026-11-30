@@ -114,7 +114,8 @@ class InMemoryStorage final : public Storage {
     AbortSnapshot,
     AlreadyRunning,
     NothingNewToWrite,
-    NoSpaceLeft
+    NoSpaceLeft,
+    RenameFailed
   };
 
   static const char *CreateSnapshotErrorToString(CreateSnapshotError error) {
@@ -130,6 +131,8 @@ class InMemoryStorage final : public Storage {
         return "Nothing has been written since the last snapshot";
       case NoSpaceLeft:
         return "Not enough disk space to write the snapshot";
+      case RenameFailed:
+        return "Couldn't rename the complete snapshot to its final name";
       default:
         return "Unknown error";
     }

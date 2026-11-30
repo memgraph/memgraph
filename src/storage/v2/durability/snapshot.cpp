@@ -14645,7 +14645,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
                   path);
     std::error_code ec;
     std::filesystem::remove(tmp_path, ec);
-    return std::unexpected{SnapshotCreationError::kAborted};
+    return std::unexpected{SnapshotCreationError::kRenameFailed};
   }
   auto const snapshot_size = std::filesystem::file_size(path);
   spdlog::info("snapshot complete: {} ({} vertices, {} edges, {:.1f} MiB, {:.2f}s)",
