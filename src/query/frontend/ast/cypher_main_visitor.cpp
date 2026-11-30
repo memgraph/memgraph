@@ -3367,10 +3367,14 @@ bool NamesALabelByPropertyLookup(const LabelTerm &term) {
                     term.node);
 }
 
+bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
+
 /// A label named by a property lookup (`m.k`) is written only, so only a conjunction can hold one: an
 /// alternative leaves no one set of labels to write.
 LabelTerm OnlyConjoined(LabelTerm term) {
-  if (NamesALabelByPropertyLookup(term) && !term.Conjunction()) {
+  const auto *conjunction = term.As<LabelTerm::And>();
+  const bool conjoined = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
+  if (NamesALabelByPropertyLookup(term) && !conjoined) {
     throw SyntaxException(
         "A label named by an expression can only be joined by ':' or '&'. For a label whose name contains a "
         "dot, put the name in backticks.");
