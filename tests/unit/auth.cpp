@@ -2416,6 +2416,12 @@ TEST(AuthWithoutStorage, PropertyAccessPermissionsWeakDenyOverriddenOnOtherMatch
   EXPECT_EQ(Merge(strong_wildcard, grant_ab).Has(a, "foo", read), PermissionLevel::DENY);
   EXPECT_EQ(Merge(Merge(strong_wildcard, grant_ab), weak_a).Has(a, "foo", read), PermissionLevel::DENY);
 
+  EXPECT_EQ(Merge(grant, strong_wildcard).Has(a, "foo", read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(Merge(grant, strong_wildcard), weak_a).Has(a, "foo", read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(Merge(grant, weak_a), strong_wildcard).Has(a, "foo", read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(Merge(strong_wildcard, weak_a), grant).Has(a, "foo", read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(grant, Merge(strong_wildcard, weak_a)).Has(a, "foo", read), PermissionLevel::GRANT);
+
   PropertyAccessPermissions crossed_a;
   crossed_a.Grant({"A"}, "foo", read);
   crossed_a.Deny({"B"}, "foo", read, MatchingMode::ANY, DenyStrength::WEAK);
