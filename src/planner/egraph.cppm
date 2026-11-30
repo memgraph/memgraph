@@ -246,14 +246,14 @@ struct MergeResult {
   bool did_merge;      // true if merge was performed (false if already equivalent)
 };
 
-/// Internal type for hashcons storage
+/// Internal type for hashcons storage: the e-node holding a canonical form.
+/// Its e-class is not stored. An e-node's id is the id of the e-class it was
+/// created in, and merges only ever join its e-class to others, so the
+/// union-find finds its current e-class from its own id; storing the e-class
+/// would need updating on every merge, for every e-node of the merged class.
 struct ENodeInfo {
-  // Returns info with canonical e-class ID
-  auto UpdatedInfo(UnionFind &uf) const -> ENodeInfo {
-    return {.current_eclassid = canonical_eclass(uf, current_eclassid), .enode_id = enode_id};
-  }
+  [[nodiscard]] auto eclass(UnionFind &uf) const -> EClassId { return canonical_eclass(uf, enode_id); }
 
-  EClassId current_eclassid;
   ENodeId enode_id;
 };
 
@@ -793,13 +793,13 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, uint64_t disambiguator, An
 
   auto it = hashcons_.find(ENodeRef{canonical_node});
   if (it != hashcons_.end()) {
-    auto updated = it->second.UpdatedInfo(union_find_);
+    auto const existing_eclass = it->second.eclass(union_find_);
     // Seed-purity check (see SymbolMakeTraits): merge the kept analysis into the
     // discarded seed - no-op on agreement, throws if a trait broke the contract.
     // Catches a mismatch only when the kept class already holds the fact.
     // Fact-free analyses (e.g. NoAnalysis) supply a no-op merge.
-    seed.merge(eclass(updated.current_eclassid).analysis());
-    return {.eclass_id = updated.current_eclassid, .enode_id = updated.enode_id, .did_insert = false};
+    seed.merge(eclass(existing_eclass).analysis());
+    return {.eclass_id = existing_eclass, .enode_id = it->second.enode_id, .did_insert = false};
   }
 
   auto new_id = union_find_.MakeSet();
@@ -807,7 +807,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, uint64_t disambiguator, An
   auto new_enode_id = ENodeId{new_id};
 
   auto enode_ref = intern_enode(std::move(canonical_node));
-  hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
+  hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
   classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
   canonical_eclasses_.add(new_eclass_id);
   mark_changed(new_eclass_id);
@@ -825,10 +825,10 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 
   auto it = hashcons_.find(ENodeRef{canonical_node});
   if (it != hashcons_.end()) {
-    auto updated = it->second.UpdatedInfo(union_find_);
+    auto const existing_eclass = it->second.eclass(union_find_);
     // Same seed-purity check as the leaf overload above.
-    seed.merge(eclass(updated.current_eclassid).analysis());
-    return {.eclass_id = updated.current_eclassid, .enode_id = updated.enode_id, .did_insert = false};
+    seed.merge(eclass(existing_eclass).analysis());
+    return {.eclass_id = existing_eclass, .enode_id = it->second.enode_id, .did_insert = false};
   }
 
   auto new_id = union_find_.MakeSet();
@@ -836,7 +836,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
   auto new_enode_id = ENodeId{new_id};
 
   auto enode_ref = intern_enode(std::move(canonical_node));
-  hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
+  hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
   classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
 
   // Update parent lists for children - ESSENTIAL for congruence closure
@@ -1020,33 +1020,33 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_eclass(EClass<Analysis> const &ec
 template <typename Symbol, typename Analysis>
 auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId eclass_id) -> RepairResult {
   auto &enode = get_enode(enode_id);
-  auto old_it = hashcons_.find(ENodeRef{enode});
-  assert(old_it != hashcons_.end() && "canonical e-node must exist in hashcons");
   assert(canonical_eclass(union_find_, eclass_id) == eclass_id);
 
-  // Canonicalize the enode in place
-  auto const changed = enode.canonicalize_in_place(union_find_);
-  if (changed) {
-    // remove stale hashcons entry
-    hashcons_.erase(old_it);
+  // An e-node whose children are all canonical keeps its hashcons entry as it
+  // is: the entry names the e-node, not its e-class, so a merge of the e-node's
+  // own e-class changes nothing there. That is every e-node of a merged class
+  // whose children did not move, so this check is most of what repair costs.
+  auto const moved = std::ranges::any_of(
+      enode.children(), [this](EClassId child) { return canonical_eclass(union_find_, child) != child; });
+  if (!moved) return {};
 
-    // Enter the canonical form, or find the e-node that already holds it: one
-    // probe, where looking up and then inserting took two.
-    auto const [existing_it, inserted] =
-        hashcons_.try_emplace(ENodeRef{enode}, ENodeInfo{.current_eclassid = eclass_id, .enode_id = enode_id});
-    if (!inserted) {
-      // Duplicate! This enode canonicalizes to the same form as an existing one.
-      // The duplicate's e-class should be merged with the existing e-node's e-class.
-      auto existing_eclass = canonical_eclass(union_find_, existing_it->second.current_eclassid);
+  // The entry is keyed by the e-node itself, so it leaves before the children
+  // change under it.
+  auto const old_it = hashcons_.find(ENodeRef{enode});
+  assert(old_it != hashcons_.end() && "canonical e-node must exist in hashcons");
+  hashcons_.erase(old_it);
+  enode.canonicalize_in_place(union_find_);
 
-      auto merge_target = (existing_eclass != eclass_id) ? std::optional{existing_eclass} : std::nullopt;
-      return {.merge_target = merge_target, .duplicate_enode = enode_id};
-    }
-  } else {
-    // ensure updated eclass
-    old_it->second.current_eclassid = eclass_id;
+  // Enter the canonical form, or find the e-node that already holds it, in one
+  // probe.
+  auto const [existing_it, inserted] = hashcons_.try_emplace(ENodeRef{enode}, ENodeInfo{.enode_id = enode_id});
+  if (!inserted) {
+    // Duplicate: the e-node canonicalises to a form another e-node already
+    // holds, so the two e-classes merge and this e-node is dropped.
+    auto const existing_eclass = existing_it->second.eclass(union_find_);
+    auto merge_target = (existing_eclass != eclass_id) ? std::optional{existing_eclass} : std::nullopt;
+    return {.merge_target = merge_target, .duplicate_enode = enode_id};
   }
-
   return {};
 }
 
