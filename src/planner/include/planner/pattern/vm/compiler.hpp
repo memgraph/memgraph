@@ -788,7 +788,8 @@ auto PatternsCompiler<Symbol>::emit_symbol_eclass_iter(SymbolWithChildren<Symbol
   auto eclass_reg = alloc_eclass_reg();
   // No mark: retirement leaves each live e-class named by one id, so the loop
   // cannot repeat a settled candidate. It can repeat one merged earlier in the
-  // same pass, before retirement runs, which costs only a duplicate match.
+  // same pass, before retirement runs; Yield drops the repeated tuple, so that
+  // costs a wasted traversal, not a duplicate match.
   auto [exhaust, loop] = emit_iter_loop(Instruction::iter_symbol_eclasses(eclass_reg, sym_idx, backtrack),
                                         Instruction::next_symbol_eclass(eclass_reg, backtrack),
                                         std::nullopt);

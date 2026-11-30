@@ -64,6 +64,23 @@ TEST_F(MatchIndexTest, MergedAwayIdIsNotReportedAfterIncrementalUpdate) {
   EXPECT_EQ(entries.front(), egraph.find(f_a));
 }
 
+// Retiring alone, as a pass does after merges that created nothing, keeps
+// every symbol the merged classes held indexed under the class that remains.
+// One of the two ids is absorbed, so this holds whichever survives.
+TEST_F(MatchIndexTest, RetireKeepsTheAbsorbedClassSymbols) {
+  auto const a = leaf(Op::A);
+  auto const f_b = node(Op::F, leaf(Op::B));
+  matcher.rebuild_index();
+
+  merge(a, f_b);
+  egraph.rebuild(proc_ctx_);
+  matcher.retire(egraph.retired_eclasses());
+
+  auto const merged = egraph.find(a);
+  EXPECT_EQ(EntriesFor(matcher, Op::A), std::vector{merged});
+  EXPECT_EQ(EntriesFor(matcher, Op::F), std::vector{merged});
+}
+
 // A merged class is one root candidate, which is what lets the symbol-rooted
 // loop drop its duplicate suppression.
 TEST_F(MatchIndexTest, MergedClassIsOneRootCandidate) {
