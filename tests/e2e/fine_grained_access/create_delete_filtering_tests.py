@@ -700,6 +700,8 @@ def test_set_dynamic_label_granted(switch):
     cursor = user_connection.cursor()
     assert error_of(cursor, "MATCH (n:test_delete) SET n:Allowed;") == "<no error>"
     assert error_of(cursor, "MATCH (n:test_delete) WITH n, 'AllowedToo' AS l SET n:$(l);") == "<no error>"
+    results = common.execute_and_fetch_all(cursor, "MATCH (n:test_delete) RETURN n:Allowed AND n:AllowedToo;")
+    assert results == [(True,)]
 
 
 @pytest.mark.parametrize("switch", [False, True])

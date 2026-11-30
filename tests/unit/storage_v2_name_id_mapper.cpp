@@ -52,7 +52,7 @@ TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
   EXPECT_FALSE(storage.NameToLabelIfExists("Missing").has_value());
   const auto seen = storage.NameToLabel("Seen");
   EXPECT_EQ(storage.NameToLabelIfExists("Seen"), seen);
-  EXPECT_FALSE(storage.NameToLabelIfExists("Missing").has_value());
-  // The misses took no id: the next name gets the one after "Seen".
+  EXPECT_FALSE(storage.NameToLabelIfExists("MissingAfterSeen").has_value());
+  // The miss took no id: the next name gets the one after "Seen".
   EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
