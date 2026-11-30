@@ -16,7 +16,7 @@ from functools import partial
 
 import interactive_mg_runner
 import pytest
-from common import connect, execute_and_fetch_all, get_data_path, get_logs_path
+from common import connect, execute_and_fetch_all, get_data_path, get_logs_path, show_instances
 from mg_utils import mg_sleep_and_assert
 
 interactive_mg_runner.SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -328,7 +328,7 @@ def test_primary_region(test_name):
 
 
 def current_main(cursor):
-    return next((row[0] for row in execute_and_fetch_all(cursor, "SHOW INSTANCES") if row[-1] == "main"), None)
+    return next((row[0] for row in show_instances(cursor) if row[-1] == "main"), None)
 
 
 def test_region_replication_mode(test_name):
