@@ -39,7 +39,6 @@ module;
 #include <utility>
 #include <vector>
 
-#include <boost/container/flat_set.hpp>
 #include <boost/container/small_vector.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
@@ -56,7 +55,6 @@ export import :enode;
 export import :eclass;
 
 // Internal dependencies (not exported to consumers)
-import memgraph.planner.core.constants;
 import memgraph.planner.core.union_find;
 
 export namespace memgraph::planner::core {
@@ -208,7 +206,10 @@ struct EGraphBase {
 
  protected:
   mutable UnionFind union_find_;
-  boost::unordered_flat_set<EClassId> rebuild_worklist_;
+  // E-classes whose parents rebuild must repair, as raw ids, repeats
+  // included: merges append, and rebuild canonicalises and dedupes each round
+  // at once.
+  std::vector<EClassId> rebuild_worklist_;
   // Raw (pre-canonicalization) ids of e-classes changed since clear_touched(),
   // repeats included; see touched_eclasses_into() for the read contract.
   // Vectors here and below, as each is only appended to, read whole and
@@ -264,7 +265,8 @@ struct BaseProcessingContext {
   ENodeContext enode_context;
   UnionFindContext union_find_context;
   std::vector<strong::underlying_type_t<EClassId>> canonical_eclass_ids;
-  boost::container::flat_set<EClassId> canonicalized_chunk;
+  /// One round of rebuild's worklist, canonicalised and deduped.
+  std::vector<EClassId> rebuild_batch;
 
   /// Deferred duplicate removals for repair_hashcons_eclass.
   std::vector<ENodeId> pending_duplicate_removals;
@@ -291,14 +293,7 @@ struct BaseProcessingContext {
  * Contains reusable buffers and state
  */
 template <typename Symbol>
-struct ProcessingContext : BaseProcessingContext {
-  ProcessingContext() { canonicalized_chunk.reserve(REBUILD_BATCH_SIZE); }
-
-  auto rebuild_canonicalized_chunk_container() -> boost::container::flat_set<EClassId> & {
-    canonicalized_chunk.clear();
-    return canonicalized_chunk;
-  }
-};
+struct ProcessingContext : BaseProcessingContext {};
 
 /**
  * A vector whose elements never move. Elements live in segments that double
@@ -873,7 +868,7 @@ auto EGraph<Symbol, Analysis>::merge(EClassId a, EClassId b) -> MergeResult {
   auto other_id = EClassId{(merged_result == canonical_a) ? canonical_b : canonical_a};
 
   // defer hashcons and congruence processing
-  rebuild_worklist_.insert(merged_id);
+  rebuild_worklist_.push_back(merged_id);
   // Record the change for the per-pass touched-set. Cascade merges during
   // rebuild re-enter here, so this captures the full cascade.
   mark_changed(merged_id);
@@ -920,44 +915,35 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
   if (rebuild_worklist_.empty()) [[unlikely]]
     return;
 
-  auto &canonicalized_chunk = ctx.rebuild_canonicalized_chunk_container();
+  // Each round takes what is queued, canonicalises and dedupes it at once,
+  // and repairs those classes in ascending id order, as the Rust port does.
+  // Merges the round makes queue their roots for the next round. The batch
+  // and the worklist trade buffers, so neither allocates once grown.
+  auto &batch = ctx.rebuild_batch;
+  while (!rebuild_worklist_.empty()) {
+    batch.swap(rebuild_worklist_);
+    rebuild_worklist_.clear();
+    for (auto &id : batch) id = canonical_eclass(union_find_, id);
+    std::ranges::sort(batch);
+    auto const [first, last] = std::ranges::unique(batch);
+    batch.erase(first, last);
 
-  auto const chunk_processor = [&] {
-    for (EClassId eclass_id : canonicalized_chunk) {
+    for (auto const eclass_id : batch) {
       auto *found = classes_.find(eclass_id);
       if (found == nullptr) [[unlikely]] {
-        // This is possible if during process_parents we have merged
-        // eclass_id with another eclass. In that case the merged eclass will exist
-        // in the rebuild_worklist_ for the next iteration of todos
+        // Merged away earlier in this round; its root is queued for the next.
         continue;
       }
-      auto const &eclass = *found;
-      auto canonical_after_repair = repair_hashcons_eclass(eclass, eclass_id, ctx);
-
-      // Re-lookup the class since it might have been merged during repair
+      auto const canonical_after_repair = repair_hashcons_eclass(*found, eclass_id, ctx);
+      // Repair can merge this class into another.
       if (canonical_after_repair != eclass_id) {
         found = classes_.find(canonical_after_repair);
         assert(found != nullptr);
       }
       process_parents(*found, ctx);
     }
-  };
-
-  while (!rebuild_worklist_.empty()) {
-    auto todo = std::exchange(rebuild_worklist_, {});
-    for (EClassId eclass_id : todo) {
-      // canonical + deduplication
-      auto canonical = canonical_eclass(union_find_, eclass_id);
-      auto [_, inserted] = canonicalized_chunk.insert(canonical);
-
-      if (inserted && canonicalized_chunk.size() == REBUILD_BATCH_SIZE) [[unlikely]] {
-        chunk_processor();
-        canonicalized_chunk.clear();
-      }
-    }
-    // ensure we process remaining incomplete chunk
-    chunk_processor();
   }
+  batch.clear();
   compact_disturbed_parents();
 }
 
@@ -1096,7 +1082,7 @@ auto EGraph<Symbol, Analysis>::merge_all(std::span<const uint32_t> canonical_ids
   }
 
   auto merged_root = EClassId{union_find_.UnionSets(canonical_ids, uf_ctx)};
-  rebuild_worklist_.insert(merged_root);
+  rebuild_worklist_.push_back(merged_root);
   mark_changed(merged_root);
 
   auto *merged = classes_.find(merged_root);
