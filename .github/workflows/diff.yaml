@@ -189,8 +189,8 @@ jobs:
       # (repo variable DIFF_PR_LANES_PER_USER, default 3); a PR is assigned to
       # lane (PR number % N). The self-hosted jobs below use this as a
       # job-level concurrency group with `queue: max`, so at most N runs per
-      # user per job type execute at once and the rest wait in FIFO order
-      # without occupying a runner. Every other event (merge_group,
+      # user per job type execute at once and the rest wait in the group's
+      # queue without occupying a runner. Every other event (merge_group,
       # workflow_dispatch, workflow_call) gets a group unique to this run,
       # so it is never throttled.
       - name: Set up per-user throttling
@@ -202,6 +202,10 @@ jobs:
           LANES: ${{ vars.DIFF_PR_LANES_PER_USER || '3' }}
           RUN_ID: ${{ github.run_id }}
         run: |
+          if [[ ! "$LANES" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::warning::DIFF_PR_LANES_PER_USER='$LANES' is not a positive integer; using 3"
+            LANES=3
+          fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             group="diff-pr-${ACTOR}-lane-$(( PR_NUMBER % LANES ))"
           else
