@@ -29,7 +29,6 @@ module;
 #endif
 
 #include <bit>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -37,6 +36,7 @@ module;
 #include <span>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <boost/container/flat_set.hpp>
@@ -301,26 +301,113 @@ struct ProcessingContext : BaseProcessingContext {
 };
 
 /**
+ * A vector whose elements never move. Elements live in segments that double
+ * in size, the first holding 2^FirstSegmentBits: a reference stays valid as the
+ * vector grows, the way std::deque keeps one, while an index costs a few bit
+ * operations instead of the division and block-map read std::deque pays for
+ * its small fixed blocks, and neighbouring ids share a segment.
+ */
+template <typename T, std::size_t FirstSegmentBits = 4>
+class StableVector {
+  static constexpr std::size_t kFirst = std::size_t{1} << FirstSegmentBits;
+
+ public:
+  StableVector() = default;
+  StableVector(StableVector const &) = delete;
+  auto operator=(StableVector const &) -> StableVector & = delete;
+
+  StableVector(StableVector &&other) noexcept
+      : segments_(std::exchange(other.segments_, {})), size_(std::exchange(other.size_, 0)) {}
+
+  auto operator=(StableVector &&other) noexcept -> StableVector & {
+    if (this != &other) {
+      release();
+      segments_ = std::exchange(other.segments_, {});
+      size_ = std::exchange(other.size_, 0);
+    }
+    return *this;
+  }
+
+  ~StableVector() { release(); }
+
+  [[nodiscard]] inline auto operator[](std::size_t index) -> T & { return *slot(index); }
+
+  [[nodiscard]] inline auto operator[](std::size_t index) const -> T const & { return *slot(index); }
+
+  [[nodiscard]] inline auto size() const -> std::size_t { return size_; }
+
+  template <typename... Args>
+  auto emplace_back(Args &&...args) -> T & {
+    if (size_ == capacity()) {
+      segments_.push_back(std::allocator<T>{}.allocate(kFirst << segments_.size()));
+    }
+    auto *element = std::construct_at(slot(size_), std::forward<Args>(args)...);
+    ++size_;
+    return *element;
+  }
+
+  /// Allocates the segments `capacity` elements need, constructing nothing.
+  void reserve(std::size_t capacity) {
+    while (this->capacity() < capacity) {
+      segments_.push_back(std::allocator<T>{}.allocate(kFirst << segments_.size()));
+    }
+  }
+
+  /// Destroys every element and keeps the segments for reuse.
+  void clear() {
+    for (std::size_t index = 0; index < size_; ++index) std::destroy_at(slot(index));
+    size_ = 0;
+  }
+
+ private:
+  /// Element `index` is at offset `index + kFirst - 2^k` of segment
+  /// `k - FirstSegmentBits`, where 2^k is the largest power of two not above
+  /// `index + kFirst`.
+  [[nodiscard]] inline auto slot(std::size_t index) const -> T * {
+    auto const shifted = index + kFirst;
+    auto const top = static_cast<std::size_t>(std::bit_width(shifted)) - 1;
+    return segments_[top - FirstSegmentBits] + (shifted - (std::size_t{1} << top));
+  }
+
+  [[nodiscard]] inline auto capacity() const -> std::size_t { return (kFirst << segments_.size()) - kFirst; }
+
+  void release() {
+    clear();
+    for (std::size_t segment = 0; segment < segments_.size(); ++segment) {
+      std::allocator<T>{}.deallocate(segments_[segment], kFirst << segment);
+    }
+    segments_.clear();
+  }
+
+  std::vector<T *> segments_;
+  std::size_t size_ = 0;
+};
+
+/**
  * E-classes by id. Ids are dense, handed out one per e-node by the union-find,
  * so a vector indexed by id finds a class without hashing. A slot is empty
- * once its class has been merged into another. Classes are held by pointer so
- * a reference to one stays valid while others are added.
+ * once its class has been merged into another. Classes are held in place, in
+ * storage that never moves, so a reference to one stays valid while others
+ * are added and reaching one costs no extra indirection.
  */
 template <typename Analysis>
 class ClassTable {
  public:
   auto find(EClassId id) const -> EClass<Analysis> * {
     auto const index = static_cast<std::size_t>(id.value_of());
-    return index < slots_.size() ? slots_[index].get() : nullptr;
+    if (index >= slots_.size()) return nullptr;
+    auto &slot = const_cast<std::optional<EClass<Analysis>> &>(slots_[index]);
+    return slot ? &*slot : nullptr;
   }
 
   [[nodiscard]] inline auto contains(EClassId id) const -> bool { return find(id) != nullptr; }
 
-  void emplace(EClassId id, std::unique_ptr<EClass<Analysis>> eclass) {
+  template <typename... Args>
+  void emplace(EClassId id, Args &&...args) {
     auto const index = static_cast<std::size_t>(id.value_of());
-    if (index >= slots_.size()) slots_.resize(index + 1);
+    while (slots_.size() <= index) slots_.emplace_back();
     assert(!slots_[index] && "e-class id already in use");
-    slots_[index] = std::move(eclass);
+    slots_[index].emplace(std::forward<Args>(args)...);
     ++size_;
   }
 
@@ -345,14 +432,14 @@ class ClassTable {
   /// The live classes in id order, as (id, class) pairs.
   auto entries() const {
     return std::views::iota(std::size_t{0}, slots_.size()) |
-           std::views::filter([this](std::size_t index) { return slots_[index] != nullptr; }) |
+           std::views::filter([this](std::size_t index) { return slots_[index].has_value(); }) |
            std::views::transform([this](std::size_t index) {
              return std::make_pair(EClassId{static_cast<uint32_t>(index)}, std::cref(*slots_[index]));
            });
   }
 
  private:
-  std::vector<std::unique_ptr<EClass<Analysis>>> slots_;
+  StableVector<std::optional<EClass<Analysis>>> slots_;
   std::size_t size_ = 0;
 };
 
@@ -691,7 +778,7 @@ struct EGraph : private detail::EGraphBase {
 
   ClassTable<Analysis> classes_;
   boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo> hashcons_;
-  std::deque<ENode<Symbol>> enode_storage_;
+  StableVector<ENode<Symbol>> enode_storage_;
   EClassSet canonical_eclasses_;
 };
 
@@ -721,7 +808,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, uint64_t disambiguator, An
 
   auto enode_ref = intern_enode(std::move(canonical_node));
   hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
-  classes_.emplace(new_eclass_id, std::make_unique<EClass<Analysis>>(new_enode_id, std::move(seed)));
+  classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
   canonical_eclasses_.add(new_eclass_id);
   mark_changed(new_eclass_id);
 
@@ -750,7 +837,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 
   auto enode_ref = intern_enode(std::move(canonical_node));
   hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
-  classes_.emplace(new_eclass_id, std::make_unique<EClass<Analysis>>(new_enode_id, std::move(seed)));
+  classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
 
   // Update parent lists for children - ESSENTIAL for congruence closure
   for (EClassId child_id : enode_ref.value().children()) {
