@@ -937,14 +937,9 @@ bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
   return true;
 }
 
-bool SymbolGenerator::PreVisit(SetLabels &set_labels) {
+bool SymbolGenerator::PreVisit(SetLabels & /*set_labels*/) {
   auto &scope = scopes_.back();
   scope.in_set_labels = true;
-  for (auto &label : set_labels.labels_) {
-    if (auto *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-    }
-  }
 
   return true;
 }
@@ -956,14 +951,9 @@ bool SymbolGenerator::PostVisit(SetLabels & /*set_labels*/) {
   return true;
 }
 
-bool SymbolGenerator::PreVisit(RemoveLabels &remove_labels) {
+bool SymbolGenerator::PreVisit(RemoveLabels & /*remove_labels*/) {
   auto &scope = scopes_.back();
   scope.in_remove_labels = true;
-  for (auto &label : remove_labels.labels_) {
-    if (auto *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-    }
-  }
 
   return true;
 }

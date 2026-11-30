@@ -2986,6 +2986,9 @@ class SetLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }
@@ -3056,6 +3059,9 @@ class RemoveLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }

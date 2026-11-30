@@ -3350,7 +3350,7 @@ LabelTerm Combine(std::vector<LabelTerm> operands) {
 
 bool NamesALabelByExpression(const LabelTerm &term) {
   return std::visit(memgraph::utils::Overloaded{
-                        [](const LabelTerm::Dynamic &) { return true; },
+                        [](const LabelTerm::Dynamic &leaf) { return leaf.legacy; },
                         [](const LabelTerm::Label &) { return false; },
                         [](const LabelTerm::Wildcard &) { return false; },
                         [](const LabelTerm::Not &negation) { return NamesALabelByExpression(*negation.operand); },
@@ -3432,7 +3432,9 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContex
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctContext *ctx) {
-  if (auto *dynamic = ctx->dynamicLabel()) return LabelTerm{LabelTerm::Dynamic{DynamicLabelFrom(dynamic)}};
+  if (auto *dynamic = ctx->dynamicLabel()) {
+    return LabelTerm{LabelTerm::Dynamic{.expression = DynamicLabelFrom(dynamic), .legacy = true}};
+  }
   return LabelTermFrom(ctx->labelTermNot());
 }
 
@@ -3487,7 +3489,7 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   std::vector<LabelTerm> leaves;
   for (auto *segment : segments) {
     if (auto *dynamic = dynamic_of(segment)) {
-      leaves.push_back(LabelTerm{LabelTerm::Dynamic{DynamicLabelFrom(dynamic)}});
+      leaves.push_back(LabelTerm{LabelTerm::Dynamic{.expression = DynamicLabelFrom(dynamic), .legacy = true}});
       continue;
     }
     auto *leaf = PlainLabelLeaf(term_of(segment));

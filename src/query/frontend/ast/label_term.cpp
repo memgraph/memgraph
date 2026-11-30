@@ -35,7 +35,9 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
   };
   return std::visit(utils::Overloaded{
                         [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
-                        [&](const Dynamic &leaf) { return LabelTerm{Dynamic{leaf.expression->Clone(storage)}}; },
+                        [&](const Dynamic &leaf) {
+                          return LabelTerm{Dynamic{leaf.expression->Clone(storage), leaf.quantifier, leaf.legacy}};
+                        },
                         [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
                         [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
                         [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
@@ -47,7 +49,10 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
 std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   auto leaf = [](const LabelTerm &term) -> std::optional<QueryLabelType> {
     if (const auto *label = term.As<Label>()) return label->label;
-    if (const auto *dynamic = term.As<Dynamic>()) return dynamic->expression;
+    // A `$any` leaf needs one of its names, which a list of labels to write cannot state.
+    if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->quantifier == Dynamic::Quantifier::kAll) {
+      return dynamic->expression;
+    }
     return std::nullopt;
   };
   if (auto single = leaf(*this)) return std::vector{*single};
@@ -61,6 +66,12 @@ std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
     labels.push_back(*label);
   }
   return labels;
+}
+
+bool LabelTerm::HasRuntimeLeaf() const {
+  bool found = false;
+  ForEachDynamic([&](const Dynamic &leaf) { found = found || !leaf.legacy; });
+  return found;
 }
 
 namespace {
