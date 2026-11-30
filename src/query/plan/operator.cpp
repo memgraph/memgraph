@@ -618,7 +618,7 @@ enum class LabelLookup : uint8_t { kIntern, kIfExists };
 /// an error once the subject is a node, and nothing for a null subject, so the error waits in `unnamed_error`.
 struct RowLabels {
   std::vector<storage::LabelId> ids;
-  std::optional<std::string> unnamed_error;
+  const char *unnamed_error{nullptr};
 };
 
 /// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
@@ -658,8 +658,7 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
           if (!name || name->empty()) {
             if (!row.unnamed_error) {
               row.unnamed_error = name ? "A dynamic label must not be empty."
-                                       : "A dynamic label must be a STRING or a LIST of STRINGs, "
-                                         "got null.";
+                                       : "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
             }
             return;
           }
@@ -673,14 +672,14 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
   return row;
 }
 
-}  // namespace
-
 std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
                                              ExpressionEvaluator &evaluator, DbAccessor *dba) {
   auto row = EvaluateRowLabels(labels, evaluator, dba, LabelLookup::kIntern);
-  if (row.unnamed_error) throw QueryRuntimeException(*row.unnamed_error);
+  if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
   return std::move(row.ids);
 }
+
+}  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
                                      DbAccessor *dba) {
@@ -7097,7 +7096,7 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto add_label = [&](TypedValue &vertex_value) {
     // Skip setting labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    if (row.unnamed_error) throw QueryRuntimeException(*row.unnamed_error);
+    if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
     auto &vertex = vertex_value.ValueVertex();
 
@@ -7474,7 +7473,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto remove_label = [&](TypedValue &vertex_value) {
     // Skip removing labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    if (row.unnamed_error) throw QueryRuntimeException(*row.unnamed_error);
+    if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
     auto &vertex = vertex_value.ValueVertex();
 

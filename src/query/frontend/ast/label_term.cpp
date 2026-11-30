@@ -68,12 +68,6 @@ std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   return labels;
 }
 
-bool LabelTerm::HasRuntimeLeaf() const {
-  bool found = false;
-  ForEachDynamic([&](const Dynamic &leaf) { found = found || !leaf.legacy; });
-  return found;
-}
-
 namespace {
 
 bool IsLabel(const LabelTerm &term) { return term.As<LabelTerm::Label>() != nullptr; }

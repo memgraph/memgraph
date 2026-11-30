@@ -1536,7 +1536,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   /// The labels one `labelName` leaf stands for. A `$param` bound to a list stands for several, read as a
   /// conjunction, which is what the colon form has always done with such a parameter.
   std::vector<QueryLabelType> LabelsFromLabelName(MemgraphCypher::LabelNameContext *ctx);
-  std::vector<LabelIx> LabelsFromLabelLeaf(MemgraphCypher::LabelLeafContext *ctx);
+  LabelTerm LabelTermFrom(MemgraphCypher::LabelLeafContext *ctx);
   std::vector<LabelIx> LabelsFromParameter(MemgraphCypher::ParameterContext *ctx);
 
   /// A `variable.prop` label, which only CREATE accepts.
@@ -1544,6 +1544,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
   Expression *DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx);
   SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
+  /// The `$(x)`, `$all(x)` or `$any(x)` leaf; `DynamicLabelFrom` reads the legacy `m.k` one.
   LabelTerm RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
