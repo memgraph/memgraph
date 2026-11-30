@@ -28,6 +28,7 @@
 ///   bool assert_gt(a, b, fmt_str, args...)
 ///   bool assert_eq(a, b, fmt_str, args...)
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -629,18 +630,23 @@ void ValidateCheckEClassEq(Reporter &r, std::span<Instruction const> code, auto 
   }
 }
 
-/// GetENodeEClass immediately followed by BindSlot or IterParents.
+/// The e-class GetENodeEClass takes is later bound (BindSlot), checked against
+/// a bound variable (CheckSlot) or climbed from (IterParents). A parent walk may
+/// handle the parent's other children first.
 template <typename Reporter>
 void ValidateGetENodeEClassUsage(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {
     if (code[i].op != VMOp::GetENodeEClass) continue;
-    if (!r.assert_lt(i + 1, code.size(), "GetENodeEClass at {} is the last instruction\nBytecode:\n{}", i, bc)) return;
-    auto next_op = code[i + 1].op;
-    r.expect_true(next_op == VMOp::BindSlot || next_op == VMOp::IterParents,
-                  "GetENodeEClass at {} followed by {}, expected BindSlot or IterParents\nBytecode:\n{}",
-                  i,
-                  op_name(next_op),
-                  bc);
+    auto const used = std::ranges::any_of(code.subspan(i + 1), [reg = code[i].dst](Instruction const &later) {
+      auto const reads = later.op == VMOp::BindSlot || later.op == VMOp::CheckSlot || later.op == VMOp::IterParents;
+      return reads && later.src == reg;
+    });
+    r.expect_true(
+        used,
+        "GetENodeEClass at {} writes rc{}, which no later BindSlot, CheckSlot or IterParents reads\nBytecode:\n{}",
+        i,
+        code[i].dst,
+        bc);
   }
 }
 
