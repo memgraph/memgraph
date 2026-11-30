@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -35,9 +36,13 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// The `variable.prop` that names a label, which only CREATE reads.
+  /// A label named at runtime: `$(expr)`, `$all(expr)`, `$any(expr)`, or the legacy `variable.prop` that only
+  /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
+    enum class Quantifier : uint8_t { kAll, kAny };
     Expression *expression{nullptr};
+    Quantifier quantifier{Quantifier::kAll};
+    bool legacy{false};
   };
 
   /// `%`: the node carries any label.
@@ -86,6 +91,13 @@ struct LabelTerm {
   /// Only a conjunction holds a `Dynamic` leaf: the grammar keeps it away from the operators.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
+  /// Whether a `$(...)` leaf (not the legacy `variable.prop`) appears anywhere in the term.
+  bool HasRuntimeLeaf() const;
+
+  /// Calls `fn` on every `Dynamic` leaf, in written order.
+  template <typename Fn>
+  void ForEachDynamic(const Fn &fn) const;
+
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
 
@@ -96,5 +108,18 @@ struct LabelCnf {
 
   bool operator==(LabelCnf const &) const = default;
 };
+
+template <typename Fn>
+void LabelTerm::ForEachDynamic(const Fn &fn) const {
+  if (const auto *leaf = As<Dynamic>()) {
+    fn(*leaf);
+  } else if (const auto *conjunction = As<And>()) {
+    for (const auto &operand : conjunction->operands) operand.ForEachDynamic(fn);
+  } else if (const auto *disjunction = As<Or>()) {
+    for (const auto &operand : disjunction->operands) operand.ForEachDynamic(fn);
+  } else if (const auto *negation = As<Not>()) {
+    negation->operand->ForEachDynamic(fn);
+  }
+}
 
 }  // namespace memgraph::query
