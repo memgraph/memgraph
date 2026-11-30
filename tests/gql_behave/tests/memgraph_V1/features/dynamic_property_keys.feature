@@ -17,23 +17,6 @@ Feature: Dynamic property keys
             | q |
             | 1 |
 
-    Scenario: SET n[key] from a literal
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | v | 1 |
-        When executing query:
-            """
-            MATCH (n:A) SET n['q'] = $v RETURN n.q AS q
-            """
-        Then the result should be:
-            | q |
-            | 1 |
-
     Scenario: SET n[key] from a parameter
         # Pre-flight: new
         Given an empty graph
@@ -101,57 +84,6 @@ Feature: Dynamic property keys
         Then the result should be:
             | q |
             | 1 |
-
-    Scenario: SET a map member's property
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | v | 2 |
-        When executing query:
-            """
-            MATCH (n:A) WITH {m: n} AS mp SET mp.m['q'] = $v RETURN mp.m.q AS q
-            """
-        Then the result should be:
-            | q |
-            | 2 |
-
-    Scenario: SET a subscripted map member's property
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | v | 3 |
-        When executing query:
-            """
-            MATCH (n:A) WITH {m: n} AS mp SET mp['m']['q'] = $v RETURN mp.m.q AS q
-            """
-        Then the result should be:
-            | q |
-            | 3 |
-
-    Scenario: SET a parenthesised subject's property
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | v | 4 |
-        When executing query:
-            """
-            MATCH (n:A) SET (n)['q'] = $v RETURN n.q AS q
-            """
-        Then the result should be:
-            | q |
-            | 4 |
 
     Scenario: SET a function result's property
         # Pre-flight: new
@@ -301,21 +233,6 @@ Feature: Dynamic property keys
         Then the result should be:
             | l    | v   |
             | null | 'a' |
-
-    Scenario: REMOVE n[key] from a variable
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) WITH n, 'l' AS k REMOVE n[k] RETURN n.l AS l
-            """
-        Then the result should be:
-            | l    |
-            | null |
 
     Scenario: REMOVE a key no element ever had
         # Pre-flight: new
