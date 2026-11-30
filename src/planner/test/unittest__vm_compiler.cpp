@@ -425,6 +425,19 @@ TEST_F(PatternVM_Compiler, Validation_DuplicateSymbolBindingAcrossPatterns) {
   EXPECT_THROW(compiler.compile(pattern1, pattern2), std::invalid_argument);
 }
 
+TEST_F(PatternVM_Compiler, Validation_ParentWalkBindsSiblingsBeforeClimbing) {
+  // Neg(Add(?x, A)) enters at the leaf A and climbs. At Add it takes the
+  // parent's e-class, binds the sibling ?x, and only then climbs to Neg from
+  // that e-class: the class is used, just not by the next instruction.
+  auto compiled = compiler.compile(TestPattern::build(Op::Neg, {Sym(Op::Add, Var{kVarX}, Sym(Op::A))}));
+  auto const code = compiled.code();
+  auto const get_class = std::ranges::find(code, VMOp::GetENodeEClass, &Instruction::op);
+  ASSERT_NE(get_class, code.end());
+  ASSERT_NE(std::next(get_class), code.end());
+  EXPECT_EQ(std::next(get_class)->op, VMOp::LoadChildBind);
+  ExpectValidBytecode(compiled);
+}
+
 TEST(PatternVM_Compiler_Validation, SymbolTableOverflowThrows) {
   // The VM encodes symbol indices as uint8_t; the compiler's symbol table is
   // therefore capped at 256 distinct Symbol values. Exceeding this must throw
