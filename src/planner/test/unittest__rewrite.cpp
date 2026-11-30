@@ -156,9 +156,7 @@ void ExpectSameShapeUnderBothDrivers(BuildAndSaturate build_and_saturate) {
 }
 }  // namespace
 
-// Saturation merges, and a merge leaves the absorbed id naming nothing. The
-// index the matcher iterates must not keep that id: root iteration would visit
-// the surviving class once per absorbed id.
+// The rewriter retires as it saturates; no caller has to ask for it.
 TEST(SaturationIndex, HoldsOnlyCanonicalEntries) {
   TypedTestEGraph typed_egraph;
   auto &eg = typed_egraph.core();
