@@ -268,16 +268,12 @@ class PeriodicObservable : public memgraph::utils::Observable<memgraph::utils::S
     observer->Update(Effective());
   }
 
-  bool IsCron() const { return std::holds_alternative<std::string>(periodic_.ReadLock()->period_or_cron); }
+  bool IsCron() const { return std::holds_alternative<std::string>(periodic_.ReadLock()->configured.period_or_cron); }
 
-  // A cron schedule is an enterprise feature: without a valid license, snapshots have no schedule.
+  // A cron schedule is an enterprise feature: without a valid license, snapshots run on its period instead.
   memgraph::utils::SchedulerInterval Effective() const {
-    auto periodic = *periodic_.ReadLock();
-    if (std::holds_alternative<std::string>(periodic.period_or_cron) &&
-        !memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
-      return {};
-    }
-    return periodic;
+    auto const periodic = *periodic_.ReadLock();
+    return memgraph::license::global_license_checker.IsEnterpriseValidFast() ? periodic.configured : periodic.as_period;
   }
 
   void Republish() { Notify(); }
@@ -287,21 +283,39 @@ class PeriodicObservable : public memgraph::utils::Observable<memgraph::utils::S
     Accept(observer);
   }
 
-  void Modify(std::chrono::seconds pause) {
-    *periodic_.Lock() = memgraph::utils::SchedulerInterval(pause, std::nullopt);
-    Notify();
-  }
+  void Modify(std::chrono::seconds pause) { Modify(memgraph::utils::SchedulerInterval(pause, std::nullopt)); }
 
-  void Modify(std::string in) {
-    *periodic_.Lock() = memgraph::utils::SchedulerInterval(std::move(in));
-    Notify();
-  }
+  void Modify(std::string in) { Modify(memgraph::utils::SchedulerInterval(std::move(in))); }
 
  private:
-  memgraph::utils::Synchronized<memgraph::utils::SchedulerInterval, memgraph::utils::RWSpinLock> periodic_;
+  void Modify(memgraph::utils::SchedulerInterval interval) {
+    auto as_period = interval.AsPeriod(std::chrono::system_clock::now());
+    *periodic_.Lock() = {.configured = std::move(interval), .as_period = std::move(as_period)};
+    Notify();
+  }
+
+  struct Schedule {
+    memgraph::utils::SchedulerInterval configured;
+    memgraph::utils::SchedulerInterval as_period;
+  };
+
+  memgraph::utils::Synchronized<Schedule, memgraph::utils::RWSpinLock> periodic_;
 } snapshot_periodic_;
 
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
+void LogCronScheduleWithoutLicense() {
+  if (!snapshot_periodic_.IsCron() || memgraph::license::global_license_checker.IsEnterpriseValidFast()) return;
+  auto const as_period = snapshot_periodic_.Effective();
+  if (!as_period) {
+    spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
+    return;
+  }
+  auto const period = std::get<memgraph::utils::SchedulerInterval::PeriodStartTime>(as_period.period_or_cron).period;
+  spdlog::error("{} Until the license is valid, snapshots are taken every {} seconds.",
+                kCronSnapshotNeedsLicense,
+                std::chrono::duration_cast<std::chrono::seconds>(period).count());
+}
 
 auto ToLLEnum(std::string_view val) {
   const auto ll_enum = memgraph::flags::LogLevelToEnum(val);
@@ -374,10 +388,7 @@ bool ValidPeriodicSnapshot(const std::string_view def) {
     // NOTE: Cron is an enterprise feature
     const auto cron = cron::make_cron(def);
     if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
-      if constexpr (FATAL) {
-        spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
-        return true;
-      }
+      if constexpr (FATAL) return true;
       spdlog::error(kCronSnapshotNeedsLicense);
       return false;
     }
@@ -609,7 +620,7 @@ void Initialize(utils::Settings &settings) {
     }
 
     // Fatal on an invalid schedule. Not part of the flag definition, because a cron schedule also needs the license,
-    // which an unlicensed instance keeps but skips until the license is valid.
+    // which an unlicensed instance keeps but runs on its period until the license is valid.
     ValidPeriodicSnapshot<true>(FLAGS_storage_snapshot_interval);
     register_flag(
         kSnapshotPeriodicGFlagsKey,
@@ -634,13 +645,12 @@ void Initialize(utils::Settings &settings) {
           return {};
         },
         /*validate_startup_value=*/false);
+    LogCronScheduleWithoutLicense();
     static std::once_flag listener_registered;
     std::call_once(listener_registered, [] {
       license::global_license_checker.OnEnterpriseValidityChange([] {
         if (!snapshot_periodic_.IsCron()) return;
-        if (!license::global_license_checker.IsEnterpriseValidFast()) {
-          spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
-        }
+        LogCronScheduleWithoutLicense();
         snapshot_periodic_.Republish();
       });
     });

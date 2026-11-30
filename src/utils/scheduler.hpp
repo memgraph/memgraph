@@ -52,6 +52,9 @@ struct SchedulerInterval {
 
   explicit operator bool() const;
 
+  // A cron schedule as a period: the shortest gap between its fires, starting at its next fire after `now`.
+  SchedulerInterval AsPeriod(std::chrono::system_clock::time_point now) const;
+
   void Execute(auto &&overloaded) const {
     std::visit(utils::Overloaded([&overloaded](PeriodStartTime pst) { overloaded(pst.period, pst.start_time); },
                                  [&overloaded](std::string_view cron) { overloaded(cron); }),

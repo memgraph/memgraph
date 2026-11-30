@@ -501,6 +501,34 @@ TEST(Scheduler, CronThatNeverMatchesHasNoNextExecution) {
   EXPECT_FALSE(next.has_value());
 }
 
+TEST(Scheduler, CronAsPeriodTakesTheShortestGapFromTheNextFire) {
+  using namespace std::chrono_literals;
+  auto const now = std::chrono::system_clock::now();
+  auto const expect = [now](std::string const &cron, std::chrono::milliseconds gap) {
+    memgraph::utils::Scheduler scheduler;
+    scheduler.SetInterval(cron);
+    EXPECT_EQ(memgraph::utils::SchedulerInterval{cron}.AsPeriod(now),
+              (memgraph::utils::SchedulerInterval{gap, scheduler.NextExecution(now)}))
+        << cron;
+  };
+  expect("*/1 * * * * *", 1s);
+  expect("0,59 * * * * *", 1s);
+  expect("0 */15 9-17 * * 1-5", 15min);
+  expect("0 0 9,17 * * *", 8h);
+  expect("0 0 2 * * *", 24h);
+  expect("0 0 3 * * 0", 24h);
+  expect("0 0 0 1 * *", 24h);
+}
+
+TEST(Scheduler, CronThatNeverMatchesHasNoPeriod) {
+  EXPECT_FALSE(memgraph::utils::SchedulerInterval{"0 0 0 30 2 *"}.AsPeriod(std::chrono::system_clock::now()));
+}
+
+TEST(Scheduler, PeriodAsPeriodIsUnchanged) {
+  memgraph::utils::SchedulerInterval const period{std::chrono::seconds{30}};
+  EXPECT_EQ(period.AsPeriod(std::chrono::system_clock::now()), period);
+}
+
 #endif
 
 TEST(Scheduler, SkipSlowExecutions) {

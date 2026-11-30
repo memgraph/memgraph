@@ -125,6 +125,17 @@ def number_of_snapshots(dir):
         return 0
 
 
+def more_snapshots_than(dir, before):
+    tries = 0
+    while number_of_snapshots(dir) <= before and tries < 10:
+        tries += 1
+        time.sleep(1)
+    return number_of_snapshots(dir) > before
+
+
+CRON_FALLBACK_LOG = "Until the license is valid, snapshots are taken every 1 seconds."
+
+
 # Need to constantly make changes to the database to trigger snapshots
 class StoppableThread(threading.Thread):
     def __init__(self):
@@ -324,7 +335,7 @@ def test_interval_flag_analytical(set, test_name):
 
 
 def test_cron_flag_without_license(test_name):
-    """A cron schedule given at startup without a licence is kept but takes no snapshots until a licence is set."""
+    """A cron schedule given at startup without a licence runs on its period, then on cron once a licence is set."""
     license_key = os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE", "")
     organization_name = os.environ.get("MEMGRAPH_ORGANIZATION_NAME", "")
     if not (license_key and organization_name):
@@ -351,21 +362,17 @@ def test_cron_flag_without_license(test_name):
     cursor = connect(host="localhost", port=7687).cursor()
 
     with writing_in_the_background():
-        time.sleep(3)
-        assert number_of_snapshots(snapshots_dir) == 0
-        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;") == []
+        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
+        assert more_snapshots_than(snapshots_dir, 0), "No snapshot on the cron period without a licence"
 
         execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'organization.name' TO '{organization_name}';")
         execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
-        tries = 0
-        while number_of_snapshots(snapshots_dir) == 0 and tries < 10:
-            tries += 1
-            time.sleep(1)
-        assert number_of_snapshots(snapshots_dir) > 0, "No snapshot after the licence was set"
+        before = number_of_snapshots(snapshots_dir)
+        assert more_snapshots_than(snapshots_dir, before), "No snapshot after the licence was set"
 
     logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
     logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
-    assert logs.count("Scheduled snapshots are skipped until the license is valid.") == 1
+    assert logs.count(CRON_FALLBACK_LOG) == 1
 
 
 def test_sec_interval_without_license(test_name):
@@ -402,8 +409,8 @@ def test_sec_interval_without_license(test_name):
         assert number_of_snapshots(snapshots_dir) > 0, "No snapshot from a schedule in seconds without a licence"
 
 
-def test_cron_skips_after_license_lost(test_name):
-    """Losing the licence stops cron snapshots, the skip is logged once, and they restart with the licence."""
+def test_cron_runs_on_its_period_after_license_lost(test_name):
+    """Losing the licence moves cron snapshots onto the cron's period, logged once, and back to cron with the licence."""
     license_key = os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE", "")
     organization_name = os.environ.get("MEMGRAPH_ORGANIZATION_NAME", "")
     if not (license_key and organization_name):
@@ -433,37 +440,22 @@ def test_cron_skips_after_license_lost(test_name):
     execute_and_fetch_all(cursor, "SET DATABASE SETTING 'storage.snapshot.interval' TO '*/1 * * * * *';")
 
     with writing_in_the_background():
-        tries = 0
-        while number_of_snapshots(snapshots_dir) == 0 and tries < 10:
-            tries += 1
-            time.sleep(1)
-        assert number_of_snapshots(snapshots_dir) > 0, "No snapshot while licensed"
+        assert more_snapshots_than(snapshots_dir, 0), "No snapshot while licensed"
         assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
 
         execute_and_fetch_all(cursor, "SET DATABASE SETTING 'enterprise.license' TO '';")
-        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;") == []
-        # A snapshot already being written when the licence is cleared still lands; sample once the count settles.
+        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
         before = number_of_snapshots(snapshots_dir)
-        for _ in range(4):
-            time.sleep(2)
-            if (count := number_of_snapshots(snapshots_dir)) == before:
-                break
-            before = count
-        time.sleep(3)
-        assert number_of_snapshots(snapshots_dir) == before
+        assert more_snapshots_than(snapshots_dir, before), "No snapshot on the cron period after the licence was lost"
 
         execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
-        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
-        tries = 0
-        while number_of_snapshots(snapshots_dir) == before and tries < 10:
-            tries += 1
-            time.sleep(1)
-        assert number_of_snapshots(snapshots_dir) > before, "No snapshot after the license returned"
+        before = number_of_snapshots(snapshots_dir)
+        assert more_snapshots_than(snapshots_dir, before), "No snapshot after the license returned"
 
     # The log file name gains a date suffix, so read every file in the test's log directory.
     logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
     logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
-    assert logs.count("Scheduled snapshots are skipped until the license is valid.") == 1
+    assert logs.count(CRON_FALLBACK_LOG) == 1
 
 
 def test_new_database_follows_runtime_interval(test_name):
