@@ -148,6 +148,7 @@ TEST(PrometheusMetrics, LicenseExpiryIsRemovedWhenTheLicenceGoesInvalid) {
   auto &checker = memgraph::license::global_license_checker;
   memgraph::utils::OnScopeExit const disable{[&] { checker.DisableTesting(); }};
   checker.EnableTesting();
+  checker.GetLicenseInfo().Lock()->value().license.valid_until = 0;
   memgraph::metrics::PrometheusMetrics pm;
   pm.UpdateGauges();
   ASSERT_TRUE(FindGauge(pm.CollectForScrape(), "memgraph_license_expiry_timestamp_seconds").has_value());
