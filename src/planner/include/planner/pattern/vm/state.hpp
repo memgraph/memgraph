@@ -182,9 +182,11 @@ struct VMState {
 
   /// Interns the current slots into `arena` and answers the match, unless
   /// this execution already yielded the same tuple: then nothing is kept.
-  [[nodiscard]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
+  /// Inlined into the dispatch loop: it runs once per match, and as a call it
+  /// saved and restored the loop's registers each time.
+  [[nodiscard]] [[gnu::always_inline]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
     auto const &key = yielded.hash_function();
-    if (key.arena != &arena || key.width != slots.size()) {
+    if (key.arena != &arena || key.width != slots.size()) [[unlikely]] {
       auto const fresh = InternedTuple{.arena = &arena, .width = slots.size()};
       yielded = decltype(yielded)(0, fresh, fresh);
     }
