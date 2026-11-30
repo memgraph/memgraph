@@ -263,6 +263,17 @@ TEST(EGraph_Retired, ClearResets) {
   EXPECT_TRUE(egraph.retired_eclasses().empty());
 }
 
+TEST(EGraph_Retired, ClearingTheGraphForgetsThem) {
+  TestEGraph egraph;
+  auto a = egraph.emplace(Op::A).eclass_id;
+  auto b = egraph.emplace(Op::B).eclass_id;
+  (void)egraph.merge(a, b);
+  ASSERT_FALSE(egraph.retired_eclasses().empty());
+
+  egraph.clear();
+  EXPECT_TRUE(egraph.retired_eclasses().empty());
+}
+
 TEST(EGraph_Touched, ClearResets) {
   TestEGraph egraph;
   egraph.emplace(Op::A);

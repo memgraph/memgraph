@@ -809,6 +809,7 @@ void EGraph<Symbol, Analysis>::clear() {
   union_find_.Clear();
   rebuild_worklist_.clear();
   touched_.clear();
+  retired_.clear();
   analysis_dirty_.clear();
   classes_.clear();
   hashcons_.clear();
