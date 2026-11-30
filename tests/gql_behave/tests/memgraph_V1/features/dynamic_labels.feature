@@ -64,6 +64,36 @@ Feature: Dynamic labels
         # The error text is asserted in a unit test.
         Then an error should be raised
 
+    Scenario: CREATE with a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (a {n: 'a'}) CREATE (:P)-[:R]->(m:$([(a)-->(x) | x.l])) RETURN labels(m) AS l
+            """
+        Then the result should be:
+            | l     |
+            | ['B'] |
+
+    Scenario: CREATE inside FOREACH with a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (a {n: 'a'}) FOREACH (i IN [1, 2] | CREATE (:$([(a)-->(x) | x.l + toString(i)]))) WITH DISTINCT a
+            MATCH (m) WHERE m:B1 OR m:B2 RETURN labels(m) AS l ORDER BY l
+            """
+        Then the result should be:
+            | l      |
+            | ['B1'] |
+            | ['B2'] |
+
     Scenario: SET a chain of dynamic labels
         Given an empty graph
         And having executed:
