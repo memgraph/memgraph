@@ -11,6 +11,9 @@
 
 #include "planner/pattern/vm/compiled_matcher.hpp"
 
+#include <algorithm>
+#include <stdexcept>
+
 namespace memgraph::planner::core::pattern::vm {
 
 CompiledMatcherBase::CompiledMatcherBase(std::vector<Instruction> code, std::size_t num_eclass_regs,
@@ -21,6 +24,13 @@ CompiledMatcherBase::CompiledMatcherBase(std::vector<Instruction> code, std::siz
       num_enode_regs_(num_enode_regs),
       binding_order_(std::move(binding_order)),
       var_slots_(std::move(var_slots)) {
+  // The VM dispatches without bounds checks, relying on this: every jump lands
+  // inside the code, and the last instruction transfers control rather than
+  // falling off the end. Only a compiler bug breaks it.
+  if (code_.empty() || (code_.back().op != VMOp::Halt && code_.back().op != VMOp::Jump) ||
+      std::ranges::any_of(code_, [size = code_.size()](Instruction const &i) { return i.target >= size; })) {
+    throw std::logic_error("malformed pattern bytecode: a jump leaves the code or the code can run off its end");
+  }
   // Compute inverse mapping: slot -> order position
   // For binding_order [1, 2, 0], slot_to_order_ becomes [2, 0, 1]
   // meaning slot 0 is bound at position 2, slot 1 at position 0, slot 2 at position 1

@@ -24,6 +24,8 @@
 
 #include <format>
 #include <sstream>
+#include <stdexcept>
+#include <vector>
 
 #include "planner/pattern/vm/tracer.hpp"
 #include "test_matcher_fixture.hpp"
@@ -580,6 +582,19 @@ TEST_F(PatternVM_Trace, Stats_CheckSlotHitsAndMisses) {
   // The specific hit/miss counts depend on traversal strategy, but we should
   // see the stats are being collected.
   EXPECT_GT(s.instructions_executed, 0u) << trace_dump();
+}
+
+// The VM dispatches without bounds checks, so a compiled matcher must not hold
+// bytecode that can leave itself: a jump past the end, or a last instruction
+// that falls through.
+TEST(CompiledMatcherBytecode, RejectsCodeThatCanLeaveItself) {
+  auto const build = [](std::vector<Instruction> code) {
+    return CompiledMatcher<Op>(std::move(code), 0, 0, {}, {}, {});
+  };
+  EXPECT_THROW(build({Instruction::jmp(InstrAddr{5}), Instruction::halt()}), std::logic_error);
+  EXPECT_THROW(build({Instruction::check_arity(ENodeReg{0}, 1, InstrAddr{0})}), std::logic_error);
+  EXPECT_THROW(build({}), std::logic_error);
+  EXPECT_NO_THROW(build({Instruction::jmp(InstrAddr{1}), Instruction::halt()}));
 }
 
 }  // namespace memgraph::planner::core
