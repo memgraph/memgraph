@@ -268,6 +268,9 @@ struct BaseProcessingContext {
   /// Deferred duplicate removals for repair_hashcons_eclass.
   std::vector<ENodeId> pending_duplicate_removals;
 
+  /// The parents process_parents repairs, copied out of the class first.
+  std::vector<ENodeId> parents_snapshot;
+
   /// The analysis refresh's worklist, kept here so a pass reuses the storage a
   /// previous one grew instead of building the buffer again each time.
   auto analysis_worklist_container() -> std::vector<ENodeId> & {
@@ -290,20 +293,6 @@ struct ProcessingContext : BaseProcessingContext {
     canonicalized_chunk.clear();
     return canonicalized_chunk;
   }
-
-  /// Parents grouped by canonical form. Open addressing with the id lists held
-  /// inline: almost every group has one or two e-nodes, and a node-based map
-  /// with a vector per entry allocates twice for each.
-  using ParentGroups =
-      boost::unordered_flat_map<ENode<Symbol>, boost::container::small_vector<ENodeId, 2>, std::hash<ENode<Symbol>>>;
-
-  auto rebuild_enode_to_parents_container() -> ParentGroups & {
-    enode_to_parents.clear();
-    return enode_to_parents;
-  }
-
- private:
-  ParentGroups enode_to_parents;
 };
 
 /**
@@ -969,60 +958,20 @@ void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> &eclass, Process
   // to the e-node it duplicates.
   compact_parents(eclass.parents_for_rebuild());
 
-  // A single parent forms a group of one, which the loop below resolves
-  // through the hashcons alone; take that path without building the groups.
-  if (eclass.parents().size() == 1) {
-    auto const parent_enode_id = *eclass.parents().begin();
+  // The hashcons groups congruent parents by itself: the first of a group
+  // re-enters it in canonical form, and each later one finds that entry, merges
+  // its class into the entry's and is dropped as a duplicate. Copied first,
+  // since a merge below can grow or move this class's own list.
+  auto &parents = ctx.parents_snapshot;
+  parents.assign(eclass.parents().begin(), eclass.parents().end());
+  for (auto const parent_enode_id : parents) {
     auto const current_eclass = canonical_eclass(union_find_, parent_enode_id);
-    auto result = repair_hashcons_enode(parent_enode_id, current_eclass);
+    auto const result = repair_hashcons_enode(parent_enode_id, current_eclass);
     if (result.duplicate_enode) {
       remove_duplicate_enode(get_enode(*result.duplicate_enode), *result.duplicate_enode, current_eclass);
     }
     if (result.merge_target) {
       merge(current_eclass, *result.merge_target);
-    }
-    return;
-  }
-
-  auto &canonical_to_parents = ctx.rebuild_enode_to_parents_container();
-
-  // Step 1: Group by canonical
-  for (auto const &parent_enode_id : eclass.parents()) {
-    canonical_to_parents[get_enode(parent_enode_id).canonicalize(union_find_)].push_back(parent_enode_id);
-  }
-
-  // Merge congruent parents using bulk operations for optimal performance
-  auto &canonical_eclass_ids = ctx.canonical_eclass_ids;
-  for (auto &[canonical_enode, enode_ids] : canonical_to_parents) {
-    // parents are non-canonical, use union find to get correct canonical class
-    // this must be done per group, previous grouping congruence merging can change what are the canonical classes
-    canonical_eclass_ids.clear();
-    canonical_eclass_ids.reserve(enode_ids.size());
-    for (auto enode_id : enode_ids) {
-      canonical_eclass_ids.push_back(canonical_eclass(union_find_, enode_id).value_of());
-    }
-    // deduplicate
-    std::ranges::sort(canonical_eclass_ids);
-    auto [first, last] = std::ranges::unique(canonical_eclass_ids);
-    canonical_eclass_ids.erase(first, last);
-    if (canonical_eclass_ids.size() > 1) {
-      merge_all(canonical_eclass_ids, ctx.union_find_context);
-      // hashcons update deferred to next rebuild iteration - duplicates will be
-      // detected and removed then via repair_hashcons_enode
-    } else if (canonical_eclass_ids.size() == 1) {
-      // All parent e-nodes in this group belong to the same e-class after canonicalization.
-      // We still need to check for congruence with e-nodes in OTHER e-classes via hashcons lookup.
-      // repair_hashcons_enode returns a merge target if it finds a duplicate in a different e-class.
-      auto current_eclass = EClassId{canonical_eclass_ids[0]};
-      for (auto enode_id : enode_ids) {
-        auto result = repair_hashcons_enode(enode_id, current_eclass);
-        if (result.duplicate_enode) {
-          remove_duplicate_enode(get_enode(*result.duplicate_enode), *result.duplicate_enode, current_eclass);
-        }
-        if (result.merge_target) {
-          current_eclass = merge(current_eclass, *result.merge_target).eclass_id;
-        }
-      }
     }
   }
 }
