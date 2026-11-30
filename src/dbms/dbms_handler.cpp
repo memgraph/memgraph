@@ -45,12 +45,12 @@
 namespace memgraph::dbms {
 
 namespace {
+#ifdef MG_ENTERPRISE
 void RefreshSnapshotSchedule(DatabaseAccess &db) {
   if (db->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
   static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
 }
 
-#ifdef MG_ENTERPRISE
 constexpr std::string_view kDBPrefix = "database:";  // Key prefix for database durability
 constexpr std::string_view kUuidKey = "uuid";        // JSON key for a durable entry's tenant uuid
 constexpr std::string_view kRelDirKey = "rel_dir";   // JSON key for a durable entry's relative data dir

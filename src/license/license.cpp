@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -199,7 +200,13 @@ void LicenseChecker::RevalidateLicense(utils::Settings &settings) {
   auto const guard = std::scoped_lock{revalidate_mutex_};
   utils::OnScopeExit const notify_validity_change{[this, was_valid = IsEnterpriseValidFast()] {
     if (IsEnterpriseValidFast() == was_valid) return;
-    for (auto const &listener : validity_listeners_) listener();
+    for (auto const &listener : validity_listeners_) {
+      try {
+        listener();
+      } catch (std::exception const &e) {
+        spdlog::error("A license validity listener failed: {}", e.what());
+      }
+    }
   }};
   spdlog::trace("License revalidation started");
 
