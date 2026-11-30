@@ -2879,6 +2879,15 @@ TEST(AuthWithFineGrainedTest, WeakDenyOverriddenOnOtherMatchingRule) {
   grant_denying_elsewhere.Deny({"C"}, read);
   EXPECT_EQ(Merge(weak, grant_denying_elsewhere).Has(a, read), PermissionLevel::GRANT);
   EXPECT_EQ(Merge(weak, grant_denying_elsewhere).Has(std::array{"A"s, "C"s}, read), PermissionLevel::DENY);
+
+  auto const c = std::array{"C"s};
+  FineGrainedAccessPermissions grant_under_global_deny = grant;
+  grant_under_global_deny.DenyGlobal(read);
+  EXPECT_EQ(grant_under_global_deny.Has(a, read), PermissionLevel::GRANT);
+  EXPECT_EQ(grant_under_global_deny.Has(c, read), PermissionLevel::DENY);
+  EXPECT_EQ(Merge(weak, grant_under_global_deny).Has(a, read), PermissionLevel::GRANT);
+  EXPECT_EQ(Merge(weak, grant_under_global_deny).Has(ab, read), PermissionLevel::DENY);
+  EXPECT_EQ(Merge(weak, grant_under_global_deny).Has(c, read), PermissionLevel::DENY);
 }
 
 TEST(AuthWithFineGrainedTest, EdgeTypeWeakDenyOverriddenOnOtherMatchingRule) {
