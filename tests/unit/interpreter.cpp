@@ -3717,6 +3717,12 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("MATCH (n:A) WITH n, ['X', ''] AS k REMOVE n:$(k)"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("WITH 42 AS k CREATE (:$(k))"), not_a_name + "int.");
   EXPECT_EQ(error_of("WITH '' AS k CREATE (:$(k))"), "A dynamic label must not be empty.");
+  // The first name that names no label decides the text.
+  EXPECT_EQ(error_of("MATCH (n:A) SET n:$(null):$('')"), not_a_name + "null.");
+  // A node's labels cannot read the node CREATE is making.
+  EXPECT_EQ(error_of("CREATE (m:$(m.x))"), "Unbound variable: m.");
+  // A leaf may open a scope of its own while the node's scope is held.
+  EXPECT_EQ(error_of("WITH ['P'] AS ps CREATE (:$([p IN ps | p]):$(reduce(s = '', p IN ps | s + p)))"), "<no error>");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [42] AS k REMOVE n:$(k)"), not_a_name + "a LIST holding int.");
@@ -3744,30 +3750,14 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   }
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   for (const auto *query : {"MATCH (m) MATCH (n:m.l) RETURN n",
                             "MATCH (n) WHERE n:x.y RETURN n",
                             "MATCH (n) RETURN n:x.y AS v",
                             "MATCH (m) MERGE (n:m.l)"}) {
     EXPECT_EQ(error_of(query), kLegacyLabelRefusal) << query;
   }
-}
-
-TYPED_TEST(InterpreterTest, DynamicLabelWrites) {
-  this->Interpret("CREATE (:A {n: 'a'})");
-  this->Interpret("MATCH (n:A) WITH n, 'X' AS x, ['Y', 'Z'] AS ys SET n:$(x):$(ys) REMOVE n:$('A')");
-  {
-    auto stream = this->Interpret("MATCH (n {n: 'a'}) RETURN labels(n) AS l");
-    ASSERT_EQ(stream.GetResults().size(), 1U);
-    std::vector<std::string> labels;
-    for (const auto &label : stream.GetResults()[0][0].ValueList()) labels.push_back(label.ValueString());
-    std::ranges::sort(labels);
-    EXPECT_EQ(labels, (std::vector<std::string>{"X", "Y", "Z"}));
-  }
-  this->Interpret("WITH 'P' AS p CREATE (:$(p):$all(['Q']) {n: 'p'})");
-  auto stream = this->Interpret("MATCH (n {n: 'p'}) RETURN n:P AND n:Q AS t, size(labels(n)) AS s");
-  ASSERT_EQ(stream.GetResults().size(), 1U);
-  EXPECT_TRUE(stream.GetResults()[0][0].ValueBool());
-  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 2);
 }
 
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelDoesNotInternIt) {

@@ -2648,7 +2648,7 @@ TYPED_TEST(TestSymbolGenerator, NestedCreateOrMergeWithLabelTermIsRejected) {
 // also says how to name a label that contains a dot, which is what a query reaching this usually meant.
 TYPED_TEST(TestSymbolGenerator, MatchingALabelNamedByAnExpressionNamesTheRule) {
   // MATCH (x), (n:x.y) RETURN n
-  auto *dynamic = NODE_WITH_TERM("n", LABEL_TERM_DYNAMIC(PROPERTY_LOOKUP(this->dba, IDENT("x"), "y")));
+  auto *dynamic = NODE_WITH_TERM("n", LABEL_TERM_PROPERTY_LOOKUP(PROPERTY_LOOKUP(this->dba, IDENT("x"), "y")));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("x")), PATTERN(dynamic)), RETURN("n")));
   try {
     MakeSymbolTable(query);
