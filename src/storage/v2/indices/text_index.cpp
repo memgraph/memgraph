@@ -114,7 +114,7 @@ void TextIndex::CreateIndex(const TextIndexSpec &index_info, storage::VerticesIt
       continue;
     }
     // Throws if the vertex cannot be read, as reading its properties one set at a time did.
-    v.ReadPropertyValues(ordered, values, View::NEW).value();
+    v.ReadPropertyValues<EmbeddingRead::Coordinates>(ordered, values, View::NEW).value();
     auto fields = TextFieldsOf(ordered.paths(), values, name_id_mapper);
     TextIndex::AddNodeToTextIndex(
         v.Gid().AsInt(), std::move(fields.properties), std::move(fields.all_property_values), index_data.context);

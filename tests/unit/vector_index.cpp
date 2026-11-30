@@ -143,7 +143,8 @@ TEST_F(VectorIndexTest, ReadingASetOfPropertiesFetchesAVectorFromItsIndex) {
   auto const ordered =
       memgraph::storage::OrderedPropertyPaths::FromPropertyIds(std::array{embedding, acc->NameToProperty(other)});
   auto values = std::vector<PropertyValue>(ordered.size());
-  ASSERT_TRUE(vertex.ReadPropertyValues(ordered, values, View::OLD).has_value());
+  ASSERT_TRUE(
+      vertex.ReadPropertyValues<memgraph::storage::EmbeddingRead::Coordinates>(ordered, values, View::OLD).has_value());
   auto const &as_a_set = values[ordered.paths()[0].back() == embedding ? 0 : 1];
 
   ASSERT_EQ(one_at_a_time->type(), PropertyValue::Type::VectorIndexId);

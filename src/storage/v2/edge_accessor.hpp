@@ -13,6 +13,7 @@
 
 #include "storage/v2/edge.hpp"
 #include "storage/v2/edge_ref.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/result.hpp"
 #include "storage/v2/view.hpp"
 
@@ -37,10 +38,6 @@ class EdgeAccessor final {
 
   template <bool kCompact>
   Result<std::map<PropertyId, PropertyValue>> PropertiesImpl(View view) const;
-
-  template <bool kCompact>
-  Result<void> ReadPropertyValuesImpl(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
-                                      View view) const;
 
  public:
   EdgeAccessor(EdgeRef edge, EdgeTypeId edge_type, Vertex *from_vertex, Vertex *to_vertex, Storage *storage,
@@ -114,12 +111,12 @@ class EdgeAccessor final {
   /// kept between rows reads a row without allocating.
   ///
   /// Configured without properties on edges, every slot reads Null, as asking one at a time does.
+  ///
+  /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
+  /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
   Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
                                   View view) const;
-
-  /// Like ReadPropertyValues, but embeddings stay compact VectorIndexId references.
-  Result<void> ReadPropertyValuesCompact(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
-                                         View view) const;
 
   /// Properties of this edge that are backed by a vector index.
   std::vector<PropertyId> VectorIndexedProperties() const;

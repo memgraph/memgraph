@@ -5704,7 +5704,8 @@ TEST_P(StorageEdgeTest, EdgeReadsASetOfPropertiesInOnePass) {
   auto const paths =
       memgraph::storage::OrderedPropertyPaths{std::vector<memgraph::storage::PropertyPath>{first, second, absent}};
   auto values = std::array<memgraph::storage::PropertyValue, 3>{};
-  auto const read = edge.ReadPropertyValues(paths, values, memgraph::storage::View::NEW);
+  auto const read = edge.ReadPropertyValues<memgraph::storage::EmbeddingRead::Coordinates>(
+      paths, values, memgraph::storage::View::NEW);
   ASSERT_TRUE(read.has_value());
 
   if (GetParam().properties_on_edges) {

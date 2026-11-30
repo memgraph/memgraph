@@ -588,19 +588,9 @@ bool EdgeAccessor::GetVectorInto(PropertyId property, View view, std::vector<flo
   return true;
 }
 
+template <EmbeddingRead kEmbeddings>
 Result<void> EdgeAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
                                               std::span<PropertyValue> out, View view) const {
-  return ReadPropertyValuesImpl<false>(ordered_properties, out, view);
-}
-
-Result<void> EdgeAccessor::ReadPropertyValuesCompact(OrderedPropertyPaths const &ordered_properties,
-                                                     std::span<PropertyValue> out, View view) const {
-  return ReadPropertyValuesImpl<true>(ordered_properties, out, view);
-}
-
-template <bool kCompact>
-Result<void> EdgeAccessor::ReadPropertyValuesImpl(OrderedPropertyPaths const &ordered_properties,
-                                                  std::span<PropertyValue> out, View view) const {
   MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
   MG_ASSERT(std::ranges::all_of(ordered_properties.paths(), [](PropertyPath const &path) { return path.size() == 1; }),
             "Replaying a property delta over a set of paths handles only single-property paths");
@@ -623,7 +613,7 @@ Result<void> EdgeAccessor::ReadPropertyValuesImpl(OrderedPropertyPaths const &or
     // Reading one property at a time decodes, so reading a set of them has to as well. The index is
     // read here, under the lock, because only the live value may be read from it: a value a delta
     // carries below brings its own floats.
-    if constexpr (!kCompact) {
+    if constexpr (kEmbeddings == EmbeddingRead::Coordinates) {
       auto const decoder = IndexedPropertyDecoder<Edge>{
           .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = edge_.ptr};
       for (auto &value : out) decoder.DecodeProperty(value);
@@ -645,6 +635,14 @@ Result<void> EdgeAccessor::ReadPropertyValuesImpl(OrderedPropertyPaths const &or
   if (!for_deleted_ && deleted) return std::unexpected{Error::DELETED_OBJECT};
   return {};
 }
+
+// Two ways to treat an embedding and no others, so callers in other translation units get both from
+// here rather than the body.
+template Result<void> EdgeAccessor::ReadPropertyValues<EmbeddingRead::Coordinates>(OrderedPropertyPaths const &,
+                                                                                   std::span<PropertyValue>,
+                                                                                   View) const;
+template Result<void> EdgeAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
+                                                                                 std::span<PropertyValue>, View) const;
 
 std::vector<PropertyId> EdgeAccessor::VectorIndexedProperties() const {
   return transaction_->active_indices_->vector_edge_->IndexedProperties(edge_type_);

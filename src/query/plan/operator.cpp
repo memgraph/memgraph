@@ -5995,44 +5995,52 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
 
     // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
     // leave it the same reference. A slot is read where that lookup's value would have been, and a
-    // row may hold it to the end of the query, so materialising here holds every row's floats at
-    // once where a reference holds none.
-    auto const lazy_refs = context.evaluation_context.lazy_vector_refs;
+    // row may hold it to the end of the query, so reading coordinates here holds every row's at once
+    // where a reference holds none.
+    //
+    // One answer governs both the read and what the slots are then written as. A slot read as a
+    // reference has to be written as one, and no slot can be asked which read produced it, so the
+    // two cannot be decided separately.
+    auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
+      // NEW so that the row sees writes made earlier in this same transaction, as a
+      // property lookup evaluated at this point would.
+      auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
+                                             group.ordered(), slots, storage::View::NEW)
+                                       : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
+                                             group.ordered(), slots, storage::View::NEW);
+      if (!read) ThrowPropertyReadError(read.error());
 
-    // NEW so that the row sees writes made earlier in this same transaction, as a
-    // property lookup evaluated at this point would.
-    auto const read = std::invoke([&] {
-      if (reads_a_vertex) {
-        auto const &accessor = input_value.ValueVertex().impl_;
-        return lazy_refs ? accessor.ReadPropertyValuesCompact(group.ordered(), slots, storage::View::NEW)
-                         : accessor.ReadPropertyValues(group.ordered(), slots, storage::View::NEW);
-      }
-      auto const &accessor = input_value.ValueEdge().impl_;
-      return lazy_refs ? accessor.ReadPropertyValuesCompact(group.ordered(), slots, storage::View::NEW)
-                       : accessor.ReadPropertyValues(group.ordered(), slots, storage::View::NEW);
-    });
-    if (!read) ThrowPropertyReadError(read.error());
-
-    for (std::size_t slot = 0; slot != slots.size(); ++slot) {
-      auto const &cached = group.property_at_slot(slot);
-      auto &value = slots[slot];
+      for (std::size_t slot = 0; slot != slots.size(); ++slot) {
+        auto const &cached = group.property_at_slot(slot);
+        auto &value = slots[slot];
 #ifdef MG_ENTERPRISE
-      // Decided above, before the record was read.
-      if (!value.IsNull() && !allowed_by_slot_[slot]) {
-        value = storage::PropertyValue{};
-      }
+        // Decided above, before the record was read.
+        if (!value.IsNull() && !allowed_by_slot_[slot]) {
+          value = storage::PropertyValue{};
+        }
 #endif
-      if (value.IsNull()) {
-        frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
-      } else if (lazy_refs && value.IsVectorIndexId()) {
-        auto const ref = reads_a_vertex
-                             ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
-                             : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
-        frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
-      } else {
+        if (value.IsNull()) {
+          frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
+          continue;
+        }
+        if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
+          if (value.IsVectorIndexId()) {
+            auto const ref =
+                reads_a_vertex ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
+                               : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
+            frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
+            continue;
+          }
+        }
         frame_writer.Write(cached.output_symbol,
                            TypedValue(std::move(value), name_id_mapper, context.evaluation_context.memory));
       }
+    };
+
+    if (context.evaluation_context.lazy_vector_refs) {
+      fill_the_row.template operator()<storage::EmbeddingRead::Reference>();
+    } else {
+      fill_the_row.template operator()<storage::EmbeddingRead::Coordinates>();
     }
   }
   return true;

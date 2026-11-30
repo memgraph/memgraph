@@ -20,6 +20,7 @@
 
 #include "storage/v2/config.hpp"
 #include "storage/v2/edge_direction.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/hops_limit.hpp"
 #include "storage/v2/view.hpp"
 #include "utils/small_vector.hpp"
@@ -112,10 +113,6 @@ class VertexAccessor final {
   template <bool kCompact>
   Result<std::map<PropertyId, PropertyValue>> PropertiesImpl(View view) const;
 
-  template <bool kCompact>
-  Result<void> ReadPropertyValuesImpl(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
-                                      View view) const;
-
  public:
   /// Returns the size of the encoded vertex property in bytes.
   Result<uint64_t> GetPropertySize(PropertyId property, View view) const;
@@ -130,12 +127,12 @@ class VertexAccessor final {
   /// Reads `ordered_properties` into `out`, one slot each, in one pass over the record. A property
   /// the vertex does not carry reads as Null, so the slots line up whatever it holds, and a buffer
   /// kept between rows reads a row without allocating.
+  ///
+  /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
+  /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
   Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
                                   View view) const;
-
-  /// Like ReadPropertyValues, but embeddings stay compact VectorIndexId references.
-  Result<void> ReadPropertyValuesCompact(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
-                                         View view) const;
 
   /// Properties of this vertex that are backed by a vector index, given its (view-consistent) labels.
   std::vector<PropertyId> VectorIndexedProperties(std::span<LabelId const> labels) const;
