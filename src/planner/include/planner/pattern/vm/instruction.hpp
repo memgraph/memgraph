@@ -48,7 +48,7 @@ namespace memgraph::planner::core::pattern::vm {
 //      - Backtrack targets point to NextX instructions (loop continuation)
 //
 //   3. Symbol Table:
-//      - CheckSymbol.arg indexes into CompiledMatcher::symbols()
+//      - CheckSymbolArity.arg indexes into CompiledMatcher::symbols()
 //      - Symbols are deduplicated by get_symbol_index()
 //
 //   4. Slot Binding:
@@ -70,7 +70,7 @@ namespace memgraph::planner::core::pattern::vm {
 //      - slots and the set of yielded tuples cleared
 //
 //   2. Register Semantics:
-//      - eclass_regs[dst]: written by LoadChild, GetENodeEClass, IterAllEClasses
+//      - eclass_regs[dst]: written by LoadChild, LoadChildBind, GetENodeEClass, IterAllEClasses
 //      - enode_regs[dst]: written by IterENodes, IterParents
 //      - Both are indexed by uint8_t (max 256 registers)
 //
@@ -99,12 +99,13 @@ namespace memgraph::planner::core::pattern::vm {
 //   | src    | 1B   | Source register index                           |
 //   | arg    | 1B   | Symbol index, slot index, child index, or arity |
 //   | target | 2B   | Jump target address (instruction index)         |
+//   | aux    | 1B   | LoadChildBind's slot index                      |
 //
 // ## Opcode Categories
 //
-//   Navigation:   LoadChild, GetENodeEClass
+//   Navigation:   LoadChild, LoadChildBind, GetENodeEClass
 //   Iteration:    IterENodes/NextENode, IterAllEClasses/NextEClass, IterParents/NextParent
-//   Filtering:    CheckSymbol, CheckArity
+//   Filtering:    CheckSymbolArity
 //   Binding:      BindSlot, CheckSlot, CheckEClassEq, MarkSeen
 //   Control:      Jump, Yield, Halt
 //
@@ -119,12 +120,15 @@ enum class VMOp : uint8_t {
   // ===== Navigation =====
   /// Load child e-class from current e-node: dst = enode[src].children[arg]
   LoadChild,
+  /// LoadChild, then bind the loaded e-class: slots[slot] = dst. Never fails.
+  LoadChildBind,
   /// Get e-class containing e-node in src register: dst = eclass_of(enode[src])
   GetENodeEClass,
 
   // ===== E-Node Iteration =====
-  /// Begin iterating e-nodes in e-class[src], store first in dst
-  /// Pushes iteration state.
+  /// Begin iterating e-nodes in e-class[src], store first in dst, and continue
+  /// at target, the loop body past the NextENode. Never fails: an e-class
+  /// always has an e-node.
   IterENodes,
   /// Advance to next e-node in current iteration, store in dst
   /// If exhausted, pops state and jumps to target.
@@ -156,10 +160,8 @@ enum class VMOp : uint8_t {
   NextParent,
 
   // ===== Filtering =====
-  /// If enode[src].symbol != symbols[arg], jump to target
-  CheckSymbol,
-  /// If enode[src].arity != arg, jump to target
-  CheckArity,
+  /// If enode[src].symbol != symbols[arg] or enode[src].arity != dst, jump to target
+  CheckSymbolArity,
 
   // ===== Binding =====
   /// Bind: slots[arg] = regs[src]. Never fails; target is kept for the
@@ -176,21 +178,22 @@ enum class VMOp : uint8_t {
   // ===== Control =====
   /// Unconditional jump to target
   Jump,
-  /// Emit current match (slots) to results
+  /// Emit current match (slots) to results, then continue at target
   Yield,
   /// Stop execution
   Halt,
 };
 
-/// Single VM instruction (6 bytes for cache efficiency).
+/// Single VM instruction (8 bytes, so dispatch fetches one in a single load).
 ///
 /// ## Field Semantics by Opcode
 ///
 /// | Opcode            | dst              | src              | arg           | target           |
 /// |-------------------|------------------|------------------|---------------|------------------|
 /// | LoadChild         | eclass_reg out   | enode_reg in     | child index   | -                |
+/// | LoadChildBind     | eclass_reg out   | enode_reg in     | child index   | - (aux: slot)    |
 /// | GetENodeEClass    | eclass_reg out   | enode_reg in     | -             | -                |
-/// | IterENodes        | enode_reg out    | eclass_reg in    | -             | - (always ≥1)    |
+/// | IterENodes        | enode_reg out    | eclass_reg in    | -             | loop body        |
 /// | NextENode         | enode_reg out    | -                | -             | on_exhausted     |
 /// | IterAllEClasses   | eclass_reg out   | -                | -             | on_empty         |
 /// | NextEClass        | eclass_reg out   | -                | -             | on_exhausted     |
@@ -198,14 +201,13 @@ enum class VMOp : uint8_t {
 /// | NextSymbolEClass  | eclass_reg out   | -                | -             | on_exhausted     |
 /// | IterParents       | enode_reg out    | eclass_reg in    | -             | on_empty         |
 /// | NextParent        | enode_reg out    | -                | -             | on_exhausted     |
-/// | CheckSymbol       | -                | enode_reg in     | symbol_idx    | on_mismatch      |
-/// | CheckArity        | -                | enode_reg in     | arity         | on_mismatch      |
+/// | CheckSymbolArity  | arity            | enode_reg in     | symbol_idx    | on_mismatch      |
 /// | BindSlot          | -                | eclass_reg in    | slot_idx      | on_duplicate     |
 /// | CheckSlot         | -                | eclass_reg in    | slot_idx      | on_mismatch      |
 /// | CheckEClassEq     | eclass_reg in    | eclass_reg in    | -             | on_mismatch      |
 /// | MarkSeen          | -                | -                | slot_idx      | -                |
 /// | Jump              | -                | -                | -             | destination      |
-/// | Yield             | -                | -                | last_slot_idx | -                |
+/// | Yield             | -                | -                | last_slot_idx | resume           |
 /// | Halt              | -                | -                | -             | -                |
 ///
 /// @invariant sizeof(Instruction) == 8, aligned to 8, so dispatch fetches one in a single load
@@ -221,6 +223,7 @@ struct alignas(8) Instruction {
   uint8_t src = 0;      // Source register index (eclass_reg or enode_reg depending on op)
   uint8_t arg = 0;      // Symbol index, slot index, child index, or arity (opcode-specific)
   uint16_t target = 0;  // Jump target for conditional/iteration ops (instruction index)
+  uint8_t aux = 0;      // Second operand: LoadChildBind's slot index
 
   // Factory methods for cleaner construction with strong types
   using enum VMOp;  // C++20: allows unqualified access to VMOp enumerators
@@ -233,9 +236,15 @@ struct alignas(8) Instruction {
     return {.op = GetENodeEClass, .dst = value_of(dst), .src = value_of(src)};
   }
 
-  /// Note: No on_empty target because e-classes always have at least one e-node.
-  static constexpr auto iter_enodes(ENodeReg dst, EClassReg src) -> Instruction {
-    return {.op = IterENodes, .dst = value_of(dst), .src = value_of(src)};
+  static constexpr auto load_child_bind(EClassReg dst, ENodeReg src, uint8_t child_idx, SlotIdx slot_idx)
+      -> Instruction {
+    return {
+        .op = LoadChildBind, .dst = value_of(dst), .src = value_of(src), .arg = child_idx, .aux = value_of(slot_idx)};
+  }
+
+  /// No on_empty target: an e-class always has an e-node, so target is the loop body.
+  static constexpr auto iter_enodes(ENodeReg dst, EClassReg src, InstrAddr body) -> Instruction {
+    return {.op = IterENodes, .dst = value_of(dst), .src = value_of(src), .target = value_of(body)};
   }
 
   static constexpr auto next_enode(ENodeReg dst, InstrAddr on_exhausted) -> Instruction {
@@ -266,12 +275,10 @@ struct alignas(8) Instruction {
     return {.op = NextParent, .dst = value_of(dst), .target = value_of(on_exhausted)};
   }
 
-  static constexpr auto check_symbol(ENodeReg src, uint8_t sym_idx, InstrAddr on_mismatch) -> Instruction {
-    return {.op = CheckSymbol, .src = value_of(src), .arg = sym_idx, .target = value_of(on_mismatch)};
-  }
-
-  static constexpr auto check_arity(ENodeReg src, uint8_t arity, InstrAddr on_mismatch) -> Instruction {
-    return {.op = CheckArity, .src = value_of(src), .arg = arity, .target = value_of(on_mismatch)};
+  static constexpr auto check_symbol_arity(ENodeReg src, uint8_t sym_idx, uint8_t arity, InstrAddr on_mismatch)
+      -> Instruction {
+    return {
+        .op = CheckSymbolArity, .dst = arity, .src = value_of(src), .arg = sym_idx, .target = value_of(on_mismatch)};
   }
 
   static constexpr auto bind_slot(SlotIdx slot_idx, EClassReg src, InstrAddr on_duplicate) -> Instruction {
@@ -293,7 +300,9 @@ struct alignas(8) Instruction {
   static constexpr auto jmp(InstrAddr target) -> Instruction { return {.op = Jump, .target = value_of(target)}; }
 
   /// Emits the match unless this execution already emitted the same tuple
-  static constexpr auto yield(SlotIdx last_slot) -> Instruction { return {.op = Yield, .arg = value_of(last_slot)}; }
+  static constexpr auto yield(SlotIdx last_slot, InstrAddr resume) -> Instruction {
+    return {.op = Yield, .arg = value_of(last_slot), .target = value_of(resume)};
+  }
 
   static constexpr auto halt() -> Instruction { return {.op = Halt}; }
 
@@ -310,6 +319,8 @@ static_assert(alignof(Instruction) == 8, "Instruction should be 8 aligned");
   switch (op) {
     case LoadChild:
       return "LoadChild";
+    case LoadChildBind:
+      return "LoadChildBind";
     case GetENodeEClass:
       return "GetENodeEClass";
     case IterENodes:
@@ -328,10 +339,8 @@ static_assert(alignof(Instruction) == 8, "Instruction should be 8 aligned");
       return "IterParents";
     case NextParent:
       return "NextParent";
-    case CheckSymbol:
-      return "CheckSymbol";
-    case CheckArity:
-      return "CheckArity";
+    case CheckSymbolArity:
+      return "CheckSymbolArity";
     case BindSlot:
       return "BindSlot";
     case CheckSlot:

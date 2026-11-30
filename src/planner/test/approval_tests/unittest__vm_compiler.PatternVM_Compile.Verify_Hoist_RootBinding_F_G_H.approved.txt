@@ -1,25 +1,19 @@
-0:	IterSymbolEClasses rc0, G (sym[0]), @23
+0:	IterSymbolEClasses rc0, G (sym[0]), @17
 1:	Jump @3
-2:	NextSymbolEClass rc0, @23
+2:	NextSymbolEClass rc0, @17
 3:	BindSlot slot[1], rc0, @2
 4:	IterParents rn0, rc0, @2
 5:	Jump @7
 6:	NextParent rn0, @2
-7:	CheckSymbol rn0, H (sym[1]), @6
-8:	CheckArity rn0, 1, @6
-9:	IterENodes rn1, rc0
-10:	Jump @12
-11:	NextENode rn1, @2
-12:	CheckSymbol rn1, G (sym[0]), @11
-13:	CheckArity rn1, 1, @11
-14:	LoadChild rc1, rn1, 0
-15:	BindSlot slot[0], rc1, @11
-16:	IterParents rn2, rc1, @11
-17:	Jump @19
-18:	NextParent rn2, @11
-19:	CheckSymbol rn2, F (sym[2]), @18
-20:	CheckArity rn2, 1, @18
-21:	Yield (mark slot[0])
-22:	Jump @11
-23:	Halt
+7:	CheckSymbolArity rn0, H (sym[1]), 1, @6
+8:	IterENodes rn1, rc0, @10
+9:	NextENode rn1, @2
+10:	CheckSymbolArity rn1, G (sym[0]), 1, @9
+11:	LoadChildBind rc1, rn1, 0, slot[0]
+12:	IterParents rn2, rc1, @9
+13:	Jump @15
+14:	NextParent rn2, @9
+15:	CheckSymbolArity rn2, F (sym[2]), 1, @14
+16:	Yield (mark slot[0]), @9
+17:	Halt
 

@@ -71,10 +71,10 @@ struct VMTracer {
   /// Called when a slot bind is rejected as duplicate (same value already seen)
   virtual void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId value) = 0;
 
-  /// Called when CheckSymbol fails
+  /// Called when CheckSymbolArity finds a different symbol
   virtual void on_check_symbol_fail(std::size_t pc, ENodeId enode, std::size_t expected_sym_idx) = 0;
 
-  /// Called when CheckArity fails
+  /// Called when CheckSymbolArity finds the symbol with a different arity
   virtual void on_check_arity_fail(std::size_t pc, ENodeId enode, std::size_t expected, std::size_t actual) = 0;
 
   /// Called when CheckSlot fails (shared variable mismatch)
@@ -83,10 +83,10 @@ struct VMTracer {
   /// Called when CheckEClassEq fails
   virtual void on_check_eclass_eq_fail(std::size_t pc, EClassId lhs, EClassId rhs) = 0;
 
-  /// Called when CheckSymbol passes
+  /// Called when CheckSymbolArity passes, before on_check_arity_pass
   virtual void on_check_symbol_pass(std::size_t pc, ENodeId enode, std::size_t sym_idx) = 0;
 
-  /// Called when CheckArity passes
+  /// Called when CheckSymbolArity passes
   virtual void on_check_arity_pass(std::size_t pc, ENodeId enode, std::size_t arity) = 0;
 
   /// Called when CheckSlot passes (shared variable matched)
@@ -540,12 +540,16 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         std::format_to(out, " rc{}, rn{}, {}", instr.dst, instr.src, instr.arg);
         break;
 
+      case VMOp::LoadChildBind:
+        std::format_to(out, " rc{}, rn{}, {}, slot[{}]", instr.dst, instr.src, instr.arg, instr.aux);
+        break;
+
       case VMOp::GetENodeEClass:
         std::format_to(out, " rc{}, rn{}", instr.dst, instr.src);
         break;
 
       case VMOp::IterENodes:
-        std::format_to(out, " rn{}, rc{}", instr.dst, instr.src);
+        std::format_to(out, " rn{}, rc{}, @{}", instr.dst, instr.src, instr.target);
         break;
 
       case VMOp::IterParents:
@@ -577,16 +581,13 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         std::format_to(out, " rc{}, @{}", instr.dst, instr.target);
         break;
 
-      case VMOp::CheckSymbol:
+      case VMOp::CheckSymbolArity:
         if (instr.arg < symbols.size()) {
-          std::format_to(out, " rn{}, {} (sym[{}]), @{}", instr.src, symbols[instr.arg], instr.arg, instr.target);
+          std::format_to(
+              out, " rn{}, {} (sym[{}]), {}, @{}", instr.src, symbols[instr.arg], instr.arg, instr.dst, instr.target);
         } else {
-          std::format_to(out, " rn{}, sym[{}], @{}", instr.src, instr.arg, instr.target);
+          std::format_to(out, " rn{}, sym[{}], {}, @{}", instr.src, instr.arg, instr.dst, instr.target);
         }
-        break;
-
-      case VMOp::CheckArity:
-        std::format_to(out, " rn{}, {}, @{}", instr.src, instr.arg, instr.target);
         break;
 
       case VMOp::BindSlot:
@@ -610,8 +611,7 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         break;
 
       case VMOp::Yield:
-        // Yield marks the last slot as seen, then emits all bindings
-        std::format_to(out, " (mark slot[{}])", instr.arg);
+        std::format_to(out, " (mark slot[{}]), @{}", instr.arg, instr.target);
         break;
 
       case VMOp::Halt:
