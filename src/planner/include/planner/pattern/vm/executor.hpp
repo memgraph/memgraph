@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <span>
 #include <type_traits>
@@ -272,6 +273,16 @@ void VMExecutor<Symbol, Analysis, DevMode>::execute(CompiledMatcher<Symbol> cons
   }
   code_ = pattern.code();
   symbols_ = pattern.symbols();
+  // Dispatch trusts the bytecode to stay inside itself, so check that here,
+  // once per execution rather than on every dispatch: each jump lands inside
+  // the code, and the last instruction transfers control instead of falling
+  // off the end.
+  if (code_.empty() || (code_.back().op != VMOp::Halt && code_.back().op != VMOp::Jump) ||
+      std::ranges::any_of(code_, [size = code_.size()](Instruction const &i) { return i.target >= size; }))
+      [[unlikely]] {
+    assert(false && "malformed bytecode");
+    return;
+  }
 
   // E-graph maintains canonical e-class list directly - used by IterAllEClasses
   all_eclasses_ = egraph_->canonical_eclass_ids();
@@ -312,20 +323,28 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
   // Cache current instruction - fetched once per dispatch, used by all handlers
   Instruction instr;
 
+  // The program counter and the code base live in locals, which the compiler
+  // keeps in registers. Kept in VMState, every dispatch stored pc and loaded it
+  // back, and reloaded the code base, after each handler's stores. state_.pc is
+  // written only when tracing, which reports it. No bounds check here:
+  // execute() checks once that the bytecode cannot leave itself.
+  Instruction const *const code = code_.data();
+  std::size_t pc = state_.pc;
+
   // clang-format off
-#define DISPATCH()                                                        \
-  do {                                                                    \
-    assert(state_.pc < code_.size() && "PC out of bounds: bytecode bug"); \
-    if (state_.pc >= code_.size()) return;                                \
-    instr = code_[state_.pc];                                             \
-    if constexpr (DevMode) {                                              \
-      collector_.on_instruction(state_.pc, instr);                        \
-    }                                                                     \
-    goto *dispatch_table[static_cast<uint8_t>(instr.op)];                 \
+#define DISPATCH()                                                  \
+  do {                                                              \
+    assert(pc < code_.size() && "PC out of bounds: bytecode bug");  \
+    instr = code[pc];                                               \
+    if constexpr (DevMode) {                                        \
+      state_.pc = pc;                                               \
+      collector_.on_instruction(pc, instr);                         \
+    }                                                               \
+    goto *dispatch_table[static_cast<uint8_t>(instr.op)];           \
   } while (0)
 
-#define NEXT() do { ++state_.pc; DISPATCH(); } while (0)
-#define JUMP(target) do { state_.pc = (target); DISPATCH(); } while (0)
+#define NEXT() do { ++pc; DISPATCH(); } while (0)
+#define JUMP(target) do { pc = (target); DISPATCH(); } while (0)
 #define NEXT_OR_JUMP(condition)                                                    \
   do {                                                                             \
     if (condition) { NEXT(); } else {                                              \

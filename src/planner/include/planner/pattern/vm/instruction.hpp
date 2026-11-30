@@ -208,14 +208,14 @@ enum class VMOp : uint8_t {
 /// | Yield             | -                | -                | last_slot_idx | -                |
 /// | Halt              | -                | -                | -             | -                |
 ///
-/// @invariant sizeof(Instruction) == 6
+/// @invariant sizeof(Instruction) == 8, aligned to 8, so dispatch fetches one in a single load
 /// @invariant All register indices < 256 (uint8_t)
 /// @invariant target < code.size() after compilation (except during compilation)
 ///
 /// @see VMOp for opcode semantics
 /// @see PatternsCompiler::emit_* for instruction generation
 /// @see VMExecutor::exec_* for instruction execution
-struct Instruction {
+struct alignas(8) Instruction {
   VMOp op;
   uint8_t dst = 0;      // Destination register index (eclass_reg or enode_reg depending on op)
   uint8_t src = 0;      // Source register index (eclass_reg or enode_reg depending on op)
@@ -301,8 +301,8 @@ struct Instruction {
   friend constexpr auto operator==(Instruction const &a, Instruction const &b) -> bool = default;
 };
 
-static_assert(sizeof(Instruction) == 6, "Instruction should be 6 bytes");
-static_assert(alignof(Instruction) == 2, "Instruction should be 2 aligned");
+static_assert(sizeof(Instruction) == 8, "Instruction should be 8 bytes");
+static_assert(alignof(Instruction) == 8, "Instruction should be 8 aligned");
 
 /// Get human-readable name for opcode
 [[nodiscard]] constexpr auto op_name(VMOp op) -> std::string_view {
