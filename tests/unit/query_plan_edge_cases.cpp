@@ -329,6 +329,15 @@ TEST_F(QueryExecution, ADeepVariableExpansionWalksBothWaysToEveryLength) {
       EXPECT_EQ(results[0][0].ValueInt(), 99);                                                                    \
       EXPECT_EQ(results[0][1].ValueInt(), 99);                                                                    \
     }                                                                                                             \
+    {                                                                                                             \
+      /* An expansion stands between the predicate and the row. It binds its own edge and node, so */             \
+      /* the row answers the property of the node the expansion started from. */                                  \
+      Execute("MATCH (p:P {id: 1}), (q:P {id: 2}) CREATE (p)-[:R]->(q)");                                         \
+      auto results = Execute("MATCH (n:P)-[:R]->(m:P) WHERE n.a > 0 AND n.a < 2 RETURN n.a AS x, n.a AS y");      \
+      ASSERT_EQ(results.size(), 1);                                                                               \
+      EXPECT_EQ(results[0][0].ValueInt(), 1);                                                                     \
+      EXPECT_EQ(results[0][1].ValueInt(), 1);                                                                     \
+    }                                                                                                             \
   } while (false)
 
 TEST_F(QueryExecution, PrefetchPropertiesResultsWithFlagOff) {
