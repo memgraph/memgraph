@@ -3658,6 +3658,15 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:a.l:m.l)"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:m.l)"), reads_created_node);
+  // A labelled node inside the comprehension does not end the rule.
+  EXPECT_EQ(error_of("CREATE (m:$([(m:L)-->(x) | x.name]))"), reads_created_node);
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(q:A)-->(m) | m.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:$([(a:L)-->(x) | x.l] + [(m)-->(x) | x.l]))"), reads_created_node);
+  // The rule is on the node's symbol: a comprehension variable of the same name is another symbol.
+  EXPECT_EQ(error_of("CREATE (m:$([m IN ['A'] | m]))"), "<no error>");
+  // An earlier node of the pattern is written before this one, as for properties.
+  EXPECT_EQ(error_of("CREATE (a:A {l: 'Q'})-[:R]->(b:$(a.l))"), "<no error>");
   // A leaf may open a scope of its own while the node's scope is held.
   EXPECT_EQ(error_of("WITH ['P'] AS ps CREATE (:$([p IN ps | p]):$(reduce(s = '', p IN ps | s + p)))"), "<no error>");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
