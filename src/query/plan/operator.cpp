@@ -7452,18 +7452,20 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  // The label checks below take ids, so under them a name is interned as the static spelling interns it.
-  auto lookup = LabelLookup::kIfExists;
+  // The label checks take ids, so under them a name is interned as the static spelling interns it; one
+  // reading of the license decides both, or a never-stored name's placeholder id could reach the checker.
 #ifdef MG_ENTERPRISE
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) lookup = LabelLookup::kIntern;
+  const bool checks_labels = license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker;
+#else
+  constexpr bool checks_labels = false;
 #endif
-  auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor, lookup);
+  auto row = EvaluateRowLabels(
+      self_.labels_, evaluator, context.db_accessor, checks_labels ? LabelLookup::kIntern : LabelLookup::kIfExists);
   const auto &labels = row.ids;
 
 #ifdef MG_ENTERPRISE
   // Check DELETE on the target labels being removed
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
+  if (checks_labels && !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
     throw QueryRuntimeException("Removing label failed: missing DELETE permission on target labels.");
   }
 #endif
