@@ -3690,6 +3690,135 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
   }
 }
 
+namespace {
+constexpr std::string_view kDynamicLabelReadRefusal =
+    "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET and "
+    "REMOVE.";
+constexpr std::string_view kLegacyLabelRefusal =
+    "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label whose "
+    "name contains a dot, put the name in backticks.";
+}  // namespace
+
+TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
+  this->Interpret("CREATE (:A {l: '', i: 1, xs: [1]})");
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::query::QueryException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  const std::string not_a_name = "A dynamic label must be a STRING or a LIST of STRINGs, got ";
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n:$(k)"), not_a_name + "null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, ['X', 1] AS k SET n:$(k)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n:$(k)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, ['X', ''] AS k REMOVE n:$(k)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("WITH 42 AS k CREATE (:$(k))"), not_a_name + "int.");
+  EXPECT_EQ(error_of("WITH '' AS k CREATE (:$(k))"), "A dynamic label must not be empty.");
+  // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [42] AS k REMOVE n:$(k)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n:$(k)"), "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n:$(k)"), "<no error>");
+  // The legacy `m.k` spelling shares the validator.
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.xs)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("MATCH (m:A) SET m:m.i"), not_a_name + "int.");
+  // `$any` names one of several labels, which leaves nothing to write.
+  EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+  EXPECT_EQ(error_of("CREATE (:$any(['X'])|B)"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+  // Reading through a dynamic label comes later; every read position says so.
+  for (const auto *query : {"WITH 'A' AS x MATCH (n:$(x)) RETURN n",
+                            "WITH 'A' AS x MATCH (n) WHERE n:$(x) RETURN n",
+                            "WITH 'A' AS x MATCH (n) RETURN n:$all(x) AS t",
+                            "WITH 'A' AS x MATCH (n:A&$(x)) RETURN n",
+                            "WITH 'A' AS x MERGE (n:$(x))",
+                            "WITH 'A' AS x OPTIONAL MATCH (n:$(x)) RETURN n",
+                            "MATCH (n) RETURN n:$any(undefinedVar) AS t",
+                            "WITH 'A' AS x RETURN [(n:$(x))-->(m) | m] AS ms"}) {
+    EXPECT_EQ(error_of(query), kDynamicLabelReadRefusal) << query;
+  }
+  EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+  for (const auto *query : {"MATCH (m) MATCH (n:m.l) RETURN n",
+                            "MATCH (n) WHERE n:x.y RETURN n",
+                            "MATCH (n) RETURN n:x.y AS v",
+                            "MATCH (m) MERGE (n:m.l)"}) {
+    EXPECT_EQ(error_of(query), kLegacyLabelRefusal) << query;
+  }
+}
+
+TYPED_TEST(InterpreterTest, DynamicLabelWrites) {
+  this->Interpret("CREATE (:A {n: 'a'})");
+  this->Interpret("MATCH (n:A) WITH n, 'X' AS x, ['Y', 'Z'] AS ys SET n:$(x):$(ys) REMOVE n:$('A')");
+  {
+    auto stream = this->Interpret("MATCH (n {n: 'a'}) RETURN labels(n) AS l");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    std::vector<std::string> labels;
+    for (const auto &label : stream.GetResults()[0][0].ValueList()) labels.push_back(label.ValueString());
+    std::ranges::sort(labels);
+    EXPECT_EQ(labels, (std::vector<std::string>{"X", "Y", "Z"}));
+  }
+  this->Interpret("WITH 'P' AS p CREATE (:$(p):$all(['Q']) {n: 'p'})");
+  auto stream = this->Interpret("MATCH (n {n: 'p'}) RETURN n:P AND n:Q AS t, size(labels(n)) AS s");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_TRUE(stream.GetResults()[0][0].ValueBool());
+  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 2);
+}
+
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelDoesNotInternIt) {
+  this->Interpret("CREATE (:A)");
+  auto label_exists = [this](std::string_view name) {
+    return this->db->storage()->NameToLabelIfExists(name).has_value();
+  };
+  this->Interpret("MATCH (n:A) REMOVE n:$('NeverStored')");
+  EXPECT_FALSE(label_exists("NeverStored"));
+  this->Interpret("MATCH (n:A) SET n:$('SetOnce')");
+  EXPECT_TRUE(label_exists("SetOnce"));
+}
+
+// A REMOVE of a never-stored label writes nothing, but raises the errors the static spelling raises.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelOnADeletedNodeErrors) {
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::utils::BasicException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  this->Interpret("CREATE (:A)");
+  const auto static_error = error_of("MATCH (n:A) DELETE n WITH n REMOVE n:NeverStoredStatic");
+  EXPECT_EQ(static_error, "Trying to remove labels from a deleted node.");
+  EXPECT_EQ(error_of("MATCH (n:A) DELETE n WITH n REMOVE n:$('NeverStoredDynamic')"), static_error);
+}
+
+TYPED_TEST(InterpreterTest, DynamicLabelWritesReachTriggers) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
+  }
+  this->Interpret("CREATE (:A:Gone)");
+  this->Interpret(
+      "CREATE TRIGGER setLabelLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexLabels AS e CREATE "
+      "(:SetLabelLog {label: e.label})");
+  this->Interpret(
+      "CREATE TRIGGER removeLabelLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND removedVertexLabels AS e CREATE "
+      "(:RemoveLabelLog {label: e.label})");
+  this->Interpret("MATCH (n:A) WITH n, 'Written' AS w, 'Gone' AS g SET n:$(w) REMOVE n:$(g)");
+  {
+    auto stream = this->Interpret("MATCH (l:SetLabelLog) RETURN l.label AS label");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "Written");
+  }
+  auto stream = this->Interpret("MATCH (l:RemoveLabelLog) RETURN l.label AS label");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "Gone");
+}
+
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {
   constexpr std::size_t kMaxSize = 2;
   memgraph::query::AstCache cache{kMaxSize};
