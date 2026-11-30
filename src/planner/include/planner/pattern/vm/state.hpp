@@ -12,6 +12,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -77,9 +79,16 @@ struct InternedTuple {
   MatchArena const *arena = nullptr;
   std::size_t width = 0;
 
+  /// One multiply per binding, as FxHash does. Every yield waits on this
+  /// chain before it can probe the set, and hash_range's per-element mixing
+  /// made it twice as long; the set mixes the result once more anyway, since
+  /// this hasher does not claim to avalanche.
   auto operator()(PatternMatch match) const -> std::size_t {
-    auto const tuple = arena->bindings(match, width);
-    return boost::hash_range(tuple.begin(), tuple.end());
+    std::uint64_t hash = 0;
+    for (auto const id : arena->bindings(match, width)) {
+      hash = (std::rotl(hash, 5) ^ id.value_of()) * 0x517cc1b727220a95ULL;
+    }
+    return static_cast<std::size_t>(hash);
   }
 
   auto operator()(PatternMatch a, PatternMatch b) const -> bool {
