@@ -1935,9 +1935,8 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
   // instance_name -> InstanceInfo
   std::map<std::string, replication_coordination_glue::InstanceInfo> instances_info;
 
-  // In cross-region mode the setting is ignored: only primary-region instances, whose resolved mode is never ASYNC,
-  // are candidates.
-  auto const sync_failover_only = raft_state_->GetSyncFailoverOnly() || raft_state_->GetPrimaryRegion().has_value();
+  auto const primary_region = raft_state_->GetPrimaryRegion();
+  auto const sync_failover_only = raft_state_->GetSyncFailoverOnly();
   auto const data_instances = raft_state_->GetDataInstancesContext();
 
   auto const max_allowed_lag = raft_state_->GetMaxFailoverReplicaLag();
@@ -1945,24 +1944,23 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
   for (auto const &instance : repl_instances_) {
     auto const &instance_name = instance.InstanceName();
 
-    bool const skip_instance = [&instance_name, sync_failover_only, &data_instances]() {
-      // if sync failover is false then ASYNC instances can also be used for failover
-      if (!sync_failover_only) {
-        return false;
-      }
-      // Since there is only a small number of instances in the cluster, this search is cheap
-      auto const raft_instance = std::ranges::find_if(data_instances, [instance_name](auto const &local_instance) {
-        return local_instance.config.instance_name == instance_name;
-      });
-      MG_ASSERT(raft_instance != data_instances.cend(),
-                "In-memory instance not saved in the Raft. Please submit this bug since this isn't intended state.");
-      return raft_instance->config.replication_client_info.replication_mode ==
-             replication_coordination_glue::ReplicationMode::ASYNC;
-    }();
+    // Since there is only a small number of instances in the cluster, this search is cheap
+    auto const raft_instance = std::ranges::find_if(data_instances, [&instance_name](auto const &local_instance) {
+      return local_instance.config.instance_name == instance_name;
+    });
+    MG_ASSERT(raft_instance != data_instances.cend(),
+              "In-memory instance not saved in the Raft. Please submit this bug since this isn't intended state.");
+    auto const &raft_config = raft_instance->config;
 
-    if (skip_instance) {
-      spdlog::info("Skipping instance {} for a failover since was registered as async replica",
-                   instance.InstanceName());
+    // In cross-region mode only primary-region instances are candidates and sync_failover_only is ignored.
+    if (primary_region.has_value()) {
+      if (raft_config.region != primary_region) {
+        spdlog::info("Skipping instance {} for a failover since it isn't in the primary region", instance_name);
+        continue;
+      }
+    } else if (sync_failover_only && raft_config.replication_client_info.replication_mode ==
+                                         replication_coordination_glue::ReplicationMode::ASYNC) {
+      spdlog::info("Skipping instance {} for a failover since was registered as async replica", instance_name);
       continue;
     }
 
