@@ -12,8 +12,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -39,15 +41,22 @@ namespace memgraph::planner::core::pattern::vm {
 /// Empty span = inactive/exhausted
 template <typename Id>
 struct SpanIter {
-  std::span<Id const> items;
+  SpanIter() = default;
 
-  [[nodiscard]] auto exhausted() const -> bool { return items.empty(); }
+  explicit SpanIter(std::span<Id const> items) : it_(items.data()), end_(items.data() + items.size()) {}
 
-  [[nodiscard]] auto remaining() const -> std::size_t { return items.size(); }
+  [[nodiscard]] auto exhausted() const -> bool { return it_ == end_; }
 
-  [[nodiscard]] auto current() const -> Id { return items.front(); }
+  [[nodiscard]] auto remaining() const -> std::size_t { return static_cast<std::size_t>(end_ - it_); }
 
-  void advance() { items = items.subspan(1); }
+  [[nodiscard]] auto current() const -> Id { return *it_; }
+
+  /// One pointer bump: a span's advance rewrites both its pointer and its size.
+  void advance() { ++it_; }
+
+ private:
+  Id const *it_ = nullptr;
+  Id const *end_ = nullptr;
 };
 
 /// Iterating e-nodes in an e-class
@@ -96,13 +105,21 @@ struct InternedTuple {
   }
 };
 
+/// Registers and iterator state, one entry per possible register number. An
+/// instruction names a register with a uint8_t, so an index cannot fall
+/// outside. Held in the state itself rather than in vectors: an access is an
+/// offset from the state, where a vector first loads its data pointer, which
+/// the handlers' own stores kept the compiler reloading.
+template <typename T>
+using RegisterFile = std::array<T, std::size_t{std::numeric_limits<std::uint8_t>::max()} + 1>;
+
 /// VM execution state
 struct VMState {
   // E-class registers (result of navigation)
-  std::vector<EClassId> eclass_regs;
+  RegisterFile<EClassId> eclass_regs{};
 
   // E-node registers (current e-node in iteration)
-  std::vector<ENodeId> enode_regs;
+  RegisterFile<ENodeId> enode_regs{};
 
   // Variable binding slots
   boost::container::small_vector<EClassId, 8> slots;
@@ -119,10 +136,10 @@ struct VMState {
   // Each type uses exhausted state as inactive indicator (no explicit deactivation needed)
   // The compiler statically determines which type each register uses
   // When an iteration exhausts, its state is naturally inert; fresh iterations overwrite
-  std::vector<ENodesIter> enodes_iters;                   // E-node iterations (span-based)
-  std::vector<ParentsIter> parents_iters;                 // Parent iterations
-  std::vector<AllEClassesIter> eclasses_iters;            // All e-classes iterations (span-based)
-  std::vector<SymbolEClassesIter> symbol_eclasses_iters;  // Symbol-filtered e-class iterations (set-based)
+  RegisterFile<ENodesIter> enodes_iters{};                   // E-node iterations
+  RegisterFile<ParentsIter> parents_iters{};                 // Parent iterations
+  RegisterFile<AllEClassesIter> eclasses_iters{};            // All e-classes iterations
+  RegisterFile<SymbolEClassesIter> symbol_eclasses_iters{};  // Symbol-filtered e-class iterations
 
   /// Initialize state for execution
   void reset(VMStateConfig const &cfg);
@@ -206,17 +223,7 @@ inline void VMState::reset(VMStateConfig const &cfg) {
   slots.assign(num_slots, EClassId{});
   pc = 0;
 
-  // Resize register arrays if needed
-  if (eclass_regs.size() < cfg.num_eclass_regs) {
-    eclass_regs.resize(cfg.num_eclass_regs);
-    eclasses_iters.resize(cfg.num_eclass_regs);
-    symbol_eclasses_iters.resize(cfg.num_eclass_regs);
-  }
-  if (enode_regs.size() < cfg.num_enode_regs) {
-    enode_regs.resize(cfg.num_enode_regs);
-    enodes_iters.resize(cfg.num_enode_regs);
-    parents_iters.resize(cfg.num_enode_regs);
-  }
+  assert(cfg.num_eclass_regs <= eclass_regs.size() && cfg.num_enode_regs <= enode_regs.size());
 
   yielded.clear();
 }
