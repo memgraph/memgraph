@@ -41,11 +41,14 @@ def setup_data(session):
 
 
 def assert_read_only_summary(summary):
-    # Timers (not supported)
-    # assert summary.result_available_after is not None, "result_available_after is None (missing from server response)"
-    # assert summary.result_available_after >= 0, f"result_available_after should be >= 0, got {summary.result_available_after}"
-    # assert summary.result_consumed_after is not None, "result_consumed_after is None (missing from server response)"
-    # assert summary.result_consumed_after >= 0, f"result_consumed_after should be >= 0, got {summary.result_consumed_after}"
+    # Standard Bolt timing metadata is exposed in integer milliseconds.
+    assert summary.result_available_after is not None, "result_available_after is None (missing from server response)"
+    assert summary.result_available_after >= 0, f"result_available_after should be >= 0, got {summary.result_available_after}"
+    assert summary.result_consumed_after is not None, "result_consumed_after is None (missing from server response)"
+    assert summary.result_consumed_after >= summary.result_available_after, (
+        f"result_consumed_after should be >= result_available_after, got "
+        f"{summary.result_consumed_after} < {summary.result_available_after}"
+    )
 
     # Type
     # Note: query_type might be None depending on driver/server version negotiation,
