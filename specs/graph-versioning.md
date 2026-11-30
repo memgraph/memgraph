@@ -41,19 +41,20 @@ never shown to users.
 
 ## 3. Prerequisites
 
-`CREATE BRANCH` checks every row, in this order, and reports the first failure. Every other branch
-query skips rows 3 and 5.
+`CREATE BRANCH` checks rows 1–6, in this order, and reports the first failure. Every other branch
+query skips row 3. Row 7 is checked only at startup.
 
 | # | Requirement | Error when not met |
 |---|---|---|
 | 1 | Enterprise build (versioning is compiled only under `MG_ENTERPRISE`) | `Query is part of the Enterprise feature. In order to run it, you need an Enterprise license.` |
 | 2 | Started with `--experimental-enabled=versioning` (startup-only) | `Graph versioning is disabled. Start Memgraph with --experimental-enabled=versioning to use branch queries.` for every branch query (§8) |
 | 3 | Valid Memgraph Enterprise license (runtime check) | Without it branches are read-only and droppable (§10); `CREATE BRANCH` and branch writes fail with `Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required.` |
-| 4 | The database runs in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in IN_MEMORY_ANALYTICAL or ON_DISK_TRANSACTIONAL.` A database that did not start in that mode: `Graph versioning is not available for this database: it did not start in IN_MEMORY_TRANSACTIONAL storage mode.` |
-| 5 | Durability: WAL on (`--storage-wal-enabled=true`, i.e. `PERIODIC_SNAPSHOT_WITH_WAL`) **and** `--data-recovery-on-startup=true` | With the flag on, Memgraph does not start when WAL or recovery on startup is off or the startup storage mode is not `IN_MEMORY_TRANSACTIONAL`; the log gives the row 4/5 text followed by ` Memgraph does not start with --experimental-enabled=versioning and these settings: change them, or start without the flag.` `CREATE BRANCH` returns `Graph versioning requires the WAL (PERIODIC_SNAPSHOT_WITH_WAL) and --data-recovery-on-startup=true.` only for a database whose settings differ from the startup flags. |
-| 6 | The instance is MAIN | `Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. Run them on the MAIN instance.` |
+| 4 | The database runs in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in IN_MEMORY_ANALYTICAL or ON_DISK_TRANSACTIONAL.` |
+| 5 | The instance is MAIN | `Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. Run them on the MAIN instance.` |
+| 6 | The database started in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning is not available for this database: it did not start in IN_MEMORY_TRANSACTIONAL storage mode.` (§8) |
+| 7 | Durability: WAL on (`--storage-wal-enabled=true`, i.e. `PERIODIC_SNAPSHOT_WITH_WAL`) **and** `--data-recovery-on-startup=true` | With the flag on, Memgraph does not start when WAL or recovery on startup is off or the startup storage mode is not `IN_MEMORY_TRANSACTIONAL`; the log gives the row 4 text, or `Graph versioning requires the WAL (PERIODIC_SNAPSHOT_WITH_WAL) and --data-recovery-on-startup=true.`, followed by ` Memgraph does not start with --experimental-enabled=versioning and these settings: change them, or start without the flag.` Every database uses the startup durability settings, so no query checks this row. |
 
-Requirement 5 exists because a branch must survive a restart; otherwise it is no better than an
+Requirement 7 exists because a branch must survive a restart; otherwise it is no better than an
 open transaction. Without WAL or recovery it would be silently lost at the next startup.
 
 ## 4. Queries
@@ -315,8 +316,8 @@ Every branch writes its own WAL; changes are durable before visible. A branch su
 restarts and crashes with its fork point and contents intact. Sessions must select it again after
 a restart.
 
-A branch failing to recover never stops startup and does not affect main or any other branch.
-Only two things stop startup: with the flag on, the configuration checks (WAL or recovery on startup off,
+A branch failing to recover does not stop startup (except the limitations below) and does not affect
+main or any other branch. Only two things stop startup: with the flag on, the configuration checks (WAL or recovery on startup off,
 a non-transactional startup mode, `@` in a database name; §3, §4.1), and a database whose branch
 ledger cannot be read. A branch that cannot be rebuilt
 correctly is **unavailable**: it stays registered (ledger entry, files, fork pin and retention floor
@@ -326,14 +327,19 @@ kept), cannot be selected (the error names the reason), `SHOW BRANCH[ES]` lists 
 
 | Condition at startup | Result |
 |---|---|
-| Branch ledger unreadable or corrupt | That database does not start: `Database '<db>' (<uuid>) cannot start: <reason>. The branch ledger is stored in the DBMS durability store (databases/.durability); restore it from a backup.` At startup Memgraph stops, as for any database that cannot be recovered; `RESUME DATABASE` of a cold database fails and the database stays cold. Nothing is deleted. |
-| WAL off, recovery on startup off, or a non-transactional mode, for a database whose settings differ from the startup flags | That database's branches are unavailable (kept) |
+| Branch ledger cannot be read from the durability store, or its value is corrupt | That database does not start: `Database '<db>' (<uuid>) cannot start: <reason>. The branch ledger is stored in the DBMS durability store (databases/.durability); restore it from a backup.` At startup Memgraph stops, as for any database that cannot be recovered; `RESUME DATABASE` of a cold database fails and the database stays cold. Nothing is deleted. |
 | Main cannot be replayed to the fork points | Bounded recovery or the tail replay fails: main is recovered unbounded and every branch is unavailable. Main's recovered history ends before a branch's fork point: that branch is unavailable |
 | A branch's directory or its `wal/` directory is missing (`CREATE BRANCH` makes both) | Unavailable: `The branch directory '<dir>' is missing, so the branch's committed writes are lost` (or `The WAL directory …`) |
-| A branch's WAL is damaged | Main's WAL rules apply to the file still being written (unreadable or empty: skipped; otherwise used up to its last complete transaction). If no file is readable the branch starts as forked, with a warning. A finalized file that cannot be read makes the branch unavailable, because it held committed transactions. Where main would refuse to start (e.g. a gap in the sequence), only that branch is unavailable. |
+| A branch's WAL is damaged | Main's WAL rules apply to the file still being written (unreadable or empty: skipped; otherwise used up to its last complete transaction). If no file is readable the branch starts as forked, with a warning. A finalized file that cannot be read makes the branch unavailable, because it held committed transactions. Where main would refuse to start (e.g. a gap in the sequence), only that branch is unavailable; a branch's WAL files with repeated or out-of-order sequence numbers also make it unavailable. |
 | A gid the branch created is used by a main object (main reused it while the branch was not recovered, e.g. with the flag off) | Unavailable: `gid conflict with main: <vertex\|edge> <gid> exists in main, which reused it while this branch was not recovered; only DROP BRANCH resolves it` |
 | A `branches/<n>` directory with no ledger entry (a create that crashed before its ledger write, or a drop's leftovers) | Warning naming the directory; it is ignored and left as is. A later `CREATE BRANCH` that gets number `<n>` clears it first |
 | Main itself cannot be recovered | Standard Memgraph behaviour |
+
+**Database not started in `IN_MEMORY_TRANSACTIONAL`.** It has no branch registry (v1 limitation):
+its branches' ledger entry and files are kept, but the branches are not loaded or listed and hold no
+fork pin or retention floor. Every branch query on it, `DROP BRANCH` included, fails with the row 6
+error (§3), or the row 4 error while it runs in another mode. The branches return when the database
+next starts in `IN_MEMORY_TRANSACTIONAL`.
 
 **Flag off while branches exist.** Without `--experimental-enabled=versioning` the ledger is not
 read, as on master: branches are not loaded, every branch query fails with the disabled-flag error
@@ -342,7 +348,15 @@ retention floor). Main may therefore delete the snapshot and WAL history the bra
 from, and hand out vertex/edge ids a branch created. Restarting with the flag on restores every
 branch that can still be rebuilt; the others are unavailable (conditions above) and `DROP BRANCH`
 removes them. The same holds for a build without Graph Versioning (Community, or an older version)
-started on a data directory that has branches.
+started on a data directory that has branches. Ledger keys are still deleted, never read: `DROP
+DATABASE` deletes that database's key, and startup deletes the keys of databases that no longer exist.
+
+**Known limitations (v1).**
+
+- A branch directory the process cannot use (another owner, read-only) stops startup instead of
+  making the branch unavailable.
+- If the ledger write of `CREATE BRANCH` or `DROP BRANCH` succeeds but the sync after it fails, the
+  query fails, but after a restart the branch may still be present (create) or gone (drop).
 
 Branch WALs are not compacted in v1, so a long-lived branch's restart time grows with its write
 history.
@@ -396,8 +410,10 @@ leave the gauge until it is resumed.
 
 **Logs.** Every automatic drop (on a REPLICA: resync, restart, resume, coordinator demotion), every
 branch set aside as unavailable at startup, every branch directory without a ledger entry, and every
-branch directory that cannot be removed is logged as a warning naming `Graph Versioning`; a failed
-automatic drop is an error starting with `Failed to drop the branches of database <db>`.
+branch directory that cannot be removed is logged as a warning naming `Graph Versioning`. A failed
+automatic drop is an error per branch, `Failed to drop branch '<branch>' of database <db> <occasion>:
+<reason>`; on a resume the database then stays cold, with a warning containing `Failed to drop the
+branches of the resumed database on REPLICA.`
 
 Not exposed in v1: per-branch memory and disk (branch memory shares the database's allocator), and
 how much of main's retained history each fork pin holds. `SHOW BRANCHES` shows which branch holds
@@ -466,13 +482,14 @@ A pooled application uses `driver.session(database="shop@supplier_fail")` instea
 
 ## Architecture (for reviewers)
 
-**Fork pin.** `CREATE BRANCH` records `fork_ts` under `engine_lock_` without consuming a
-timestamp: it is the exclusive bound of what a `BEGIN` on main would see at that moment (the next
-timestamp; with `--experimental-enabled=commit-lock-narrowing`, the last published commit + 1, since
-commits publish in timestamp order). Branches work the same with narrowing on or off, and the same
+**Fork pin.** `CREATE BRANCH` records `fork_ts` under `engine_lock_` and consumes a timestamp, like
+a transaction start (finished at once, so it never holds back the oldest active transaction):
+`fork_ts` is that timestamp, the exclusive bound of what a `BEGIN` on main would see at that moment
+(with `--experimental-enabled=commit-lock-narrowing`, the last published commit + 1, at most the
+consumed timestamp, since commits publish in timestamp order). Branches work the same with narrowing on or off, and the same
 files recover the same branches in either mode; the branch's own engine never narrows. Base reads see
-exactly the commits with timestamp `< fork_ts`; an in-flight main commit, or the next one minted,
-gets a timestamp `≥ fork_ts` (possibly equal) and is excluded, so the cut is consistent. Pins are a
+exactly the commits with timestamp `< fork_ts`; every later main commit, and with narrowing an
+in-flight one (possibly at `fork_ts`), has a timestamp `≥ fork_ts` and is excluded, so the cut is consistent. Pins are a
 multiset (branches and historical accessors may share a `fork_ts`; each registration is released
 once). Main's GC horizon is clamped to the oldest pin, and a main commit's deltas are fast-discarded
 only while the oldest pin is strictly greater than its commit timestamp. Base reads use a read-only historical accessor on main that
@@ -503,7 +520,7 @@ instance's database-registry KVStore (`databases/.durability`), next to the data
 The value is versioned JSON; each write is synced to the KVStore's WAL before it returns, so a
 written registry is durable. The key follows the uuid, so renaming a database needs no change, and it
 is deleted with the database. It is
-written on create and drop; a failed write fails the query and changes nothing. `<storage_dir>/branches/<id>/wal/` holds each branch's WAL as ordinary deltas;
+written on create and drop; a failed write fails the query and changes nothing (a failed sync after a successful write: §8 known limitations). `<storage_dir>/branches/<id>/wal/` holds each branch's WAL as ordinary deltas;
 markers on stubs are encoded as the equivalent user operation. A
 `VersionStore` per database publishes `oldest recorded fork_ts − 1` as main's snapshot/WAL
 retention floor.
