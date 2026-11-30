@@ -34,6 +34,7 @@
 #include "memory/db_arena.hpp"
 #include "memory/global_memory_control.hpp"
 #include "query/db_accessor.hpp"
+#include "query/embedding_reads.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/typed_value.hpp"
@@ -421,6 +422,50 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WritePlansStayEager) {
     QueryEnv env{data_dir_, "t13_" + std::to_string(case_no++), kCount, kSmallDim};
     auto stream = env.faker.Interpret(query);
     EXPECT_EQ(EmbeddingRows(stream), originals) << query;
+  }
+}
+
+// The three conditions that let an embedding stay a reference, each asked of the one question that
+// decides it. The queries elsewhere in this file reach the same answer by running a plan; this holds
+// the answer itself, so a change to any one term shows up without a plan to read it through.
+TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WhatLetsAnEmbeddingStayAReference) {
+  using memgraph::query::EmbeddingsMayStayReferences;
+  using RWType = memgraph::query::plan::ReadWriteTypeChecker::RWType;
+
+  QueryEnv env{data_dir_, "t14b", 4, 8};
+
+  {
+    auto acc = env.db->Access();
+    memgraph::query::DbAccessor dba{acc.get()};
+    ASSERT_TRUE(dba.CanHoldLazyVectorRefs()) << "this fixture is meant to allow references";
+
+    EXPECT_TRUE(EmbeddingsMayStayReferences(RWType::R, &dba));
+
+    // A plan that writes resolves a reference after the write, which answers with what the write
+    // left rather than what the read would have seen.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::W, &dba));
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::RW, &dba));
+
+    // An operator that names no type contributes this, so a plan carrying one reads the graph
+    // without being able to say so. Such a plan reads coordinates rather than holding a reference
+    // it cannot justify.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::NONE, &dba));
+
+    // Nothing to resolve a reference against.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::R, nullptr));
+  }
+
+  // The index a reference would name is gone, so there is nothing left to read one from. Dropping it
+  // needs every reader closed, which is why each accessor above has already gone out of scope.
+  {
+    auto unique_acc = env.db->UniqueAccess();
+    ASSERT_TRUE(unique_acc->DropVectorIndex("emb_index").has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  {
+    auto acc = env.db->Access();
+    memgraph::query::DbAccessor dba{acc.get()};
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::R, &dba));
   }
 }
 
