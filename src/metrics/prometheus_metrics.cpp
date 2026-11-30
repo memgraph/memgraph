@@ -77,6 +77,7 @@ bool IsLegacyCoordinatorDeltaMetric(std::string_view name) {
 }
 
 // 20 buckets covering 10µs to 1h
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 prometheus::Histogram::BucketBoundaries const kLatencyBuckets{0.00001, 0.00005, 0.0001, 0.0005, 0.001,  0.005, 0.01,
                                                               0.05,    0.1,     0.5,    1.0,    5.0,    10.0,  30.0,
                                                               60.0,    120.0,   300.0,  600.0,  1800.0, 3600.0};
