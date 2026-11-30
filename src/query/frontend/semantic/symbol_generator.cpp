@@ -575,6 +575,13 @@ bool SymbolGenerator::PostVisit([[maybe_unused]] Foreach &for_each) {
 // Expressions
 
 SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
+  if (labelled_node_name_ == ident.name_) {
+    throw SemanticException(
+        "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
+        "WITH ... AS l CREATE ({}:$(l)).",
+        ident.name_,
+        ident.name_);
+  }
   auto &scope = scopes_.back();
   if (scope.in_skip || scope.in_limit) {
     throw SemanticException("Variables are not allowed in {}.", scope.in_skip ? "SKIP" : "LIMIT");
@@ -1045,10 +1052,12 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
 
   if (node_atom.label_term_) {
     const bool in_create = scope.in_create;
+    if (in_create) labelled_node_name_ = node_atom.identifier_->name_;
     node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
       if (!in_create) RefuseLabelRead(leaf);
       leaf.expression->Accept(*this);
     });
+    labelled_node_name_.reset();
   }
 
   check_node_semantic();
