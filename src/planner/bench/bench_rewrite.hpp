@@ -83,4 +83,28 @@ class RewriterFixtureBase : public MatcherFixtureBase {
   }
 };
 
+/// A fresh graph and a rewriter over it: one input to TimeOnePass.
+struct PassInput {
+  TypedTestEGraph graph;
+  std::unique_ptr<TestRewriter> rewriter;
+};
+
+/// Times one rewrite pass over a fresh graph per input: every rule matched and
+/// applied, then the rebuild, the index retiring and adding classes, and the
+/// analysis refresh, as a pass of saturation runs them. The Rust benchmarks of
+/// the same names time the same pass the same way, so the two compare.
+template <typename BuildFn>
+void TimeOnePass(benchmark::State &state, std::size_t batch_size, BuildFn build, TestRuleSet const &rules) {
+  TimeBatched(
+      state,
+      batch_size,
+      [&] {
+        auto input = std::make_unique<PassInput>();
+        build(input->graph.core());
+        input->rewriter = std::make_unique<TestRewriter>(input->graph, rules);
+        return input;
+      },
+      [](auto &input) { benchmark::DoNotOptimize(input->rewriter->iterate_once()); });
+}
+
 }  // namespace memgraph::planner::bench
