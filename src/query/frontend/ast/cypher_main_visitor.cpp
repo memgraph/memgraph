@@ -3276,9 +3276,19 @@ Expression *CypherMainVisitor::DynamicLabelFrom(MemgraphCypher::DynamicLabelCont
   return PropertyLookupLabel(ctx->variable(), ctx->propertyLookup());
 }
 
+LabelTerm CypherMainVisitor::RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx) {
+  using Quantifier = LabelTerm::Dynamic::Quantifier;
+  return LabelTerm{LabelTerm::Dynamic{.expression = std::any_cast<Expression *>(ctx->expression()->accept(this)),
+                                      .quantifier = ctx->ANY() ? Quantifier::kAny : Quantifier::kAll}};
+}
+
 antlrcpp::Any CypherMainVisitor::visitNodeLabels(MemgraphCypher::NodeLabelsContext *ctx) {
   std::vector<QueryLabelType> labels;
   for (auto *node_label : ctx->nodeLabel()) {
+    if (node_label->expression() != nullptr) {
+      labels.emplace_back(std::any_cast<Expression *>(node_label->expression()->accept(this)));
+      continue;
+    }
     auto leaf_labels = LabelsFromLabelName(node_label->labelName());
     labels.insert(labels.end(), leaf_labels.begin(), leaf_labels.end());
   }
@@ -3449,6 +3459,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::ParenLabelTermContext
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermAtomContext *ctx) {
   if (ctx->parenLabelTerm() != nullptr) return LabelTermFrom(ctx->parenLabelTerm());
   if (ctx->labelLeaf() == nullptr) return LabelTerm{LabelTerm::Wildcard{}};
+  if (auto *runtime = ctx->labelLeaf()->dynamicLabelLeaf()) return RuntimeLabelFrom(runtime);
 
   std::vector<LabelTerm> leaves;
   for (const auto &label : LabelsFromLabelLeaf(ctx->labelLeaf())) {
@@ -3497,6 +3508,10 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
       throw SyntaxException(
           "Labels separated by ':' can't be combined with label operators ('&', '|', '!', '%'). Use ':A:B' or "
           "':A&B'.");
+    }
+    if (auto *runtime = leaf->dynamicLabelLeaf()) {
+      leaves.push_back(RuntimeLabelFrom(runtime));
+      continue;
     }
     for (const auto &label : LabelsFromLabelLeaf(leaf)) {
       leaves.push_back(LabelTerm{LabelTerm::Label{label}});

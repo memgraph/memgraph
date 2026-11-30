@@ -88,7 +88,7 @@ struct LabelTerm {
   LabelTerm Clone(AstStorage *storage) const;
 
   /// The leaves of a plain conjunction -- one leaf, or an `And` of leaves -- or nullopt for any other shape.
-  /// Only a conjunction holds a `Dynamic` leaf: the grammar keeps it away from the operators.
+  /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
   /// Whether a `$(...)` leaf (not the legacy `variable.prop`) appears anywhere in the term.

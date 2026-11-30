@@ -215,7 +215,10 @@ relationshipTypes : ':' relTypeName ( '|' ':'? relTypeName )* ;
 
 nodeLabels : nodeLabel ( nodeLabel )* ;
 
-nodeLabel : ':' labelName ;
+// SET and REMOVE take `$(...)` and `$all(...)`: each names labels to write. `$any` names none for certain.
+nodeLabel : ':' labelName
+          | ':' '$' ALL? '(' expression ')'
+          ;
 
 // Either one ':' term with any operators (':A&!B|C'), or the openCypher chain ':A:B:C' of
 // plain labels. The visitor rejects a mix of the two (':A|B:C').
@@ -262,8 +265,12 @@ labelTermAtom : labelLeaf
 parenLabelTerm : labelTermAnd ( '|' labelTermAnd )* ;
 
 labelLeaf : symbolicName
+          | dynamicLabelLeaf
           | parameter
           ;
+
+// A label named at runtime: `$(x)` and `$all(x)` require every name `x` holds, `$any(x)` one of them.
+dynamicLabelLeaf : '$' ( ALL | ANY )? '(' expression ')' ;
 
 labelName : symbolicName
           | parameter

@@ -115,7 +115,16 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 }  // namespace
 
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
-  if (auto labels = term.Conjunction()) return storage.Create<LabelsTest>(subject, *labels);
+  // A label named by an expression is evaluated per row, so the term is held whole.
+  bool names_by_expression = false;
+  term.ForEachDynamic([&](const LabelTerm::Dynamic &) { names_by_expression = true; });
+  if (names_by_expression) return storage.Create<LabelsTest>(subject, std::move(term));
+  if (auto labels = term.Conjunction()) {
+    std::vector<LabelIx> plain;
+    plain.reserve(labels->size());
+    for (const auto &label : *labels) plain.push_back(std::get<LabelIx>(label));
+    return storage.Create<LabelsTest>(subject, std::move(plain));
+  }
   if (IsLabelChoice(term)) {
     const auto &operands = term.As<LabelTerm::Or>()->operands;
     auto labels = std::vector<LabelIx>{};

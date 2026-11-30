@@ -115,6 +115,7 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   bool PreVisit(Pattern &) override;
   bool PostVisit(Pattern &) override;
   bool PreVisit(NodeAtom &) override;
+  bool PreVisit(LabelsTest &) override;
   bool PostVisit(NodeAtom &) override;
   bool PreVisit(EdgeAtom &) override;
   bool PostVisit(EdgeAtom &) override;
