@@ -1,43 +1,32 @@
-0:	IterSymbolEClasses rc0, F (sym[0]), @41
+0:	IterSymbolEClasses rc0, F (sym[0]), @30
 1:	Jump @3
-2:	NextSymbolEClass rc0, @41
-3:	IterENodes rn0, rc0
-4:	Jump @6
-5:	NextENode rn0, @2
-6:	CheckSymbol rn0, F (sym[0]), @5
-7:	CheckArity rn0, 2, @5
-8:	LoadChild rc1, rn0, 0
-9:	BindSlot slot[0], rc1, @5
-10:	LoadChild rc2, rn0, 1
-11:	BindSlot slot[1], rc2, @5
-12:	IterParents rn1, rc2, @5
-13:	Jump @15
-14:	NextParent rn1, @5
-15:	CheckSymbol rn1, G (sym[1]), @14
-16:	CheckArity rn1, 2, @14
-17:	LoadChild rc3, rn1, 0
-18:	CheckEClassEq rc3, rc2, @14
-19:	LoadChild rc4, rn1, 1
-20:	BindSlot slot[2], rc4, @14
-21:	IterParents rn2, rc4, @14
-22:	Jump @24
-23:	NextParent rn2, @14
-24:	CheckSymbol rn2, H (sym[2]), @23
-25:	CheckArity rn2, 2, @23
-26:	LoadChild rc5, rn2, 0
-27:	CheckEClassEq rc5, rc4, @23
-28:	LoadChild rc6, rn2, 1
-29:	BindSlot slot[3], rc6, @23
-30:	IterParents rn3, rc6, @23
-31:	Jump @33
-32:	NextParent rn3, @23
-33:	CheckSymbol rn3, F2 (sym[3]), @32
-34:	CheckArity rn3, 2, @32
-35:	LoadChild rc7, rn3, 0
-36:	CheckEClassEq rc7, rc6, @32
-37:	LoadChild rc8, rn3, 1
-38:	BindSlot slot[4], rc8, @32
-39:	Yield (mark slot[4])
-40:	Jump @32
-41:	Halt
+2:	NextSymbolEClass rc0, @30
+3:	IterENodes rn0, rc0, @5
+4:	NextENode rn0, @2
+5:	CheckSymbolArity rn0, F (sym[0]), 2, @4
+6:	LoadChildBind rc1, rn0, 0, slot[0]
+7:	LoadChildBind rc2, rn0, 1, slot[1]
+8:	IterParents rn1, rc2, @4
+9:	Jump @11
+10:	NextParent rn1, @4
+11:	CheckSymbolArity rn1, G (sym[1]), 2, @10
+12:	LoadChild rc3, rn1, 0
+13:	CheckEClassEq rc3, rc2, @10
+14:	LoadChildBind rc4, rn1, 1, slot[2]
+15:	IterParents rn2, rc4, @10
+16:	Jump @18
+17:	NextParent rn2, @10
+18:	CheckSymbolArity rn2, H (sym[2]), 2, @17
+19:	LoadChild rc5, rn2, 0
+20:	CheckEClassEq rc5, rc4, @17
+21:	LoadChildBind rc6, rn2, 1, slot[3]
+22:	IterParents rn3, rc6, @17
+23:	Jump @25
+24:	NextParent rn3, @17
+25:	CheckSymbolArity rn3, F2 (sym[3]), 2, @24
+26:	LoadChild rc7, rn3, 0
+27:	CheckEClassEq rc7, rc6, @24
+28:	LoadChildBind rc8, rn3, 1, slot[4]
+29:	Yield (mark slot[4]), @24
+30:	Halt
 

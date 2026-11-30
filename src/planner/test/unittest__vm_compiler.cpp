@@ -438,7 +438,7 @@ TEST(PatternVM_Compiler_Validation, SymbolTableOverflowThrows) {
   constexpr auto kVar = pattern::PatternVar{0};
   auto cur = builder.var(kVar);
   // 256 nested unary symbols, each distinct. The compiler's symbols_ vector
-  // will grow past uint8_t::max() while emitting CheckSymbol opcodes.
+  // will grow past uint8_t::max() while emitting CheckSymbolArity opcodes.
   for (uint16_t i = 0; i < 256; ++i) {
     cur = builder.sym(i, {cur});
   }

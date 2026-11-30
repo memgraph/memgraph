@@ -1,8 +1,7 @@
-0:	IterAllEClasses rc0, @6
+0:	IterAllEClasses rc0, @5
 1:	Jump @3
-2:	NextEClass rc0, @6
+2:	NextEClass rc0, @5
 3:	BindSlot slot[0], rc0, @2
-4:	Yield (mark slot[0])
-5:	Jump @2
-6:	Halt
+4:	Yield (mark slot[0]), @2
+5:	Halt
 

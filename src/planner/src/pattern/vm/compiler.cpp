@@ -43,11 +43,14 @@ void PatternsCompilerBase::patch_target(InstrAddr addr, InstrAddr target) {
 
 auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr,
                                           std::optional<SlotIdx> mark_slot) -> IterLoopAddrs {
-  emit(iter_instr);
-  auto const jump_addr = emit(Instruction::jmp(InstrAddr{0}));                                 // placeholder
+  // IterENodes cannot fail, so it carries the loop-body address in its target
+  // and needs no Jump over the NextX; the other IterX use target for on_empty.
+  auto const continues_itself = iter_instr.op == VMOp::IterENodes;
+  auto const iter_addr = emit(iter_instr);
+  auto const jump_addr = continues_itself ? iter_addr : emit(Instruction::jmp(InstrAddr{0}));  // placeholder
   auto const mark_addr = mark_slot ? emit(Instruction::mark_seen(*mark_slot)) : InstrAddr{0};  // filled below
   auto const loop_addr = emit(next_instr);
-  patch_target(jump_addr, current_addr());  // Jump skips [MarkSeen +] NextX
+  patch_target(jump_addr, current_addr());  // skip [MarkSeen +] NextX
   return {.exhaust = mark_slot ? mark_addr : loop_addr, .loop = loop_addr};
 }
 
@@ -72,12 +75,17 @@ auto PatternsCompilerBase::emit_var_binding(PatternVar var, EClassReg eclass_reg
   if (seen_vars_.contains(var)) {
     emit(Instruction::check_slot(slot, eclass_reg, backtrack));
   } else {
-    seen_vars_.insert(var);
-    binding_order_.push_back(slot);
-    var_to_reg_[var] = eclass_reg;
-    emit(Instruction::bind_slot(slot, eclass_reg, backtrack));
+    emit(Instruction::bind_slot(bind_new_var(var, eclass_reg), eclass_reg, backtrack));
   }
   return backtrack;
+}
+
+auto PatternsCompilerBase::bind_new_var(PatternVar var, EClassReg eclass_reg) -> SlotIdx {
+  auto const slot = get_slot(var);
+  seen_vars_.insert(var);
+  binding_order_.push_back(slot);
+  var_to_reg_[var] = eclass_reg;
+  return slot;
 }
 
 auto PatternsCompilerBase::emit_var_eclass_iter(PatternVar var, InstrAddr backtrack) -> EClassSetup {

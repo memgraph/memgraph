@@ -82,7 +82,7 @@ class CompiledMatcherBase {
 /// - num_slots(): Number of result slots (variables)
 /// - num_eclass_regs(): E-class registers needed (≥1, reg 0 is input)
 /// - num_enode_regs(): E-node registers needed
-/// - symbols(): Symbol table for CheckSymbol/IterSymbolEClasses instructions
+/// - symbols(): Symbol table for CheckSymbolArity/IterSymbolEClasses instructions
 /// - binding_order(): Order slots are bound
 /// - slot_to_order(): Inverse of binding_order()
 ///
@@ -103,7 +103,7 @@ class CompiledMatcher : public CompiledMatcherBase {
   [[nodiscard]] auto symbols() const -> std::span<Symbol const> { return symbols_; }
 
  private:
-  std::vector<Symbol> symbols_;  // Symbol table for CheckSymbol/IterSymbolEClasses (deduplicated by compiler)
+  std::vector<Symbol> symbols_;  // Symbol table for CheckSymbolArity/IterSymbolEClasses (deduplicated by compiler)
 };
 
 template <typename Symbol>
