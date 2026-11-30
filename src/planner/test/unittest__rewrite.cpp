@@ -169,9 +169,7 @@ TEST(SaturationIndex, HoldsOnlyCanonicalEntries) {
 
   auto const &index = rewriter.matcher_index();
   for (auto sym : {Op::Var, Op::Neg}) {
-    auto const *entries = index.eclasses_set_for_symbol(sym);
-    if (entries == nullptr) continue;
-    for (auto id : *entries) {
+    for (auto id : index.eclasses_for_symbol(sym)) {
       EXPECT_EQ(eg.find(id), id) << "index holds a merged-away id for symbol " << op_to_string(sym);
     }
   }
