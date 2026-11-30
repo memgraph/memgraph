@@ -98,7 +98,8 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
-  /// Like GetProperty, but an embedding stays its compact VectorIndexId reference instead of being reconstructed.
+  /// Like GetProperty, but an embedding is left naming the index holding its coordinates rather than
+  /// carrying them: `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
 
@@ -120,7 +121,8 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> Properties(View view) const;
 
-  /// Like Properties, but embeddings stay compact VectorIndexId references.
+  /// Like Properties, but an embedding is left naming the index holding its coordinates:
+  /// `EmbeddingRead::Reference` for every property at once.
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> PropertiesCompact(View view) const;
 

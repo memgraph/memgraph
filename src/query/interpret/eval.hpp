@@ -837,20 +837,20 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       throw QueryRuntimeException("Function '{}' cannot be evaluated without a database accessor.",
                                   function.function_name_);
     }
-    FunctionContext function_ctx{dba_,
-                                 ctx_->memory,
-                                 ctx_->timestamp,
-                                 &ctx_->counters,
-                                 view_,
-                                 GetHopsCounter(),
-                                 user_or_role_,
-                                 triggering_user_,
+    FunctionContext function_ctx{.db_accessor = dba_,
+                                 .memory = ctx_->memory,
+                                 .timestamp = ctx_->timestamp,
+                                 .counters = &ctx_->counters,
+                                 .view = view_,
+                                 .hops_counter = GetHopsCounter(),
+                                 .user_or_role = user_or_role_,
+                                 .triggering_user = triggering_user_,
 #ifdef MG_ENTERPRISE
-                                 auth_checker_,
+                                 .auth_checker = auth_checker_,
 #else
-                                 nullptr,
+                                 .auth_checker = nullptr,
 #endif
-                                 ctx_->lazy_vector_refs};
+                                 .lazy_vector_refs = ctx_->lazy_vector_refs};
     bool is_transactional = storage::IsTransactional(dba_->GetStorageMode());
     TypedValue res(ctx_->memory);
     const SelectedFunction impl = SelectFunctionImpl(function, *ctx_);
@@ -1305,7 +1305,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 
   template <class TRecordAccessor>
   std::map<storage::PropertyId, storage::PropertyValue> GetAllProperties(const TRecordAccessor &record_accessor) {
-    // Lazy mode reads embeddings compact; CachedPropertyValue wraps them, so the cached map never holds floats.
+    // Reading an embedding as a reference leaves the coordinates in the index, and CachedPropertyValue
+    // wraps what comes back, so the cached map never holds them either.
     const auto read = [&](storage::View view) {
       return ctx_->lazy_vector_refs ? record_accessor.PropertiesCompact(view) : record_accessor.Properties(view);
     };
