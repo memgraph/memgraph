@@ -321,7 +321,10 @@ inline LabelTerm LabelTermLeaf(AstStorage &storage, const std::string &label) {
 
 inline LabelTerm LabelTermWildcard() { return LabelTerm{LabelTerm::Wildcard{}}; }
 
-inline LabelTerm LabelTermDynamic(Expression *expression) { return LabelTerm{LabelTerm::Dynamic{expression}}; }
+/// The legacy `variable.prop` leaf.
+inline LabelTerm LabelTermDynamic(Expression *expression) {
+  return LabelTerm{LabelTerm::Dynamic{.expression = expression, .legacy = true}};
+}
 
 inline LabelTerm LabelTermNot(LabelTerm operand) { return LabelTerm{LabelTerm::Not{std::move(operand)}}; }
 

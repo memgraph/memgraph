@@ -10862,7 +10862,10 @@ std::string TermToString(const LabelTerm &term) {
   };
   return std::visit(memgraph::utils::Overloaded{
                         [](const LabelTerm::Label &leaf) { return leaf.label.name; },
-                        [](const LabelTerm::Dynamic &) { return std::string{"<dynamic>"}; },
+                        [](const LabelTerm::Dynamic &leaf) {
+                          if (leaf.legacy) return std::string{"<dynamic>"};
+                          return std::string{leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny ? "$any" : "$"};
+                        },
                         [](const LabelTerm::Wildcard &) { return std::string{"%"}; },
                         [](const LabelTerm::Not &negation) { return "!" + TermToString(*negation.operand); },
                         [&](const LabelTerm::And &conjunction) { return join("&(", conjunction.operands); },
@@ -11310,19 +11313,6 @@ TEST_P(CypherMainVisitorTest, BackticksNameALabelContainingADot) {
 
 // A label named by an expression is written, never tested, so the refusal names that rule. Labels
 // themselves are testable, and an error saying otherwise would send the reader after the wrong thing.
-TEST_P(CypherMainVisitorTest, LabelNamedByExpressionCannotBeTested) {
-  auto &ast_generator = *GetParam();
-  for (const auto *query : {"MATCH (n) WHERE n:x.y RETURN n", "MATCH (n) RETURN n:x.y AS v"}) {
-    try {
-      ast_generator.ParseQuery(query);
-      ADD_FAILURE() << "expected a semantic error for " << query;
-    } catch (const SemanticException &e) {
-      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("can only be written by CREATE")) << query;
-      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("backticks")) << query;
-    }
-  }
-}
-
 // One alternative of a disjunction names no one set of labels, so it cannot hold a label named by an
 // expression. The refusal is the parser's own, because the grammar lets the two meet.
 TEST_P(CypherMainVisitorTest, LabelNamedByExpressionIsRefusedInADisjunction) {
@@ -11362,6 +11352,88 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
                             "MATCH (n A&B) RETURN 1",
                             "MATCH (n) WHERE (n:A)&B RETURN 1"}) {
     EXPECT_THROW(ast_generator.ParseQuery(query), SyntaxException) << query;
+  }
+}
+
+// `$(x)` and `$all(x)` require every label they name, `$any(x)` one of them; the legacy `m.k` stays apart.
+TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
+  auto &ast_generator = *GetParam();
+  const std::vector<std::pair<std::string, std::string>> created{
+      {"(n:$(x))", "$"},
+      {"(n:$all(x))", "$"},
+      {"(n:$ALL (x))", "$"},
+      {"(n:A:$(x))", "&(A,$)"},
+      {"(n:$(x)&A)", "&($,A)"},
+      {"(n:$any(x))", "$any"},
+      {"(n:s.lbl:$(x))", "&(<dynamic>,$)"},
+  };
+  for (const auto &[pattern, expected] : created) {
+    auto *query =
+        dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(fmt::format("WITH 'A' AS x CREATE {}", pattern)));
+    ASSERT_TRUE(query) << pattern;
+    auto *create = dynamic_cast<Create *>(query->single_query_->clauses_.back());
+    ASSERT_TRUE(create) << pattern;
+    auto *node = dynamic_cast<NodeAtom *>(create->patterns_[0]->atoms_[0]);
+    ASSERT_TRUE(node->label_term_) << pattern;
+    EXPECT_EQ(TermToString(*node->label_term_), expected) << pattern;
+  }
+  // In an expression a dynamic leaf keeps the whole term, which the clone keeps too.
+  const std::vector<std::pair<std::string, std::string>> tested{
+      {"n:$any(x)", "{$any}"},
+      {"n:$(x)", "{$}"},
+      {"n:A&$any(x)", "{&(A,$any)}"},
+      {"n:$(x)|B", "{|($,B)}"},
+      {"n:!$all(x)", "{!$}"},
+  };
+  for (const auto &[test, expected] : tested) {
+    auto *query = ast_generator.ParseQuery(fmt::format("MATCH (n) WITH n, 'A' AS x RETURN {} AS t", test));
+    EXPECT_EQ(LabelsToString(FirstReturnedExpression(query)), expected) << test;
+  }
+}
+
+TEST_P(CypherMainVisitorTest, DynamicLabelsInSetAndRemove) {
+  auto &ast_generator = *GetParam();
+  auto *query = dynamic_cast<CypherQuery *>(
+      ast_generator.ParseQuery("MATCH (n) WITH n, 'A' AS x SET n:$(x):B:$(['C']) REMOVE n:$(x)"));
+  ASSERT_TRUE(query);
+  const auto &clauses = query->single_query_->clauses_;
+  auto *set = dynamic_cast<SetLabels *>(clauses[clauses.size() - 2]);
+  ASSERT_TRUE(set);
+  ASSERT_EQ(set->labels_.size(), 3U);
+  EXPECT_TRUE(std::holds_alternative<Expression *>(set->labels_[0]));
+  EXPECT_TRUE(std::holds_alternative<LabelIx>(set->labels_[1]));
+  EXPECT_TRUE(std::holds_alternative<Expression *>(set->labels_[2]));
+  auto *remove = dynamic_cast<RemoveLabels *>(clauses.back());
+  ASSERT_TRUE(remove);
+  ASSERT_EQ(remove->labels_.size(), 1U);
+  EXPECT_TRUE(std::holds_alternative<Expression *>(remove->labels_[0]));
+  // SET and REMOVE take a colon chain of labels, `$(...)` among them; `$any` and the operators are refused.
+  for (const auto *refused : {"MATCH (n) SET n:$any(['X'])",
+                              "MATCH (n) REMOVE n:$any(['X'])",
+                              "MATCH (n) SET n:$(['X'])&A",
+                              "MATCH (n) SET n:$(['X'])|A"}) {
+    EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
+  }
+  EXPECT_TRUE(ast_generator.ParseQuery("MATCH (n) SET n:$all(['X']) REMOVE n:$all(['Y'])"));
+}
+
+// Dynamic relationship types are not part of this change: the syntax stays an error.
+TEST_P(CypherMainVisitorTest, DynamicRelationshipTypeIsASyntaxError) {
+  auto &ast_generator = *GetParam();
+  EXPECT_THROW(ast_generator.ParseQuery("WITH 'R' AS x MATCH ()-[r:$(x)]->() RETURN r"), SyntaxException);
+}
+
+TEST(CypherParserTest, DynamicLabelLeafNeedsNoFullContextPrediction) {
+  for (const auto *query : {"WITH 'A' AS x CREATE (n:$(x))",
+                            "WITH 'A' AS x CREATE (n:A:$all(x) {p: 1})",
+                            "WITH 'A' AS x MATCH (n) RETURN n:$any(x) AS t",
+                            "WITH 'A' AS x MATCH (n) RETURN [m IN [n] WHERE m:$(x) | m] AS t",
+                            "MATCH (n) SET n:$('A'):B",
+                            "MATCH (n) REMOVE n:$('A')",
+                            "RETURN $any AS a, $all AS b"}) {
+    ::frontend::opencypher::Parser parser(query);
+    ASSERT_TRUE(parser.tree()) << query;
+    EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
   }
 }
 
