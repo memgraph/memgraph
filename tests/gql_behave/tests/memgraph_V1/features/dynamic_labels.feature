@@ -28,6 +28,16 @@ Feature: Dynamic labels
             | t    | s |
             | true | 3 |
 
+    Scenario: CREATE with $all
+        Given an empty graph
+        When executing query:
+            """
+            WITH 'P' AS p CREATE (m:$(p):$all(['Q'])) RETURN m:P AND m:Q AS t, size(labels(m)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 2 |
+
     Scenario: CREATE refuses $any
         Given an empty graph
         And having executed:
@@ -203,7 +213,7 @@ Feature: Dynamic labels
             """
             MATCH (n {n: 'a'}) SET n:$any(['X']) RETURN n.n AS v
             """
-        # The error text is asserted in a unit test.
+        # A syntax error: SET takes no `$any`; the visitor test pins it.
         Then an error should be raised
 
     Scenario: $any and $all stay parameter names
