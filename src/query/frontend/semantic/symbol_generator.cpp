@@ -1012,7 +1012,9 @@ bool SymbolGenerator::PreVisit(LabelsTest &labels_test) {
 }
 
 bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
-  auto &scope = scopes_.back();
+  // Not a `Scope &` past the first `Accept`: a label leaf can push onto `scopes_`, reallocating it.
+  auto const scope_idx = scopes_.size() - 1;
+  auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
   if (scope.in_create || scope.in_merge) {
     bool any_of_several = false;
@@ -1030,7 +1032,8 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
         "Only label conjunctions are allowed when creating or merging a node; '|', '!' and '%' are for MATCH and "
         "expressions.");
   }
-  auto check_node_semantic = [&node_atom, &scope, this]() {
+  auto check_node_semantic = [&node_atom, scope_idx, this]() {
+    auto &scope = scopes_[scope_idx];
     const auto &node_name = node_atom.identifier_->name_;
     if ((scope.in_create || scope.in_merge) && node_atom.HasLabelsOrProperties() && HasSymbol(node_name)) {
       throw SemanticException("Cannot create node '" + node_name +
@@ -1044,8 +1047,9 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   scope.in_node_atom = true;
 
   if (node_atom.label_term_) {
+    const bool in_create = scope.in_create;
     node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
-      if (!scope.in_create) RefuseLabelRead(leaf);
+      if (!in_create) RefuseLabelRead(leaf);
       leaf.expression->Accept(*this);
     });
   }
