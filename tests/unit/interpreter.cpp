@@ -3571,11 +3571,14 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   EXPECT_NE(static_rhs_error, "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
   EXPECT_EQ(error_of("MATCH (n:A) WITH {m: {}} AS mp SET mp.m['q'] = 1"),
-            "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
+            "Properties can only be set on edges and vertices. To set a key inside a map property of a node or "
+            "relationship, use n.a.b.");
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"),
-            "Properties can only be set on edges and vertices. To set a key inside a map property, use n.a.b.");
+            "Properties can only be set on edges and vertices. To set a key inside a map property of a node or "
+            "relationship, use n.a.b.");
   EXPECT_EQ(error_of("WITH {x: 1} AS mp REMOVE mp['x']"),
-            "Properties can only be removed from vertices and edges. To remove a key inside a map property, use "
+            "Properties can only be removed from vertices and edges. To remove a key inside a map property of a node "
+            "or relationship, use "
             "n.a.b.");
   EXPECT_EQ(error_of("WITH 1 AS x SET x['q'] = 1"), "Properties can only be set on edges and vertices.");
 }
