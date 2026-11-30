@@ -171,19 +171,18 @@ struct EGraphBase {
    * id-keyed structures: a merge leaves the absorbed id naming nothing, and
    * only the merge sees which id that was. Cascade merges during rebuild record
    * here too. Survives rebuild(); drain per pass with clear_retired().
+   *
+   * Each id appears once: an absorbed id never names a class again, so no
+   * later merge can absorb it a second time.
    */
-  void retired_eclasses_into(boost::unordered_flat_set<EClassId> &out) const {
-    out.clear();
-    out.reserve(retired_.size());
-    out.insert(retired_.begin(), retired_.end());
-  }
+  [[nodiscard]] inline auto retired_eclasses() const -> std::span<EClassId const> { return retired_; }
 
   /// Forget the retired-set; the next pass starts from empty.
   void clear_retired() { retired_.clear(); }
 
  protected:
   /// Record that `id` was absorbed by a merge and no longer names a class.
-  void mark_retired(EClassId id) { retired_.insert(id); }
+  void mark_retired(EClassId id) { retired_.push_back(id); }
 
  protected:
   /// Record that `id` is new or newly merged. Both arming and the analysis
@@ -212,8 +211,8 @@ struct EGraphBase {
   // Raw (pre-canonicalization) ids of e-classes changed since clear_touched();
   // see touched_eclasses_into() for the read contract.
   boost::unordered_flat_set<EClassId> touched_;
-  // Ids absorbed by a merge since clear_retired(); see retired_eclasses_into().
-  boost::unordered_flat_set<EClassId> retired_;
+  // Ids absorbed by a merge since clear_retired(); see retired_eclasses().
+  std::vector<EClassId> retired_;
   // Changes awaiting an analysis refresh. Separate from the touched set because
   // a driver may hold that one across passes or clear it each pass, which would
   // leave the refresh's result depending on the driver in use.
@@ -384,7 +383,7 @@ struct EGraph : private detail::EGraphBase {
   using EGraphBase::num_dead_nodes;
   using EGraphBase::num_live_nodes;
   using EGraphBase::num_nodes;
-  using EGraphBase::retired_eclasses_into;
+  using EGraphBase::retired_eclasses;
   using EGraphBase::set_tracks_analysis;
   using EGraphBase::touched_eclasses_into;
   using EGraphBase::worklist_size;

@@ -246,10 +246,9 @@ TEST(EGraph_Retired, RecordsTheAbsorbedIdNotTheSurvivor) {
   ASSERT_TRUE(did_merge);
   auto const absorbed = (survivor == a) ? b : a;
 
-  boost::unordered_flat_set<EClassId> retired;
-  egraph.retired_eclasses_into(retired);
-  EXPECT_TRUE(retired.contains(absorbed));
-  EXPECT_FALSE(retired.contains(survivor));
+  auto const retired = egraph.retired_eclasses();
+  EXPECT_EQ(std::ranges::count(retired, absorbed), 1);
+  EXPECT_EQ(std::ranges::count(retired, survivor), 0);
 }
 
 TEST(EGraph_Retired, ClearResets) {
@@ -258,14 +257,10 @@ TEST(EGraph_Retired, ClearResets) {
   auto b = egraph.emplace(Op::B).eclass_id;
   (void)egraph.merge(a, b);
 
-  boost::unordered_flat_set<EClassId> retired;
-  egraph.retired_eclasses_into(retired);
-  ASSERT_FALSE(retired.empty());
+  ASSERT_FALSE(egraph.retired_eclasses().empty());
 
   egraph.clear_retired();
-  retired.clear();
-  egraph.retired_eclasses_into(retired);
-  EXPECT_TRUE(retired.empty());
+  EXPECT_TRUE(egraph.retired_eclasses().empty());
 }
 
 TEST(EGraph_Touched, ClearResets) {

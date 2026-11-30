@@ -55,10 +55,7 @@ TEST_F(MatchIndexTest, MergedAwayIdIsNotReportedAfterIncrementalUpdate) {
   egraph.rebuild(proc_ctx_);
 
   // The sequence a saturation pass runs.
-  boost::unordered_flat_set<EClassId> retired;
-  egraph.retired_eclasses_into(retired);
-  auto const retired_ids = std::vector<EClassId>{retired.begin(), retired.end()};
-  matcher.retire(retired_ids);
+  matcher.retire(egraph.retired_eclasses());
   auto const updated = std::array{survivor};
   matcher.rebuild_index(std::span<EClassId const>{updated});
 
@@ -78,10 +75,7 @@ TEST_F(MatchIndexTest, MergedClassIsOneRootCandidate) {
 
   auto const survivor = merge(f_a, f_b);
   egraph.rebuild(proc_ctx_);
-  boost::unordered_flat_set<EClassId> retired;
-  egraph.retired_eclasses_into(retired);
-  auto const retired_ids = std::vector<EClassId>{retired.begin(), retired.end()};
-  matcher.retire(retired_ids);
+  matcher.retire(egraph.retired_eclasses());
   auto const updated = std::array{survivor};
   matcher.rebuild_index(std::span<EClassId const>{updated});
 
