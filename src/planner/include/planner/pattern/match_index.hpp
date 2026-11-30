@@ -33,8 +33,8 @@ namespace memgraph::planner::core::pattern {
  * Index maintenance:
  * - rebuild() does a full index rebuild from the e-graph
  * - rebuild(span) does incremental update for new e-classes only
- * - retire(span) drops the ids a merge absorbed; pair it with every incremental
- *   update
+ * - retire(span) renames the ids a merge absorbed to their surviving class;
+ *   pair it with every incremental update
  *
  * Usage:
  * @code
@@ -84,11 +84,14 @@ class MatcherIndex {
   void rebuild_index(std::span<EClassId const> new_eclasses);
 
   /**
-   * @brief Drop entries for e-class ids a merge absorbed
+   * @brief Rename entries for e-class ids a merge absorbed to the surviving class
    *
    * An absorbed id still names the surviving class through the union-find, so an
    * entry left behind makes root iteration visit that class once per absorbed
-   * id. Feed it the e-graph's retired-set.
+   * id. Dropping the entry is not enough: the survivor now holds the absorbed
+   * class's e-nodes, and a symbol only those held would lose its last entry.
+   * Feed it the e-graph's retired-set after a rebuild, so the survivor is
+   * canonical.
    *
    * @param retired E-class IDs that no longer name a class
    */
@@ -195,7 +198,7 @@ void MatcherIndex<Symbol, Analysis>::retire(std::span<EClassId const> retired) {
   // One set at a time, so each stays in cache for the whole batch.
   for (auto &[_, eclasses] : index_) {
     for (auto id : retired) {
-      eclasses.erase(id);
+      if (eclasses.erase(id) != 0) eclasses.insert(egraph_->find(id));
     }
   }
 }
