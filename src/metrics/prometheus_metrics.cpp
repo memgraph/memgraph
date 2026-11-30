@@ -946,11 +946,12 @@ PrometheusMetrics::PrometheusMetrics()
                                     .Help("Time to start a query's transaction, mostly waiting for the storage "
                                           "access lock and the engine lock")
                                     .Register(registry_)},
-      commit_lock_wait_family_{prometheus::BuildHistogram()
-                                   .Name("memgraph_commit_lock_wait_seconds")
-                                   .Help("Time a write commit waits for the commit locks; on a replica, the wait "
-                                         "to apply a replicated commit")
-                                   .Register(registry_)},
+      commit_lock_wait_family_{
+          prometheus::BuildHistogram()
+              .Name("memgraph_commit_lock_wait_seconds")
+              .Help("Time a write commit waits to first take the commit locks; on a replica, the wait "
+                    "to apply a replicated commit")
+              .Register(registry_)},
       commit_family_{prometheus::BuildHistogram()
                          .Name("memgraph_commit_seconds")
                          .Help("Time spent in each write transaction commit attempt, including the WAL write and SYNC "
