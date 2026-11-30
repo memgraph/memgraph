@@ -2380,13 +2380,19 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
   }
   auto subject_of = [&](const char *text) -> Expression * {
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
-    auto *set = query ? dynamic_cast<SetProperty *>(query->single_query_->clauses_[0]) : nullptr;
-    return set && set->dynamic_lookup_ ? set->dynamic_lookup_->expression1_ : nullptr;
+    if (!query) return nullptr;
+    SubscriptOperator *lookup = nullptr;
+    if (auto *set = dynamic_cast<SetProperty *>(query->single_query_->clauses_[0])) lookup = set->dynamic_lookup_;
+    if (auto *remove = dynamic_cast<RemoveProperty *>(query->single_query_->clauses_[0]))
+      lookup = remove->dynamic_lookup_;
+    return lookup ? lookup->expression1_ : nullptr;
   };
   EXPECT_TRUE(dynamic_cast<Identifier *>(subject_of("SET (n)[k] = 1")));
   EXPECT_TRUE(dynamic_cast<SubscriptOperator *>(subject_of("SET ns[0][k] = 1")));
   EXPECT_TRUE(dynamic_cast<PropertyLookup *>(subject_of("SET mp.m[k] = 1")));
   EXPECT_TRUE(dynamic_cast<Function *>(subject_of("SET head([n])[k] = 1")));
+  EXPECT_TRUE(dynamic_cast<SubscriptOperator *>(subject_of("REMOVE ns[0][k]")));
+  EXPECT_TRUE(dynamic_cast<PropertyLookup *>(subject_of("REMOVE mp.m[k]")));
 }
 
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {

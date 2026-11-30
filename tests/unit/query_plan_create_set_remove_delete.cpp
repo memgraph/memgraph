@@ -1509,6 +1509,30 @@ TYPED_TEST(QueryPlanTest, RemoveNeverStoredDynamicKeyWithEdgePropertiesOff) {
   EXPECT_FALSE(dba.NameToPropertyIfExists("neverOffE").has_value());
 }
 
+// A rewrite that removes the root operator clones the plan: the clone keeps the dynamic key and its subject.
+TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetProperty) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  dba.InsertVertex();
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  Expression *key = LITERAL("cloned");
+  auto set = std::make_shared<plan::SetProperty>(n.op_, StorageProperty{key}, IDENT("n")->MapTo(n.sym_), LITERAL(1));
+  auto clone = set->Clone(&this->storage);
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(1, PullAll(*clone, &context));
+  dba.AdvanceCommand();
+  auto cloned = dba.NameToPropertyIfExists("cloned");
+  ASSERT_TRUE(cloned.has_value());
+  for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    auto value = vertex.GetProperty(memgraph::storage::View::OLD, *cloned);
+    ASSERT_TRUE(value.has_value());
+    EXPECT_EQ(value->ValueInt(), 1);
+  }
+}
+
 TYPED_TEST(QueryPlanTest, RemoveLabels) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

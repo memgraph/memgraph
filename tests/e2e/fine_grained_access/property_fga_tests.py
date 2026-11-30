@@ -228,9 +228,9 @@ def test_set_dynamic_property_key_denied_throws():
     common.execute_and_fetch_all(admin, "GRANT SET PROPERTY {*} ON NODES CONTAINING LABELS :Employee TO user;")
     common.execute_and_fetch_all(admin, "DENY SET PROPERTY {ssn} ON NODES CONTAINING LABELS :Employee TO user;")
     try:
-        with pytest.raises(Exception, match="(?i)property"):
+        with pytest.raises(Exception, match="Setting node property failed: missing SET PROPERTY permission"):
             common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) WITH n, 'ssn' AS k SET n[k] = 'new-ssn';")
-        with pytest.raises(Exception, match="(?i)property"):
+        with pytest.raises(Exception, match="Removing node property failed: missing SET PROPERTY permission"):
             common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) WITH n, 'ssn' AS k REMOVE n[k];")
     finally:
         common.execute_and_fetch_all(admin, "REVOKE SET PROPERTY {*} ON NODES CONTAINING LABELS :Employee FROM user;")
@@ -261,7 +261,9 @@ def test_remove_never_stored_dynamic_key_denied_like_static():
     )
     try:
         # Dynamic first: the static spelling interns the name at plan time, which hides the restricted-intern path.
-        with pytest.raises(Exception) as dynamic_error:
+        with pytest.raises(
+            Exception, match="Removing node property failed: missing SET PROPERTY permission"
+        ) as dynamic_error:
             common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) REMOVE n['neverStoredFga'];")
         with pytest.raises(Exception) as static_error:
             common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) REMOVE n.neverStoredFga;")
@@ -357,6 +359,25 @@ def test_set_edge_property_denied_throws():
     try:
         with pytest.raises(Exception, match="(?i)property"):
             common.execute_and_fetch_all(user_cursor(), "MATCH ()-[r:WORKS_AT]->() SET r.secret_code = 'hacked';")
+    finally:
+        common.execute_and_fetch_all(admin, "REVOKE SET PROPERTY {*} ON EDGES OF TYPE :WORKS_AT FROM user;")
+        common.execute_and_fetch_all(admin, "REVOKE SET PROPERTY {secret_code} ON EDGES OF TYPE :WORKS_AT FROM user;")
+
+
+def test_set_dynamic_edge_property_key_denied_throws():
+    """SET r[key] and REMOVE r[key] fail when user lacks SET PROPERTY permission on the evaluated edge property."""
+    admin = admin_cursor()
+    common.execute_and_fetch_all(admin, "GRANT SET PROPERTY {*} ON EDGES OF TYPE :WORKS_AT TO user;")
+    common.execute_and_fetch_all(admin, "DENY SET PROPERTY {secret_code} ON EDGES OF TYPE :WORKS_AT TO user;")
+    try:
+        with pytest.raises(Exception, match="Setting edge property failed: missing SET PROPERTY permission"):
+            common.execute_and_fetch_all(
+                user_cursor(), "MATCH ()-[r:WORKS_AT]->() WITH r, 'secret_code' AS k SET r[k] = 'hacked';"
+            )
+        with pytest.raises(Exception, match="Removing edge property failed: missing SET PROPERTY permission"):
+            common.execute_and_fetch_all(
+                user_cursor(), "MATCH ()-[r:WORKS_AT]->() WITH r, 'secret_code' AS k REMOVE r[k];"
+            )
     finally:
         common.execute_and_fetch_all(admin, "REVOKE SET PROPERTY {*} ON EDGES OF TYPE :WORKS_AT FROM user;")
         common.execute_and_fetch_all(admin, "REVOKE SET PROPERTY {secret_code} ON EDGES OF TYPE :WORKS_AT FROM user;")

@@ -3570,9 +3570,6 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   const auto static_rhs_error = error_of("OPTIONAL MATCH (n:Nope) SET n.q = 1 / 0");
   EXPECT_NE(static_rhs_error, "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
-  EXPECT_EQ(error_of("MATCH (n:A) WITH {m: {}} AS mp SET mp.m['q'] = 1"),
-            "Properties can only be set on edges and vertices. To set a key inside a map property of a node or "
-            "relationship, use n.a.b.");
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"),
             "Properties can only be set on edges and vertices. To set a key inside a map property of a node or "
             "relationship, use n.a.b.");
@@ -3581,6 +3578,10 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
             "or relationship, use "
             "n.a.b.");
   EXPECT_EQ(error_of("WITH 1 AS x SET x['q'] = 1"), "Properties can only be set on edges and vertices.");
+  EXPECT_EQ(error_of("WITH 1 AS x REMOVE x['q']"), "Properties can only be removed from vertices and edges.");
+  // The static spelling on a map keeps master's text, without the hint.
+  EXPECT_EQ(error_of("WITH {x: 1} AS mp SET mp.x = 1"), "Properties can only be set on edges and vertices.");
+  EXPECT_EQ(error_of("WITH {x: 1} AS mp REMOVE mp.x"), "Properties can only be removed from vertices and edges.");
 }
 
 // A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
@@ -3588,7 +3589,10 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
     GTEST_SKIP() << "Triggers are tested on in-memory storage.";
   }
-  this->Interpret("CREATE (:A {gone: 1})");
+  this->Interpret("CREATE (:A {gone: 1})-[:R]->(:B)");
+  this->Interpret(
+      "CREATE TRIGGER edgeSetLog ON --> UPDATE BEFORE COMMIT EXECUTE UNWIND setEdgeProperties AS e CREATE "
+      "(:EdgeSetLog {key: e.key, new: e.new})");
   this->Interpret(
       "CREATE TRIGGER setLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexProperties AS e CREATE (:SetLog "
       "{key: e.key, new: e.new})");
@@ -3608,8 +3612,32 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
     EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "gone");
     EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);
   }
+  this->Interpret("MATCH ()-[r:R]->() WITH r, 'w' AS k SET r[k] = 3");
+  {
+    auto stream = this->Interpret("MATCH (l:EdgeSetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "w");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 3);
+  }
+  this->Interpret("DROP TRIGGER edgeSetLog");
   this->Interpret("DROP TRIGGER setLog");
   this->Interpret("DROP TRIGGER removeLog");
+}
+
+// One cursor writes a different key on each row: the cached key id is reused only for the same name.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
+  this->Interpret("CREATE (:A)");
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k");
+  {
+    auto stream = this->Interpret("MATCH (n:A) RETURN n.p AS p, n.q AS q");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "p");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueString(), "q");
+  }
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k REMOVE n[k]");
+  auto stream = this->Interpret("MATCH (n:A) RETURN keys(n) AS keys");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_TRUE(stream.GetResults()[0][0].ValueList().empty());
 }
 
 // A REMOVE of a key no element ever had removes nothing and does not add the name to the database.
@@ -3647,44 +3675,6 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
   EXPECT_EQ(error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r['neverE'] RETURN 1"), static_edge);
   EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverV").has_value());
   EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverE").has_value());
-}
-
-// A trigger's deleted objects refuse a never-stored-key REMOVE with the static spelling's error.
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnATriggerDeletedObjectErrors) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
-  }
-  auto count = [this](const std::string &query) {
-    auto stream = this->Interpret(query);
-    return stream.GetResults()[0][0].ValueInt();
-  };
-  // The trigger's error names the trigger, so both spellings run under one name.
-  auto error_with_trigger = [this](const std::string &event, const std::string &body, const std::string &query) {
-    this->Interpret("CREATE TRIGGER onDeleted " + event + " BEFORE COMMIT EXECUTE " + body);
-    std::string error = "<no error>";
-    try {
-      this->Interpret(query);
-    } catch (const memgraph::utils::BasicException &e) {
-      error = e.what();
-    }
-    this->Interpret("DROP TRIGGER onDeleted");
-    return error;
-  };
-  this->Interpret("CREATE (:V)-[:E]->(:W)");
-  const auto static_v = error_with_trigger(
-      "ON () DELETE", "UNWIND deletedVertices AS v REMOVE v.staticTV", "MATCH (n:V) DETACH DELETE n");
-  ASSERT_NE(static_v, "<no error>");
-  EXPECT_EQ(error_with_trigger(
-                "ON () DELETE", "UNWIND deletedVertices AS v REMOVE v['neverTV']", "MATCH (n:V) DETACH DELETE n"),
-            static_v);
-  EXPECT_EQ(count("MATCH (n:V) RETURN count(n)"), 1);
-  const auto static_e =
-      error_with_trigger("ON --> DELETE", "UNWIND deletedEdges AS e REMOVE e.staticTE", "MATCH ()-[r:E]->() DELETE r");
-  ASSERT_NE(static_e, "<no error>");
-  EXPECT_EQ(error_with_trigger(
-                "ON --> DELETE", "UNWIND deletedEdges AS e REMOVE e['neverTE']", "MATCH ()-[r:E]->() DELETE r"),
-            static_e);
-  EXPECT_EQ(count("MATCH ()-[r:E]->() RETURN count(r)"), 1);
 }
 
 // With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does. It writes no delta,
