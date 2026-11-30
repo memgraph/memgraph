@@ -528,7 +528,7 @@ void FineGrainedAccessPermissions::Grant(std::unordered_set<std::string> const &
     it->weak_denies = it->weak_denies & ~fine_grained_permission;
     it->grants = it->grants | fine_grained_permission;
   } else {
-    rules_.push_back({symbols, fine_grained_permission, FineGrainedPermission::NONE, matching_mode});
+    rules_.push_back({.symbols = symbols, .grants = fine_grained_permission, .matching_mode = matching_mode});
   }
 }
 
