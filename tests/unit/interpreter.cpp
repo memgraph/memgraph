@@ -3651,8 +3651,13 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("WITH '' AS k CREATE (:$(k))"), "A dynamic label must not be empty.");
   // The first name that names no label decides the text.
   EXPECT_EQ(error_of("MATCH (n:A) SET n:$(null):$('')"), not_a_name + "null.");
-  // A node's labels cannot read the node CREATE is making.
-  EXPECT_EQ(error_of("CREATE (m:$(m.x))"), "Unbound variable: m.");
+  // A node's labels cannot read the node CREATE is making, directly or through a pattern comprehension.
+  const std::string reads_created_node =
+      "A dynamic label in CREATE or MERGE cannot read the node being created ('m'). Compute the label first: WITH "
+      "... AS l CREATE (m:$(l)).";
+  EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:a.l:m.l)"), reads_created_node);
   // A leaf may open a scope of its own while the node's scope is held.
   EXPECT_EQ(error_of("WITH ['P'] AS ps CREATE (:$([p IN ps | p]):$(reduce(s = '', p IN ps | s + p)))"), "<no error>");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
