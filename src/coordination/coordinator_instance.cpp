@@ -103,11 +103,23 @@ auto RegionNameIsWellFormed(std::string_view const region_name) -> bool {
          std::ranges::all_of(region_name, is_allowed);
 }
 
-// In cross-region mode a replica's mode follows from its region: SYNC inside the primary region, ASYNC elsewhere.
-auto ResolveReplicationMode(std::optional<std::string> const &region, std::string_view const primary_region)
+// In cross-region mode a replica's mode follows from its region: region_replication_mode inside the primary region,
+// ASYNC elsewhere.
+auto ResolveReplicationMode(std::optional<std::string> const &region, std::string_view const primary_region,
+                            replication_coordination_glue::ReplicationMode const region_replication_mode)
     -> replication_coordination_glue::ReplicationMode {
-  return region == primary_region ? replication_coordination_glue::ReplicationMode::SYNC
-                                  : replication_coordination_glue::ReplicationMode::ASYNC;
+  return region == primary_region ? region_replication_mode : replication_coordination_glue::ReplicationMode::ASYNC;
+}
+
+auto ParseRegionReplicationMode(std::string_view const value) -> replication_coordination_glue::ReplicationMode {
+  auto const upper = utils::ToUpperCase(value);
+  if (upper == "SYNC"sv) {
+    return replication_coordination_glue::ReplicationMode::SYNC;
+  }
+  if (upper == "STRICT_SYNC"sv) {
+    return replication_coordination_glue::ReplicationMode::STRICT_SYNC;
+  }
+  throw std::invalid_argument{R"(Value must be either "SYNC" or "STRICT_SYNC".)"};
 }
 
 // Whether the instance is in the primary region and no other instance is, so removing it would leave that region empty.
@@ -798,7 +810,7 @@ auto CoordinatorInstance::RegisterReplicationInstance(DataInstanceConfig config)
     if (replication_mode != replication_coordination_glue::ReplicationMode::SYNC) {
       return RegisterInstanceCoordinatorStatus::REPLICATION_MODE_FORBIDDEN;
     }
-    replication_mode = ResolveReplicationMode(config.region, *primary_region);
+    replication_mode = ResolveReplicationMode(config.region, *primary_region, raft_state_->GetRegionReplicationMode());
   }
 
   auto data_instances = raft_state_->GetDataInstancesContext();
@@ -1172,7 +1184,8 @@ auto CoordinatorInstance::SetCoordinatorSetting(std::string_view const setting_n
                                     kDeltasBatchProgressSize,
                                     kInstanceDownTimeoutSec,
                                     kInstanceHealthCheckFreqSec,
-                                    kGlobalReadOnly};
+                                    kGlobalReadOnly,
+                                    kRegionReplicationMode};
       !std::ranges::contains(settings, setting_name)) {
     return SetCoordinatorSettingStatus::UNKNOWN_SETTING;
   }
@@ -1188,6 +1201,8 @@ auto CoordinatorInstance::SetCoordinatorSetting(std::string_view const setting_n
     throw std::invalid_argument{R"(Value must be either "true" or "false".)"};
   };
 
+  // Held from reading the data instances until their rewritten modes commit, so no concurrent write is lost.
+  auto region_lock = std::unique_lock{coord_instance_lock_, std::defer_lock};
   CoordinatorClusterStateDelta delta_state;
   try {
     if (setting_name == kMaxFailoverLagOnReplica) {
@@ -1219,6 +1234,19 @@ auto CoordinatorInstance::SetCoordinatorSetting(std::string_view const setting_n
       delta_state.instance_health_check_frequency_sec_ = freq_sec;
     } else if (setting_name == kGlobalReadOnly) {
       delta_state.global_read_only_ = parse_bool(setting_value);
+    } else if (setting_name == kRegionReplicationMode) {
+      auto const region_replication_mode = ParseRegionReplicationMode(setting_value);
+      delta_state.region_replication_mode_ = region_replication_mode;
+      region_lock.lock();
+      // The stored mode of every primary-region instance is rewritten in the same entry.
+      if (auto const primary_region = raft_state_->GetPrimaryRegion(); primary_region.has_value()) {
+        auto data_instances = raft_state_->GetDataInstancesContext();
+        for (auto &instance : data_instances) {
+          instance.config.replication_client_info.replication_mode =
+              ResolveReplicationMode(instance.config.region, *primary_region, region_replication_mode);
+        }
+        delta_state.data_instances_ = std::move(data_instances);
+      }
     }
   } catch (std::exception const &e) {
     spdlog::error("Error occurred while trying to update {} to {}. Error: {}", setting_name, setting_value, e.what());
@@ -1415,9 +1443,10 @@ auto CoordinatorInstance::SetPrimaryRegion(std::string_view const region_name) c
   }
 
   // Every replica's mode follows from the new primary region, so it is rewritten in the same entry.
+  auto const region_replication_mode = raft_state_->GetRegionReplicationMode();
   for (auto &instance : data_instances) {
     instance.config.replication_client_info.replication_mode =
-        ResolveReplicationMode(instance.config.region, region_name);
+        ResolveReplicationMode(instance.config.region, region_name, region_replication_mode);
   }
   // NOLINTNEXTLINE
   CoordinatorClusterStateDelta const delta_state{.data_instances_ = std::move(data_instances),
@@ -1906,7 +1935,9 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
   // instance_name -> InstanceInfo
   std::map<std::string, replication_coordination_glue::InstanceInfo> instances_info;
 
-  auto const sync_failover_only = raft_state_->GetSyncFailoverOnly();
+  // In cross-region mode the setting is ignored: only primary-region instances, whose resolved mode is never ASYNC,
+  // are candidates.
+  auto const sync_failover_only = raft_state_->GetSyncFailoverOnly() || raft_state_->GetPrimaryRegion().has_value();
   auto const data_instances = raft_state_->GetDataInstancesContext();
 
   auto const max_allowed_lag = raft_state_->GetMaxFailoverReplicaLag();
@@ -2009,7 +2040,11 @@ auto CoordinatorInstance::ShowCoordinatorSettingsAsLeader() const
       std::pair{std::string{kInstanceDownTimeoutSec}, std::to_string(raft_state_->GetInstanceDownTimeoutSec())},
       std::pair{std::string{kInstanceHealthCheckFreqSec},
                 std::to_string(raft_state_->GetInstanceHealthCheckFrequencySec().count())},
-      std::pair{std::string{kGlobalReadOnly}, raft_state_->GetGlobalReadOnly() ? "true" : "false"}};
+      std::pair{std::string{kGlobalReadOnly}, raft_state_->GetGlobalReadOnly() ? "true" : "false"},
+      std::pair{std::string{kRegionReplicationMode},
+                raft_state_->GetRegionReplicationMode() == replication_coordination_glue::ReplicationMode::STRICT_SYNC
+                    ? "STRICT_SYNC"
+                    : "SYNC"}};
   return settings;
 }
 
@@ -2225,8 +2260,8 @@ auto CoordinatorInstance::UpdateConfig(UpdateInstanceConfig const &config) -> Up
     if (config.region.has_value()) {
       repl_instance_it->config.region = *config.region;
       if (primary_region.has_value()) {
-        repl_instance_it->config.replication_client_info.replication_mode =
-            ResolveReplicationMode(repl_instance_it->config.region, *primary_region);
+        repl_instance_it->config.replication_client_info.replication_mode = ResolveReplicationMode(
+            repl_instance_it->config.region, *primary_region, raft_state_->GetRegionReplicationMode());
       }
     }
 

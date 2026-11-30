@@ -129,6 +129,7 @@ class CoordinatorStateMachine final : public state_machine {
   auto GetRoles() const -> std::vector<CoordinatorRole>;
   auto GetRegions() const -> std::set<std::string>;
   auto GetPrimaryRegion() const -> std::optional<std::string>;
+  auto GetRegionReplicationMode() const -> replication_coordination_glue::ReplicationMode;
 
  private:
   bool HandleMigration(LogStoreVersion stored_version);

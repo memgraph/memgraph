@@ -196,6 +196,15 @@ TEST_F(RaftLogSerialization, SerializeUpdateClusterStateWithPrimaryRegion) {
   ASSERT_EQ(decoded_log_state.primary_region_, "eu-west");
 }
 
+TEST_F(RaftLogSerialization, SerializeUpdateClusterStateWithRegionReplicationMode) {
+  // NOLINTNEXTLINE
+  CoordinatorClusterStateDelta const delta_state{.region_replication_mode_ = ReplicationMode::STRICT_SYNC};
+  auto const buffer = CoordinatorStateMachine::SerializeUpdateClusterState(delta_state);
+  auto const decoded_log_state = CoordinatorStateMachine::DecodeLog(*buffer);
+  ASSERT_EQ(delta_state, decoded_log_state);
+  ASSERT_EQ(decoded_log_state.region_replication_mode_, ReplicationMode::STRICT_SYNC);
+}
+
 TEST_F(RaftLogSerialization, SerializeUpdateClusterStateWithoutRegions) {
   // An older log entry without regions decodes with regions_ unset, so DoAction leaves the region set untouched.
   // NOLINTNEXTLINE
@@ -205,4 +214,5 @@ TEST_F(RaftLogSerialization, SerializeUpdateClusterStateWithoutRegions) {
   ASSERT_EQ(delta_state, decoded_log_state);
   ASSERT_FALSE(decoded_log_state.regions_.has_value());
   ASSERT_FALSE(decoded_log_state.primary_region_.has_value());
+  ASSERT_FALSE(decoded_log_state.region_replication_mode_.has_value());
 }

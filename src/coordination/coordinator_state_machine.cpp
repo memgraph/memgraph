@@ -191,6 +191,7 @@ auto CoordinatorStateMachine::SerializeUpdateClusterState(CoordinatorClusterStat
   add_if_set(kRoles, delta_state.roles_);
   add_if_set(kRegions, delta_state.regions_);
   add_if_set(kPrimaryRegion, delta_state.primary_region_);
+  add_if_set(kRegionReplicationMode, delta_state.region_replication_mode_);
 
   return CreateLog(delta_state_json);
 }
@@ -262,6 +263,11 @@ auto CoordinatorStateMachine::DecodeLog(buffer &data) -> CoordinatorClusterState
 
     if (json.contains(kPrimaryRegion.data())) {
       delta_state.primary_region_ = json[kPrimaryRegion.data()].get<std::string>();
+    }
+
+    if (json.contains(kRegionReplicationMode.data())) {
+      delta_state.region_replication_mode_ =
+          json[kRegionReplicationMode.data()].get<replication_coordination_glue::ReplicationMode>();
     }
 
     return delta_state;
@@ -475,6 +481,10 @@ auto CoordinatorStateMachine::GetRegions() const -> std::set<std::string> { retu
 
 auto CoordinatorStateMachine::GetPrimaryRegion() const -> std::optional<std::string> {
   return cluster_state_.GetPrimaryRegion();
+}
+
+auto CoordinatorStateMachine::GetRegionReplicationMode() const -> replication_coordination_glue::ReplicationMode {
+  return cluster_state_.GetRegionReplicationMode();
 }
 
 }  // namespace memgraph::coordination

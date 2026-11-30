@@ -108,6 +108,7 @@ class RaftState {
   auto GetRoles() const -> std::vector<CoordinatorRole>;
   auto GetRegions() const -> std::set<std::string>;
   auto GetPrimaryRegion() const -> std::optional<std::string>;
+  auto GetRegionReplicationMode() const -> replication_coordination_glue::ReplicationMode;
 
  private:
   // Polls the Raft configuration until the server with the given id is present (or absent, when present is false).

@@ -60,6 +60,7 @@ constexpr auto kDeltasBatchProgressSize = "deltas_batch_progress_size"sv;
 constexpr auto kInstanceDownTimeoutSec = "instance_down_timeout_sec"sv;
 constexpr auto kInstanceHealthCheckFreqSec = "instance_health_check_frequency_sec"sv;
 constexpr auto kGlobalReadOnly = "global_read_only"sv;
+constexpr auto kRegionReplicationMode = "region_replication_mode"sv;
 
 // Lower bound for instance_health_check_frequency_sec. There is no gflag for this setting (it lives only in the
 // Raft-replicated cluster state), so this stands in for the FLAG_IN_RANGE validator a startup flag would carry.

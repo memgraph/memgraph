@@ -491,6 +491,42 @@ TEST_F(CoordinatorClusterStateTest, PrimaryRegionBackwardCompat) {
   ASSERT_EQ(feature_state.GetPrimaryRegion(), "eu");
 }
 
+TEST_F(CoordinatorClusterStateTest, RegionReplicationModeDoActionAndMarshalling) {
+  CoordinatorClusterState cluster_state{};
+  ASSERT_EQ(cluster_state.GetRegionReplicationMode(), ReplicationMode::SYNC);
+
+  cluster_state.DoAction(CoordinatorClusterStateDelta{.region_replication_mode_ = ReplicationMode::STRICT_SYNC});
+  ASSERT_EQ(cluster_state.GetRegionReplicationMode(), ReplicationMode::STRICT_SYNC);
+
+  // A delta without the mode leaves it untouched.
+  // NOLINTNEXTLINE
+  cluster_state.DoAction(CoordinatorClusterStateDelta{.regions_ = std::set<std::string>{"eu"}});
+  ASSERT_EQ(cluster_state.GetRegionReplicationMode(), ReplicationMode::STRICT_SYNC);
+
+  ptr<buffer> data;
+  cluster_state.Serialize(data);
+  auto const deserialized_cluster_state = CoordinatorClusterState::Deserialize(*data);
+  ASSERT_EQ(cluster_state, deserialized_cluster_state);
+  ASSERT_EQ(deserialized_cluster_state.GetRegionReplicationMode(), ReplicationMode::STRICT_SYNC);
+  ASSERT_NE(CoordinatorClusterState{}, deserialized_cluster_state);
+}
+
+TEST_F(CoordinatorClusterStateTest, RegionReplicationModeBackwardCompat) {
+  // A snapshot serialized before cross-region HA has no region replication mode key and loads with SYNC.
+  auto json =
+      nlohmann::json{{memgraph::coordination::kDataInstances.data(), std::vector<DataInstanceContext>{}},
+                     {memgraph::coordination::kMainUUID.data(), UUID{}},
+                     {memgraph::coordination::kCoordinatorInstances.data(), std::vector<CoordinatorInstanceContext>{}}};
+  CoordinatorClusterState legacy_state;
+  nlohmann::from_json(json, legacy_state);
+  ASSERT_EQ(legacy_state.GetRegionReplicationMode(), ReplicationMode::SYNC);
+
+  json[memgraph::coordination::kRegionReplicationMode.data()] = ReplicationMode::STRICT_SYNC;
+  CoordinatorClusterState feature_state;
+  nlohmann::from_json(json, feature_state);
+  ASSERT_EQ(feature_state.GetRegionReplicationMode(), ReplicationMode::STRICT_SYNC);
+}
+
 TEST_F(CoordinatorClusterStateTest, DataInstanceRegionMarshalling) {
   auto const config =
       DataInstanceConfig{.instance_name = "instance1",

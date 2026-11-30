@@ -81,6 +81,7 @@ CoordinatorClusterState::CoordinatorClusterState(CoordinatorClusterState const &
   roles_ = other.roles_;
   regions_ = other.regions_;
   primary_region_ = other.primary_region_;
+  region_replication_mode_ = other.region_replication_mode_;
   // NOLINTEND
 }
 
@@ -104,6 +105,7 @@ CoordinatorClusterState &CoordinatorClusterState::operator=(CoordinatorClusterSt
   roles_ = other.roles_;
   regions_ = other.regions_;
   primary_region_ = other.primary_region_;
+  region_replication_mode_ = other.region_replication_mode_;
   return *this;
 }
 
@@ -121,7 +123,8 @@ CoordinatorClusterState::CoordinatorClusterState(CoordinatorClusterState &&other
       global_read_only_(other.global_read_only_),
       roles_(std::move(other.roles_)),
       regions_(std::move(other.regions_)),
-      primary_region_(std::move(other.primary_region_)) {}
+      primary_region_(std::move(other.primary_region_)),
+      region_replication_mode_(other.region_replication_mode_) {}
 
 CoordinatorClusterState &CoordinatorClusterState::operator=(CoordinatorClusterState &&other) noexcept {
   if (this == &other) {
@@ -144,6 +147,7 @@ CoordinatorClusterState &CoordinatorClusterState::operator=(CoordinatorClusterSt
   roles_ = std::move(other.roles_);
   regions_ = std::move(other.regions_);
   primary_region_ = std::move(other.primary_region_);
+  region_replication_mode_ = other.region_replication_mode_;
   return *this;
 }
 
@@ -224,6 +228,10 @@ auto CoordinatorClusterState::DoAction(CoordinatorClusterStateDelta delta_state)
 
   if (delta_state.primary_region_.has_value()) {
     primary_region_ = std::move(delta_state.primary_region_);
+  }
+
+  if (delta_state.region_replication_mode_.has_value()) {
+    region_replication_mode_ = *delta_state.region_replication_mode_;
   }
 }
 
@@ -325,6 +333,11 @@ auto CoordinatorClusterState::GetPrimaryRegion() const -> std::optional<std::str
   return primary_region_;
 }
 
+auto CoordinatorClusterState::GetRegionReplicationMode() const -> replication_coordination_glue::ReplicationMode {
+  auto lock = std::shared_lock{app_lock_};
+  return region_replication_mode_;
+}
+
 void CoordinatorClusterState::SetCoordinatorInstances(std::vector<CoordinatorInstanceContext> coordinator_instances) {
   auto lock = std::lock_guard{app_lock_};
   coordinator_instances_ = DedupCoordinatorInstances(std::move(coordinator_instances));
@@ -395,6 +408,12 @@ void CoordinatorClusterState::SetPrimaryRegion(std::optional<std::string> primar
   primary_region_ = std::move(primary_region);
 }
 
+void CoordinatorClusterState::SetRegionReplicationMode(
+    replication_coordination_glue::ReplicationMode const region_replication_mode) {
+  auto lock = std::scoped_lock{app_lock_};
+  region_replication_mode_ = region_replication_mode;
+}
+
 void to_json(nlohmann::json &j, CoordinatorRole const &role) {
   j = nlohmann::json{{kRoleName.data(), role.name}, {kRolePermissions.data(), role.permissions}};
 }
@@ -421,7 +440,8 @@ void to_json(nlohmann::json &j, CoordinatorClusterState const &state) {
                      {kGlobalReadOnly.data(), state.GetGlobalReadOnly()},
                      // Coordinator role list, added for SSO on coordinators
                      {kRoles.data(), state.GetRoles()},
-                     {kRegions.data(), state.GetRegions()}};
+                     {kRegions.data(), state.GetRegions()},
+                     {kRegionReplicationMode.data(), state.GetRegionReplicationMode()}};
   if (auto const primary_region = state.GetPrimaryRegion(); primary_region.has_value()) {
     j[kPrimaryRegion.data()] = *primary_region;
   }
@@ -488,6 +508,10 @@ void from_json(nlohmann::json const &j, CoordinatorClusterState &instance_state)
   } else {
     instance_state.SetPrimaryRegion(std::nullopt);
   }
+
+  // SYNC for clusters serialized before cross-region HA
+  instance_state.SetRegionReplicationMode(
+      j.value(kRegionReplicationMode.data(), replication_coordination_glue::ReplicationMode::SYNC));
 }
 
 }  // namespace memgraph::coordination

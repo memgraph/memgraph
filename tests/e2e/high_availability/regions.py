@@ -327,6 +327,46 @@ def test_primary_region(test_name):
     assert_region_info_on_all_coordinators([("eu", ["instance_1", "instance_2", "instance_3"], True)])
 
 
+def current_main(cursor):
+    return next((row[0] for row in execute_and_fetch_all(cursor, "SHOW INSTANCES") if row[-1] == "main"), None)
+
+
+def test_region_replication_mode(test_name):
+    instances_description = setup_cluster(test_name)
+    leader_cursor = connect(host="localhost", port=LEADER_PORT).cursor()
+    follower_cursor = connect(host="localhost", port=FOLLOWER_PORTS[0]).cursor()
+
+    for region in ("eu", "us"):
+        execute_and_fetch_all(leader_cursor, f"ADD REGION '{region}'")
+    execute_and_fetch_all(leader_cursor, register_instance_query(1, region="eu", mode="AS STRICT_SYNC"))
+    execute_and_fetch_all(leader_cursor, register_instance_query(2, region="eu", mode="AS STRICT_SYNC"))
+    execute_and_fetch_all(leader_cursor, register_instance_query(3, region="us", mode="AS ASYNC"))
+    execute_and_fetch_all(leader_cursor, "SET INSTANCE instance_1 TO MAIN")
+
+    # Set before the switch, so the switch already resolves the primary region to STRICT_SYNC.
+    execute_and_fetch_all(follower_cursor, "SET COORDINATOR SETTING 'region_replication_mode' TO 'STRICT_SYNC'")
+    execute_and_fetch_all(leader_cursor, "SET 'eu' AS PRIMARY REGION")
+
+    def replica_modes(port):
+        main_cursor = connect(host="localhost", port=port).cursor()
+        return sorted((row[0], row[2]) for row in execute_and_fetch_all(main_cursor, "SHOW REPLICAS"))
+
+    # A failover sends the stored modes: STRICT_SYNC inside the primary region, ASYNC elsewhere.
+    interactive_mg_runner.kill(instances_description, "instance_1")
+    mg_sleep_and_assert("instance_2", partial(current_main, leader_cursor))
+    interactive_mg_runner.start(instances_description, "instance_1")
+    mg_sleep_and_assert(
+        [("instance_1", "strict_sync"), ("instance_3", "async")], partial(replica_modes, DATA_INSTANCE_PORT + 1)
+    )
+
+    # Changing the setting rewrites the stored modes; the next failover uses them.
+    execute_and_fetch_all(leader_cursor, "SET COORDINATOR SETTING 'region_replication_mode' TO 'SYNC'")
+    interactive_mg_runner.kill(instances_description, "instance_2")
+    mg_sleep_and_assert("instance_1", partial(current_main, leader_cursor))
+    interactive_mg_runner.start(instances_description, "instance_2")
+    mg_sleep_and_assert([("instance_2", "sync"), ("instance_3", "async")], partial(replica_modes, DATA_INSTANCE_PORT))
+
+
 def test_region_queries_rejected_on_data_instance(test_name):
     setup_cluster(test_name)
     cursor = connect(host="localhost", port=DATA_INSTANCE_PORT).cursor()

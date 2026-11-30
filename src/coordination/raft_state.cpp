@@ -665,6 +665,10 @@ auto RaftState::GetRegions() const -> std::set<std::string> { return state_machi
 
 auto RaftState::GetPrimaryRegion() const -> std::optional<std::string> { return state_machine_->GetPrimaryRegion(); }
 
+auto RaftState::GetRegionReplicationMode() const -> replication_coordination_glue::ReplicationMode {
+  return state_machine_->GetRegionReplicationMode();
+}
+
 }  // namespace memgraph::coordination
 
 // namespace memgraph::coordination

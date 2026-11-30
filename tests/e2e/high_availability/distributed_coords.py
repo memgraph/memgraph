@@ -2563,6 +2563,7 @@ def test_coord_settings(test_name):
     deltas_batch_progress_size = "deltas_batch_progress_size"
     instance_down_timeout_sec = "instance_down_timeout_sec"
     instance_health_check_frequency_sec = "instance_health_check_frequency_sec"
+    region_replication_mode = "region_replication_mode"
 
     settings = dict(execute_and_fetch_all(coord_cursor_3, "SHOW COORDINATOR SETTINGS"))
 
@@ -2575,6 +2576,7 @@ def test_coord_settings(test_name):
     assert (
         instance_health_check_frequency_sec in settings
     ), f"Missing setting key: {instance_health_check_frequency_sec}"
+    assert region_replication_mode in settings, f"Missing setting key: {region_replication_mode}"
 
     assert settings[enabled_reads_key] == "false"
     assert settings[sync_failover_key] == "true"
@@ -2583,6 +2585,7 @@ def test_coord_settings(test_name):
     assert settings[deltas_batch_progress_size] == "100000"
     assert settings[instance_down_timeout_sec] == "5"
     assert settings[instance_health_check_frequency_sec] == "1"
+    assert settings[region_replication_mode] == "SYNC"
 
     execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'enabled_reads_on_main' to 'true'")
 
@@ -2611,6 +2614,7 @@ def test_coord_settings(test_name):
     execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'deltas_batch_progress_size' to '10000'")
     execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'instance_down_timeout_sec' to '15'")
     execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'instance_health_check_frequency_sec' to '3'")
+    execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'region_replication_mode' to 'strict_sync'")
     settings = dict(execute_and_fetch_all(coord_cursor_3, "SHOW COORDINATOR SETTINGS"))
     assert settings[enabled_reads_key] == "false"
     assert settings[sync_failover_key] == "false"
@@ -2619,6 +2623,7 @@ def test_coord_settings(test_name):
     assert settings[deltas_batch_progress_size] == "10000"
     assert settings[instance_down_timeout_sec] == "15"
     assert settings[instance_health_check_frequency_sec] == "3"
+    assert settings[region_replication_mode] == "STRICT_SYNC"
     settings = dict(execute_and_fetch_all(coord_cursor_2, "SHOW COORDINATOR SETTINGS"))
     assert settings[enabled_reads_key] == "false"
     assert settings[sync_failover_key] == "false"
@@ -2627,6 +2632,7 @@ def test_coord_settings(test_name):
     assert settings[deltas_batch_progress_size] == "10000"
     assert settings[instance_down_timeout_sec] == "15"
     assert settings[instance_health_check_frequency_sec] == "3"
+    assert settings[region_replication_mode] == "STRICT_SYNC"
     settings = dict(execute_and_fetch_all(coord_cursor_1, "SHOW COORDINATOR SETTINGS"))
     assert settings[enabled_reads_key] == "false"
     assert settings[sync_failover_key] == "false"
@@ -2635,6 +2641,7 @@ def test_coord_settings(test_name):
     assert settings[deltas_batch_progress_size] == "10000"
     assert settings[instance_down_timeout_sec] == "15"
     assert settings[instance_health_check_frequency_sec] == "3"
+    assert settings[region_replication_mode] == "STRICT_SYNC"
 
     # 0 is not the usual "disable the scheduler" value here: a coordinator that never health-checks cannot detect
     # failure, and StartStateCheck() aborts on it. The rejection happens before the Raft commit, so the previously
@@ -2646,6 +2653,11 @@ def test_coord_settings(test_name):
     )
     settings = dict(execute_and_fetch_all(coord_cursor_3, "SHOW COORDINATOR SETTINGS"))
     assert settings[instance_health_check_frequency_sec] == "3"
+    assert settings[region_replication_mode] == "STRICT_SYNC"
+
+    with pytest.raises(Exception) as e:
+        execute_and_fetch_all(coord_cursor_3, "SET COORDINATOR SETTING 'region_replication_mode' to 'ASYNC'")
+    assert "Invalid argument detected while trying to update setting region_replication_mode" in str(e.value)
 
 
 def test_update_config(test_name):
