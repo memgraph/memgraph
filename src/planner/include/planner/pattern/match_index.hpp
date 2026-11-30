@@ -12,6 +12,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <iterator>
 #include <span>
 #include <vector>
@@ -171,10 +173,9 @@ class MatcherIndex {
   IndexType index_;
   // Scratch reused across calls.
   std::vector<std::vector<EClassId> *> unsorted_;
-  std::vector<EClassId> retiring_;
-  std::vector<EClassId> hits_;
+  std::vector<std::uint8_t> retiring_;  // a byte per e-class id, set while retire() runs
   std::vector<EClassId> survivors_;
-  std::vector<EClassId> kept_;
+  std::vector<EClassId> merged_;
 };
 
 // ========================================================================
@@ -217,25 +218,37 @@ void MatcherIndex<Symbol, Analysis>::retire(std::span<EClassId const> retired) {
   if (retired.empty()) return;
 
   // The merge erased the absorbed class, so which symbols its id was indexed
-  // under is no longer answerable and every list has to be searched. A list
-  // holding none of the ids costs a binary search per id; only a list holding
-  // some is rewritten, once, however many it holds.
-  retiring_.assign(retired.begin(), retired.end());
-  std::ranges::sort(retiring_);
+  // under is no longer answerable and every list has to be searched. Retired
+  // ids are marked, then each list is either probed (few ids against a long
+  // list: a binary search each) or scanned (many ids: one pass checking the
+  // mark), and only a list holding some is rewritten: retired entries dropped
+  // in place, their survivors merged back in order.
+  auto const bound = egraph_->num_nodes();
+  if (retiring_.size() < bound) retiring_.resize(std::bit_ceil(bound));
+  for (auto const id : retired) retiring_[id.value_of()] = 1;
+  auto const is_retired = [this](EClassId id) { return retiring_[id.value_of()] != 0; };
   for (auto &[_, ids] : index_) {
-    hits_.clear();
-    for (auto const id : retiring_) {
-      if (std::ranges::binary_search(ids, id)) hits_.push_back(id);
+    auto const probe = retired.size() * std::bit_width(ids.size()) < ids.size();
+    if (probe && std::ranges::none_of(retired, [&](EClassId id) { return std::ranges::binary_search(ids, id); })) {
+      continue;
     }
-    if (hits_.empty()) continue;
     survivors_.clear();
-    for (auto const id : hits_) survivors_.push_back(egraph_->find(id));
+    auto kept = std::size_t{0};
+    for (auto const id : ids) {
+      if (is_retired(id)) {
+        survivors_.push_back(egraph_->find(id));
+      } else {
+        ids[kept++] = id;
+      }
+    }
+    if (survivors_.empty()) continue;
+    ids.resize(kept);
     std::ranges::sort(survivors_);
-    kept_.clear();
-    std::ranges::set_difference(ids, hits_, std::back_inserter(kept_));
-    ids.clear();
-    std::ranges::set_union(kept_, survivors_, std::back_inserter(ids));
+    merged_.clear();
+    std::ranges::set_union(ids, survivors_, std::back_inserter(merged_));
+    ids.swap(merged_);
   }
+  for (auto const id : retired) retiring_[id.value_of()] = 0;
 }
 
 template <typename Symbol, typename Analysis>

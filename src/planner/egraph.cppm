@@ -872,11 +872,19 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
 
 template <typename Symbol, typename Analysis>
 void EGraph<Symbol, Analysis>::compact_disturbed_parents() {
-  for (auto &id : parents_to_compact_) id = canonical_eclass(union_find_, id);
-  std::ranges::sort(parents_to_compact_);
-  auto const [first, last] = std::ranges::unique(parents_to_compact_);
-  parents_to_compact_.erase(first, last);
+  // Deduped by marking each class once, where sorting the list cost more than
+  // the compaction it guards: a cascade queues a child per duplicate it kills.
+  auto kept = std::size_t{0};
+  for (auto const queued : parents_to_compact_) {
+    auto const id = canonical_eclass(union_find_, queued);
+    auto &mark = dead_enodes_[id.value_of()];
+    if ((mark & detail::ParentList::kQueued) != 0) continue;
+    mark |= detail::ParentList::kQueued;
+    parents_to_compact_[kept++] = id;
+  }
+  parents_to_compact_.resize(kept);
   for (auto const id : parents_to_compact_) {
+    dead_enodes_[id.value_of()] &= ~detail::ParentList::kQueued;
     if (auto *eclass = classes_.find(id); eclass != nullptr) compact_parents(eclass->parents_for_rebuild());
   }
   parents_to_compact_.clear();
