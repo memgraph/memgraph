@@ -13656,7 +13656,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   // below gets the same window, so the footprint scales with the thread count. 0 disables it.
   auto const writeback_window = storage->config_.durability.snapshot_writeback_window_mib * 1024UL * 1024UL;
 
-  spdlog::info("snapshot starting: {} (trigger={})", path, trigger);
+  spdlog::info("snapshot starting: {} (trigger={})", tmp_path, trigger);
   SnapshotEncoder snapshot{utils::OnNoSpace::kReportError};
   snapshot.EnableWritebackPacing(writeback_window);
   if (auto const opened = snapshot.Initialize(tmp_path, kSnapshotMagic, kVersion); !opened) {
@@ -13687,12 +13687,12 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
 
   // Writes don't report running out of space, so the long sections check for it to stop early rather than
   // only finding out at Finalize. The guard above removes the partial file.
-  auto const ran_out_of_space = [&snapshot, &path] {
+  auto const ran_out_of_space = [&snapshot, &tmp_path] {
     if (!snapshot.WriteFailed()) return false;
     spdlog::error(
         "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
         "interval",
-        path);
+        tmp_path);
     return true;
   };
 
@@ -14045,7 +14045,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
         spdlog::error(
             "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
             "interval",
-            path);
+            tmp_path);
       } else {
         spdlog::warn(
             "Failed to execute some tasks when doing a multi-threaded snapshot, snapshot will be aborted and snapshot "
@@ -14632,7 +14632,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     spdlog::error(
         "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
         "interval",
-        path);
+        tmp_path);
     return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
   }
   // The snapshot file is now complete and valid on disk. Mark cleanup as done BEFORE any
