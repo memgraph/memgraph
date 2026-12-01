@@ -3270,9 +3270,8 @@ Expression *CypherMainVisitor::DynamicLabelFrom(MemgraphCypher::DynamicLabelCont
 }
 
 LabelTerm CypherMainVisitor::RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx) {
-  using Quantifier = LabelTerm::Dynamic::Quantifier;
-  return LabelTerm{LabelTerm::Dynamic{.expression = std::any_cast<Expression *>(ctx->expression()->accept(this)),
-                                      .quantifier = ctx->ANY() ? Quantifier::kAny : Quantifier::kAll}};
+  auto *expression = std::any_cast<Expression *>(ctx->expression()->accept(this));
+  return LabelTerm{ctx->ANY() ? LabelTerm::Dynamic::Any(expression) : LabelTerm::Dynamic::All(expression)};
 }
 
 antlrcpp::Any CypherMainVisitor::visitNodeLabels(MemgraphCypher::NodeLabelsContext *ctx) {
@@ -3352,19 +3351,7 @@ LabelTerm Combine(std::vector<LabelTerm> operands) {
 }
 
 bool NamesALabelByPropertyLookup(const LabelTerm &term) {
-  return std::visit(memgraph::utils::Overloaded{
-                        [](const LabelTerm::Dynamic &leaf) { return leaf.legacy; },
-                        [](const LabelTerm::Label &) { return false; },
-                        [](const LabelTerm::Wildcard &) { return false; },
-                        [](const LabelTerm::Not &negation) { return NamesALabelByPropertyLookup(*negation.operand); },
-                        [](const LabelTerm::And &conjunction) {
-                          return std::ranges::any_of(conjunction.operands, NamesALabelByPropertyLookup);
-                        },
-                        [](const LabelTerm::Or &disjunction) {
-                          return std::ranges::any_of(disjunction.operands, NamesALabelByPropertyLookup);
-                        },
-                    },
-                    term.node);
+  return term.AnyDynamic([](const LabelTerm::Dynamic &leaf) { return leaf.legacy; });
 }
 
 bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
@@ -3452,7 +3439,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContex
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctContext *ctx) {
   if (auto *dynamic = ctx->dynamicLabel()) {
-    return LabelTerm{LabelTerm::Dynamic{.expression = DynamicLabelFrom(dynamic), .legacy = true}};
+    return LabelTerm{LabelTerm::Dynamic::PropertyLookup(DynamicLabelFrom(dynamic))};
   }
   return LabelTermFrom(ctx->labelTermNot());
 }
@@ -3501,7 +3488,7 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   std::vector<LabelTerm> leaves;
   for (auto *segment : segments) {
     if (auto *dynamic = dynamic_of(segment)) {
-      leaves.push_back(LabelTerm{LabelTerm::Dynamic{.expression = DynamicLabelFrom(dynamic), .legacy = true}});
+      leaves.push_back(LabelTerm{LabelTerm::Dynamic::PropertyLookup(DynamicLabelFrom(dynamic))});
       continue;
     }
     auto *leaf = PlainLabelLeaf(term_of(segment));

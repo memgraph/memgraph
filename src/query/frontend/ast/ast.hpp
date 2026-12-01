@@ -1761,7 +1761,7 @@ class NodeAtom : public memgraph::query::PatternAtom {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      // Label expressions first: they are evaluated before the node exists, as SymbolGenerator visits them.
+      // SymbolGenerator visits label expressions itself, after the node's symbol; other walkers need no order.
       if (label_term_) {
         label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(visitor); });
       }
