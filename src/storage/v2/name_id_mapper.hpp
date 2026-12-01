@@ -13,7 +13,10 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -70,11 +73,11 @@ class NameIdMapper {
     auto found = name_to_id_acc.find(name);
     if (found == name_to_id_acc.end()) {
       const uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
+      // id->name goes in first, so a visible name->id entry has its id->name entry.
       // If another thread inserts the name first, `insert` returns its id; `new_id` and its id->name entry go unused.
       id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
       found = name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first;
     }
-    // id->name is inserted before name->id, so a visible name->id entry has its id->name entry.
     slot.store(&*found, std::memory_order_release);
     return found->id;
   }
@@ -108,7 +111,8 @@ class NameIdMapper {
 
   // Resets the mapper to its initial empty state. Used when scrubbing a storage
   // back to empty (e.g. bringing up a broken database after recovery failure).
-  // Must not be called while other threads hold references returned by IdToName.
+  // Must not run concurrently with NameToId (the hit cache reads nodes without an accessor)
+  // or while threads hold references returned by IdToName.
   virtual void Clear() {
     for (auto &slot : hit_cache_) slot.store(nullptr, std::memory_order_release);
     name_to_id_.clear();
@@ -135,8 +139,8 @@ class NameIdMapper {
   }
 
   std::atomic<uint64_t> counter_{0};
-  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor.
   static constexpr size_t kHitCacheSlots = 256;
+  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor.
   std::array<std::atomic<const MapNameToId *>, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
   utils::SkipListDb<MapIdToName> id_to_name_;
