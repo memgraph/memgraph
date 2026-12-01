@@ -49,7 +49,17 @@ std::string ForRecord(std::string_view shape, std::string_view record) {
 ///
 /// A combination this spells wrongly is kept rather than filtered. Refusing is an answer, and both
 /// plans for a query have to refuse it alike.
+///
+/// What the predicate asks, what the query writes and what it does with the value are crossed with
+/// one another in full, those being the three a pass weighs against each other. Where the record
+/// comes from and what stands between are turned through their values alongside, so every one of
+/// them is reached and paired with each of the three, without the whole five-way product. Under an
+/// instrumented build that product takes longer than one test is allowed, and what it adds over
+/// this are combinations of four axes and more at once.
 std::vector<std::string> ShapesAPassCouldBeWrongOn() {
+  // Two turns, so a triple is tried against more than one pattern and middle clause.
+  static constexpr auto kTurns = std::size_t{2};
+
   static constexpr std::string_view kPatterns[] = {
       "MATCH (a)-[:E]->(b)",
       "MATCH (a)",
@@ -107,21 +117,23 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
   };
 
   auto shapes = std::vector<std::string>{};
-  for (size_t which = 0; which != std::size(kPatterns); ++which) {
-    for (const auto predicate : kPredicates) {
-      for (const auto middle : kMiddles) {
-        for (const auto write : kWrites) {
-          for (const auto tail : kTails) {
-            auto parts = std::vector<std::string_view>{kPatterns[which], predicate, middle, write, tail};
-            auto query = std::string{};
-            for (const auto part : parts) {
-              if (part.empty()) continue;
-              if (!query.empty()) query += ' ';
-              query += part;
-            }
-            shapes.push_back(ForRecord(query, kRecords[which]));
+  auto triple = std::size_t{0};
+  for (const auto predicate : kPredicates) {
+    for (const auto write : kWrites) {
+      for (const auto tail : kTails) {
+        for (auto turn = std::size_t{0}; turn != kTurns; ++turn) {
+          auto const which = (triple + turn) % std::size(kPatterns);
+          auto const middle = kMiddles[(triple / std::size(kPatterns) + 2 * turn) % std::size(kMiddles)];
+          auto parts = std::vector<std::string_view>{kPatterns[which], predicate, middle, write, tail};
+          auto query = std::string{};
+          for (const auto part : parts) {
+            if (part.empty()) continue;
+            if (!query.empty()) query += ' ';
+            query += part;
           }
+          shapes.push_back(ForRecord(query, kRecords[which]));
         }
+        ++triple;
       }
     }
   }
