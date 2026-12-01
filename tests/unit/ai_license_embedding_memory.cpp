@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "cache_properties_flag_guard.hpp"
 #include "dbms/database.hpp"
 #include "flags/general.hpp"
 #include "interpreter_faker.hpp"
@@ -40,6 +41,7 @@
 #include "query/typed_value.hpp"
 #include "replication/state.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
@@ -66,18 +68,6 @@ constexpr int kNumVerticesBig = 6000;
 constexpr int64_t kOneMiB = 1 << 20;
 #endif
 constexpr auto kNoHandler = nullptr;
-
-/// Puts the pass flag back, so an arm that throws cannot decide how every test after it is planned.
-struct FlagScope {
-  FlagScope() = default;
-  FlagScope(FlagScope const &) = delete;
-  FlagScope &operator=(FlagScope const &) = delete;
-
-  ~FlagScope() { FLAGS_query_cache_properties = held_; }
-
- private:
-  bool held_{FLAGS_query_cache_properties};
-};
 
 memgraph::storage::Config MakeConfig(
     const std::filesystem::path &dir,
@@ -332,14 +322,12 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDid) {
   };
 
   struct Arm {
-    bool pass;
     std::vector<std::vector<double>> rows;
     bool planned_a_pass;
   };
 
   auto run = [&](bool pass, std::string_view alias) {
-    const auto restore = FlagScope{};
-    FLAGS_query_cache_properties = pass;
+    CachePropertiesFlagGuard const guard{pass};
     const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
     bool planned_a_pass = false;
     for (const auto &row : plan.GetResults()) {
@@ -347,7 +335,7 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDid) {
         planned_a_pass = true;
       }
     }
-    return Arm{pass, EmbeddingRows(env.faker.Interpret(query(alias))), planned_a_pass};
+    return Arm{EmbeddingRows(env.faker.Interpret(query(alias))), planned_a_pass};
   };
 
   const auto with_pass = run(true, "a");
@@ -446,9 +434,8 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WhatLetsAnEmbeddingStayAReference) {
     EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::W, &dba));
     EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::RW, &dba));
 
-    // An operator that names no type contributes this, so a plan carrying one reads the graph
-    // without being able to say so. Such a plan reads coordinates rather than holding a reference
-    // it cannot justify.
+    // A plan is this only when no operator in it reads, as in `RETURN 1`, so there is no record a
+    // reference could be resolved against.
     EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::NONE, &dba));
 
     // Nothing to resolve a reference against.
@@ -736,6 +723,51 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_EdgeEmbeddingReadsThroughIndex) {
   auto stream = env.faker.Interpret("MATCH ()-[r:E]->() RETURN r.emb[0] AS x ORDER BY x");
   ASSERT_EQ(stream.GetResults().size(), 3u);
   for (size_t i = 0; i < 3; ++i) EXPECT_EQ(stream.GetResults()[i][0].ValueDouble(), static_cast<double>(i) + 1.0);
+}
+
+// A pass reads a relationship's record as it reads a node's, so an edge holding an embedding
+// answers what its lookups did whichever plan runs.
+TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDidForAnEdge) {
+  QueryEnv env{data_dir_, "t22", 1, 4};
+  env.faker.Interpret(
+      "CREATE (:X)-[:E {emb: [3.0, 13.0, 23.0, 33.0], tag: 3}]->(:X), "
+      "(:X)-[:E {emb: [1.0, 11.0, 21.0, 31.0], tag: 1}]->(:X), "
+      "(:X)-[:E {emb: [2.0, 12.0, 22.0, 32.0], tag: 2}]->(:X)");
+  env.faker.Interpret(R"(CREATE VECTOR EDGE INDEX edge_emb ON :E(emb) WITH CONFIG {"dimension": 4, "capacity": 10})");
+
+  // Two properties of one relationship, which is what earns the projection a pass. The alias
+  // differs per arm because one interpreter caches a plan under the query's text.
+  const auto query = [](std::string_view alias) {
+    return fmt::format("MATCH ()-[r:E]->() WITH r.emb AS {0}, r.tag AS t RETURN {0} AS e ORDER BY t", alias);
+  };
+
+  struct Arm {
+    std::vector<std::vector<double>> rows;
+    bool planned_a_pass;
+  };
+
+  auto run = [&](bool pass, std::string_view alias) {
+    CachePropertiesFlagGuard const guard{pass};
+    const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
+    bool planned_a_pass = false;
+    for (const auto &row : plan.GetResults()) {
+      if (std::string_view{row[0].ValueString()}.find("CacheProperties") != std::string_view::npos) {
+        planned_a_pass = true;
+      }
+    }
+    return Arm{EmbeddingRows(env.faker.Interpret(query(alias))), planned_a_pass};
+  };
+
+  const auto with_pass = run(true, "a");
+  const auto without_pass = run(false, "b");
+
+  ASSERT_TRUE(with_pass.planned_a_pass) << "the arm that should read the properties in one pass did not";
+  ASSERT_FALSE(without_pass.planned_a_pass) << "the arm that should read them one at a time did not";
+
+  const std::vector<std::vector<double>> expected = {
+      {1.0, 11.0, 21.0, 31.0}, {2.0, 12.0, 22.0, 32.0}, {3.0, 13.0, 23.0, 33.0}};
+  EXPECT_EQ(with_pass.rows, expected);
+  EXPECT_EQ(with_pass.rows, without_pass.rows);
 }
 
 // For TSan: parallel plans materializing shared lazy refs, and readers holding lazy refs across sort/dedup

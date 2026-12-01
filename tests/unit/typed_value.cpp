@@ -1102,7 +1102,10 @@ TPropertyValue AnEmbeddingCarryingItsCoordinates() {
 // with a list of no elements would hand the query an embedding of nothing, which no caller can tell
 // apart from a vector that is genuinely empty.
 TEST(TypedValueEmbedding, ConvertingAReferenceIsRefused) {
-  EXPECT_THROW(TypedValue(AnEmbeddingLeftAsAReference<PropertyValue>(), nullptr), TypedValueException);
+  // Named, so this reaches the conversion that copies. A temporary would be moved from instead,
+  // which the test below covers.
+  auto const reference = AnEmbeddingLeftAsAReference<PropertyValue>();
+  EXPECT_THROW(TypedValue(reference, nullptr), TypedValueException);
 }
 
 TEST(TypedValueEmbedding, ConvertingAReferenceIsRefusedWhenItIsMovedFrom) {
@@ -1112,7 +1115,10 @@ TEST(TypedValueEmbedding, ConvertingAReferenceIsRefusedWhenItIsMovedFrom) {
 
 TEST(TypedValueEmbedding, ConvertingAnExternalReferenceIsRefused) {
   using External = memgraph::storage::ExternalPropertyValue;
-  EXPECT_THROW(TypedValue(AnEmbeddingLeftAsAReference<External>()), TypedValueException);
+  // Named, so this reaches the conversion that copies, and braced, since `TypedValue(reference)`
+  // declares a variable rather than building one.
+  auto const reference = AnEmbeddingLeftAsAReference<External>();
+  EXPECT_THROW(TypedValue{reference}, TypedValueException);
 }
 
 TEST(TypedValueEmbedding, ConvertingAnExternalReferenceIsRefusedWhenItIsMovedFrom) {
