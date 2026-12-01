@@ -3738,6 +3738,25 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("CREATE (m:$([(x:A)-->(y) WHERE m.l = 'P' | 'Q']))"), reads_created_node);
   // An earlier node of the pattern is written before this one, as for properties.
   EXPECT_EQ(error_of("CREATE (m:$('A') {l: 'B'})-[:R]->(k:$(m.l))"), "<no error>");
+  // So are an earlier edge and an earlier pattern's path; the edge into the node and its own path come after.
+  EXPECT_EQ(error_of("CREATE (a)-[r1:S {t: 'P1'}]->(m)-[r2:S]->(c:$(r1.t))"), "<no error>");
+  EXPECT_EQ(error_of("CREATE p = (a {n: 'P'})-[:S]->(b), (c:$(head(nodes(p)).n))"), "<no error>");
+  const auto reads_written = [](const std::string &name) {
+    return fmt::format(
+        "A dynamic label in CREATE or MERGE cannot read '{}', which the pattern writes after the label. Compute the "
+        "label first: WITH ... AS l.",
+        name);
+  };
+  EXPECT_EQ(error_of("UNWIND ['P'] AS x MERGE (a {n: x})-[r:S {t: x}]->(b:$(r.t))"), reads_written("r"));
+  EXPECT_EQ(error_of("CREATE (a)-[r:S {t: 'P'}]->(b:$(r.t))"), reads_written("r"));
+  EXPECT_EQ(error_of("CREATE (a)-[r:S {t: 'P'}]->(:$(r.t))"), reads_written("r"));
+  EXPECT_EQ(error_of("CREATE (a)-[r:S {t: 'P'}]->(b:$([x IN [r] | x.t]))"), reads_written("r"));
+  EXPECT_EQ(error_of("CREATE (a)-[r:S {t: 'P'}]->(b:$([x IN [1] | r.t]))"), reads_written("r"));
+  EXPECT_EQ(error_of("CREATE p = (a {n: 'P'})-[:S]->(b:$(head(nodes(p)).n))"), reads_written("p"));
+  EXPECT_EQ(error_of("CREATE p = (a:$(toString(length(p))))"), reads_written("p"));
+  EXPECT_EQ(error_of("MERGE p = (a {n: 'pp'})-[:S]->(b:$(head(nodes(p)).n))"), reads_written("p"));
+  EXPECT_EQ(error_of("MERGE p = (a:$(toString(size(nodes(p)))))"), reads_written("p"));
+  EXPECT_EQ(error_of("MERGE (b:$(r.t))<-[r:S]-(a)"), "Unbound variable: r.");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [42] AS k REMOVE n:$(k)"), not_a_name + "a LIST holding int.");
@@ -3755,6 +3774,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   EXPECT_EQ(error_of("WITH 'A' AS x CALL { CREATE (n:$(x)) RETURN n } RETURN n"), "Unbound variable: x.");
+  EXPECT_EQ(error_of("WITH 'L' AS x CALL { FOREACH (i IN [1] | CREATE (:$(x))) } RETURN 1"), "Unbound variable: x.");
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
@@ -3832,6 +3852,22 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(rows("MATCH (x {n: 'b'}) WHERE EXISTS { MATCH (m:$(x.k)) } RETURN x.n"), (Rows{"b"}));
   EXPECT_EQ(rows("MATCH (x {n: 'b'}) RETURN COUNT { MATCH (m:$(x.k)) } AS c"), (Rows{"2"}));
   EXPECT_EQ(rows("RETURN [(y:$(y.l))-->(z) | z.n] AS zs"), (Rows{"[c ]"}));
+  // A pattern comprehension in a leaf: what its pattern declares is its own, as in WHERE, in every read position.
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) MATCH (x:$(head([(m)-[e]->(o) | o.k]))) RETURN x.n"), (Rows{"ab", "b"}));
+  EXPECT_EQ(rows("MATCH (x:$(coalesce(head([(x)<--(o) | o.l]), 'X'))) RETURN x.n"), (Rows{"b"}));
+  EXPECT_EQ(rows("MATCH (n:$(coalesce(head([(p {n: 'a'})-->(o) | o.k]), 'Z'))) RETURN n.n"), (Rows{"ab", "b"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) OPTIONAL MATCH (x:$(head([(m)-->(o) | o.k]))) RETURN x.n"), (Rows{"ab", "b"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) RETURN EXISTS { MATCH (x:$(head([(m)-->(o) | o.k]))) } AS e"), (Rows{"true"}));
+  EXPECT_EQ(rows("MATCH (m) WHERE EXISTS { (m)-->(:$(coalesce(head([(m)-->(o) | o.k]), 'Z'))) } RETURN m.n"),
+            (Rows{"a"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) WHERE EXISTS { MATCH (:C:$(head([(m)-->(o)-->(q) | q.l]))) } RETURN m.n"),
+            (Rows{"a"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) RETURN [(m)-->(o:$(head([(m)-->(q) | q.k]))) | o.n] AS r"), (Rows{"[b ]"}));
+  EXPECT_EQ(error_of("MATCH (x:$(head([(x)-->(o {k: zz}) | 'A']))) RETURN x.n"), "Unbound variable: zz.");
+  // A name the same MATCH binds is refused: a plain leaf name would refer to that later binding.
+  EXPECT_EQ(error_of("MATCH (n:$(head([(m)-->(o) | o.k]))), (m {n: 'a'}) RETURN n.n"),
+            "A pattern comprehension in a MATCH label cannot use 'm', which the same MATCH binds. Test the label in "
+            "WHERE.");
   // The IN-list cache depends on the leaf's symbol (DependantSymbolVisitor).
   EXPECT_EQ(rows("MATCH (n {n: 'a'}) UNWIND ['A', 'B', 'A', 'Q'] AS l RETURN l, true IN [n:$(l)]", false),
             (Rows{"A|true", "B|false", "A|true", "Q|false"}));
@@ -3884,6 +3920,16 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n:$([x IN ['A'] | zz])) RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n:$([x IN ['A'] | x])), (m:$(x)) RETURN n"), "Unbound variable: x.");
   EXPECT_EQ(error_of("WITH 'A' AS x CALL { MATCH (n:$(x)) RETURN n.n AS nn } RETURN nn"), "Unbound variable: x.");
+  // Also from a comprehension in the body; a WITH in the body reads outer names, as any WITH there does.
+  EXPECT_EQ(error_of("WITH 'B' AS x CALL { MATCH (m {n: 'a'}) RETURN [(m)-->(o:$(x)) | o.n] AS r } RETURN r"),
+            "Unbound variable: x.");
+  EXPECT_EQ(rows("WITH 'B' AS x CALL (x) { MATCH (m {n: 'a'}) RETURN [(m)-->(o:$(x)) | o.n] AS r } RETURN r"),
+            (Rows{"[b ]"}));
+  EXPECT_EQ(rows("WITH 'B' AS x MATCH (m {n: 'a'}) CALL { WITH m, [(m)-->(o:$(x)) | o.n] AS r RETURN r } RETURN r"),
+            (Rows{"[b ]"}));
+  EXPECT_EQ(rows("WITH 'B' AS x MATCH (m {n: 'a'}) CALL (m) { WHEN true THEN { WITH m, [(m)-->(o:$(x)) | o.n] AS r "
+                 "RETURN r } } RETURN r"),
+            (Rows{"[b ]"}));
   // Names a leaf reads resolve as in an expression; MATCH lets them come later in the same MATCH.
   EXPECT_EQ(error_of("MATCH (n:$(zz)) RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n) WHERE size([(n)-->(m:$(zz)) | 1]) > 0 RETURN n"), "Unbound variable: zz.");
@@ -3898,6 +3944,11 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
       "... AS l CREATE (n:$(l)).";
   EXPECT_EQ(error_of("MERGE (n:$(n.l))"), reads_merged_node);
   EXPECT_EQ(error_of("UNWIND [1, 2] AS i MERGE (n:$(n.l) {i: i})"), reads_merged_node);
+  // A comprehension in a MERGE leaf feeds the match side and the create side.
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) MERGE (n:$(head([(m)-->(o) | o.k]))) RETURN n.n"), (Rows{"ab", "b"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) MERGE (x:$(head([(m)-->(o) | o.k])) {n: 'b'}) RETURN x.n"), (Rows{"b"}));
+  EXPECT_EQ(rows("MATCH (m {n: 'a'}) MERGE (x:$(head([(m)-->(o) | o.k + 'Q']))) RETURN labels(x)"), (Rows{"[BQ ]"}));
+  EXPECT_EQ(rows("MATCH (n {n: 'b'}) RETURN count(n)"), (Rows{"1"}));
 }
 
 // A static label of the pattern still picks the scan; the dynamic rest is a filter on its rows.
