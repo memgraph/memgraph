@@ -335,7 +335,8 @@ class DiskStorage final : public Storage {
     std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) override;
 
     // NOLINTNEXTLINE(google-default-arguments)
-    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) override;
+    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                 std::function<void()> const &after_commit) override;
 
     void UpdateObjectsCountOnAbort();
 

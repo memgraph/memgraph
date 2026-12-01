@@ -3748,6 +3748,11 @@ struct PullPlan {
 #endif
   }
 
+  void CommitBatchesWith(
+      std::function<std::expected<void, storage::StorageManipulationError>(storage::CommitArgs)> commit_batch) {
+    ctx_.commit_batch = std::move(commit_batch);
+  }
+
   PullPlan(const PullPlan &) = delete;
   PullPlan(PullPlan &&) = delete;
   PullPlan &operator=(const PullPlan &) = delete;
@@ -4125,6 +4130,72 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 }
 
 namespace {
+void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user);
+
+void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
+                             std::atomic<TransactionStatus> *transaction_status,
+                             std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                             TriggerContext const &trigger_context) {
+  auto *db = current_db.db_acc_->get();
+  for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
+    QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
+    current_db.db_transactional_accessor_->AdvanceCommand();
+    try {
+      auto is_main = interpreter_context->repl_state->ReadLock()->IsMain();
+      trigger.Execute(&*current_db.execution_db_accessor_,
+                      *current_db.db_acc_,
+                      execution_memory.resource(),
+                      flags::run_time::GetExecutionTimeout(),
+                      &interpreter_context->is_shutting_down,
+                      transaction_status,
+                      trigger_context,
+                      is_main,
+                      user_or_role,
+                      interpreter_context->auth_checker);
+    } catch (const utils::BasicException &e) {
+      auto message =
+          fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
+      // Preserve the retryability of the original failure: a retryable exception (serialization
+      // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
+      if (dynamic_cast<const utils::RetryableException *>(&e)) {
+        throw RetryBasicException(std::move(message));
+      }
+      throw utils::BasicException(std::move(message));
+    }
+  }
+}
+
+// Commits one batch of a periodic commit with the triggers seeing only that batch's changes, so their memory
+// follows the batch size rather than the query size. BEFORE COMMIT triggers run inside the batch. AFTER COMMIT
+// triggers run once it is committed and before the next batch starts, while what it deleted is still readable.
+std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &current_db,
+                                                                   InterpreterContext *interpreter_context,
+                                                                   std::atomic<TransactionStatus> *transaction_status,
+                                                                   std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                                                                   storage::CommitArgs commit_args) {
+  auto *db = current_db.db_acc_->get();
+  auto &collector = current_db.trigger_context_collector_;
+  auto trigger_context = std::move(*collector).TransformToTriggerContext();
+  collector.emplace(db->trigger_store()->GetEventTypes());
+
+  RunTriggersBeforeCommit(current_db, interpreter_context, transaction_status, user_or_role, trigger_context);
+
+  auto const run_after_commit_triggers = [&] {
+    if (db->trigger_store()->AfterCommitTriggers().size() == 0) return;
+    // The batch is already committed, so a failing trigger must not fail the query.
+    try {
+      RunTriggersAfterCommit(*current_db.db_acc_,
+                             interpreter_context,
+                             std::move(trigger_context),
+                             user_or_role ? user_or_role->clone() : nullptr);
+    } catch (const std::exception &e) {
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit: {}", e.what());
+    }
+  };
+  return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
+}
+
 #ifdef MG_ENTERPRISE
 std::optional<size_t> EvaluateParallelExecution(CypherQuery *cypher_query,
                                                 PrimitiveLiteralExpressionEvaluator &evaluator, uint64_t num_workers) {
@@ -4303,6 +4374,8 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
   auto *trigger_context_collector =
       current_db.trigger_context_collector_ ? &*current_db.trigger_context_collector_ : nullptr;
   auto *db_arena_pool = &current_db.db_acc_->get()->Arena();
+  auto *transaction_status = stopping_context.transaction_status;
+  auto batch_user_or_role = user_or_role;
   auto pull_plan = std::make_shared<PullPlan>(plan,
                                               parsed_query.parameters,
                                               is_profile_query,
@@ -4327,6 +4400,13 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
                                               user_resource
 #endif
   );
+  if (trigger_context_collector) {
+    pull_plan->CommitBatchesWith(
+        [&current_db, interpreter_context, transaction_status, user_or_role = std::move(batch_user_or_role)](
+            storage::CommitArgs commit_args) {
+          return CommitBatch(current_db, interpreter_context, transaction_status, user_or_role, std::move(commit_args));
+        });
+  }
   // The one way a client can tell; such a query is otherwise reported like any other.
   if (skipped_transaction) summary->insert_or_assign("graph_free", true);
 
@@ -12034,33 +12114,7 @@ void Interpreter::Commit() {
   }
 
   if (trigger_context) {
-    // Run the triggers
-    for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
-      QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
-      AdvanceCommand();
-      try {
-        auto is_main = interpreter_context_->repl_state->ReadLock()->IsMain();
-        trigger.Execute(&*current_db_.execution_db_accessor_,
-                        *current_db_.db_acc_,
-                        execution_memory.resource(),
-                        flags::run_time::GetExecutionTimeout(),
-                        &interpreter_context_->is_shutting_down,
-                        &transaction_status_,
-                        *trigger_context,
-                        is_main,
-                        user_or_role_,
-                        interpreter_context_->auth_checker);
-      } catch (const utils::BasicException &e) {
-        auto message =
-            fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
-        // Preserve the retryability of the original failure: a retryable exception (serialization
-        // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
-        if (dynamic_cast<const utils::RetryableException *>(&e)) {
-          throw RetryBasicException(std::move(message));
-        }
-        throw utils::BasicException(std::move(message));
-      }
-    }
+    RunTriggersBeforeCommit(current_db_, interpreter_context_, &transaction_status_, user_or_role_, *trigger_context);
     SPDLOG_DEBUG("Finished executing before commit triggers");
   }
 

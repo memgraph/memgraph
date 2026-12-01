@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -813,8 +814,11 @@ class Accessor {
   // NOLINTNEXTLINE(google-default-arguments)
   virtual std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) = 0;
 
+  // Commits the transaction and continues in a new one. after_commit runs once the batch is committed, while
+  // what it committed (including deleted objects) is still readable.
   // NOLINTNEXTLINE(google-default-arguments)
-  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) = 0;
+  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                       std::function<void()> const &after_commit) = 0;
 
   virtual void Abort() = 0;
 

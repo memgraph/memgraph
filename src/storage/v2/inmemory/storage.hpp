@@ -475,7 +475,8 @@ class InMemoryStorage final : public Storage {
     // NOLINTNEXTLINE(google-default-arguments)
     std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) override;
 
-    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) override;
+    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                 std::function<void()> const &after_commit) override;
 
     // `on_progress` is reported per delta undone. An interrupted 2PC leaves a transaction whose abort is
     // O(deltas), and on a replica that runs inside an RPC handler whose peer is timing it.

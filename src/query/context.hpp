@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -22,6 +24,7 @@
 #include "query/parameters.hpp"
 #include "query/plan/profile.hpp"
 #include "storage/v2/commit_args.hpp"
+#include "storage/v2/storage_error.hpp"
 #include "utils/coarse_clock.hpp"
 #include "utils/counter.hpp"
 #include "utils/priority_thread_pool.hpp"
@@ -139,6 +142,9 @@ struct ExecutionContext {
   // allocations still attribute to the parent DB.
   memgraph::memory::ArenaPool *db_arena_pool{nullptr};
   metrics::DatabaseMetricHandles *metric_handles{nullptr};
+  // Commits the batch a periodic commit has gathered, running the triggers over that batch alone. Unset when
+  // there are no triggers to run, and the batch is committed directly.
+  std::function<std::expected<void, storage::StorageManipulationError>(storage::CommitArgs)> commit_batch;
 
   auto commit_args() -> storage::CommitArgs;
 };

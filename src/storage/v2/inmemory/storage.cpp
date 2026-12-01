@@ -1470,7 +1470,7 @@ void InMemoryStorage::InMemoryAccessor::FinalizeCommitPhase(uint64_t const durab
 
 // NOLINTNEXTLINE(google-default-arguments)
 std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor::PeriodicCommit(
-    CommitArgs commit_args) {
+    CommitArgs commit_args, std::function<void()> const &after_commit) {
   auto result = PrepareForCommitPhase(std::move(commit_args));
 
   const auto fatal_error = !result && std::visit(
@@ -1489,6 +1489,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     // The caller's cleanup path will call Abort() which handles is_transaction_active_=false gracefully.
     return result;
   }
+
+  if (after_commit) after_commit();
 
   // The batch is committed and is_transaction_active_ is false until the next batch starts. A throw
   // in between would reach Abort() with no active transaction, so nothing here may refuse memory.

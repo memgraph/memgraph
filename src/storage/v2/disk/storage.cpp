@@ -2058,7 +2058,8 @@ std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::Prepare
 }
 
 // NOLINTNEXTLINE(google-default-arguments)
-std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::PeriodicCommit(CommitArgs /*commit_args*/) {
+std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::PeriodicCommit(
+    CommitArgs /*commit_args*/, std::function<void()> const & /*after_commit*/) {
   throw utils::NotYetImplemented("Periodic commit is not yet supported using on-disk storage mode. {}", kErrorMessage);
 };
 
