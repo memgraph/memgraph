@@ -7101,8 +7101,8 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto add_label = [&](TypedValue &vertex_value) {
     // Skip setting labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    row.ThrowIfUnnamed();
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
+    row.ThrowIfUnnamed();
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
@@ -7480,8 +7480,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto remove_label = [&](TypedValue &vertex_value) {
     // Skip removing labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    row.ThrowIfUnnamed();
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
+    row.ThrowIfUnnamed();
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
