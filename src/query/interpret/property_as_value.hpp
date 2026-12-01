@@ -34,11 +34,9 @@ struct PropertyValueShape {
 /// The value a read of `property` on `record` yields, and the one place a reference to an indexed
 /// property is made.
 ///
-/// Every value a read hands back comes through here, because the two faults that prevents are
-/// opposite. A value from a read that left an embedding a reference answers with an embedding of
-/// nothing if it skips this, the coordinates having been left in the index. A value from a read that
-/// fetched them and skips this is held whole by every row that keeps it, which is what a reference
-/// exists to avoid.
+/// Every read that may have been given a reference comes through here. One that skips it answers
+/// with an embedding of nothing, the coordinates having been left in the index. A read given the
+/// coordinates themselves hands back the same value either way.
 ///
 /// `kEmbeddings` is the answer the read itself was given. It is a parameter rather than a field of
 /// the shape because it belongs to the read: no value can be asked which read produced it, so
