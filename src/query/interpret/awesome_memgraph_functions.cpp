@@ -484,7 +484,7 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
   auto *dba = ctx.db_accessor;
   auto get_properties = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TMap properties(ctx.memory);
-    // With lazy refs on, embeddings stay lazy VectorRefs: a retained map costs O(references), not O(N*dim) floats.
+    // Compact values leave an embedding a reference, so a map the query keeps holds no coordinates.
     auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
                                                    : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
@@ -1032,7 +1032,7 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
 
   auto get_values = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector values(ctx.memory);
-    // Like properties(n): with lazy refs on, embeddings stay VectorRefs.
+    // Like properties(n): compact values leave an embedding a reference.
     auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
                                                    : record_accessor.Properties(ctx.view);
     if (!maybe_props) {

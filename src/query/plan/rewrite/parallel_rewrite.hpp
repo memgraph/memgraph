@@ -656,13 +656,13 @@ class ParallelRewriter final : public HierarchicalLogicalOperatorVisitor {
       return input_symbols;
     }
 
-    // PrefetchProperties: the records it reads, one symbol per group. It holds no expressions, so
+    // PrefetchProperties: the records it reads, one symbol each. It holds no expressions, so
     // without this the caller falls back to every symbol the input binds, which after a clause that
     // projects includes what an earlier clause bound. The search would then want one scan binding
     // all of them and settle for the wrong scan or none.
     if (auto *prefetch_properties_op = dynamic_cast<PrefetchProperties *>(op)) {
-      for (const auto &group : prefetch_properties_op->per_record_) {
-        input_symbols.insert(group.input_symbol().position());
+      for (const auto &per_record : prefetch_properties_op->per_record_) {
+        input_symbols.insert(per_record.input_symbol().position());
       }
       return input_symbols;
     }

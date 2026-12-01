@@ -650,7 +650,7 @@ TYPED_TEST(QueryExecution, PrefetchPropertiesUnderASunkOrderByWithALimit) {
   EXPECT_EQ(results[1][1].ValueString(), "y");
 }
 
-TYPED_TEST(QueryExecution, PrefetchPropertiesGroupsTwoSymbols) {
+TYPED_TEST(QueryExecution, PrefetchPropertiesReadsTwoSymbols) {
   // Two symbols are two records and so two reads whichever way the plan is built. Gathering them
   // into one operator keeps that to one pull per row, and a symbol with only one lookup of its own
   // is left alone, since one pass for one property is what a lookup already does.
@@ -806,7 +806,7 @@ TYPED_TEST(QueryExecution, ReadingTwoPropertiesOfAListOfRelationshipsIsRefused) 
                memgraph::query::QueryRuntimeException);
 }
 
-TYPED_TEST(QueryExecution, PrefetchPropertiesReadsAGroupWhoseOrderIsNotTheRecordsOrder) {
+TYPED_TEST(QueryExecution, PrefetchPropertiesReadsPropertiesWhoseOrderIsNotTheRecordsOrder) {
   // One pass over a record finds each property from where the last one stopped, so it cannot go
   // back for one it has already passed. A projection names its properties in whatever order the
   // query was written in, which has nothing to do with the order the record holds them. Asking both
@@ -827,7 +827,7 @@ TYPED_TEST(QueryExecution, PrefetchPropertiesReadsAGroupWhoseOrderIsNotTheRecord
   EXPECT_EQ(reverse[0][1].ValueInt(), 1);
 }
 
-TYPED_TEST(QueryExecution, PrefetchPropertiesGroupsTwoSymbolsInTheRealPlan) {
+TYPED_TEST(QueryExecution, PrefetchPropertiesReadsTwoSymbolsInTheRealPlan) {
   // Guards the test above from passing because the rewrite never fired.
   auto explained = [this](const std::string &query) {
     auto results = this->Execute(query);
