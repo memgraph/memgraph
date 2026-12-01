@@ -68,9 +68,6 @@ struct VMTracer {
   /// Called when a slot is bound
   virtual void on_bind(std::size_t pc, std::size_t slot, EClassId value) = 0;
 
-  /// Called when a slot bind is rejected as duplicate (same value already seen)
-  virtual void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId value) = 0;
-
   /// Called when CheckSymbolArity finds a different symbol
   virtual void on_check_symbol_fail(std::size_t pc, ENodeId enode, std::size_t expected_sym_idx) = 0;
 
@@ -118,8 +115,6 @@ struct NullTracer final : VMTracer {
 
   void on_bind(std::size_t, std::size_t, EClassId) override {}
 
-  void on_bind_duplicate(std::size_t, std::size_t, EClassId) override {}
-
   void on_check_symbol_fail(std::size_t, ENodeId, std::size_t) override {}
 
   void on_check_arity_fail(std::size_t, ENodeId, std::size_t, std::size_t) override {}
@@ -164,11 +159,6 @@ struct RecordingTracer final : VMTracer {
   };
 
   struct BindPayload {
-    std::size_t slot;
-    EClassId value;
-  };
-
-  struct BindDuplicatePayload {
     std::size_t slot;
     EClassId value;
   };
@@ -231,10 +221,10 @@ struct RecordingTracer final : VMTracer {
     std::size_t total_instructions;
   };
 
-  using Payload = std::variant<InstructionPayload, CountPayload, RemainingPayload, BindPayload, BindDuplicatePayload,
-                               SymbolFailPayload, ArityFailPayload, SlotFailPayload, EClassFailPayload,
-                               SymbolPassPayload, ArityPassPayload, SlotPassPayload, EClassPassPayload, MarkSeenPayload,
-                               BacktrackPayload, YieldPayload, HaltPayload>;
+  using Payload =
+      std::variant<InstructionPayload, CountPayload, RemainingPayload, BindPayload, SymbolFailPayload, ArityFailPayload,
+                   SlotFailPayload, EClassFailPayload, SymbolPassPayload, ArityPassPayload, SlotPassPayload,
+                   EClassPassPayload, MarkSeenPayload, BacktrackPayload, YieldPayload, HaltPayload>;
 
   struct Event {
     enum class Type {
@@ -273,8 +263,6 @@ struct RecordingTracer final : VMTracer {
               return std::format("remaining={}", p.remaining);
             } else if constexpr (std::is_same_v<T, BindPayload>) {
               return std::format("slot={} value={}", p.slot, p.value);
-            } else if constexpr (std::is_same_v<T, BindDuplicatePayload>) {
-              return std::format("duplicate binding: slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, SymbolFailPayload>) {
               return std::format("symbol mismatch: enode={} expected_sym={}", p.enode, p.expected_sym_idx);
             } else if constexpr (std::is_same_v<T, ArityFailPayload>) {
@@ -327,10 +315,6 @@ struct RecordingTracer final : VMTracer {
 
   void on_bind(std::size_t pc, std::size_t slot, EClassId value) override {
     events.emplace_back(Event::Type::Bind, pc, BindPayload{slot, value});
-  }
-
-  void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId value) override {
-    events.emplace_back(Event::Type::CheckFail, pc, BindDuplicatePayload{slot, value});
   }
 
   void on_check_symbol_fail(std::size_t pc, ENodeId enode, std::size_t expected_sym_idx) override {
@@ -487,10 +471,6 @@ struct VMCollector {
 
   void on_bind(std::size_t pc, std::size_t slot, EClassId eclass) {
     if (tracer) tracer->on_bind(pc, slot, eclass);
-  }
-
-  void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId eclass) {
-    if (tracer) tracer->on_bind_duplicate(pc, slot, eclass);
   }
 
   void on_check_slot_hit(std::size_t pc, std::size_t slot, EClassId value) {

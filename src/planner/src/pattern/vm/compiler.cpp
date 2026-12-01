@@ -12,6 +12,7 @@
 #include "planner/pattern/vm/compiler.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <limits>
 #include <ranges>
 #include <stdexcept>
@@ -137,12 +138,6 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
   assert(info.size() == n);
 
   auto eclass_available = boost::unordered_flat_set<PatternVar>{};
-  auto eclass_deps_met = [&](std::size_t i) -> bool {
-    if (auto const *jv = std::get_if<JoinVar>(&plan.entries[i].entry.binding)) {
-      return eclass_available.contains(jv->var);
-    }
-    return true;
-  };
 
   auto eclass_done = std::vector<bool>(n, false);
   auto enode_done = std::vector<bool>(n, false);
@@ -167,6 +162,8 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
     fully_bound.insert(info[i].all_vars.begin(), info[i].all_vars.end());
   };
 
+  // Every entry before i has its EclassIter emitted, in its own iteration or
+  // hoisted into an earlier one, so the pending EnodeVerifies are those not done.
   for (std::size_t i = 0; i < n; ++i) {
     if (eclass_done[i]) continue;
 
@@ -177,18 +174,21 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
     // repeat their checks once per e-class it iterates.
     if (auto const *jv = std::get_if<JoinVar>(&plan.entries[i].entry.binding)) {
       for (std::size_t k = 0; k < i && !eclass_available.contains(jv->var) && !fully_bound.contains(jv->var); ++k) {
-        if (eclass_done[k] && !enode_done[k]) emit_enode_frag(k);
+        assert(eclass_done[k]);
+        if (!enode_done[k]) emit_enode_frag(k);
       }
     } else {
       for (std::size_t k = 0; k < i; ++k) {
-        if (eclass_done[k] && !enode_done[k]) emit_enode_frag(k);
+        assert(eclass_done[k]);
+        if (!enode_done[k]) emit_enode_frag(k);
       }
     }
 
     emit_eclass_frags(i);
 
     for (std::size_t j = i + 1; j < n; ++j) {
-      if (!eclass_done[j] && std::holds_alternative<JoinVar>(plan.entries[j].entry.binding) && eclass_deps_met(j)) {
+      auto const *jv = std::get_if<JoinVar>(&plan.entries[j].entry.binding);
+      if (!eclass_done[j] && jv != nullptr && eclass_available.contains(jv->var)) {
         emit_eclass_frags(j);
       }
     }
