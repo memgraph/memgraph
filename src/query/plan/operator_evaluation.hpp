@@ -212,6 +212,10 @@ struct EvaluationOfOperators<utils::CompositeVisitor<TOperators...>> {
 
 using OperatorEvaluationTable = EvaluationOfOperators<LogicalOperatorCompositeVisitor>;
 
+/// Naming the table is not instantiating it, so the check above would otherwise hold only while
+/// something below reads the table, and stop holding when something no longer does.
+static_assert(sizeof(OperatorEvaluationTable) > 0);
+
 }  // namespace impl
 
 /// Whether a slot a pass below `op` filled still holds that read above it. An operator this does

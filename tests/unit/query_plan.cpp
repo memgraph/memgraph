@@ -9627,6 +9627,30 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAcrossAnExpansion
             ExpectProduce());
 }
 
+// Two expansions need the check that keeps a row's relationships distinct, which rejects rows and
+// writes none, so the slot holds across it as it does across an expansion.
+TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAcrossAUniquenessCheck) {
+  PrefetchPropertiesFlagGuard guard{true};
+  FakeDbAccessor dba;
+  auto prop = PROPERTY_PAIR(dba, "a");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("e"), NODE("m"), EDGE("f"), NODE("o"))),
+                         WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(0)),
+                                   LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
+                         RETURN(ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)), AS("x"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectPrefetchProperties("n", 1),
+            ExpectFilter(),
+            ExpectExpand(),
+            ExpectExpand(),
+            ExpectEdgeUniquenessFilter(),
+            ExpectProduce());
+}
+
 // A property a slot below holds counts towards nothing, so what the projection's own pass reads is
 // the other property alone, and the lookup that found a slot still answers from it.
 TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyHolds) {
