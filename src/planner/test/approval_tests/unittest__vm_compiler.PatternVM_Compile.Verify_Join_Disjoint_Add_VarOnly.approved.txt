@@ -9,7 +9,7 @@
 8:	IterAllEClasses rc3, @4
 9:	Jump @11
 10:	NextEClass rc3, @4
-11:	BindSlot slot[2], rc3, @10
-12:	Yield (mark slot[2]), @10
+11:	BindSlot slot[2], rc3
+12:	Yield @10
 13:	Halt
 

@@ -19,6 +19,6 @@
 18:	NextENode rn2, @16
 19:	CheckSymbolArity rn2, H (sym[2]), 1, @18
 20:	LoadChildBind rc5, rn2, 0, slot[2]
-21:	Yield (mark slot[2]), @18
+21:	Yield @18
 22:	Halt
 

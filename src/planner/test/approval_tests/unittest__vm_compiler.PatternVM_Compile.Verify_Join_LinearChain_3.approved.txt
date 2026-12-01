@@ -20,6 +20,6 @@
 19:	LoadChild rc5, rn2, 0
 20:	CheckEClassEq rc5, rc4, @17
 21:	LoadChildBind rc6, rn2, 1, slot[3]
-22:	Yield (mark slot[3]), @17
+22:	Yield @17
 23:	Halt
 

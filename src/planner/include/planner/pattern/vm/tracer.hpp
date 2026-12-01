@@ -92,9 +92,6 @@ struct VMTracer {
   /// Called when CheckEClassEq passes
   virtual void on_check_eclass_eq_pass(std::size_t pc, EClassId value) = 0;
 
-  /// Called when MarkSeen or Yield marks a slot as seen
-  virtual void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) = 0;
-
   /// Called when a conditional check fails and execution backtracks to target
   virtual void on_backtrack(std::size_t pc, std::size_t target) = 0;
 
@@ -130,8 +127,6 @@ struct NullTracer final : VMTracer {
   void on_check_slot_pass(std::size_t, std::size_t, EClassId) override {}
 
   void on_check_eclass_eq_pass(std::size_t, EClassId) override {}
-
-  void on_mark_seen(std::size_t, std::size_t, EClassId) override {}
 
   void on_backtrack(std::size_t, std::size_t) override {}
 
@@ -204,11 +199,6 @@ struct RecordingTracer final : VMTracer {
     EClassId value;
   };
 
-  struct MarkSeenPayload {
-    std::size_t slot;
-    EClassId value;
-  };
-
   struct BacktrackPayload {
     std::size_t target;
   };
@@ -224,21 +214,10 @@ struct RecordingTracer final : VMTracer {
   using Payload =
       std::variant<InstructionPayload, CountPayload, RemainingPayload, BindPayload, SymbolFailPayload, ArityFailPayload,
                    SlotFailPayload, EClassFailPayload, SymbolPassPayload, ArityPassPayload, SlotPassPayload,
-                   EClassPassPayload, MarkSeenPayload, BacktrackPayload, YieldPayload, HaltPayload>;
+                   EClassPassPayload, BacktrackPayload, YieldPayload, HaltPayload>;
 
   struct Event {
-    enum class Type {
-      Instruction,
-      IterStart,
-      IterAdvance,
-      Bind,
-      CheckPass,
-      CheckFail,
-      MarkSeen,
-      Backtrack,
-      Yield,
-      Halt
-    };
+    enum class Type { Instruction, IterStart, IterAdvance, Bind, CheckPass, CheckFail, Backtrack, Yield, Halt };
     Type type;
     std::size_t pc{0};
     Payload payload;
@@ -279,8 +258,6 @@ struct RecordingTracer final : VMTracer {
               return std::format("slot match: slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, EClassPassPayload>) {
               return std::format("eclass match: value={}", p.value);
-            } else if constexpr (std::is_same_v<T, MarkSeenPayload>) {
-              return std::format("slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, BacktrackPayload>) {
               return std::format("target={}", p.target);
             } else if constexpr (std::is_same_v<T, YieldPayload>) {
@@ -349,10 +326,6 @@ struct RecordingTracer final : VMTracer {
     events.emplace_back(Event::Type::CheckPass, pc, EClassPassPayload{value});
   }
 
-  void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) override {
-    events.emplace_back(Event::Type::MarkSeen, pc, MarkSeenPayload{slot, value});
-  }
-
   void on_backtrack(std::size_t pc, std::size_t target) override {
     events.emplace_back(Event::Type::Backtrack, pc, BacktrackPayload{target});
   }
@@ -388,9 +361,6 @@ struct RecordingTracer final : VMTracer {
           break;
         case Event::Type::CheckFail:
           os << "    -> FAIL " << e.details() << "\n";
-          break;
-        case Event::Type::MarkSeen:
-          os << "    -> mark_seen " << e.details() << "\n";
           break;
         case Event::Type::Backtrack:
           os << "    -> BACKTRACK " << e.details() << "\n";
@@ -491,10 +461,6 @@ struct VMCollector {
     if (tracer) tracer->on_check_eclass_eq_fail(pc, lhs, rhs);
   }
 
-  void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) {
-    if (tracer) tracer->on_mark_seen(pc, slot, value);
-  }
-
   void on_backtrack(std::size_t pc, std::size_t target) {
     if (tracer) tracer->on_backtrack(pc, target);
   }
@@ -571,7 +537,7 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         break;
 
       case VMOp::BindSlot:
-        std::format_to(out, " slot[{}], rc{}, @{}", instr.arg, instr.src, instr.target);
+        std::format_to(out, " slot[{}], rc{}", instr.arg, instr.src);
         break;
 
       case VMOp::CheckSlot:
@@ -582,16 +548,12 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         std::format_to(out, " rc{}, rc{}, @{}", instr.dst, instr.src, instr.target);
         break;
 
-      case VMOp::MarkSeen:
-        std::format_to(out, " slot[{}]", instr.arg);
-        break;
-
       case VMOp::Jump:
         std::format_to(out, " @{}", instr.target);
         break;
 
       case VMOp::Yield:
-        std::format_to(out, " (mark slot[{}]), @{}", instr.arg, instr.target);
+        std::format_to(out, " @{}", instr.target);
         break;
 
       case VMOp::Halt:

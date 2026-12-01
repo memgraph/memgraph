@@ -13,6 +13,6 @@
 12:	NextENode rn1, @10
 13:	CheckSymbolArity rn1, Neg (sym[1]), 1, @12
 14:	LoadChildBind rc4, rn1, 0, slot[2]
-15:	Yield (mark slot[2]), @12
+15:	Yield @12
 16:	Halt
 

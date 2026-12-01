@@ -42,17 +42,15 @@ void PatternsCompilerBase::patch_target(InstrAddr addr, InstrAddr target) {
   code_[value_of(addr)].target = value_of(target);
 }
 
-auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr,
-                                          std::optional<SlotIdx> mark_slot) -> IterLoopAddrs {
+auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr) -> InstrAddr {
   // IterENodes cannot fail, so it carries the loop-body address in its target
   // and needs no Jump over the NextX; the other IterX use target for on_empty.
   auto const continues_itself = iter_instr.op == VMOp::IterENodes;
   auto const iter_addr = emit(iter_instr);
   auto const jump_addr = continues_itself ? iter_addr : emit(Instruction::jmp(InstrAddr{0}));  // placeholder
-  auto const mark_addr = mark_slot ? emit(Instruction::mark_seen(*mark_slot)) : InstrAddr{0};  // filled below
   auto const loop_addr = emit(next_instr);
-  patch_target(jump_addr, current_addr());  // skip [MarkSeen +] NextX
-  return {.exhaust = mark_slot ? mark_addr : loop_addr, .loop = loop_addr};
+  patch_target(jump_addr, current_addr());  // skip the NextX
+  return loop_addr;
 }
 
 auto PatternsCompilerBase::alloc_eclass_reg() -> EClassReg {
@@ -76,7 +74,7 @@ auto PatternsCompilerBase::emit_var_binding(PatternVar var, EClassReg eclass_reg
   if (seen_vars_.contains(var)) {
     emit(Instruction::check_slot(slot, eclass_reg, backtrack));
   } else {
-    emit(Instruction::bind_slot(bind_new_var(var, eclass_reg), eclass_reg, backtrack));
+    emit(Instruction::bind_slot(bind_new_var(var, eclass_reg), eclass_reg));
   }
   return backtrack;
 }
@@ -91,11 +89,10 @@ auto PatternsCompilerBase::bind_new_var(PatternVar var, EClassReg eclass_reg) ->
 
 auto PatternsCompilerBase::emit_var_eclass_iter(PatternVar var, InstrAddr backtrack) -> EClassSetup {
   auto eclass_reg = alloc_eclass_reg();
-  auto mark = last_unbound_slot(var);
-  auto [exhaust, loop] = emit_iter_loop(
-      Instruction::iter_all_eclasses(eclass_reg, backtrack), Instruction::next_eclass(eclass_reg, backtrack), mark);
+  auto const loop = emit_iter_loop(Instruction::iter_all_eclasses(eclass_reg, backtrack),
+                                   Instruction::next_eclass(eclass_reg, backtrack));
   emit_var_binding(var, eclass_reg, loop);
-  return {.eclass_reg = eclass_reg, .exhaust = exhaust};
+  return {.eclass_reg = eclass_reg, .loop = loop};
 }
 
 auto PatternsCompilerBase::compute_join_plan(std::span<boost::unordered_flat_set<PatternVar> const> pat_vars)

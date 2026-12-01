@@ -27,6 +27,6 @@
 26:	LoadChild rc7, rn3, 0
 27:	CheckEClassEq rc7, rc6, @24
 28:	LoadChildBind rc8, rn3, 1, slot[4]
-29:	Yield (mark slot[4]), @24
+29:	Yield @24
 30:	Halt
 

@@ -53,8 +53,7 @@ namespace memgraph::planner::core::pattern::vm {
 //
 //   4. Slot Binding:
 //      - slots[i] correspond to pattern variables (see CompiledMatcher::var_slots())
-//      - binding_order tracks the order slots are bound during execution
-//      - slot_to_order[i] gives position of slot i in binding order (for clearing)
+//      - binding_order lists the slots in the order the code first binds them
 //
 //   5. Iteration Pairing:
 //      - IterENodes must be followed eventually by NextENode with same dst
@@ -88,7 +87,7 @@ namespace memgraph::planner::core::pattern::vm {
 //
 //   5. Deduplication:
 //      - Yield emits the binding tuple only the first time it is reached in
-//        one execution; BindSlot always binds and MarkSeen does nothing
+//        one execution; BindSlot always binds
 //
 // ## Instruction Field Conventions
 //
@@ -106,7 +105,7 @@ namespace memgraph::planner::core::pattern::vm {
 //   Navigation:   LoadChild, LoadChildBind, GetENodeEClass
 //   Iteration:    IterENodes/NextENode, IterAllEClasses/NextEClass, IterParents/NextParent
 //   Filtering:    CheckSymbolArity
-//   Binding:      BindSlot, CheckSlot, CheckEClassEq, MarkSeen
+//   Binding:      BindSlot, CheckSlot, CheckEClassEq
 //   Control:      Jump, Yield, Halt
 //
 // =============================================================================
@@ -164,16 +163,12 @@ enum class VMOp : uint8_t {
   CheckSymbolArity,
 
   // ===== Binding =====
-  /// Bind: slots[arg] = regs[src]. Never fails; target is kept for the
-  /// bytecode's backtrack structure.
+  /// Bind: slots[arg] = regs[src]. Never fails.
   BindSlot,
   /// Check consistency: if find(slots[arg]) != find(regs[src]), jump to target
   CheckSlot,
   /// Check two e-class registers are equal: if regs[dst] != regs[src], jump to target
   CheckEClassEq,
-  /// No effect. Emitted on the exhaustion path of a loop that binds a slot,
-  /// where pruning on explored values used to happen; that pruning lost matches.
-  MarkSeen,
 
   // ===== Control =====
   /// Unconditional jump to target
@@ -202,12 +197,11 @@ enum class VMOp : uint8_t {
 /// | IterParents       | enode_reg out    | eclass_reg in    | -             | on_empty         |
 /// | NextParent        | enode_reg out    | -                | -             | on_exhausted     |
 /// | CheckSymbolArity  | arity            | enode_reg in     | symbol_idx    | on_mismatch      |
-/// | BindSlot          | -                | eclass_reg in    | slot_idx      | on_duplicate     |
+/// | BindSlot          | -                | eclass_reg in    | slot_idx      | -                |
 /// | CheckSlot         | -                | eclass_reg in    | slot_idx      | on_mismatch      |
 /// | CheckEClassEq     | eclass_reg in    | eclass_reg in    | -             | on_mismatch      |
-/// | MarkSeen          | -                | -                | slot_idx      | -                |
 /// | Jump              | -                | -                | -             | destination      |
-/// | Yield             | -                | -                | last_slot_idx | resume           |
+/// | Yield             | -                | -                | -             | resume           |
 /// | Halt              | -                | -                | -             | -                |
 ///
 /// @invariant sizeof(Instruction) == 8, aligned to 8, so dispatch fetches one in a single load
@@ -281,8 +275,8 @@ struct alignas(8) Instruction {
         .op = CheckSymbolArity, .dst = arity, .src = value_of(src), .arg = sym_idx, .target = value_of(on_mismatch)};
   }
 
-  static constexpr auto bind_slot(SlotIdx slot_idx, EClassReg src, InstrAddr on_duplicate) -> Instruction {
-    return {.op = BindSlot, .src = value_of(src), .arg = value_of(slot_idx), .target = value_of(on_duplicate)};
+  static constexpr auto bind_slot(SlotIdx slot_idx, EClassReg src) -> Instruction {
+    return {.op = BindSlot, .src = value_of(src), .arg = value_of(slot_idx)};
   }
 
   static constexpr auto check_slot(SlotIdx slot_idx, EClassReg src, InstrAddr on_mismatch) -> Instruction {
@@ -293,16 +287,10 @@ struct alignas(8) Instruction {
     return {.op = CheckEClassEq, .dst = value_of(dst), .src = value_of(src), .target = value_of(on_mismatch)};
   }
 
-  static constexpr auto mark_seen(SlotIdx slot_idx) -> Instruction {
-    return {.op = MarkSeen, .arg = value_of(slot_idx)};
-  }
-
   static constexpr auto jmp(InstrAddr target) -> Instruction { return {.op = Jump, .target = value_of(target)}; }
 
   /// Emits the match unless this execution already emitted the same tuple
-  static constexpr auto yield(SlotIdx last_slot, InstrAddr resume) -> Instruction {
-    return {.op = Yield, .arg = value_of(last_slot), .target = value_of(resume)};
-  }
+  static constexpr auto yield(InstrAddr resume) -> Instruction { return {.op = Yield, .target = value_of(resume)}; }
 
   static constexpr auto halt() -> Instruction { return {.op = Halt}; }
 
@@ -347,8 +335,6 @@ static_assert(alignof(Instruction) == 8, "Instruction should be 8 aligned");
       return "CheckSlot";
     case CheckEClassEq:
       return "CheckEClassEq";
-    case MarkSeen:
-      return "MarkSeen";
     case Jump:
       return "Jump";
     case Yield:

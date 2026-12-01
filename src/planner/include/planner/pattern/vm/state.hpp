@@ -78,8 +78,7 @@ using FastEClassSet = boost::unordered_flat_set<EClassId>;
 struct VMStateConfig {
   std::size_t num_eclass_regs;
   std::size_t num_enode_regs;
-  std::span<SlotIdx const> binding_order;  // size == num_slots
-  std::span<uint8_t const> slot_to_order;  // size == num_slots
+  std::size_t num_slots;
 };
 
 /// Hashes and compares interned matches by their bindings, which live in the
@@ -191,9 +190,6 @@ struct VMState {
   /// pruning on it loses matches.
   void bind(std::size_t slot, EClassId eclass) { slots[slot] = eclass; }
 
-  /// Kept so that compiled MarkSeen instructions stay valid; does nothing.
-  void mark_seen(std::size_t /*slot*/) {}
-
   /// Interns the current slots into `arena` and answers the match, unless
   /// this execution already yielded the same tuple: then nothing is kept.
   /// Inlined into the dispatch loop: it runs once per match, and as a call it
@@ -215,9 +211,7 @@ struct VMState {
 };
 
 inline void VMState::reset(VMStateConfig const &cfg) {
-  assert(cfg.binding_order.size() == cfg.slot_to_order.size());
-  auto const num_slots = cfg.binding_order.size();
-  slots.assign(num_slots, EClassId{});
+  slots.assign(cfg.num_slots, EClassId{});
   pc = 0;
 
   assert(cfg.num_eclass_regs <= eclass_regs.size() && cfg.num_enode_regs <= enode_regs.size());

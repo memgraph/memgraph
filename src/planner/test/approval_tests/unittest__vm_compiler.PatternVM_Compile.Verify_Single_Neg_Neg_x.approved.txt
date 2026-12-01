@@ -6,11 +6,11 @@
 5:	NextParent rn0, @2
 6:	CheckSymbolArity rn0, Neg (sym[0]), 1, @5
 7:	GetENodeEClass rc1, rn0
-8:	BindSlot slot[1], rc1, @5
+8:	BindSlot slot[1], rc1
 9:	IterENodes rn1, rc0, @11
 10:	NextENode rn1, @5
 11:	CheckSymbolArity rn1, Neg (sym[0]), 1, @10
 12:	LoadChildBind rc2, rn1, 0, slot[0]
-13:	Yield (mark slot[0]), @10
+13:	Yield @10
 14:	Halt
 
