@@ -495,7 +495,7 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         break;
 
       case VMOp::IterENodes:
-        std::format_to(out, " rn{}, rc{}, @{}", instr.dst, instr.src, instr.target);
+        std::format_to(out, " rn{}, rc{}", instr.dst, instr.src);
         break;
 
       case VMOp::IterParents:

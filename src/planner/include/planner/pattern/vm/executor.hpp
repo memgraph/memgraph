@@ -362,7 +362,7 @@ op_GetENodeEClass:
 
 op_IterENodes:
   exec_iter_enodes(instr);
-  JUMP(instr.target);
+  JUMP(pc + 2);  // past its NextENode
 
 op_NextENode:
   NEXT_OR_JUMP(exec_next_enode(instr));

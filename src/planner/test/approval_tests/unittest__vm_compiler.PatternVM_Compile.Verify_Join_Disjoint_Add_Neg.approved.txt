@@ -1,7 +1,7 @@
 0:	IterSymbolEClasses rc0, Add (sym[0]), @16
 1:	Jump @3
 2:	NextSymbolEClass rc0, @16
-3:	IterENodes rn0, rc0, @5
+3:	IterENodes rn0, rc0
 4:	NextENode rn0, @2
 5:	CheckSymbolArity rn0, Add (sym[0]), 2, @4
 6:	LoadChildBind rc1, rn0, 0, slot[0]
@@ -9,7 +9,7 @@
 8:	IterSymbolEClasses rc3, Neg (sym[1]), @4
 9:	Jump @11
 10:	NextSymbolEClass rc3, @4
-11:	IterENodes rn1, rc3, @13
+11:	IterENodes rn1, rc3
 12:	NextENode rn1, @10
 13:	CheckSymbolArity rn1, Neg (sym[1]), 1, @12
 14:	LoadChildBind rc4, rn1, 0, slot[2]

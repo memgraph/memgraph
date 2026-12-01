@@ -782,8 +782,8 @@ auto PatternsCompiler<Symbol>::emit_symbol_structure(Pattern<Symbol> const &patt
   auto sym_idx = get_symbol_index(sym.sym);
   auto enode_reg = alloc_enode_reg();
 
-  auto loop_pos = emit_iter_loop(Instruction::iter_enodes(enode_reg, eclass_reg, InstrAddr{0}),
-                                 Instruction::next_enode(enode_reg, backtrack));
+  auto loop_pos =
+      emit_iter_loop(Instruction::iter_enodes(enode_reg, eclass_reg), Instruction::next_enode(enode_reg, backtrack));
 
   emit(Instruction::check_symbol_arity(enode_reg, sym_idx, static_cast<uint8_t>(sym.children.size()), loop_pos));
 

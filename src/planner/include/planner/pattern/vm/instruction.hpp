@@ -126,8 +126,8 @@ enum class VMOp : uint8_t {
 
   // ===== E-Node Iteration =====
   /// Begin iterating e-nodes in e-class[src], store first in dst, and continue
-  /// at target, the loop body past the NextENode. Never fails: an e-class
-  /// always has an e-node.
+  /// past the NextENode that follows it, at the loop body. Never fails: an
+  /// e-class always has an e-node.
   IterENodes,
   /// Advance to next e-node in current iteration, store in dst
   /// If exhausted, pops state and jumps to target.
@@ -159,7 +159,8 @@ enum class VMOp : uint8_t {
   NextParent,
 
   // ===== Filtering =====
-  /// If enode[src].symbol != symbols[arg] or enode[src].arity != dst, jump to target
+  /// If enode[src].symbol != symbols[arg] or enode[src].arity != dst, jump to target.
+  /// dst holds the arity, not a register: reading it from aux measured slower.
   CheckSymbolArity,
 
   // ===== Binding =====
@@ -188,7 +189,7 @@ enum class VMOp : uint8_t {
 /// | LoadChild         | eclass_reg out   | enode_reg in     | child index   | -                |
 /// | LoadChildBind     | eclass_reg out   | enode_reg in     | child index   | - (aux: slot)    |
 /// | GetENodeEClass    | eclass_reg out   | enode_reg in     | -             | -                |
-/// | IterENodes        | enode_reg out    | eclass_reg in    | -             | loop body        |
+/// | IterENodes        | enode_reg out    | eclass_reg in    | -             | -                |
 /// | NextENode         | enode_reg out    | -                | -             | on_exhausted     |
 /// | IterAllEClasses   | eclass_reg out   | -                | -             | on_empty         |
 /// | NextEClass        | eclass_reg out   | -                | -             | on_exhausted     |
@@ -215,7 +216,7 @@ struct alignas(8) Instruction {
   VMOp op;
   uint8_t dst = 0;      // Destination register index (eclass_reg or enode_reg depending on op)
   uint8_t src = 0;      // Source register index (eclass_reg or enode_reg depending on op)
-  uint8_t arg = 0;      // Symbol index, slot index, child index, or arity (opcode-specific)
+  uint8_t arg = 0;      // Symbol index, slot index or child index (opcode-specific)
   uint16_t target = 0;  // Jump target for conditional/iteration ops (instruction index)
   uint8_t aux = 0;      // Second operand: LoadChildBind's slot index
 
@@ -236,9 +237,9 @@ struct alignas(8) Instruction {
         .op = LoadChildBind, .dst = value_of(dst), .src = value_of(src), .arg = child_idx, .aux = value_of(slot_idx)};
   }
 
-  /// No on_empty target: an e-class always has an e-node, so target is the loop body.
-  static constexpr auto iter_enodes(ENodeReg dst, EClassReg src, InstrAddr body) -> Instruction {
-    return {.op = IterENodes, .dst = value_of(dst), .src = value_of(src), .target = value_of(body)};
+  /// No target: an e-class always has an e-node, and the body follows the NextENode.
+  static constexpr auto iter_enodes(ENodeReg dst, EClassReg src) -> Instruction {
+    return {.op = IterENodes, .dst = value_of(dst), .src = value_of(src)};
   }
 
   static constexpr auto next_enode(ENodeReg dst, InstrAddr on_exhausted) -> Instruction {
