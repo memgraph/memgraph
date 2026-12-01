@@ -3735,6 +3735,11 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("CREATE (m:$([m IN ['A'] | m]))"), "<no error>");
   // An earlier node of the pattern is written before this one, as for properties.
   EXPECT_EQ(error_of("CREATE (a:A {l: 'Q'})-[:R]->(b:$(a.l))"), "<no error>");
+  EXPECT_EQ(error_of("CREATE (m:$(reduce(m = '', x IN ['R', 'S'] | m + x)))"), "<no error>");
+  EXPECT_EQ(error_of("CREATE (m:$([x IN [1] | [m IN ['A'] | m][0]]))"), "<no error>");
+  EXPECT_EQ(error_of("CREATE (m:$([x IN [1] | m.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:$([(x:A)-->(y) WHERE m.l = 'P' | 'Q']))"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:$('A') {l: 'B'})-[:R]->(k:$(m.l))"), "<no error>");
   // A leaf may open a scope of its own while the node's scope is held.
   EXPECT_EQ(error_of("WITH ['P'] AS ps CREATE (:$([p IN ps | p]):$(reduce(s = '', p IN ps | s + p)))"), "<no error>");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
