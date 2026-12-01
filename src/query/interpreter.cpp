@@ -3525,7 +3525,9 @@ bool AllowedOnUnlicensedTenant(Query *query) {
          utils::Downcast<ShowDatabaseQuery>(query) || utils::Downcast<ShowDatabasesQuery>(query) ||
          utils::Downcast<ShowMemoryInfoQuery>(query) || utils::Downcast<ShowQueryCallableMappingsQuery>(query) ||
          utils::Downcast<SystemInfoQuery>(query) || utils::Downcast<TransactionQueueQuery>(query) ||
-         utils::Downcast<UseDatabaseQuery>(query) || utils::Downcast<VersionQuery>(query);
+         utils::Downcast<UseDatabaseQuery>(query) || utils::Downcast<VersionQuery>(query) ||
+         utils::Downcast<AuthQuery>(query) || utils::Downcast<UserProfileQuery>(query) ||
+         utils::Downcast<TenantProfileQuery>(query);
 }
 
 // Whether an unlicensed instance in FIPS mode accepts the query: SHOW LICENSE INFO, so a client can tell why it is
@@ -3651,6 +3653,13 @@ Callback HandleParameterQuery(ParameterQuery *parameter_query, const Parameters 
       return callback;
     }
     case ParameterQuery::Action::DELETE_ALL_PARAMETERS: {
+#ifdef MG_ENTERPRISE
+      if (!license::global_license_checker.IsEnterpriseValidFast() && interpreter_context->dbms_handler->Count() > 1) {
+        throw QueryException(
+            "DELETE ALL PARAMETERS would also delete the parameters of databases that are read-only without a valid "
+            "license. Unset parameters one at a time, or check your license status by running SHOW LICENSE INFO.");
+      }
+#endif
       callback.fn = [parameters = interpreter_context->parameters, interpreter]() {
         MG_ASSERT(interpreter->system_transaction_, "System transaction is not available");
         if (!parameters->DeleteAllParameters(interpreter->system_transaction_ptr())) {
@@ -10889,8 +10898,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     // Without a license, databases other than the default are read-only. A query the allowlist refuses, a Cypher
     // query with a writing clause, or a schema.assert call is refused before it waits for storage access; any other
     // write, such as a call to a writing procedure, is refused once planning has typed it.
-    bool const on_unlicensed_tenant = current_db_.db_acc_ && current_db_.db_acc_->get()->name() != dbms::kDefaultDB &&
-                                      !license::global_license_checker.IsEnterpriseValidFast();
+    bool const on_unlicensed_tenant = !license::global_license_checker.IsEnterpriseValidFast() && current_db_.db_acc_ &&
+                                      current_db_.db_acc_->get()->name() != dbms::kDefaultDB;
     if (on_unlicensed_tenant && (!AllowedOnUnlicensedTenant(parsed_query.query) || !parsed_query.is_cypher_read ||
                                  parsed_query.using_schema_assert)) {
       throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
