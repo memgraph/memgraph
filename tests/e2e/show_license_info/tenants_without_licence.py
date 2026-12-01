@@ -73,9 +73,11 @@ def start_unlicensed(request):
     with patch.dict(os.environ):
         del os.environ["MEMGRAPH_ENTERPRISE_LICENSE"]
         del os.environ["MEMGRAPH_ORGANIZATION_NAME"]
-        interactive_mg_runner.start(
-            description, "main", procdir=os.path.join(interactive_mg_runner.BUILD_DIR, "query_modules")
-        )
+        procdirs = [
+            os.path.join(interactive_mg_runner.BUILD_DIR, "query_modules"),
+            os.path.join(interactive_mg_runner.SCRIPT_DIR, "procedures"),
+        ]
+        interactive_mg_runner.start(description, "main", procdir=",".join(procdirs))
     return description
 
 
@@ -90,6 +92,7 @@ def test_tenant_read_only_without_licence(request):
     execute(cursor, "CREATE DATABASE tenant;")
     execute(cursor, "USE DATABASE tenant;")
     execute(cursor, "UNWIND range(1, 10) AS i CREATE ();")
+    execute(cursor, 'SET PARAMETER tenant_parameter = "value";')
     execute(cursor, "USE DATABASE memgraph;")
 
     set_organization_name(cursor, ORGANIZATION_NAME + "-invalid")
@@ -110,6 +113,8 @@ def test_tenant_read_only_without_licence(request):
         "DELETE ALL PARAMETERS;",
         "CALL schema.assert({}, {}) YIELD * RETURN *;",
         "SET GLOBAL TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+        "CREATE KAFKA STREAM stream TOPICS topic TRANSFORM transform.module BOOTSTRAP_SERVERS 'localhost:9092';",
+        "CALL tenant_write.create_node() YIELD node RETURN node;",
     ]
     assert [
         (write, error)
@@ -154,6 +159,8 @@ def test_tenant_read_only_without_licence(request):
                 session.run("CREATE ();").consume()
     execute(cursor, "USE DATABASE memgraph;")
     execute(cursor, "CREATE ();")
+    with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
+        execute(cursor, "DELETE ALL PARAMETERS;")
     for change in ["CREATE DATABASE another;", "DROP DATABASE tenant;", "RENAME DATABASE tenant TO another;"]:
         with pytest.raises(mgclient.DatabaseError, match="Access to multi-tenancy requires"):
             execute(cursor, change)
@@ -163,6 +170,7 @@ def test_tenant_read_only_without_licence(request):
     execute(cursor, "USE DATABASE tenant;")
     execute(cursor, "CREATE ();")
     assert execute(cursor, "MATCH (n) RETURN count(n);")[0][0] == 11
+    assert "tenant_parameter" in [row[0] for row in execute(cursor, "SHOW PARAMETERS;")]
 
 
 def test_user_sees_only_granted_tenants_without_licence(request):
@@ -193,9 +201,13 @@ def test_user_sees_only_granted_tenants_without_licence(request):
     execute(alice_cursor, "SHOW STORAGE INFO ON DATABASE granted;")
     with pytest.raises(mgclient.DatabaseError, match="not authorized"):
         execute(alice_cursor, "SHOW STORAGE INFO ON DATABASE hidden;")
-    with pytest.raises(mgclient.DatabaseError):
+    with pytest.raises(mgclient.DatabaseError, match="not authorized"):
         execute(alice_cursor, "USE DATABASE hidden;")
     execute(alice_cursor, "USE DATABASE granted;")
+    assert execute(alice_cursor, "SHOW CURRENT USER;")[0][0] == "alice"
+    execute(alice_cursor, "SET PASSWORD TO 'alice2' REPLACE 'alice';")
+    execute(cursor, "USE DATABASE granted;")
+    execute(cursor, "CREATE USER bob;")
     assert execute(alice_cursor, "MATCH (n) RETURN count(n);")[0][0] == 0
     with pytest.raises(mgclient.DatabaseError, match="read-only without a valid license"):
         execute(alice_cursor, "CREATE ();")
