@@ -814,11 +814,10 @@ void ValidateBindingOrder(Reporter &r, std::span<Instruction const> code, Compil
                 bc);
 }
 
-/// Yield's resume skips only loops that nothing it binds depends on. A loop
-/// between the resume address and the Yield is skipped once a tuple is found;
-/// that is sound only if no binding reads a register the loop's iteration
-/// value flows into, so its other alternatives can only repeat the tuple. A
-/// skipped loop that feeds only checks is existential.
+/// A loop between Yield's resume address and the Yield is skipped once a tuple
+/// is found. That is sound only if no binding reads a register the loop's
+/// iteration value flows into: its other alternatives then only repeat the
+/// tuple. A skipped loop may still feed checks.
 template <typename Reporter>
 void ValidateYieldResumeCoversBindings(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {

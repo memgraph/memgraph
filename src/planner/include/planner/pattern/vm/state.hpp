@@ -87,10 +87,9 @@ struct InternedTuple {
   MatchArena const *arena = nullptr;
   std::size_t width = 0;
 
-  /// One multiply per binding, as FxHash does. Every yield waits on this
-  /// chain before it can probe the set, and hash_range's per-element mixing
-  /// made it twice as long; the set mixes the result once more anyway, since
-  /// this hasher does not claim to avalanche.
+  /// One multiply per binding, as FxHash does: every yield waits on this
+  /// chain before it can probe the set, so it is kept short. The set mixes the
+  /// result once more, since this hasher does not claim to avalanche.
   auto operator()(PatternMatch match) const -> std::size_t {
     std::uint64_t hash = 0;
     for (auto const id : arena->bindings(match, width)) {

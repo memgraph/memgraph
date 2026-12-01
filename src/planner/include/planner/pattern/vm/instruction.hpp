@@ -174,13 +174,14 @@ enum class VMOp : uint8_t {
   // ===== Control =====
   /// Unconditional jump to target
   Jump,
-  /// Emit current match (slots) to results, then continue at target
+  /// Emit the match (slots) unless this execution already emitted it, then
+  /// continue at target
   Yield,
   /// Stop execution
   Halt,
 };
 
-/// Single VM instruction (8 bytes, so dispatch fetches one in a single load).
+/// Single VM instruction.
 ///
 /// ## Field Semantics by Opcode
 ///

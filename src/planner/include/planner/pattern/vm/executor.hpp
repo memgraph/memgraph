@@ -311,12 +311,11 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
   // Cache current instruction - fetched once per dispatch, used by all handlers
   Instruction instr;
 
-  // The program counter and the code base live in locals, which the compiler
-  // keeps in registers. Kept in VMState, every dispatch stored pc and loaded it
-  // back, and reloaded the code base, after each handler's stores. state_.pc is
-  // written only when tracing, which reports it. No bounds check here:
-  // CompiledMatcher checked when it was built that the bytecode cannot leave
-  // itself.
+  // The program counter and the code base live in locals, so the compiler
+  // keeps them in registers; in VMState, each handler's stores forced them to
+  // be reloaded. state_.pc is written only when tracing, which reports it. No
+  // bounds check: CompiledMatcher checked when it was built that the bytecode
+  // cannot leave itself.
   Instruction const *const code = code_.data();
   std::size_t pc = state_.pc;
 
