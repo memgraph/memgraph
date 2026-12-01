@@ -680,7 +680,8 @@ TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedDynamicLabelsTest) {
     EXPECT_EQ(item->name_, "a");
   }
   for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.j)",
-                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)"}) {
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:n.k"}) {
     EXPECT_FALSE(dynamic_cast<Identifier *>(order_by(text))) << text;
   }
   // A child that repeats a projected item is read through it.

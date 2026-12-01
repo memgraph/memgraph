@@ -3754,6 +3754,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+  EXPECT_EQ(error_of("WITH 'A' AS x CALL { CREATE (n:$(x)) RETURN n } RETURN n"), "Unbound variable: x.");
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
@@ -3825,9 +3826,10 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(rows("MATCH (n) WHERE NOT n:$(coalesce(n.l, 'C')) RETURN n.n"), (Rows{"a"}));
   EXPECT_EQ(rows("MATCH (n) WITH n, 'A' AS x RETURN n.n, n:$(x)"), (Rows{"ab|true", "a|true", "b|false", "c|false"}));
   EXPECT_EQ(rows("MATCH (n) WITH n, 'B' AS x WHERE head([n]):A&$(x) RETURN n.n"), (Rows{"ab"}));
-  EXPECT_EQ(rows("MATCH (n) WITH n, 'A' AS x WITH * ORDER BY n.n LIMIT 3 WHERE n:$(x) RETURN n.n"), (Rows{"a", "ab"}));
+  EXPECT_EQ(rows("MATCH (n) WITH n, 'B' AS x WITH * ORDER BY n.n LIMIT 2 WHERE n:$(x) RETURN n.n"), (Rows{"ab"}));
   EXPECT_EQ(rows("MATCH (x) WHERE EXISTS { (x:$(x.l)) } RETURN x.n"), (Rows{"ab", "b", "c"}));
-  EXPECT_EQ(rows("MATCH (x {n: 'a'}) WHERE EXISTS { MATCH (m:$(x.k)) WHERE m <> x } RETURN x.n"), (Rows{"a"}));
+  // `x` reaches the body only through the leaf, so the EXISTS filter must wait for `x` (external symbol).
+  EXPECT_EQ(rows("MATCH (x {n: 'b'}) WHERE EXISTS { MATCH (m:$(x.k)) } RETURN x.n"), (Rows{"b"}));
   EXPECT_EQ(rows("MATCH (x {n: 'b'}) RETURN COUNT { MATCH (m:$(x.k)) } AS c"), (Rows{"2"}));
   EXPECT_EQ(rows("RETURN [(y:$(y.l))-->(z) | z.n] AS zs"), (Rows{"[c ]"}));
   // The IN-list cache depends on the leaf's symbol (DependantSymbolVisitor).
@@ -3841,10 +3843,15 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(rows("MATCH (n) WITH n, 'A' AS a RETURN n:!$(a)|$any([]) AS t, count(*) AS c ORDER BY t", false),
             (Rows{"false|2", "true|2"}));
   EXPECT_EQ(rows("MATCH (n) RETURN n.n AS name, n:$(max(n.l)) AS t"), (Rows{"ab|true", "a|false", "b|true", "c|true"}));
-  // MERGE matches on the evaluated labels, and creates them when nothing matches.
-  EXPECT_EQ(rows("WITH 'A' AS x MERGE (n:$(x) {n: 'a'}) RETURN n.n"), (Rows{"a"}));
-  EXPECT_EQ(rows("UNWIND [1, 2] AS i WITH 'M' AS x MERGE (n:$(x)) RETURN labels(n)"), (Rows{"[M ]", "[M ]"}));
-  EXPECT_EQ(rows("MATCH (n:M) RETURN count(n)"), (Rows{"1"}));
+  EXPECT_EQ(rows("MATCH (n) WITH n, 'A' AS a, 'B' AS b, 'C' AS c WITH n:$(a)|$(b)&!$(c) AS t, count(*) AS k "
+                 "RETURN t, k ORDER BY t",
+                 false),
+            (Rows{"false|1", "true|3"}));
+  EXPECT_EQ(rows("MATCH (n {n: 'b'}) RETURN COLLECT { MATCH (m:$(n.k)) RETURN m.n ORDER BY m.n } AS ms"),
+            (Rows{"[ab b ]"}));
+  // Two queries differing only in the literal share a cached plan; each still reads its own name.
+  EXPECT_EQ(rows("MATCH (n:$('C')) RETURN n.n"), (Rows{"c"}));
+  EXPECT_EQ(rows("MATCH (n:$('B')) RETURN n.n"), (Rows{"ab", "b"}));
   // A read does not grow the name map.
   EXPECT_EQ(rows("MATCH (n:$('NeverRead')) RETURN n.n"), (Rows{}));
   EXPECT_EQ(rows("MATCH (n) WHERE n:$any(['NeverReadEither', 'A']) RETURN n.n"), (Rows{"a", "ab"}));
@@ -3855,18 +3862,37 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n) WHERE n:$(42) RETURN n"), not_a_name + "int.");
   EXPECT_EQ(error_of("WITH null AS x MATCH (n:$(x)) RETURN n"), not_a_name + "null.");
   EXPECT_EQ(error_of("MATCH (n) RETURN n:$any(['A', 1]) AS t"), not_a_name + "a LIST holding int.");
-  EXPECT_EQ(error_of("MATCH (n) RETURN n:$(['A', '']) AS t"), "A dynamic label must not be empty.");
+  // A name after the one that settles the answer is still checked.
+  EXPECT_EQ(error_of("MATCH (n) RETURN n:$(['Q', '']) AS t"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH ()-[r]->() RETURN r:$('A') AS t"), "Only nodes have labels.");
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {  // disk storage has no enums
     this->Interpret("CREATE ENUM Status VALUES { Good }");
     EXPECT_EQ(error_of("MATCH (n) RETURN n:$(Status::Good) AS t"), not_a_name + "enum.");
   }
   EXPECT_EQ(rows("OPTIONAL MATCH (n:Nope) RETURN n:$(42) AS t"), (Rows{"null"}));
+  // A name the leaf binds itself (a comprehension, reduce or quantifier variable) resolves while it is bound,
+  // even next to a forward reference and inside CALL {}.
+  EXPECT_EQ(rows("MATCH (n:$([x IN [n.l] | x])) RETURN n.n"), (Rows{"ab", "b", "c"}));
+  EXPECT_EQ(rows("MATCH (n:$(reduce(s = 'A', y IN [] | s))) RETURN n.n"), (Rows{"a", "ab"}));
+  EXPECT_EQ(rows("MATCH (n:$(CASE WHEN any(x IN [n.l] WHERE x = 'C') THEN 'C' ELSE 'A' END)) RETURN n.n"),
+            (Rows{"a", "ab", "c"}));
+  EXPECT_EQ(rows("MATCH (n:$([x IN ['A'] | x])), (x {n: 'c'}) RETURN n.n"), (Rows{"a", "ab"}));
+  EXPECT_EQ(rows("WITH 'C' AS x MATCH (n:$([x IN ['A'] | x])) RETURN n.n"), (Rows{"a", "ab"}));
+  EXPECT_EQ(rows("MATCH (n:$([x IN [m.k] | x])), (m {n: 'b'}) RETURN n.n"), (Rows{"ab", "b"}));
+  EXPECT_EQ(rows("CALL { MATCH (n:$([x IN ['A'] | x])) RETURN n.n AS nn } RETURN nn"), (Rows{"a", "ab"}));
+  EXPECT_EQ(rows("MATCH (x {n: 'b'}) WHERE EXISTS { MATCH (m:$([y IN [x.k] | y])) } RETURN x.n"), (Rows{"b"}));
+  EXPECT_EQ(error_of("MATCH (n:$([x IN ['A'] | zz])) RETURN n"), "Unbound variable: zz.");
+  EXPECT_EQ(error_of("MATCH (n:$([x IN ['A'] | x])), (m:$(x)) RETURN n"), "Unbound variable: x.");
+  EXPECT_EQ(error_of("WITH 'A' AS x CALL { MATCH (n:$(x)) RETURN n.n AS nn } RETURN nn"), "Unbound variable: x.");
   // Names a leaf reads resolve as in an expression; MATCH lets them come later in the same MATCH.
   EXPECT_EQ(error_of("MATCH (n:$(zz)) RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n) WHERE size([(n)-->(m:$(zz)) | 1]) > 0 RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n) WHERE EXISTS { (n)-->(m:$(zz)) } RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("RETURN [(y:$(z.l))-->(z) | z.n] AS zs"), "Unbound variable: z.");
+  // MERGE matches on the evaluated labels, and creates them when nothing matches.
+  EXPECT_EQ(rows("WITH 'A' AS x MERGE (n:$(x) {n: 'a'}) RETURN n.n"), (Rows{"a"}));
+  EXPECT_EQ(rows("UNWIND [1, 2] AS i WITH 'M' AS x MERGE (n:$(x)) RETURN labels(n)"), (Rows{"[M ]", "[M ]"}));
+  EXPECT_EQ(rows("MATCH (n:M) RETURN count(n)"), (Rows{"1"}));
   const std::string reads_merged_node =
       "A dynamic label in CREATE or MERGE cannot read the node being created ('n'). Compute the label first: WITH "
       "... AS l CREATE (n:$(l)).";
@@ -3876,12 +3902,22 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
 
 // A static label of the pattern still picks the scan; the dynamic rest is a filter on its rows.
 TYPED_TEST(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
+  this->Interpret("CREATE (:A {n: 'a', p: 1}), (:A:B {n: 'ab', p: 1}), (:B {n: 'b', p: 1})");
+  auto check = [&](const std::string &query, const std::string &scan) {
+    std::string plan;
+    for (const auto &row : this->Interpret("EXPLAIN " + query).GetResults()) {
+      plan += std::string{row[0].ValueString()} + "\n";
+    }
+    EXPECT_NE(plan.find(scan), std::string::npos) << plan;
+    EXPECT_NE(plan.find("Generic {n, x}"), std::string::npos) << plan;
+    auto results = this->Interpret(query).GetResults();
+    ASSERT_EQ(results.size(), 1U) << query;
+    EXPECT_EQ(results[0][0].ValueString(), "ab") << query;
+  };
   this->Interpret("CREATE INDEX ON :A");
-  auto stream = this->Interpret("EXPLAIN WITH 'B' AS x MATCH (n:A:$(x)) RETURN n");
-  std::string plan;
-  for (const auto &row : stream.GetResults()) plan += std::string{row[0].ValueString()} + "\n";
-  EXPECT_NE(plan.find("ScanAllByLabel (n :A)"), std::string::npos) << plan;
-  EXPECT_NE(plan.find("Filter"), std::string::npos) << plan;
+  check("WITH 'B' AS x MATCH (n:A:$(x)) RETURN n.n", "ScanAllByLabel (n :A)");
+  this->Interpret("CREATE INDEX ON :A(p)");
+  check("WITH 'B' AS x MATCH (n:A:$(x) {p: 1}) RETURN n.n", "ScanAllByLabelProperties (n :A {p})");
 }
 
 // The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
