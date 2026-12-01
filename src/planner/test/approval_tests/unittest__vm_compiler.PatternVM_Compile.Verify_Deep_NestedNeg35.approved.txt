@@ -170,7 +170,7 @@
 169:	Jump @171
 170:	NextParent rn33, @165
 171:	CheckSymbolArity rn33, Neg (sym[0]), 1, @170
-172:	IterENodes rn34, rc0, @174
+172:	IterENodes rn34, rc0
 173:	NextENode rn34, @2
 174:	CheckSymbolArity rn34, Neg (sym[0]), 1, @173
 175:	LoadChildBind rc34, rn34, 0, slot[0]

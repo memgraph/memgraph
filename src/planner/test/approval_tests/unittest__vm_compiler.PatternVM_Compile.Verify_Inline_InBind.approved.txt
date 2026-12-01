@@ -15,7 +15,7 @@
 14:	CheckSymbolArity rn1, Ident (sym[2]), 1, @13
 15:	GetENodeEClass rc3, rn1
 16:	BindSlot slot[2], rc3
-17:	IterENodes rn2, rc0, @19
+17:	IterENodes rn2, rc0
 18:	NextENode rn2, @13
 19:	CheckSymbolArity rn2, A (sym[0]), 0, @18
 20:	Yield @13

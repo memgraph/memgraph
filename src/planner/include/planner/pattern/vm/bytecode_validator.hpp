@@ -106,7 +106,7 @@ constexpr auto has_backtrack_target(VMOp op) -> bool {
 }
 
 /// Ops whose target is where execution continues on success, not a backtrack.
-constexpr auto has_continue_target(VMOp op) -> bool { return op == VMOp::IterENodes || op == VMOp::Yield; }
+constexpr auto has_continue_target(VMOp op) -> bool { return op == VMOp::Yield; }
 
 /// Ops that bind a slot: BindSlot names it in arg, LoadChildBind in aux.
 constexpr auto bound_slot(Instruction const &instr) -> std::optional<uint8_t> {
@@ -505,7 +505,7 @@ void ValidateIterFollowedByJump(Reporter &r, std::span<Instruction const> code, 
   }
 }
 
-/// IterENodes is immediately followed by its NextENode, and continues just past it.
+/// IterENodes is immediately followed by its NextENode: the VM continues just past it.
 template <typename Reporter>
 void ValidateIterENodesSkipsItsNext(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {
@@ -514,13 +514,6 @@ void ValidateIterENodesSkipsItsNext(Reporter &r, std::span<Instruction const> co
         i + 1 < code.size() && code[i + 1].op == VMOp::NextENode && code[i + 1].dst == code[i].dst;
     r.expect_true(
         next_is_its_loop, "IterENodes at {} should be immediately followed by its NextENode\nBytecode:\n{}", i, bc);
-    r.expect_eq(code[i].target,
-                static_cast<uint16_t>(i + 2),
-                "IterENodes at {} should continue just past its NextENode, at {}, not {}\nBytecode:\n{}",
-                i,
-                i + 2,
-                code[i].target,
-                bc);
   }
 }
 

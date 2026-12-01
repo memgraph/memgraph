@@ -43,11 +43,11 @@ void PatternsCompilerBase::patch_target(InstrAddr addr, InstrAddr target) {
 }
 
 auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr) -> InstrAddr {
-  // IterENodes cannot fail, so it carries the loop-body address in its target
-  // and needs no Jump over the NextX; the other IterX use target for on_empty.
-  auto const continues_itself = iter_instr.op == VMOp::IterENodes;
-  auto const iter_addr = emit(iter_instr);
-  auto const jump_addr = continues_itself ? iter_addr : emit(Instruction::jmp(InstrAddr{0}));  // placeholder
+  // IterENodes cannot fail and the VM continues past the NextENode after it,
+  // so it needs no Jump; the other IterX use their target for on_empty.
+  emit(iter_instr);
+  if (iter_instr.op == VMOp::IterENodes) return emit(next_instr);
+  auto const jump_addr = emit(Instruction::jmp(InstrAddr{0}));  // placeholder
   auto const loop_addr = emit(next_instr);
   patch_target(jump_addr, current_addr());  // skip the NextX
   return loop_addr;

@@ -12,7 +12,7 @@
 11:	Jump @13
 12:	NextParent rn1, @6
 13:	CheckSymbolArity rn1, H (sym[2]), 1, @12
-14:	IterENodes rn2, rc0, @16
+14:	IterENodes rn2, rc0
 15:	NextENode rn2, @6
 16:	CheckSymbolArity rn2, F (sym[0]), 1, @15
 17:	LoadChildBind rc2, rn2, 0, slot[0]

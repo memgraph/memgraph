@@ -8,7 +8,7 @@
 7:	LoadChild rc1, rn0, 0
 8:	CheckEClassEq rc1, rc0, @5
 9:	LoadChildBind rc2, rn0, 1, slot[1]
-10:	IterENodes rn1, rc0, @12
+10:	IterENodes rn1, rc0
 11:	NextENode rn1, @5
 12:	CheckSymbolArity rn1, Neg (sym[0]), 1, @11
 13:	LoadChildBind rc3, rn1, 0, slot[0]
