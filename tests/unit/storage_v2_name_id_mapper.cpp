@@ -10,7 +10,7 @@
 // licenses/APL.txt.
 
 #include <atomic>
-#include <latch>
+#include <barrier>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,34 +64,37 @@ TEST(NameIdMapper, Correctness) {
 
 // Threads race on the same new names; a returned id must already resolve back to its name.
 TEST(NameIdMapper, NewNamesResolveConcurrently) {
-  constexpr int kRounds = 100;
   constexpr int kThreads = 8;
-  constexpr int kNames = 1000;
-  std::vector<std::string> names;
-  names.reserve(kNames);
-  for (int i = 0; i < kNames; ++i) names.push_back(fmt::format("name_{}", i));
-
-  for (int round = 0; round < kRounds; ++round) {
-    InspectableNameIdMapper mapper;
-    std::atomic<int> unresolved{0};
-    std::vector<std::vector<uint64_t>> ids(kThreads, std::vector<uint64_t>(kNames));
-    std::latch start{kThreads};
-    std::vector<std::jthread> threads;
-    for (int t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&, t] {
-        start.arrive_and_wait();
-        for (int i = 0; i < kNames; ++i) {
-          const auto id = mapper.NameToId(names[i]);
-          ids[t][i] = id;
-          auto name = mapper.MaybeIdToName(id);
-          if (!name || name->get() != names[i]) unresolved.fetch_add(1, std::memory_order_relaxed);
+  constexpr int kRounds = 5000;
+  constexpr int kBatch = 4;
+  auto name = [](int round, int i) { return fmt::format("r{}_n{}", round, i); };
+  InspectableNameIdMapper mapper;
+  std::atomic<int> unresolved{0};
+  std::vector<std::vector<uint64_t>> ids(kThreads);
+  std::barrier sync{kThreads};
+  std::vector<std::jthread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      ids[t].reserve(kRounds * kBatch);
+      for (int round = 0; round < kRounds; ++round) {
+        sync.arrive_and_wait();
+        for (int i = 0; i < kBatch; ++i) {
+          const auto id = mapper.NameToId(name(round, i));
+          ids[t].push_back(id);
+          auto resolved = mapper.MaybeIdToName(id);
+          if (!resolved || resolved->get() != name(round, i)) unresolved.fetch_add(1, std::memory_order_relaxed);
         }
-      });
-    }
-    threads.clear();
+      }
+    });
+  }
+  threads.clear();
 
-    ASSERT_EQ(unresolved.load(), 0) << "round " << round;
-    for (int t = 1; t < kThreads; ++t) ASSERT_EQ(ids[t], ids[0]) << "round " << round << ", thread " << t;
+  ASSERT_EQ(unresolved.load(), 0);
+  for (int round = 0; round < kRounds; ++round) {
+    for (int i = 0; i < kBatch; ++i) {
+      const auto id = mapper.NameToId(name(round, i));
+      for (int t = 0; t < kThreads; ++t) ASSERT_EQ(ids[t][(round * kBatch) + i], id) << name(round, i);
+    }
   }
 }
 
@@ -108,17 +111,11 @@ TEST(NameIdMapper, ClearEmptiesTheHitCache) {
   ASSERT_EQ(mapper.IdToName(0), "b");
 }
 
-// More names than cache slots, so names share slots; every lookup must still return the name's own id.
+// More names than the 256 cache slots, so names share slots; every lookup must still return the name's own id.
 TEST(NameIdMapper, CollidingNamesResolveCorrectly) {
-  constexpr int kNames = 2048;
+  constexpr uint64_t kNames = 2048;
   memgraph::storage::NameIdMapper mapper;
-  auto name = [](int i) { return fmt::format("collide_{}", i); };
-  std::vector<uint64_t> first(kNames);
-  for (int i = 0; i < kNames; ++i) first[i] = mapper.NameToId(name(i));
-
-  for (int i = kNames - 1; i >= 0; --i) {
-    ASSERT_EQ(mapper.NameToId(name(i)), first[i]) << name(i);
-    ASSERT_EQ(mapper.IdToName(first[i]), name(i));
-  }
-  for (int i = 0; i < kNames; ++i) ASSERT_EQ(mapper.NameToId(name(i)), first[i]) << name(i);
+  auto name = [](uint64_t i) { return fmt::format("collide_{}", i); };
+  for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+  for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
 }
