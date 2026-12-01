@@ -1617,6 +1617,80 @@ TYPED_TEST(QueryPlanTest, CachePropertiesWholeGroupDeniedNeverReadsTheRecord) {
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
+// Which labels a node has decides which of its properties the caller may read, and a command that
+// writes them leaves the two views disagreeing. A pass answers for the lookups of one operator, so
+// it owes that operator's own answer: the labels it reads have to come from the view it reads
+// values at. Reading them at any other view either masks a property the lookup would have returned
+// or returns one the lookup would have masked.
+TYPED_TEST(QueryPlanTest, CachePropertiesAtTheOldViewAllowsWhatTheOldLabelsAllow) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Added without advancing the command, so only the new view carries the label the restriction
+  // names.
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto cached_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto cache = std::make_shared<CacheProperties>(
+      n.op_, n.sym_, std::vector<CachedProperty>{{prop_ssn, cached_ssn_sym}}, memgraph::storage::View::OLD);
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(cached_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(cache, ssn_ne);
+
+  // The old view holds no label the restriction names, so a lookup here was going to read the
+  // property.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_EQ(results[0][0].ValueString(), "secret");
+}
+
+TYPED_TEST(QueryPlanTest, CachePropertiesAtTheOldViewDeniesWhatTheOldLabelsDeny) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so only the old view carries the label the restriction
+  // names.
+  ASSERT_TRUE(v.RemoveLabel(label).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto cached_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto cache = std::make_shared<CacheProperties>(
+      n.op_, n.sym_, std::vector<CachedProperty>{{prop_ssn, cached_ssn_sym}}, memgraph::storage::View::OLD);
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(cached_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(cache, ssn_ne);
+
+  // The old view holds the label the restriction names, so a lookup here was going to answer Null
+  // and the value the pass reads must not reach the row instead.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
 // A relationship's permissions come from its type, which a deleted relationship still answers, so
 // here nothing fails before the group is read. Answering Null for the whole group is the only
 // thing keeping a read the caller was never allowed to make from reporting the deletion.

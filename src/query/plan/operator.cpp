@@ -5937,8 +5937,10 @@ auto CacheProperties::CachePropertiesCursor::AnyPropertyReadable(CachedPropertyG
   }
 
   // A vertex's permissions are decided from its labels, and reading those takes the record's lock,
-  // so the whole group is decided from one read of them.
-  auto const labels = input.ValueVertex().Labels(storage::View::NEW);
+  // so the whole group is decided from one read of them. Read at the view the values are, because a
+  // command that writes labels leaves the two views naming different permissions and the lookups
+  // this answers for would have used this one.
+  auto const labels = input.ValueVertex().Labels(self_.view_);
   if (!labels) return false;
   return mark([&](storage::PropertyId property) { return PropertyReadAllowed(checker, *labels, property); });
 }
