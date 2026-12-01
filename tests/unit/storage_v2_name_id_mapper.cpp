@@ -1,4 +1,4 @@
-// Copyright 2022 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -9,9 +9,24 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <atomic>
+#include <latch>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include "storage/v2/name_id_mapper.hpp"
+
+namespace {
+// Exposes the id->name lookup without the MG_ASSERT of IdToName, so a missing entry is a test failure.
+class InspectableNameIdMapper : public memgraph::storage::NameIdMapper {
+ public:
+  using NameIdMapper::MaybeIdToName;
+};
+}  // namespace
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TEST(NameIdMapper, Basic) {
@@ -44,4 +59,37 @@ TEST(NameIdMapper, Correctness) {
 
   ASSERT_EQ(mapper.IdToName(1), "n2");
   ASSERT_EQ(mapper.IdToName(0), "n1");
+}
+
+// Threads race on the same new names; a returned id must already resolve back to its name.
+TEST(NameIdMapper, NewNamesResolveConcurrently) {
+  constexpr int kRounds = 100;
+  constexpr int kThreads = 8;
+  constexpr int kNames = 1000;
+  std::vector<std::string> names;
+  names.reserve(kNames);
+  for (int i = 0; i < kNames; ++i) names.push_back(fmt::format("name_{}", i));
+
+  for (int round = 0; round < kRounds; ++round) {
+    InspectableNameIdMapper mapper;
+    std::atomic<int> unresolved{0};
+    std::vector<std::vector<uint64_t>> ids(kThreads, std::vector<uint64_t>(kNames));
+    std::latch start{kThreads};
+    std::vector<std::jthread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&, t] {
+        start.arrive_and_wait();
+        for (int i = 0; i < kNames; ++i) {
+          const auto id = mapper.NameToId(names[i]);
+          ids[t][i] = id;
+          auto name = mapper.MaybeIdToName(id);
+          if (!name || name->get() != names[i]) unresolved.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+    }
+    threads.clear();
+
+    ASSERT_EQ(unresolved.load(), 0) << "round " << round;
+    for (int t = 1; t < kThreads; ++t) ASSERT_EQ(ids[t], ids[0]) << "round " << round << ", thread " << t;
+  }
 }
