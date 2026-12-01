@@ -284,7 +284,9 @@ overrides shows as `GRANT`, and a weak deny under a strong deny shows as
 
 A row covers one rule. A node can match several label rules as well as the
 global `LABELS *` rules, and access to it combines all of them, so a row is not
-the answer for every node that carries its label.
+the answer for every node that carries its label. In particular, a weak deny
+that a grant on another rule overrides still shows `WEAK DENY` on its own
+rule's row, because whether it is overridden depends on the labels of the node.
 
 ### Compatibility
 
