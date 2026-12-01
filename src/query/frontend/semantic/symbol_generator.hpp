@@ -242,9 +242,9 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   // Symbols the CREATE clause being visited declares. A pattern comprehension inside it may not reference one -
   // see Visit(Identifier &). CREATE pushes no scope of its own, so this cannot be derived from `scopes_`.
   std::unordered_set<Symbol> create_clause_symbols_;
-  // The node CREATE is making while its label expressions are visited: they run before it exists, so they may
-  // not name it, not even through a pattern comprehension that would bind the name afresh.
-  std::optional<std::string> labelled_node_name_;
+  // The node CREATE is making while its label expressions are visited: they run before its frame slot is
+  // written, so no read may resolve to this symbol, directly or through a pattern comprehension.
+  std::optional<Symbol> labelled_node_symbol_;
   // Open subquery bodies, outermost first. External means created before the body, not visible outside it:
   // `CALL (v) {}` imports `v` without creating a symbol, so `v` keeps its outer position.
   std::vector<OpenSubquery> open_subqueries_;
