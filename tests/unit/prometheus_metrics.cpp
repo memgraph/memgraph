@@ -88,13 +88,6 @@ std::optional<double> FindGauge(std::vector<prometheus::MetricFamily> const &fam
   return std::nullopt;
 }
 
-std::optional<double> FindUnlabelledGauge(std::vector<prometheus::MetricFamily> const &families,
-                                          std::string_view name) {
-  auto const family = r::find(families, name, &prometheus::MetricFamily::name);
-  if (family == families.end() || family->metric.size() != 1) return std::nullopt;
-  return family->metric.front().gauge.value;
-}
-
 }  // namespace
 
 TEST(PrometheusMetrics, BuildInfoCarriesTheBuildAsLabels) {
@@ -272,7 +265,7 @@ TEST(PrometheusMetrics, ProcessStartTimeIsSetAtConstruction) {
   memgraph::metrics::PrometheusMetrics pm;
   auto const after = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 
-  auto const start = FindUnlabelledGauge(pm.CollectForScrape(), "process_start_time_seconds");
+  auto const start = FindGauge(pm.CollectForScrape(), "process_start_time_seconds");
   ASSERT_TRUE(start);
   EXPECT_GE(*start, before);
   EXPECT_LE(*start, after);
@@ -285,9 +278,9 @@ TEST(PrometheusMetrics, WorkerPoolGaugesReportTheResolvedPool) {
   pm.UpdateGauges();
 
   auto const families = pm.CollectForScrape();
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_workers"), 4.0);
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_workers_busy"), 2.0);
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_worker_queue_length"), 5.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers"), 4.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers_busy"), 2.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_worker_queue_length"), 5.0);
 }
 
 TEST(PrometheusMetrics, WorkerPoolGaugesAreAbsentWithoutAPool) {
@@ -296,9 +289,9 @@ TEST(PrometheusMetrics, WorkerPoolGaugesAreAbsentWithoutAPool) {
   pm.UpdateGauges();
 
   auto const families = pm.CollectForScrape();
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_workers"), std::nullopt);
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_workers_busy"), std::nullopt);
-  EXPECT_EQ(FindUnlabelledGauge(families, "memgraph_worker_queue_length"), std::nullopt);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers"), std::nullopt);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers_busy"), std::nullopt);
+  EXPECT_EQ(FindGauge(families, "memgraph_worker_queue_length"), std::nullopt);
 }
 
 TEST(PrometheusMetrics, GetGlobalMetricsInfoReportsCorrectMemoryUsage) {
