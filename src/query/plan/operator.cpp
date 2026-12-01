@@ -6230,7 +6230,7 @@ StorageProperty CloneProperty(const StorageProperty &property, AstStorage *stora
 /// emptiness after). Empty for a null subject, or an unstored key when `intern` is false.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
                                                  ExpressionEvaluator &evaluator, DbAccessor &dba, bool intern,
-                                                 LastPropertyKey &last_key) {
+                                                 PropertyKeyIds &key_ids) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
   }
@@ -6239,12 +6239,10 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  if (last_key.id && last_key.name == name) return last_key.id;  // a repeated key skips the name lookup
+  if (const auto it = key_ids.find(name); it != key_ids.end()) return it->second;  // skips the name-id mapper
   auto id = intern ? std::optional{dba.NameToProperty(name)} : dba.NameToPropertyIfExists(name);
-  if (id) {
-    last_key.name.assign(name);
-    last_key.id = id;
-  }
+  // Capped so per-row unique keys do not grow the cursor without bound.
+  if (constexpr size_t kMaxCachedKeys = 1024; id && key_ids.size() < kMaxCachedKeys) key_ids.emplace(name, *id);
   return id;
 }
 }  // namespace
@@ -6309,7 +6307,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
   const auto maybe_property =
-      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, last_key_);
+      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, key_ids_);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property) return true;                      // a null subject under a dynamic key
   const auto property = *maybe_property;
@@ -7075,7 +7073,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   // Intern the key only when the fine-grained checks need its id; the static spelling interns at plan time.
   const bool fine_grained = FineGrainedChecksActive(context);
   const auto maybe_property =
-      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained, last_key_);
+      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained, key_ids_);
 
   auto throw_remove_error = [&context](storage::Error error) {
     switch (error) {

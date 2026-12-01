@@ -12,6 +12,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -413,11 +414,8 @@ using StorageLabelType = std::variant<storage::LabelId, Expression *>;
 using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
 
-/// The last `n[key]` name a cursor resolved, and its id. Names are never unmapped, so the pair stays valid.
-struct LastPropertyKey {
-  std::string name;
-  std::optional<storage::PropertyId> id;
-};
+/// The `n[key]` names a cursor resolved, and their ids. Names are never unmapped, so an entry stays valid.
+using PropertyKeyIds = std::map<std::string, storage::PropertyId, std::less<>>;
 
 struct NodeCreationInfo {
   static const utils::TypeInfo kType;
@@ -1530,7 +1528,7 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    LastPropertyKey last_key_;
+    PropertyKeyIds key_ids_;
   };
 };
 
@@ -1713,7 +1711,7 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const RemoveProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    LastPropertyKey last_key_;
+    PropertyKeyIds key_ids_;
   };
 };
 
