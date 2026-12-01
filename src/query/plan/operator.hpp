@@ -1354,8 +1354,8 @@ class CachedPropertyGroup {
 };
 
 /// Reads the properties of one record in a single pass, writing each value into its own frame
-/// slot, with a group of them for each symbol a projection reads. One lookup at a time pays for a
-/// lock, a shape resolution and a delta walk per property; one pass pays each once per group.
+/// slot, with a group of them for each symbol the operator above reads. One lookup at a time pays
+/// for a lock, a shape resolution and a delta walk per property; one pass pays each once per group.
 ///
 /// A symbol holding no record answers that group's slots with Null, as a lookup would.
 ///

@@ -517,13 +517,6 @@ void CollectDistinct(benchmark::State &state) {
 
 // --------------------------------------------------------------------------- no expansion ----
 
-// Every item by label, touching no edge at all. The other engine answers this from a count store in
-// about a millisecond, which is a difference in metadata bookkeeping rather than in aggregation, so
-// it is here as a floor rather than as a comparison.
-//
-// This is also the one shape whose cost per row does not carry over from the large graph: a quarter
-// million labelled vertices are walked out of cache, ten million are not, so this reads about twice
-// as fast here. It is still a floor to compare a build against itself on.
 // What a predicate costs, by how many times it names one property. `quantity` runs 1 to 100, so
 // every predicate here holds for every row and they differ only in how many reads they make. No
 // label on the item, because a label test would stand in front of the lookups.
@@ -552,6 +545,13 @@ void FilterTwoPropertiesOnceEach(benchmark::State &state) {
   RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.bucket > -1 RETURN count(*) AS n");
 }
 
+// Every item by label, touching no edge at all. The other engine answers this from a count store in
+// about a millisecond, which is a difference in metadata bookkeeping rather than in aggregation, so
+// it is here as a floor rather than as a comparison.
+//
+// This is also the one shape whose cost per row does not carry over from the large graph: a quarter
+// million labelled vertices are walked out of cache, ten million are not, so this reads about twice
+// as fast here. It is still a floor to compare a build against itself on.
 void CountAllItems(benchmark::State &state) { RunQuery(state, "MATCH (i:Item) RETURN count(i) AS items"); }
 
 // ------------------------------------------------------------- grouping keys, wider still ----
@@ -702,7 +702,7 @@ void SetFromOnePropertyTwice(benchmark::State &state) {
 }
 
 // A predicate ahead of the write earns a pass, and the write reads the record again rather than the
-// slot it filled: what a pass below a write currently leaves unused.
+// slot it filled, so this is what reading that slot instead would save.
 void SetWhatAPredicateAlreadyRead(benchmark::State &state) {
   RunWriteQuery(state,
                 "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.quantity < 101 WITH i LIMIT 20000 "

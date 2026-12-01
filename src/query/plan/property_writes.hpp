@@ -75,20 +75,16 @@ struct OperatorWrites;
 
 namespace impl {
 
-/// Writes no property, so a value a row has already read still stands.
 struct WritesNothing {
   static void Note(LogicalOperator const &, PropertyWrites &) {}
 };
 
-/// Writes properties it cannot name, or holds a branch this walk does not follow, so every
-/// property a row has read may have changed under it.
 struct WritesEverything {
   static void Note(LogicalOperator const &, PropertyWrites &writes) { writes.NoteEverything(); }
 };
 
 }  // namespace impl
 
-/// Names what one operator may write.
 // NOLINTNEXTLINE(bugprone-macro-parentheses)
 #define MG_PROPERTY_WRITES(TOp, Answer) \
   template <>                           \

@@ -54,9 +54,8 @@ class PassPlanning {
     return SlotPool{&slots_[expressions]};
   }
 
-  /// One slot a pass reads into: the symbol whose record a property is read from, the slot the
-  /// value is written to, and the view it was read at. Both symbols are named by position alone so
-  /// that comparing two plans does not mean holding on to what either was planned from.
+  /// One slot a pass reads into. Both symbols are named by position alone so that comparing two
+  /// plans does not mean holding on to what either was planned from.
   struct FilledSlot {
     Symbol::Position_t input_symbol;
     AstPropertyIndex property;
@@ -123,8 +122,7 @@ class PropertyLookupCacher final : public ExpressionVisitor<void> {
 
   using AstPropertyIndex = plan::AstPropertyIndex;
 
-  /// The frame slots a pass reads into, each held under the read that filled it: the symbol whose
-  /// record it came from, the property, and the view it was read at.
+  /// The frame slots a pass reads into, each held under the read that filled it.
   ///
   /// The view belongs in the key rather than beside it, because a filter and a projection reading
   /// one property of one record are two reads whenever this command has written that record. A
