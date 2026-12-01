@@ -772,7 +772,7 @@ struct EGraph : private detail::EGraphBase {
   /// Compacts the parent lists of every class that lost a parent this rebuild.
   void compact_disturbed_parents();
 
-  auto intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol>;
+  auto intern_enode(ENodeId id, ENode<Symbol> enode) -> ENodeRef<Symbol>;
 
   ClassTable<Analysis> classes_;
   boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo, ENodeRefHash<Symbol>> hashcons_;
@@ -804,7 +804,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, uint64_t disambiguator, An
   auto new_eclass_id = EClassId{new_id};
   auto new_enode_id = ENodeId{new_id};
 
-  auto enode_ref = intern_enode(std::move(canonical_node));
+  auto enode_ref = intern_enode(new_enode_id, std::move(canonical_node));
   hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
   classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
   canonical_eclasses_.add(new_eclass_id);
@@ -833,7 +833,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
   auto new_eclass_id = EClassId{new_id};
   auto new_enode_id = ENodeId{new_id};
 
-  auto enode_ref = intern_enode(std::move(canonical_node));
+  auto enode_ref = intern_enode(new_enode_id, std::move(canonical_node));
   hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
   classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
 
@@ -852,7 +852,10 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 }
 
 template <typename Symbol, typename Analysis>
-auto EGraph<Symbol, Analysis>::intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol> {
+auto EGraph<Symbol, Analysis>::intern_enode(ENodeId id, ENode<Symbol> enode) -> ENodeRef<Symbol> {
+  // get_enode indexes the storage by id, and every e-node takes the id its
+  // class was minted with, so ids and storage grow in step.
+  assert(id.value_of() == enode_storage_.size() && "e-node stored away from its id");
   dead_enodes_.push_back(0);
   return ENodeRef{enode_storage_.emplace_back(std::move(enode))};
 }
