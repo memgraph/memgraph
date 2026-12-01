@@ -347,9 +347,13 @@ def test_region_replication_mode(test_name):
     execute_and_fetch_all(follower_cursor, "SET COORDINATOR SETTING 'region_replication_mode' TO 'STRICT_SYNC'")
     execute_and_fetch_all(leader_cursor, "SET 'eu' AS PRIMARY REGION")
 
+    # The coordinator shows the new main before the instance finishes its promotion, so retry until it answers.
     def replica_modes(port):
-        main_cursor = connect(host="localhost", port=port).cursor()
-        return sorted((row[0], row[2]) for row in execute_and_fetch_all(main_cursor, "SHOW REPLICAS"))
+        try:
+            main_cursor = connect(host="localhost", port=port).cursor()
+            return sorted((row[0], row[2]) for row in execute_and_fetch_all(main_cursor, "SHOW REPLICAS"))
+        except Exception:
+            return None
 
     # A failover sends the stored modes: STRICT_SYNC inside the primary region, ASYNC elsewhere.
     interactive_mg_runner.kill(instances_description, "instance_1")
