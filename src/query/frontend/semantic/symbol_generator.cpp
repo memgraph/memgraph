@@ -575,13 +575,6 @@ bool SymbolGenerator::PostVisit([[maybe_unused]] Foreach &for_each) {
 // Expressions
 
 SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
-  if (labelled_node_name_ == ident.name_) {
-    throw SemanticException(
-        "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
-        "WITH ... AS l CREATE ({}:$(l)).",
-        ident.name_,
-        ident.name_);
-  }
   auto &scope = scopes_.back();
   if (scope.in_skip || scope.in_limit) {
     throw SemanticException("Variables are not allowed in {}.", scope.in_skip ? "SKIP" : "LIMIT");
@@ -691,6 +684,13 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
   }
 
+  if (labelled_node_symbol_ == symbol) {
+    throw SemanticException(
+        "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
+        "WITH ... AS l CREATE ({}:$(l)).",
+        ident.name_,
+        ident.name_);
+  }
   // The operator that binds the symbol is the one that reads the comprehension's result, so no placement works.
   if (scope.in_pattern_comprehension && create_clause_symbols_.contains(symbol)) {
     throw SemanticException(
@@ -1049,18 +1049,18 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   };
 
   scope.in_node_atom = true;
+  check_node_semantic();
 
+  // Like the properties, after the node's symbol: a read of the node resolves to it and is refused by symbol.
   if (node_atom.label_term_) {
-    const bool in_create = scope.in_create;
-    if (in_create) labelled_node_name_ = node_atom.identifier_->name_;
+    const bool in_create = scopes_[scope_idx].in_create;
+    if (in_create) labelled_node_symbol_ = symbol_table_->at(*node_atom.identifier_);
     node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
       if (!in_create) RefuseLabelRead(leaf);
       leaf.expression->Accept(*this);
     });
-    labelled_node_name_.reset();
+    if (in_create) labelled_node_symbol_.reset();
   }
-
-  check_node_semantic();
 
   if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&node_atom.properties_)) {
     for (auto kv : *properties) {
