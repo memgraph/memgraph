@@ -103,11 +103,27 @@ auto RegionNameIsWellFormed(std::string_view const region_name) -> bool {
          std::ranges::all_of(region_name, is_allowed);
 }
 
-// In cross-region mode a replica's mode follows from its region: SYNC inside the primary region, ASYNC elsewhere.
-auto ResolveReplicationMode(std::optional<std::string> const &region, std::string_view const primary_region)
-    -> replication_coordination_glue::ReplicationMode {
-  return region == primary_region ? replication_coordination_glue::ReplicationMode::SYNC
-                                  : replication_coordination_glue::ReplicationMode::ASYNC;
+// The replica info sent to data instances. In cross-region mode a replica outside the primary region replicates ASYNC
+// whatever its registered mode.
+auto EffectiveReplicationClientInfo(DataInstanceConfig const &config, std::optional<std::string> const &primary_region)
+    -> ReplicationClientInfo {
+  auto info = config.replication_client_info;
+  if (primary_region.has_value() && config.region != primary_region) {
+    info.replication_mode = replication_coordination_glue::ReplicationMode::ASYNC;
+  }
+  return info;
+}
+
+auto EffectiveReplicationClientsInfo(std::vector<DataInstanceContext> const &data_instances,
+                                     std::string_view const main_name, std::optional<std::string> const &primary_region)
+    -> ReplicationClientsInfo {
+  return data_instances | ranges::views::filter([main_name](auto const &instance) {
+           return instance.config.instance_name != main_name;
+         }) |
+         ranges::views::transform([&primary_region](auto const &instance) {
+           return EffectiveReplicationClientInfo(instance.config, primary_region);
+         }) |
+         ranges::to<ReplicationClientsInfo>();
 }
 
 // Whether the instance is in the primary region and no other instance is, so removing it would leave that region empty.
@@ -696,10 +712,7 @@ auto CoordinatorInstance::SetReplicationInstanceToMain(std::string_view new_main
 
   // TODO: (andi) This could also be sent in parallel
   auto repl_clients_info =
-      data_instances |
-      ranges::views::filter([&](auto const &instance) { return instance.config.instance_name != new_main_name; }) |
-      ranges::views::transform([&](auto const &instance) { return instance.config.replication_client_info; }) |
-      ranges::to<ReplicationClientsInfo>();
+      EffectiveReplicationClientsInfo(data_instances, new_main_name, raft_state_->GetPrimaryRegion());
 
   // The new main comes up writeable unless the cluster is deliberately in read-only mode.
   auto const writing_enabled = !raft_state_->GetGlobalReadOnly();
@@ -755,7 +768,8 @@ auto CoordinatorInstance::DemoteInstanceToReplica(std::string_view instance_name
     return DemoteInstanceCoordinatorStatus::RAFT_LOG_ERROR;
   }
 
-  if (!repl_instance->SendRpc<DemoteMainToReplicaRpc>(data_instance->config.replication_client_info)) {
+  if (!repl_instance->SendRpc<DemoteMainToReplicaRpc>(
+          EffectiveReplicationClientInfo(data_instance->config, raft_state_->GetPrimaryRegion()))) {
     spdlog::warn(
         "Failed to demote instance {} to replica. Operation still persisted in Raft, demotion will be tried in the "
         "reconciliation loop again",
@@ -788,17 +802,9 @@ auto CoordinatorInstance::RegisterReplicationInstance(DataInstanceConfig config)
     return RegisterInstanceCoordinatorStatus::NO_SUCH_REGION;
   }
 
-  // In cross-region mode the coordinator resolves the replication mode from the region.
-  if (auto const primary_region = raft_state_->GetPrimaryRegion(); primary_region.has_value()) {
-    if (!config.region.has_value()) {
-      return RegisterInstanceCoordinatorStatus::REGION_REQUIRED;
-    }
-    // The query can only name ASYNC or STRICT_SYNC; it sends SYNC when no mode is named.
-    auto &replication_mode = config.replication_client_info.replication_mode;
-    if (replication_mode != replication_coordination_glue::ReplicationMode::SYNC) {
-      return RegisterInstanceCoordinatorStatus::REPLICATION_MODE_FORBIDDEN;
-    }
-    replication_mode = ResolveReplicationMode(config.region, *primary_region);
+  auto const primary_region = raft_state_->GetPrimaryRegion();
+  if (primary_region.has_value() && !config.region.has_value()) {
+    return RegisterInstanceCoordinatorStatus::REGION_REQUIRED;
   }
 
   auto data_instances = raft_state_->GetDataInstancesContext();
@@ -859,7 +865,8 @@ auto CoordinatorInstance::RegisterReplicationInstance(DataInstanceConfig config)
   // Try sending RPC now but the failure is not fatal, we will try again in the reconciliation loop
   // From the user's perspective, as soon as the log is committed to Raft logs, the in-memory state will eventually
   // become correct. Best effort here.
-  if (!new_instance->SendRpc<DemoteMainToReplicaRpc>(config.replication_client_info, curr_main_uuid)) {
+  auto const effective_client_info = EffectiveReplicationClientInfo(config, primary_region);
+  if (!new_instance->SendRpc<DemoteMainToReplicaRpc>(effective_client_info, curr_main_uuid)) {
     spdlog::warn(
         "Failed to demote instance {} to replica. The operation is still persisted in Raft logs. Sending RPC will be "
         "retried in the next iteration of the reconciliation loop.",
@@ -874,7 +881,7 @@ auto CoordinatorInstance::RegisterReplicationInstance(DataInstanceConfig config)
     DMG_ASSERT(maybe_current_main.has_value(), "Couldn't find instance {} in local storage.", *main_name);
 
     if (auto const &current_main = maybe_current_main->get();
-        !current_main.SendRpc<RegisterReplicaOnMainRpc>(curr_main_uuid, config.replication_client_info)) {
+        !current_main.SendRpc<RegisterReplicaOnMainRpc>(curr_main_uuid, effective_client_info)) {
       spdlog::warn(
           "Failed to register instance {} on the current main instance {}. The operation is still persisted in Raft "
           "logs and will be retried in the next iteration of the reconciliation loop.",
@@ -1404,7 +1411,7 @@ auto CoordinatorInstance::SetPrimaryRegion(std::string_view const region_name) c
     return SetPrimaryRegionStatus::SUCCESS;
   }
 
-  auto data_instances = raft_state_->GetDataInstancesContext();
+  auto const data_instances = raft_state_->GetDataInstancesContext();
   if (std::ranges::any_of(data_instances, [](auto const &instance) { return !instance.config.region.has_value(); })) {
     return SetPrimaryRegionStatus::INSTANCES_WITHOUT_REGION_EXIST;
   }
@@ -1414,14 +1421,8 @@ auto CoordinatorInstance::SetPrimaryRegion(std::string_view const region_name) c
     return SetPrimaryRegionStatus::REGION_HAS_NO_INSTANCES;
   }
 
-  // Every replica's mode follows from the new primary region, so it is rewritten in the same entry.
-  for (auto &instance : data_instances) {
-    instance.config.replication_client_info.replication_mode =
-        ResolveReplicationMode(instance.config.region, region_name);
-  }
   // NOLINTNEXTLINE
-  CoordinatorClusterStateDelta const delta_state{.data_instances_ = std::move(data_instances),
-                                                 .primary_region_ = std::string{region_name}};
+  CoordinatorClusterStateDelta const delta_state{.primary_region_ = std::string{region_name}};
 
   if (!raft_state_->AppendLogAndWaitForCommit(delta_state)) {
     spdlog::error("Aborting setting region {} as the primary region. Writing to Raft failed.", region_name);
@@ -1583,6 +1584,7 @@ void CoordinatorInstance::InstanceSuccessCallback(std::string_view instance_name
     // unregistered
     if (instance_state.inner_state.replicas_num_txns.has_value()) {
       auto const data_instances = raft_state_->GetDataInstancesContext();
+      auto const primary_region = raft_state_->GetPrimaryRegion();
 
       // Handle the case when an instance was registered with a log successfully committed to Raft logs but RPC message
       // for registering replica on main failed
@@ -1594,8 +1596,8 @@ void CoordinatorInstance::InstanceSuccessCallback(std::string_view instance_name
               FindReplicationInstance(raft_replica_instance.config.instance_name, repl_instances_);
           MG_ASSERT(replica_inmem_instance.has_value(), "Inconsistency found between in-memory state and Raft logs");
 
-          if (instance.SendRpc<RegisterReplicaOnMainRpc>(curr_main_uuid,
-                                                         replica_inmem_instance->get().GetReplicationClientInfo())) {
+          if (instance.SendRpc<RegisterReplicaOnMainRpc>(
+                  curr_main_uuid, EffectiveReplicationClientInfo(raft_replica_instance.config, primary_region))) {
             spdlog::info("Replica {} successfully registered on the current main {}",
                          replica_inmem_instance->get().InstanceName(),
                          instance_name);
@@ -1635,10 +1637,7 @@ void CoordinatorInstance::InstanceSuccessCallback(std::string_view instance_name
         *instance_state.inner_state.uuid != curr_main_uuid) {
       auto const data_instances_cache = raft_state_->GetDataInstancesContext();
       auto repl_clients_info =
-          data_instances_cache |
-          ranges::views::filter([&](auto const &instance) { return instance.config.instance_name != instance_name; }) |
-          ranges::views::transform([&](auto const &instance) { return instance.config.replication_client_info; }) |
-          ranges::to<ReplicationClientsInfo>();
+          EffectiveReplicationClientsInfo(data_instances_cache, instance_name, raft_state_->GetPrimaryRegion());
 
       // Promote the new main directly into the cluster's desired writing state so read-only is honored across
       // failover and restart recovery, instead of coming up writeable and being reconciled a cycle later.
@@ -1675,8 +1674,9 @@ void CoordinatorInstance::InstanceSuccessCallback(std::string_view instance_name
                  "Data instance {} not found in Raft cache",
                  instance_name);
 
-      if (!instance.SendRpc<DemoteMainToReplicaRpc>(instance_raft_cache->config.replication_client_info,
-                                                    curr_main_uuid)) {
+      if (!instance.SendRpc<DemoteMainToReplicaRpc>(
+              EffectiveReplicationClientInfo(instance_raft_cache->config, raft_state_->GetPrimaryRegion()),
+              curr_main_uuid)) {
         spdlog::warn(
             "Couldn't demote instance {} to replica. The operation will be retried in the next iteration of the "
             "reconciliation loop.",
@@ -1906,6 +1906,7 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
   // instance_name -> InstanceInfo
   std::map<std::string, replication_coordination_glue::InstanceInfo> instances_info;
 
+  auto const primary_region = raft_state_->GetPrimaryRegion();
   auto const sync_failover_only = raft_state_->GetSyncFailoverOnly();
   auto const data_instances = raft_state_->GetDataInstancesContext();
 
@@ -1914,24 +1915,24 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
   for (auto const &instance : repl_instances_) {
     auto const &instance_name = instance.InstanceName();
 
-    bool const skip_instance = [&instance_name, sync_failover_only, &data_instances]() {
-      // if sync failover is false then ASYNC instances can also be used for failover
-      if (!sync_failover_only) {
-        return false;
-      }
-      // Since there is only a small number of instances in the cluster, this search is cheap
-      auto const raft_instance = std::ranges::find_if(data_instances, [instance_name](auto const &local_instance) {
-        return local_instance.config.instance_name == instance_name;
-      });
-      MG_ASSERT(raft_instance != data_instances.cend(),
-                "In-memory instance not saved in the Raft. Please submit this bug since this isn't intended state.");
-      return raft_instance->config.replication_client_info.replication_mode ==
-             replication_coordination_glue::ReplicationMode::ASYNC;
-    }();
+    // Since there is only a small number of instances in the cluster, this search is cheap
+    auto const raft_instance = std::ranges::find_if(data_instances, [&instance_name](auto const &local_instance) {
+      return local_instance.config.instance_name == instance_name;
+    });
+    MG_ASSERT(raft_instance != data_instances.cend(),
+              "In-memory instance not saved in the Raft. Please submit this bug since this isn't intended state.");
+    auto const &raft_config = raft_instance->config;
 
-    if (skip_instance) {
-      spdlog::info("Skipping instance {} for a failover since was registered as async replica",
-                   instance.InstanceName());
+    // In cross-region mode only primary-region instances are candidates.
+    if (primary_region.has_value() && raft_config.region != primary_region) {
+      spdlog::info("Skipping instance {} for a failover since it isn't in the primary region", instance_name);
+      continue;
+    }
+
+    // If sync failover is false then ASYNC instances can also be used for failover
+    if (sync_failover_only &&
+        raft_config.replication_client_info.replication_mode == replication_coordination_glue::ReplicationMode::ASYNC) {
+      spdlog::info("Skipping instance {} for a failover since was registered as async replica", instance_name);
       continue;
     }
 
@@ -2224,10 +2225,6 @@ auto CoordinatorInstance::UpdateConfig(UpdateInstanceConfig const &config) -> Up
     }
     if (config.region.has_value()) {
       repl_instance_it->config.region = *config.region;
-      if (primary_region.has_value()) {
-        repl_instance_it->config.replication_client_info.replication_mode =
-            ResolveReplicationMode(repl_instance_it->config.region, *primary_region);
-      }
     }
 
     // NOLINTNEXTLINE

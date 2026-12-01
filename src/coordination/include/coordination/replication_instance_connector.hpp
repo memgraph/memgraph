@@ -83,12 +83,9 @@ class ReplicationInstanceConnector {
     return first.InstanceName() == second.InstanceName();
   }
 
-  auto GetReplicationClientInfo() const -> ReplicationClientInfo const & { return repl_client_info_; }
-
  private:
   ReplicationInstanceClient client_;
   mutable TimedFailureDetector timed_failure_detector_;
-  ReplicationClientInfo repl_client_info_;
 };
 
 }  // namespace memgraph::coordination

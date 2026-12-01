@@ -928,10 +928,6 @@ class CoordQueryHandler final : public query::CoordinatorQueryHandler {
       case REGION_REQUIRED:
         throw QueryRuntimeException(
             "A primary region is set, so the instance must be registered with a {} in its config.", kRegion);
-      case REPLICATION_MODE_FORBIDDEN:
-        throw QueryRuntimeException(
-            "A primary region is set, so the replication mode is derived from the instance's region. Register the "
-            "instance without AS ASYNC or AS STRICT_SYNC.");
       case STRICT_SYNC_AND_SYNC_FORBIDDEN:
         throw QueryRuntimeException(
             "Cluster cannot consists of both STRICT_SYNC and SYNC replicas. The valid cluster consists of either "
