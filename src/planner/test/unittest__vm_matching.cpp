@@ -1603,7 +1603,7 @@ TEST_F(PatternVM_Matching, ChainJustInsideTheRegisterLimitMatches) {
 }
 
 TEST_F(PatternVM_Matching, JoinThroughAPendingEntryCheckMatches) {
-  // See PatternVM_Compiler.JoinWaitsForAPendingEntryCheckThatBindsItsVariable.
+  // H(?c) joins through ?c, which only the pending check of ?a=G(?c) binds.
   auto const x = leaf(Op::Const, 1);
   auto const y = leaf(Op::Const, 2);
   auto const c = leaf(Op::Const, 3);
