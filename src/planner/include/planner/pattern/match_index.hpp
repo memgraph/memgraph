@@ -243,7 +243,9 @@ void MatcherIndex<Symbol, Analysis>::retire(std::span<EClassId const> retired) {
     }
     if (survivors_.empty()) continue;
     ids.resize(kept);
+    // Ids absorbed into one class share its survivor; set_union keeps every copy.
     std::ranges::sort(survivors_);
+    survivors_.erase(std::ranges::unique(survivors_).begin(), survivors_.end());
     merged_.clear();
     std::ranges::set_union(ids, survivors_, std::back_inserter(merged_));
     ids.swap(merged_);

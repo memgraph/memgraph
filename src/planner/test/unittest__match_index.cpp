@@ -80,6 +80,22 @@ TEST_F(MatchIndexTest, RetireKeepsTheAbsorbedClassSymbols) {
   EXPECT_EQ(EntriesFor(matcher, Op::F), std::vector{merged});
 }
 
+// Several ids absorbed into one class leave that class indexed once.
+TEST_F(MatchIndexTest, RetiringSeveralIdsOfOneClassIndexesItOnce) {
+  auto const f_a = node(Op::F, leaf(Op::A));
+  auto const f_b = node(Op::F, leaf(Op::B));
+  auto const f_c = node(Op::F, leaf(Op::C));
+  matcher.rebuild_index();
+
+  merge(f_a, f_b);
+  merge(f_b, f_c);
+  egraph.rebuild(proc_ctx_);
+  ASSERT_EQ(egraph.retired_eclasses().size(), 2U);
+  matcher.retire(egraph.retired_eclasses());
+
+  EXPECT_EQ(EntriesFor(matcher, Op::F), std::vector{egraph.find(f_a)});
+}
+
 // A merged class is one root candidate, which is what lets the symbol-rooted
 // loop drop its duplicate suppression.
 TEST_F(MatchIndexTest, MergedClassIsOneRootCandidate) {
