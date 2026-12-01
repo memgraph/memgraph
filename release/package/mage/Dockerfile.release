@@ -195,6 +195,8 @@ ARG CUSTOM_MIRROR
 
 COPY --from=python-base /usr/local/lib/python${PY_VERSION}/dist-packages /usr/local/lib/python${PY_VERSION}/dist-packages
 
+ENV MEMGRAPH_TELEMETRY_ID=DOCKER
+
 # copy script to convert to dev container
 COPY make-dev-container.sh /make-dev-container.sh
 
