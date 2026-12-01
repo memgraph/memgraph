@@ -188,6 +188,11 @@ BENCHMARK_DEFINE_F(RealisticFixture, Saturate)(benchmark::State &state) {
     state.ResumeTiming();
     auto result = rewriter_->saturate_full(RewriteConfig::Default());
     benchmark::DoNotOptimize(result);
+    // A run stopped by a limit timed part of a saturation, not one.
+    if (!result.saturated()) {
+      state.SkipWithError("did not saturate within the default limits");
+      break;
+    }
   }
 }
 
