@@ -579,6 +579,22 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
     return false;
   }
 
+  // The subject and each dynamic label's expression are parts, as the three of an `IfOperator`.
+  bool PreVisit(LabelsTest &labels_test) override {
+    std::vector<ExpressionPart> parts;
+    auto add_part = [&](Expression *expression) {
+      expression->Accept(*this);
+      parts.push_back({.expression = expression, .has_aggregation = has_aggregation_.back()});
+      has_aggregation_.pop_back();
+    };
+    add_part(labels_test.expression_);
+    if (const auto *term = labels_test.Term()) {
+      term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { add_part(leaf.expression); });
+    }
+    has_aggregation_.emplace_back(AddGroupingKeys(parts));
+    return false;
+  }
+
   bool PostVisit(Function &function) override {
     MG_ASSERT(function.arguments_.size() <= has_aggregation_.size(),
               "Expected as many has_aggregation_ flags as there are"

@@ -12,10 +12,12 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -23,6 +25,12 @@
 #include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
+
+namespace detail {
+/// `T` is `U`, const or not.
+template <typename T, typename U>
+concept SameIgnoringConst = std::same_as<std::remove_const_t<T>, U>;
+}  // namespace detail
 
 class Expression;
 
@@ -111,9 +119,9 @@ struct LabelTerm {
   /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
-  /// Calls `fn` on every `Dynamic` leaf, in written order.
-  template <typename Fn>
-  void ForEachDynamic(const Fn &fn) const;
+  /// Calls `fn` on every `Dynamic` leaf, in written order; a mutable term passes mutable leaves.
+  template <typename Self, typename Fn>
+  void ForEachDynamic(this Self &self, const Fn &fn);
 
   /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one.
   template <typename Pred>
@@ -146,20 +154,24 @@ bool LabelTerm::AnyDynamic(const Pred &pred) const {
                     node);
 }
 
-template <typename Fn>
-void LabelTerm::ForEachDynamic(const Fn &fn) const {
-  auto each_operand = [&](const std::vector<LabelTerm> &operands) {
-    for (const auto &operand : operands) operand.ForEachDynamic(fn);
+template <typename Self, typename Fn>
+void LabelTerm::ForEachDynamic(this Self &self, const Fn &fn) {
+  // A `Not` holds its operand by pointer, so the term's constness is restored by hand.
+  using Term = std::conditional_t<std::is_const_v<Self>, const LabelTerm, LabelTerm>;
+  auto each_operand = [&](auto &operands) {
+    for (auto &operand : operands) operand.ForEachDynamic(fn);
   };
   std::visit(utils::Overloaded{
-                 [&](const Dynamic &leaf) { fn(leaf); },
-                 [&](const And &conjunction) { each_operand(conjunction.operands); },
-                 [&](const Or &disjunction) { each_operand(disjunction.operands); },
-                 [&](const Not &negation) { negation.operand->ForEachDynamic(fn); },
-                 [](const Label &) {},
-                 [](const Wildcard &) {},
+                 [&](detail::SameIgnoringConst<Dynamic> auto &leaf) { fn(leaf); },
+                 [&](detail::SameIgnoringConst<And> auto &conjunction) { each_operand(conjunction.operands); },
+                 [&](detail::SameIgnoringConst<Or> auto &disjunction) { each_operand(disjunction.operands); },
+                 [&](detail::SameIgnoringConst<Not> auto &negation) {
+                   static_cast<Term &>(*negation.operand).ForEachDynamic(fn);
+                 },
+                 [](detail::SameIgnoringConst<Label> auto &) {},
+                 [](detail::SameIgnoringConst<Wildcard> auto &) {},
              },
-             node);
+             self.node);
 }
 
 }  // namespace memgraph::query

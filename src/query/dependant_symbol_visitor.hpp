@@ -201,7 +201,12 @@ class DependantSymbolVisitor : public ExpressionVisitor<void> {
     dependencies_.erase(single.identifier_->symbol_pos_);
   }
 
-  void Visit(LabelsTest &labels_test) override { labels_test.expression_->Accept(*this); }
+  void Visit(LabelsTest &labels_test) override {
+    labels_test.expression_->Accept(*this);
+    if (const auto *term = labels_test.Term()) {
+      term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(*this); });
+    }
+  }
 
   void Visit(EdgeTypesTest &edgetype_test) override { edgetype_test.expression_->Accept(*this); }
 

@@ -94,8 +94,10 @@ bool SameLabelTerm(LabelTerm const &lhs, LabelTerm const &rhs) {
   if (auto const *negation = lhs.As<LabelTerm::Not>()) {
     return SameLabelTerm(*negation->operand, *rhs.As<LabelTerm::Not>()->operand);
   }
-  // What remains is a label named by an expression, which this does not compare.
-  return false;
+  // A label named by an expression: its expression is a child (`LabelsTestChildren`), compared there.
+  auto const &dynamic = std::get<LabelTerm::Dynamic>(lhs.node);
+  auto const &other = std::get<LabelTerm::Dynamic>(rhs.node);
+  return dynamic.quantifier == other.quantifier && dynamic.property_lookup == other.property_lookup;
 }
 
 bool SameKeys(MapElements const &lhs, MapElements const &rhs) {
@@ -120,11 +122,21 @@ std::vector<Expression **> BinaryChildren(Expression &expr) {
   return {&op.expression1_, &op.expression2_};
 }
 
-// Every unary operator, a property lookup, a label test and an all-properties lookup each read one expression, and
+// Every unary operator, a property lookup and an all-properties lookup each read one expression, and
 // each names it the same.
 template <typename TKind>
 std::vector<Expression **> OneChild(Expression &expr) {
   return {&static_cast<TKind &>(expr).expression_};
+}
+
+// The subject, then each dynamic label's expression in written order.
+std::vector<Expression **> LabelsTestChildren(Expression &expr) {
+  auto &labels_test = static_cast<LabelsTest &>(expr);
+  std::vector<Expression **> children{&labels_test.expression_};
+  if (auto *term = labels_test.Term()) {
+    term->ForEachDynamic([&](LabelTerm::Dynamic &leaf) { children.push_back(&leaf.expression); });
+  }
+  return children;
 }
 
 template <typename TKind, auto TMember>
@@ -247,7 +259,7 @@ auto const kRules = std::array{
 
     KindRules{
         .kind = &PropertyLookup::kType, .children = OneChild<PropertyLookup>, .same_own_fields = SamePropertyLookup},
-    KindRules{.kind = &LabelsTest::kType, .children = OneChild<LabelsTest>, .same_own_fields = SameLabelsTest},
+    KindRules{.kind = &LabelsTest::kType, .children = LabelsTestChildren, .same_own_fields = SameLabelsTest},
     KindRules{
         .kind = &AllPropertiesLookup::kType, .children = OneChild<AllPropertiesLookup>, .same_own_fields = NoOwnFields},
     KindRules{.kind = &IfOperator::kType, .children = IfChildren, .same_own_fields = NoOwnFields},

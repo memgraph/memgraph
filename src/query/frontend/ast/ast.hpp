@@ -1177,6 +1177,9 @@ class LabelsTest : public Expression {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       expression_->Accept(visitor);
+      if (const auto *term = Term()) {
+        term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(visitor); });
+      }
     }
     return visitor.PostVisit(*this);
   }
@@ -1195,6 +1198,8 @@ class LabelsTest : public Expression {
 
   /// The label expression this tests whole, or nullptr for plain labels.
   const LabelTerm *Term() const { return std::get_if<LabelTerm>(&test_); }
+
+  LabelTerm *Term() { return std::get_if<LabelTerm>(&test_); }
 
   Expression *expression_{nullptr};
   /// Plain labels, which index selection reads and filter collection merges into, or a label expression they
