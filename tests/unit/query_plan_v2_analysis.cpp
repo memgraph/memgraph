@@ -419,6 +419,47 @@ TEST_F(RefreshAnalysis, ContradictoryDerivedLengthsInOneClassThrow) {
   EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
 }
 
+TEST_F(RefreshAnalysis, ContradictoryRangeLengthsInOneClassThrow) {
+  // range(?, ?) twice, proved equal while the bounds were unknown; the bounds
+  // then make one range 1..3 and the other 1..5.
+  auto const lo_a = eg_.MakeParameterLookup(0);
+  auto const hi_a = eg_.MakeParameterLookup(1);
+  auto const lo_b = eg_.MakeParameterLookup(2);
+  auto const hi_b = eg_.MakeParameterLookup(3);
+  auto const range_a = eg_.MakeFunction("range", {lo_a, hi_a}, /*is_pure=*/true);
+  auto const range_b = eg_.MakeFunction("range", {lo_b, hi_b}, /*is_pure=*/true);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  auto const integer = [&](int64_t v) { return id(eg_.MakeLiteral(ExternalPropertyValue{v})); };
+  core.merge(id(range_a), id(range_b));
+  core.merge(id(lo_a), integer(1));
+  core.merge(id(hi_a), integer(3));
+  core.merge(id(lo_b), integer(1));
+  core.merge(id(hi_b), integer(5));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
+TEST_F(RefreshAnalysis, ContradictorySizesInOneClassThrow) {
+  // size(?) twice, proved equal while the lists were unknown; the lists then
+  // prove to hold 1 and 3 elements.
+  auto const list_a = eg_.MakeParameterLookup(0);
+  auto const list_b = eg_.MakeParameterLookup(1);
+  auto const size_a = eg_.MakeFunction("size", {list_a}, /*is_pure=*/true);
+  auto const size_b = eg_.MakeFunction("size", {list_b}, /*is_pure=*/true);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  core.merge(id(size_a), id(size_b));
+  core.merge(id(list_a), id(ListLiteral(1)));
+  core.merge(id(list_b), id(ListLiteral(3)));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
 TEST_F(RefreshAnalysis, AConcatenationOverAnUnknownListFixesNoLength) {
   auto const concat = eg_.MakeAdd(ListLiteral(2), eg_.MakeParameterLookup(0));
   eg_.RefreshAnalysis();
