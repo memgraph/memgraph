@@ -1305,6 +1305,10 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           with_engine_lock([&] { PublishCommit(durability_commit_timestamp, engine_guard); });
           // After publish: main's commit_ts_info_ is bumped in PublishCommit; replica caches must not lead it.
           replicating_txn.UpdateCommitTsInfo();
+          for (auto const &failure : replicating_txn.FinalizeFailures()) {
+            mem_storage->metric_handles_.replication_failures.Increment(
+                failure.name, metrics::ReplicationFailureOutcome::COMMITTED, ToMetricReason(failure.reason));
+          }
         }
 
         return {};

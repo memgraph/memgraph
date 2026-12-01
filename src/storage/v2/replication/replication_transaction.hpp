@@ -107,6 +107,9 @@ class TransactionReplication {
   // Must be called after CollectShipResults and FinalizeTransaction (if applicable), and before UpdateCommitTsInfo.
   auto CollectAllFailures() -> std::vector<ReplicaFailure>;
 
+  // Replicas that confirmed the prepare phase but not the finalize phase of a committed transaction.
+  auto FinalizeFailures() const -> std::vector<ReplicaFailure> const & { return finalize_failures_; }
+
   // Advance-only merges each successfully-committed (non-ASYNC) replica's cached progress to this transaction's
   // absolute (last_durable_ts, num_committed_txns) via CommitTsInfo::Max, skipping replicas in failed_replicas_.
   // ASYNC replicas instead update their cache during durability-file recovery. Must be called after CollectAllFailures.
