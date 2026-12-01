@@ -91,8 +91,7 @@ struct PassInput {
 
 /// Times one rewrite pass over a fresh graph per input: every rule matched and
 /// applied, then the rebuild, the index retiring and adding classes, and the
-/// analysis refresh, as a pass of saturation runs them. The Rust benchmarks of
-/// the same names time the same pass the same way, so the two compare.
+/// analysis refresh, as a pass of saturation runs them.
 template <typename BuildFn>
 void TimeOnePass(benchmark::State &state, std::size_t batch_size, BuildFn build, TestRuleSet const &rules) {
   TimeBatched(

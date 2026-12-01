@@ -48,9 +48,8 @@ void TimeBatched(benchmark::State &state, std::size_t batch_size, Make &&make, R
 
 /// A batch big enough to amortise the two clock reads over small inputs, and
 /// small enough that its inputs stay in cache until they run: a large input
-/// gets a batch of its own, as Criterion's batched iteration gives the Rust
-/// benchmarks. A batch of large inputs runs the first ones cold, after the
-/// later ones have pushed them out, and times the cache, not the work.
+/// gets a batch of its own. A batch of large inputs runs the first ones cold,
+/// after the later ones have pushed them out, and times the cache, not the work.
 constexpr auto BatchFor(std::int64_t elements) -> std::size_t {
   constexpr std::int64_t kBudget = 1 << 12;
   return static_cast<std::size_t>(std::clamp<std::int64_t>(kBudget / std::max<std::int64_t>(elements, 1), 1, 256));
