@@ -61,30 +61,14 @@ class NameIdMapper {
   /// @throw std::bad_alloc if unable to insert a new mapping
   virtual uint64_t NameToId(const std::string_view name) {
     auto name_to_id_acc = name_to_id_.access();
-    auto found = name_to_id_acc.find(name);
-    uint64_t id;
-    if (found == name_to_id_acc.end()) {
-      uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
-      // Try to insert the mapping with the `new_id`, but use the id that is in
-      // the object itself. The object that cointains the mapping is designed to
-      // be a map, so that if the inserted name already exists `insert` will
-      // return an iterator to the existing item. This prevents assignment of
-      // two IDs to the same name when the mapping is being inserted
-      // concurrently from two threads. One ID is wasted in that case, though.
-      id = name_to_id_acc.insert({std::string(name), new_id}).first->id;
-    } else {
-      id = found->id;
+    if (auto found = name_to_id_acc.find(name); found != name_to_id_acc.end()) {
+      // id->name is inserted before name->id, so a visible name->id entry has its id->name entry.
+      return found->id;
     }
-    auto id_to_name_acc = id_to_name_.access();
-    // We have to try to insert the ID to name mapping even if we are not the
-    // one who assigned the ID because we have to make sure that after this
-    // method returns that both mappings exist.
-    if (!id_to_name_acc.contains(id)) {
-      // We first try to find the `id` in the map to avoid making an unnecessary
-      // temporary memory allocation when the object already exists.
-      id_to_name_acc.insert({id, std::string(name)});
-    }
-    return id;
+    const uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
+    // If another thread inserts the name first, `insert` returns its id; `new_id` and its id->name entry go unused.
+    id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
+    return name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first->id;
   }
 
   /// This method unlike NameToId does not insert the new property id if not found
