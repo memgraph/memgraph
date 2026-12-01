@@ -13,6 +13,6 @@
 12:	Jump @14
 13:	NextParent rn2, @8
 14:	CheckSymbolArity rn2, H (sym[2]), 1, @13
-15:	Yield (mark slot[0]), @8
+15:	Yield @8
 16:	Halt
 

@@ -6,6 +6,6 @@
 5:	CheckSymbolArity rn0, F (sym[0]), 2, @4
 6:	LoadChildBind rc1, rn0, 0, slot[0]
 7:	LoadChildBind rc2, rn0, 1, slot[1]
-8:	Yield (mark slot[1]), @4
+8:	Yield @4
 9:	Halt
 

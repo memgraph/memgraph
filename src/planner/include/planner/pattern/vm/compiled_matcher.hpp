@@ -50,10 +50,6 @@ class CompiledMatcherBase {
   /// meaning ?y (slot 1) is bound first, then ?z (slot 2), then ?x (slot 0).
   [[nodiscard]] auto binding_order() const -> std::span<SlotIdx const> { return binding_order_; }
 
-  /// Inverse mapping: slot index -> order position.
-  /// For binding_order [1, 2, 0], slot_to_order returns [2, 0, 1].
-  [[nodiscard]] auto slot_to_order() const -> std::span<uint8_t const> { return slot_to_order_; }
-
   /// Get VMState configuration for this pattern
   [[nodiscard]] auto state_config() const -> VMStateConfig;
 
@@ -65,7 +61,6 @@ class CompiledMatcherBase {
   std::size_t num_eclass_regs_ = 0;     // Registers holding e-class IDs
   std::size_t num_enode_regs_ = 0;      // Registers holding e-node IDs (and iteration state)
   std::vector<SlotIdx> binding_order_;  // Order in which slots are bound during matching
-  std::vector<uint8_t> slot_to_order_;  // Inverse: slot index -> order position (O(n) vs O(n²))
   VarSlotMap var_slots_;                // Variable to slot index mapping
 };
 
@@ -84,7 +79,6 @@ class CompiledMatcherBase {
 /// - num_enode_regs(): E-node registers needed
 /// - symbols(): Symbol table for CheckSymbolArity/IterSymbolEClasses instructions
 /// - binding_order(): Order slots are bound
-/// - slot_to_order(): Inverse of binding_order()
 ///
 /// @tparam Symbol The symbol type (must match PatternsCompiler and VMExecutor)
 ///

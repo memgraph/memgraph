@@ -31,20 +31,10 @@ CompiledMatcherBase::CompiledMatcherBase(std::vector<Instruction> code, std::siz
       std::ranges::any_of(code_, [size = code_.size()](Instruction const &i) { return i.target >= size; })) {
     throw std::logic_error("malformed pattern bytecode: a jump leaves the code or the code can run off its end");
   }
-  // Compute inverse mapping: slot -> order position
-  // For binding_order [1, 2, 0], slot_to_order_ becomes [2, 0, 1]
-  // meaning slot 0 is bound at position 2, slot 1 at position 0, slot 2 at position 1
-  slot_to_order_.resize(var_slots_.size());
-  for (std::size_t order_idx = 0; order_idx < binding_order_.size(); ++order_idx) {
-    slot_to_order_[value_of(binding_order_[order_idx])] = static_cast<uint8_t>(order_idx);
-  }
 }
 
 auto CompiledMatcherBase::state_config() const -> VMStateConfig {
-  return {.num_eclass_regs = num_eclass_regs_,
-          .num_enode_regs = num_enode_regs_,
-          .binding_order = binding_order_,
-          .slot_to_order = slot_to_order_};
+  return {.num_eclass_regs = num_eclass_regs_, .num_enode_regs = num_enode_regs_, .num_slots = var_slots_.size()};
 }
 
 }  // namespace memgraph::planner::core::pattern::vm

@@ -1,10 +1,10 @@
 0:	IterSymbolEClasses rc0, A (sym[0]), @8
 1:	Jump @3
 2:	NextSymbolEClass rc0, @8
-3:	BindSlot slot[0], rc0, @2
+3:	BindSlot slot[0], rc0
 4:	IterENodes rn0, rc0, @6
 5:	NextENode rn0, @2
 6:	CheckSymbolArity rn0, A (sym[0]), 0, @5
-7:	Yield (mark slot[0]), @2
+7:	Yield @2
 8:	Halt
 

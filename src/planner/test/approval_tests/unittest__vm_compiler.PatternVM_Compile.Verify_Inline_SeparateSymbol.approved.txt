@@ -14,7 +14,7 @@
 13:	NextParent rn2, @4
 14:	CheckSymbolArity rn2, Ident (sym[2]), 1, @13
 15:	GetENodeEClass rc3, rn2
-16:	BindSlot slot[2], rc3, @13
-17:	Yield (mark slot[2]), @13
+16:	BindSlot slot[2], rc3
+17:	Yield @13
 18:	Halt
 

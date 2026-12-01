@@ -99,7 +99,7 @@ class PatternsCompilerBase {
   /// Result of emitting eclass-level iteration + optional root binding.
   struct EClassSetup {
     EClassReg eclass_reg;
-    InstrAddr exhaust;  // eclass-level exhaustion backtrack (MarkSeen if present, else loop)
+    InstrAddr loop;  // the e-class loop's NextX, where what follows backtracks
   };
 
   /// Result of emitting symbol structure (iteration, checks, children).
@@ -118,15 +118,8 @@ class PatternsCompilerBase {
   // Symbol-independent methods
   // ============================================================================
 
-  /// Result of an iteration loop emission.
-  struct IterLoopAddrs {
-    InstrAddr exhaust;  ///< Where inner exhaustion backtracks (MarkSeen if present, else NextX)
-    InstrAddr loop;     ///< NextX address (BindSlot failure backtracks here directly)
-  };
-
-  /// Emit iteration loop: IterX, Jump, [MarkSeen,] NextX, patch-jump.
-  auto emit_iter_loop(Instruction iter_instr, Instruction next_instr, std::optional<SlotIdx> mark_slot = std::nullopt)
-      -> IterLoopAddrs;
+  /// Emit iteration loop: IterX, Jump, NextX, patch-jump. Answers the NextX's address.
+  auto emit_iter_loop(Instruction iter_instr, Instruction next_instr) -> InstrAddr;
 
   /// Allocate an e-class register
   auto alloc_eclass_reg() -> EClassReg;
@@ -150,12 +143,6 @@ class PatternsCompilerBase {
   auto emit_var_binding(PatternVar var, EClassReg eclass_reg, InstrAddr backtrack) -> InstrAddr;
   /// Record `var`, not yet seen, as bound in `eclass_reg`; answers its slot.
   auto bind_new_var(PatternVar var, EClassReg eclass_reg) -> SlotIdx;
-
-  /// Returns slot for MarkSeen if var is not the last unbound slot (Yield handles the last).
-  [[nodiscard]] auto last_unbound_slot(PatternVar var) const -> std::optional<SlotIdx> {
-    if (seen_vars_.size() + 1 == slot_map_.size()) return std::nullopt;
-    return get_slot(var);
-  }
 
   /// Emit IterAllEClasses loop + binding for an unbound variable root.
   auto emit_var_eclass_iter(PatternVar var, InstrAddr backtrack) -> EClassSetup;
@@ -226,7 +213,6 @@ class PatternsCompilerBase {
 //   - slots[i] maps to pattern variables per CompiledMatcher::var_slots()
 //   - num_slots() equals the number of distinct variables across all patterns
 //   - binding_order() returns the order slots are bound during execution
-//   - slot_to_order() maps slot index to its position in binding_order (for clearing)
 //   - BindSlot always uses slot indices in [0, num_slots())
 //
 // ### 5. Iteration Pairing Contract
@@ -405,7 +391,7 @@ auto PatternsCompiler<Symbol>::compile_patterns(std::span<Pattern<Symbol> const>
   auto backtrack_addr = emit_patterns(effective, plan);
 
   // Emit yield and continue loop
-  emit(Instruction::yield(binding_order_.back(), backtrack_addr));
+  emit(Instruction::yield(backtrack_addr));
 
   // Emit halt and patch placeholders
   auto halt_pos = emit(Instruction::halt());
@@ -656,8 +642,8 @@ auto PatternsCompiler<Symbol>::emit_eclass_iter_fragment(Pattern<Symbol> const &
                  },
                  decision.binding,
                  pattern[decision.node]);
-  ps = {.eclass_reg = setup.eclass_reg, .eclass_exhaust = setup.exhaust};
-  return setup.exhaust;
+  ps = {.eclass_reg = setup.eclass_reg, .eclass_exhaust = setup.loop};
+  return setup.loop;
 }
 
 template <typename Symbol>
@@ -676,8 +662,7 @@ auto PatternsCompiler<Symbol>::emit_parent_walk_fragment(Pattern<Symbol> const &
 
     // Iterate parents of current e-class.
     auto loop_pos = emit_iter_loop(Instruction::iter_parents(parent_reg, current_eclass_reg, backtrack_addr),
-                                   Instruction::next_parent(parent_reg, backtrack_addr))
-                        .loop;
+                                   Instruction::next_parent(parent_reg, backtrack_addr));
 
     // Check symbol and arity.
     emit(
@@ -765,10 +750,8 @@ auto PatternsCompiler<Symbol>::emit_symbol_node(Pattern<Symbol> const &pattern, 
                                                 SymbolWithChildren<Symbol> const &sym, EClassReg eclass_reg,
                                                 InstrAddr backtrack, std::optional<InstrAddr> bind_backtrack)
     -> InstrAddr {
-  // Bind this node BEFORE iteration if it has a binding.
-  // The e-class is the same for all e-nodes in the iteration, so we bind once.
-  // BindSlot backtracks directly to outer NextX; inner exhaustion backtracks
-  // through the MarkSeen trampoline (the original backtrack).
+  // Bind this node before iterating its e-nodes: they share the e-class, so
+  // one binding serves them all.
   if (auto binding = pattern.binding_for(node_id)) {
     emit_var_binding(*binding, eclass_reg, bind_backtrack.value_or(backtrack));
   }
@@ -782,19 +765,18 @@ auto PatternsCompiler<Symbol>::emit_symbol_eclass_iter(SymbolWithChildren<Symbol
     -> EClassSetup {
   auto sym_idx = get_symbol_index(sym.sym);
   auto eclass_reg = alloc_eclass_reg();
-  // No mark: retirement leaves each live e-class named by one id, so the loop
-  // cannot repeat a settled candidate. It can repeat one merged earlier in the
-  // same pass, before retirement runs; Yield drops the repeated tuple, so that
-  // costs a wasted traversal, not a duplicate match.
-  auto [exhaust, loop] = emit_iter_loop(Instruction::iter_symbol_eclasses(eclass_reg, sym_idx, backtrack),
-                                        Instruction::next_symbol_eclass(eclass_reg, backtrack),
-                                        std::nullopt);
+  // Retirement leaves each live e-class named by one id, so the loop cannot
+  // repeat a settled candidate. It can repeat one merged earlier in the same
+  // pass, before retirement runs; Yield drops the repeated tuple, so that costs
+  // a wasted traversal, not a duplicate match.
+  auto const loop = emit_iter_loop(Instruction::iter_symbol_eclasses(eclass_reg, sym_idx, backtrack),
+                                   Instruction::next_symbol_eclass(eclass_reg, backtrack));
 
   if (binding) {
     emit_var_binding(*binding, eclass_reg, loop);
   }
 
-  return {eclass_reg, exhaust};
+  return {.eclass_reg = eclass_reg, .loop = loop};
 }
 
 template <typename Symbol>
@@ -805,8 +787,7 @@ auto PatternsCompiler<Symbol>::emit_symbol_structure(Pattern<Symbol> const &patt
   auto enode_reg = alloc_enode_reg();
 
   auto loop_pos = emit_iter_loop(Instruction::iter_enodes(enode_reg, eclass_reg, InstrAddr{0}),
-                                 Instruction::next_enode(enode_reg, backtrack))
-                      .loop;
+                                 Instruction::next_enode(enode_reg, backtrack));
 
   emit(Instruction::check_symbol_arity(enode_reg, sym_idx, static_cast<uint8_t>(sym.children.size()), loop_pos));
 

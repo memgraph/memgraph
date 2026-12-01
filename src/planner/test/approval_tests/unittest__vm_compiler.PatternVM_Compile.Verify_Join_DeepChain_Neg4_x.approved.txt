@@ -24,6 +24,6 @@
 23:	Jump @25
 24:	NextParent rn4, @19
 25:	CheckSymbolArity rn4, Neg (sym[1]), 1, @24
-26:	Yield (mark slot[0]), @4
+26:	Yield @4
 27:	Halt
 

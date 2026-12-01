@@ -11,11 +11,11 @@
 10:	NextParent rn1, @4
 11:	CheckSymbolArity rn1, B (sym[1]), 1, @10
 12:	GetENodeEClass rc3, rn1
-13:	BindSlot slot[2], rc3, @10
+13:	BindSlot slot[2], rc3
 14:	IterParents rn2, rc3, @10
 15:	Jump @17
 16:	NextParent rn2, @10
 17:	CheckSymbolArity rn2, A (sym[2]), 1, @16
-18:	Yield (mark slot[2]), @16
+18:	Yield @16
 19:	Halt
 

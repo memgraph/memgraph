@@ -524,4 +524,71 @@ TEST_F(PatternVM_Compiler, JoinWaitsForAPendingEntryCheckThatBindsItsVariable) {
   ExpectValidBytecode(compiled);
 }
 
+namespace {
+
+/// Collects the failures a validator reports.
+struct Failures {
+  std::vector<std::string> messages;
+
+  template <typename... Args>
+  void fail(fmt::format_string<Args...> fmt, Args &&...args) {
+    messages.push_back(fmt::format(fmt, std::forward<Args>(args)...));
+  }
+};
+
+/// F(?x) over a symbol loop and an e-node loop that binds ?x; Yield resumes at `resume`.
+auto YieldResumingAt(uint16_t resume) -> std::vector<Instruction> {
+  return {
+      Instruction::iter_symbol_eclasses(EClassReg{0}, 0, InstrAddr{7}),
+      Instruction::jmp(InstrAddr{3}),
+      Instruction::next_symbol_eclass(EClassReg{0}, InstrAddr{7}),
+      Instruction::iter_enodes(ENodeReg{0}, EClassReg{0}, InstrAddr{5}),
+      Instruction::next_enode(ENodeReg{0}, InstrAddr{2}),
+      Instruction::load_child_bind(EClassReg{1}, ENodeReg{0}, 0, SlotIdx{0}),
+      Instruction::yield(InstrAddr{resume}),
+      Instruction::halt(),
+  };
+}
+
+auto YieldResumeFailures(std::span<Instruction const> code) -> std::vector<std::string> {
+  auto const symbols = std::array{Op::F};
+  Failures failures;
+  ValidateYieldResumeCoversBindings(failures, code, LazyDisassembly<Op>{code, symbols});
+  return failures.messages;
+}
+
+}  // namespace
+
+TEST(PatternVM_Compiler_Validation, YieldMayResumeAtTheLoopThatBinds) {
+  EXPECT_TRUE(YieldResumeFailures(YieldResumingAt(4)).empty());
+}
+
+TEST(PatternVM_Compiler_Validation, YieldMustNotResumePastALoopThatBinds) {
+  // Resuming at the symbol loop skips the other e-nodes of the class, and the
+  // values of ?x they hold.
+  auto const failures = YieldResumeFailures(YieldResumingAt(2));
+  ASSERT_EQ(failures.size(), 1);
+  EXPECT_TRUE(failures[0].starts_with("Yield at 6 resumes at 2, skipping the loop at 4")) << failures[0];
+}
+
+TEST(PatternVM_Compiler_Validation, YieldMayResumePastALoopThatOnlyChecks) {
+  // F(?x) where ?x's class must hold an e-node: the inner loop only proves one
+  // exists, and ?x comes from the outer e-node, so its other alternatives
+  // repeat the tuple.
+  auto const code = std::vector{
+      Instruction::iter_symbol_eclasses(EClassReg{0}, 0, InstrAddr{10}),
+      Instruction::jmp(InstrAddr{3}),
+      Instruction::next_symbol_eclass(EClassReg{0}, InstrAddr{10}),
+      Instruction::iter_enodes(ENodeReg{0}, EClassReg{0}, InstrAddr{5}),
+      Instruction::next_enode(ENodeReg{0}, InstrAddr{2}),
+      Instruction::load_child(EClassReg{1}, ENodeReg{0}, 0),
+      Instruction::iter_enodes(ENodeReg{1}, EClassReg{1}, InstrAddr{8}),
+      Instruction::next_enode(ENodeReg{1}, InstrAddr{4}),
+      Instruction::bind_slot(SlotIdx{0}, EClassReg{1}),
+      Instruction::yield(InstrAddr{4}),
+      Instruction::halt(),
+  };
+  EXPECT_TRUE(YieldResumeFailures(code).empty());
+}
+
 }  // namespace memgraph::planner::core

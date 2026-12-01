@@ -21,6 +21,6 @@
 20:	CheckEClassEq rc5, rc2, @17
 21:	LoadChild rc6, rn2, 1
 22:	CheckSlot slot[2], rc6, @17
-23:	Yield (mark slot[2]), @10
+23:	Yield @10
 24:	Halt
 

@@ -18,6 +18,6 @@
 17:	CheckSymbolArity rn2, H (sym[2]), 2, @16
 18:	LoadChild rc4, rn2, 0
 19:	CheckEClassEq rc4, rc2, @16
-20:	Yield (mark slot[1]), @4
+20:	Yield @4
 21:	Halt
 

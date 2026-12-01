@@ -97,7 +97,6 @@ constexpr auto has_backtrack_target(VMOp op) -> bool {
     case VMOp::NextSymbolEClass:
     case VMOp::NextParent:
     case VMOp::CheckSymbolArity:
-    case VMOp::BindSlot:
     case VMOp::CheckSlot:
     case VMOp::CheckEClassEq:
       return true;
@@ -116,9 +115,7 @@ constexpr auto bound_slot(Instruction const &instr) -> std::optional<uint8_t> {
   return std::nullopt;
 }
 
-constexpr auto is_valid_backtrack_target(VMOp op) -> bool {
-  return is_next_op(op) || op == VMOp::MarkSeen || op == VMOp::Halt;
-}
+constexpr auto is_valid_backtrack_target(VMOp op) -> bool { return is_next_op(op) || op == VMOp::Halt; }
 
 constexpr auto iter_to_next(VMOp op) -> VMOp {
   switch (op) {
@@ -233,7 +230,6 @@ struct CompiledMatcherInfo {
   std::size_t num_eclass_regs = 0;
   std::size_t num_enode_regs = 0;
   std::span<SlotIdx const> binding_order;
-  std::span<uint8_t const> slot_to_order;
 };
 
 // ============================================================================
@@ -291,8 +287,7 @@ void ValidateIndexBounds(Reporter &r, std::span<Instruction const> code, Compile
     }
 
     // Slot bounds
-    if (instr.op == VMOp::BindSlot || instr.op == VMOp::CheckSlot || instr.op == VMOp::MarkSeen ||
-        instr.op == VMOp::Yield || instr.op == VMOp::LoadChildBind) {
+    if (instr.op == VMOp::BindSlot || instr.op == VMOp::CheckSlot || instr.op == VMOp::LoadChildBind) {
       if (info.num_slots > 0) {
         auto const slot = instr.op == VMOp::LoadChildBind ? instr.aux : instr.arg;
         r.expect_lt(slot,
@@ -359,14 +354,14 @@ void ValidateIndexBounds(Reporter &r, std::span<Instruction const> code, Compile
 // Phase 2: Jump target semantics (safe to index code[target] after Phase 1)
 // ============================================================================
 
-/// Backtrack targets point to NextX, MarkSeen, or Halt.
+/// Backtrack targets point to NextX or Halt.
 template <typename Reporter>
 void ValidateBacktracksToNextOrHalt(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {
     if (!has_backtrack_target(code[i].op)) continue;
     auto target = code[i].target;
     r.expect_true(is_valid_backtrack_target(code[target].op),
-                  "Backtrack at {} ({}) targets {} ({}), expected NextX, MarkSeen, or Halt\nBytecode:\n{}",
+                  "Backtrack at {} ({}) targets {} ({}), expected NextX or Halt\nBytecode:\n{}",
                   i,
                   op_name(code[i].op),
                   target,
@@ -375,7 +370,7 @@ void ValidateBacktracksToNextOrHalt(Reporter &r, std::span<Instruction const> co
   }
 }
 
-/// Jump semantics: backward→NextX/MarkSeen, forward→skips over NextX/MarkSeen.
+/// Jump semantics: backward→NextX, forward→skips over a NextX.
 template <typename Reporter>
 void ValidateJumpTargetSemantics(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {
@@ -383,8 +378,8 @@ void ValidateJumpTargetSemantics(Reporter &r, std::span<Instruction const> code,
     auto target = code[i].target;
 
     if (target <= i) {
-      r.expect_true(is_next_op(code[target].op) || code[target].op == VMOp::MarkSeen,
-                    "Backward Jump at {} targets {} ({}), expected NextX or MarkSeen\nBytecode:\n{}",
+      r.expect_true(is_next_op(code[target].op),
+                    "Backward Jump at {} targets {} ({}), expected NextX\nBytecode:\n{}",
                     i,
                     target,
                     op_name(code[target].op),
@@ -392,13 +387,13 @@ void ValidateJumpTargetSemantics(Reporter &r, std::span<Instruction const> code,
     } else {
       bool skips_relevant = false;
       for (auto j = i + 1; j < target; ++j) {
-        if (is_next_op(code[j].op) || code[j].op == VMOp::MarkSeen) {
+        if (is_next_op(code[j].op)) {
           skips_relevant = true;
           break;
         }
       }
       r.expect_true(skips_relevant,
-                    "Forward Jump at {} targets {} but does not skip over any NextX or MarkSeen\nBytecode:\n{}",
+                    "Forward Jump at {} targets {} but does not skip over any NextX\nBytecode:\n{}",
                     i,
                     target,
                     bc);
@@ -431,22 +426,6 @@ void ValidateNextBacktracksEarlierOrHalt(Reporter &r, std::span<Instruction cons
           op_name(target_op),
           target,
           bc);
-    }
-  }
-}
-
-/// BindSlot/CheckSlot never target MarkSeen (MarkSeen is for inner exhaustion, not binding failure).
-template <typename Reporter>
-void ValidateBindSlotCheckSlotSkipMarkSeen(Reporter &r, std::span<Instruction const> code, auto const &bc) {
-  for (std::size_t i = 0; i < code.size(); ++i) {
-    if (code[i].op != VMOp::BindSlot && code[i].op != VMOp::CheckSlot) continue;
-    auto target = code[i].target;
-    if (target < code.size() && code[target].op == VMOp::MarkSeen) {
-      r.fail("{} at {} targets MarkSeen at {} -- should target NextX directly\nBytecode:\n{}",
-             op_name(code[i].op),
-             i,
-             target,
-             bc);
     }
   }
 }
@@ -579,10 +558,6 @@ void ValidateYieldStructure(Reporter &r, std::span<Instruction const> code, auto
 }
 
 /// Slot usage: BindSlot before CheckSlot (linear order), slots contiguous [0,N).
-/// Note: MarkSeen/Yield reference slots that are bound elsewhere in the loop body
-/// (MarkSeen is emitted in the loop header, before the BindSlot in program order,
-/// but only reached after BindSlot at runtime via loop-back). Their slot validity
-/// is checked by ValidateBindingOrder via the binding_order metadata.
 template <typename Reporter>
 void ValidateSlotUsage(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   std::set<uint8_t> bound_slots;
@@ -647,32 +622,6 @@ void ValidateGetENodeEClassUsage(Reporter &r, std::span<Instruction const> code,
         i,
         code[i].dst,
         bc);
-  }
-}
-
-/// MarkSeen must not be on IterENodes loops.
-template <typename Reporter>
-void ValidateMarkSeenNotOnENodeLoop(Reporter &r, std::span<Instruction const> code, auto const &bc) {
-  for (std::size_t i = 0; i < code.size(); ++i) {
-    if (code[i].op != VMOp::MarkSeen) continue;
-    if (!r.assert_lt(i + 1, code.size(), "MarkSeen at {} is the last instruction\nBytecode:\n{}", i, bc)) return;
-
-    auto next_op = code[i + 1].op;
-    if (next_op == VMOp::NextENode) {
-      r.fail("MarkSeen at {} is followed by NextENode at {} -- MarkSeen must not be on IterENodes loops\nBytecode:\n{}",
-             i,
-             i + 1,
-             bc);
-    }
-    if (next_op == VMOp::Jump) {
-      auto jump_target = code[i + 1].target;
-      if (jump_target < code.size() && code[jump_target].op == VMOp::NextENode) {
-        r.fail("MarkSeen at {} jumps to NextENode at {} -- MarkSeen must not be on IterENodes loops\nBytecode:\n{}",
-               i,
-               jump_target,
-               bc);
-      }
-    }
   }
 }
 
@@ -818,15 +767,14 @@ void ValidateEclassJoinsBeforeEnodeLoop(Reporter &r, std::span<Instruction const
 }
 
 // ============================================================================
-// Phase 8: Metadata consistency (binding_order / slot_to_order)
+// Phase 8: Metadata consistency (binding_order)
 // ============================================================================
 
-/// binding_order: valid indices, no duplicates, slot_to_order is inverse, matches slot-binding emission order.
+/// binding_order: valid indices, no duplicates, matches slot-binding emission order.
 template <typename Reporter>
 void ValidateBindingOrder(Reporter &r, std::span<Instruction const> code, CompiledMatcherInfo const &info,
                           auto const &bc) {
   auto const &binding_order = info.binding_order;
-  auto const &slot_to_order = info.slot_to_order;
 
   // Valid indices, no duplicates
   boost::unordered_flat_set<SlotIdx> seen;
@@ -841,21 +789,6 @@ void ValidateBindingOrder(Reporter &r, std::span<Instruction const> code, Compil
     r.expect_true(
         !seen.contains(binding_order[i]), "Duplicate slot in binding_order: {}\nBytecode:\n{}", binding_order[i], bc);
     seen.insert(binding_order[i]);
-  }
-
-  // slot_to_order is inverse
-  for (std::size_t i = 0; i < binding_order.size(); ++i) {
-    auto slot = binding_order[i];
-    if (value_of(slot) < slot_to_order.size()) {
-      r.expect_eq(slot_to_order[value_of(slot)],
-                  static_cast<uint8_t>(i),
-                  "slot_to_order[{}]={} but binding_order[{}]={}\nBytecode:\n{}",
-                  slot,
-                  slot_to_order[value_of(slot)],
-                  i,
-                  slot,
-                  bc);
-    }
   }
 
   // Matches BindSlot emission order
@@ -888,46 +821,68 @@ void ValidateBindingOrder(Reporter &r, std::span<Instruction const> code, Compil
                 bc);
 }
 
-// Resolve a Yield's resume target to its effective NextX address.
-// The target may be a MarkSeen trampoline: MarkSeen → NextX or MarkSeen → Jump → NextX.
-inline auto ResolveYieldJumpTarget(std::span<Instruction const> code, uint16_t target) -> uint16_t {
-  if (target < code.size() && code[target].op == VMOp::MarkSeen) {
-    auto next = target + 1;
-    if (next < code.size()) {
-      if (is_next_op(code[next].op)) return next;
-      if (code[next].op == VMOp::Jump) return code[next].target;
-    }
-  }
-  return target;
-}
-
-/// Yield's backward resume must not skip over BindSlot loops.
-/// It may target a NextX directly or a MarkSeen trampoline that precedes
-/// a NextX. We resolve to the effective NextX, then check that every BindSlot
-/// between it and Yield backtracks to an address <= the effective NextX.
-/// A violation means an inner loop introduces new bindings that the resume skips.
+/// Yield's resume skips only loops that nothing it binds depends on. A loop
+/// between the resume address and the Yield is skipped once a tuple is found;
+/// that is sound only if no binding reads a register the loop's iteration
+/// value flows into, so its other alternatives can only repeat the tuple. A
+/// skipped loop that feeds only checks is existential.
 template <typename Reporter>
-void ValidateYieldJumpCoversBindSlots(Reporter &r, std::span<Instruction const> code, auto const &bc) {
+void ValidateYieldResumeCoversBindings(Reporter &r, std::span<Instruction const> code, auto const &bc) {
   for (std::size_t i = 0; i < code.size(); ++i) {
     if (code[i].op != VMOp::Yield) continue;
-
-    auto jump_target = code[i].target;
-    // Only check backward jumps (the normal Yield loop-back)
-    if (jump_target > i) continue;
-
-    auto effective_target = ResolveYieldJumpTarget(code, jump_target);
-
-    for (auto j = effective_target + 1; j < i; ++j) {
-      if (code[j].op == VMOp::BindSlot) {
-        r.expect_true(code[j].target <= effective_target,
-                      "Yield at {} resumes at {} (effective {}) but BindSlot at {} backtracks to {} -- "
-                      "the resume skips an inner loop that introduces new bindings\nBytecode:\n{}",
-                      i,
-                      jump_target,
-                      effective_target,
-                      j,
-                      code[j].target,
-                      bc);
+    auto const resume = std::size_t{code[i].target};
+    if (resume > i) continue;
+    // Registers holding a value that varies with a skipped loop, and that loop.
+    std::map<uint8_t, std::size_t> eclass_from, enode_from;
+    auto const origin = [](auto const &from, uint8_t reg) -> std::optional<std::size_t> {
+      if (auto it = from.find(reg); it != from.end()) return it->second;
+      return std::nullopt;
+    };
+    auto const flow = [](auto &to, uint8_t dst, std::optional<std::size_t> loop) {
+      if (loop) {
+        to[dst] = *loop;
+      } else {
+        to.erase(dst);
+      }
+    };
+    for (auto j = resume + 1; j < i; ++j) {
+      auto const &instr = code[j];
+      auto const binding_from = instr.op == VMOp::BindSlot        ? origin(eclass_from, instr.src)
+                                : instr.op == VMOp::LoadChildBind ? origin(enode_from, instr.src)
+                                                                  : std::nullopt;
+      if (binding_from) {
+        r.fail(
+            "Yield at {} resumes at {}, skipping the loop at {} though {} at {} binds slot[{}] from its value\n"
+            "Bytecode:\n{}",
+            i,
+            resume,
+            *binding_from,
+            op_name(instr.op),
+            j,
+            *bound_slot(instr),
+            bc);
+        break;
+      }
+      switch (instr.op) {
+        case VMOp::NextENode:
+        case VMOp::NextParent:
+          enode_from[instr.dst] = j;
+          break;
+        case VMOp::NextEClass:
+        case VMOp::NextSymbolEClass:
+          eclass_from[instr.dst] = j;
+          break;
+        case VMOp::LoadChild:
+        case VMOp::LoadChildBind:
+        case VMOp::GetENodeEClass:
+          flow(eclass_from, instr.dst, origin(enode_from, instr.src));
+          break;
+        case VMOp::IterENodes:
+        case VMOp::IterParents:
+          flow(enode_from, instr.dst, origin(eclass_from, instr.src));
+          break;
+        default:
+          break;
       }
     }
   }
@@ -956,8 +911,7 @@ void ValidateBytecodeInvariants(Reporter &r, CompiledMatcher<Symbol> const &comp
                                   .num_slots = compiled.num_slots(),
                                   .num_eclass_regs = compiled.num_eclass_regs(),
                                   .num_enode_regs = compiled.num_enode_regs(),
-                                  .binding_order = compiled.binding_order(),
-                                  .slot_to_order = compiled.slot_to_order()};
+                                  .binding_order = compiled.binding_order()};
   // Phase 1: structural preconditions
   ValidateCodeStructure(r, code, bc);
   ValidateJumpTargetsInBounds(r, code, bc);
@@ -966,7 +920,6 @@ void ValidateBytecodeInvariants(Reporter &r, CompiledMatcher<Symbol> const &comp
   ValidateBacktracksToNextOrHalt(r, code, bc);
   ValidateJumpTargetSemantics(r, code, bc);
   ValidateNextBacktracksEarlierOrHalt(r, code, bc);
-  ValidateBindSlotCheckSlotSkipMarkSeen(r, code, bc);
   // Phase 3: iteration structure
   ValidateIterationPairing(r, code, bc);
   ValidateIterFollowedByJump(r, code, bc);
@@ -974,11 +927,10 @@ void ValidateBytecodeInvariants(Reporter &r, CompiledMatcher<Symbol> const &comp
   // Phase 4: yield / binding
   ValidateYieldStructure(r, code, bc);
   ValidateSlotUsage(r, code, bc);
-  ValidateYieldJumpCoversBindSlots(r, code, bc);
+  ValidateYieldResumeCoversBindings(r, code, bc);
   // Phase 5: instruction-pair invariants
   ValidateCheckEClassEq(r, code, bc);
   ValidateGetENodeEClassUsage(r, code, bc);
-  ValidateMarkSeenNotOnENodeLoop(r, code, bc);
   // Phase 6: register invariants
   ValidateRegisters(r, code, bc);
   // Phase 7: code layout

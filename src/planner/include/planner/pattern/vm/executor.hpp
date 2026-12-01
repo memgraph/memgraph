@@ -234,13 +234,6 @@ class VMExecutor {
 
   [[gnu::always_inline]] void exec_yield(Instruction instr, MatchArena &arena, std::vector<PatternMatch> &results);
 
-  [[gnu::always_inline]] void exec_mark_seen(Instruction instr) {
-    state_.mark_seen(instr.arg);
-    if constexpr (DevMode) {
-      collector_.on_mark_seen(state_.pc, instr.arg, state_.slots[instr.arg]);
-    }
-  }
-
   EGraphType const *egraph_;
   MatcherIndex<Symbol, Analysis> const *matcher_index_{nullptr};  // For IterSymbolEClasses
   std::span<Instruction const> code_;
@@ -310,7 +303,6 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
       &&op_BindSlot,
       &&op_CheckSlot,
       &&op_CheckEClassEq,
-      &&op_MarkSeen,
       &&op_Jump,
       &&op_Yield,
       &&op_Halt,
@@ -405,10 +397,6 @@ op_CheckSlot:
 
 op_CheckEClassEq:
   NEXT_OR_JUMP(exec_check_eclass_eq(instr));
-
-op_MarkSeen:
-  exec_mark_seen(instr);
-  NEXT();
 
 op_Jump:
   JUMP(instr.target);
