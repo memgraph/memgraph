@@ -501,9 +501,11 @@ void Filters::CollectPatternFilters(Pattern &pattern, SymbolTable &symbol_table,
   auto add_node_filter = [&](NodeAtom *node) {
     const auto &node_symbol = symbol_table.at(*node->identifier_);
     const auto conjunction = node->LabelConjunction();
-    if (!conjunction) {
+    const bool has_dynamic_label =
+        node->label_term_ && node->label_term_->AnyDynamic([](const LabelTerm::Dynamic &) { return true; });
+    if (!conjunction || has_dynamic_label) {
       // Pattern position and WHERE position have to yield the same filters, so the term goes through the
-      // very analysis a WHERE expression gets.
+      // very analysis a WHERE expression gets; it peels the static labels off for the scan.
       CollectFilterExpression(LabelsTest::Make(storage, node->identifier_, *node->label_term_),
                               symbol_table,
                               storage,
@@ -512,12 +514,7 @@ void Filters::CollectPatternFilters(Pattern &pattern, SymbolTable &symbol_table,
       return;
     }
     std::vector<LabelIx> labels;
-    for (const auto &label : *conjunction) {
-      if (std::get_if<Expression *>(&label)) {
-        throw SemanticException("Property lookup not supported in MATCH/MERGE clause!");
-      }
-      labels.push_back(std::get<LabelIx>(label));
-    }
+    for (const auto &label : *conjunction) labels.push_back(std::get<LabelIx>(label));
     if (!labels.empty()) {
       // find existing LabelsTest that matched identifier
       auto it = std::ranges::find_if(all_filters_, MatchesIdentifier(node->identifier_));

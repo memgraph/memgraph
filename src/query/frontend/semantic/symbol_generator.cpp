@@ -587,7 +587,16 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
   const bool name_in_scope = HasSymbol(ident.name_, from);
   const bool shadows_outer_name = !name_in_scope && from != 0 && HasSymbol(ident.name_);
 
-  if (scope.in_subquery_pattern && (scope.visiting_edge || scope.in_node_atom)) {
+  // A label leaf reads names as an expression does. In MATCH they may come later in the same clause, as
+  // property-map names do; the node atom's own rules below are for the names a pattern declares.
+  if (scope.in_label_leaf && scope.in_match) {
+    // A name bound before this MATCH may be one a subquery body reads from outside.
+    if (HasSymbol(ident.name_, from)) RecordSubqueryReference(GetOrCreateSymbol(ident.name_, true, Symbol::Type::ANY));
+    scope.identifiers_in_match.emplace_back(&ident);
+    return true;
+  }
+
+  if (!scope.in_label_leaf && scope.in_subquery_pattern && (scope.visiting_edge || scope.in_node_atom)) {
     if (!name_in_scope && !ConsumePredefinedIdentifier(ident.name_) && ident.user_declared_) {
       throw SemanticException("Unbounded variables are not allowed in {}!",
                               SubqueryExpression::FoldName(scope.subquery_fold));
@@ -598,7 +607,13 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
       scope.in_pattern_comprehension && scopes_.size() > 1 && scopes_[scopes_.size() - 2].in_where;
 
   Symbol symbol;
-  if ((scope.in_subquery_body || is_in_pattern_comprehension_filter) && (scope.visiting_edge || scope.in_node_atom)) {
+  if (scope.in_label_leaf) {
+    const bool bound =
+        (scope.in_call_subquery && !scope.in_with) ? scope.symbols.contains(ident.name_) : HasSymbol(ident.name_);
+    if (!bound && !ConsumePredefinedIdentifier(ident.name_)) throw UnboundVariableError(ident.name_);
+    symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
+  } else if ((scope.in_subquery_body || is_in_pattern_comprehension_filter) &&
+             (scope.visiting_edge || scope.in_node_atom)) {
     if (!name_in_scope) {
       ident.user_declared_ = false;
       // A relationship matched over a variable length binds the list it matched, here as anywhere.
@@ -686,7 +701,7 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
 
   if (labelled_node_symbol_ == symbol) {
     throw SemanticException(
-        "A dynamic label in CREATE cannot read the node being created ('{}'). Compute the label first: "
+        "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
         "WITH ... AS l CREATE ({}:$(l)).",
         ident.name_,
         ident.name_);
@@ -972,7 +987,9 @@ bool SymbolGenerator::PostVisit(Pattern &) {
 
 namespace {
 
-[[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) { throw SemanticException(leaf.ReadRefusal()); }
+void RefuseLabelRead(const LabelTerm::Dynamic &leaf) {
+  if (auto const refusal = leaf.ReadRefusal()) throw SemanticException(*refusal);
+}
 
 }  // namespace
 
@@ -1007,15 +1024,18 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   node_atom.identifier_->Accept(*this);
   scope.in_pattern_atom_identifier = false;
 
-  // Like the properties, after the node's symbol: a read of the node resolves to it and is refused by symbol.
+  // Like the properties, after the node's symbol: a read pattern may test the node it binds, per row, while
+  // CREATE and MERGE refuse a read of the node they write (by symbol, in `Visit(Identifier &)`).
   if (node_atom.label_term_) {
     const bool in_create = scopes_[scope_idx].in_create;
-    if (in_create) labelled_node_symbol_ = symbol_table_->at(*node_atom.identifier_);
+    if (writes_node) labelled_node_symbol_ = symbol_table_->at(*node_atom.identifier_);
     node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
       if (!in_create) RefuseLabelRead(leaf);
+      scopes_[scope_idx].in_label_leaf = true;
       leaf.expression->Accept(*this);
+      scopes_[scope_idx].in_label_leaf = false;
     });
-    if (in_create) labelled_node_symbol_.reset();
+    if (writes_node) labelled_node_symbol_.reset();
   }
 
   if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&node_atom.properties_)) {
