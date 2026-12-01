@@ -153,6 +153,45 @@ TEST_F(VectorIndexTest, ReadingASetOfPropertiesFetchesAVectorFromItsIndex) {
   EXPECT_EQ(as_a_set.ValueVectorIndexList().size(), 2u);
 }
 
+// The other read a set of properties can make leaves the embedding naming the index that holds its
+// coordinates and carrying none of them, which is what lets a row hold one without holding a
+// vector. Only the embedding is left that way: every other property of the set reads its value.
+TEST_F(VectorIndexTest, ReadingASetOfPropertiesCanLeaveAVectorAReference) {
+  auto const other = std::string{"other_property"};
+  Gid gid;
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    auto vertex = this->CreateVertex(acc.get(),
+                                     test_property,
+                                     PropertyValue(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)}),
+                                     test_label);
+    MG_ASSERT(vertex.SetProperty(acc->NameToProperty(other), PropertyValue("x")).has_value());
+    gid = vertex.Gid();
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  this->CreateIndex(2, 10);
+
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  auto vertex = acc->FindVertex(gid, View::OLD).value();
+  auto const embedding = acc->NameToProperty(test_property);
+  auto const plain = acc->NameToProperty(other);
+
+  auto const ordered = memgraph::storage::OrderedPropertyPaths::FromPropertyIds(std::array{embedding, plain});
+  auto values = std::vector<PropertyValue>(ordered.size());
+  ASSERT_TRUE(
+      vertex.ReadPropertyValues<memgraph::storage::EmbeddingRead::Reference>(ordered, values, View::OLD).has_value());
+
+  auto const embedding_slot = ordered.paths()[0].back() == embedding ? 0 : 1;
+  auto const &as_a_reference = values[embedding_slot];
+  ASSERT_EQ(as_a_reference.type(), PropertyValue::Type::VectorIndexId);
+  EXPECT_FALSE(as_a_reference.ValueVectorIndexIds().empty());
+  EXPECT_TRUE(as_a_reference.ValueVectorIndexList().empty());
+
+  auto const &plain_value = values[embedding_slot == 0 ? 1 : 0];
+  ASSERT_EQ(plain_value.type(), PropertyValue::Type::String);
+  EXPECT_EQ(plain_value.ValueString(), "x");
+}
+
 TEST_F(VectorIndexTest, HighDimensionalSearchTest) {
   // Create index with high dimension
   this->CreateIndex(1000, 2);
