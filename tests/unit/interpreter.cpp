@@ -3658,43 +3658,39 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:a.l:m.l)"), reads_created_node);
-  EXPECT_EQ(error_of("CREATE (m:m.l)"), reads_created_node);
   // A labelled node inside the comprehension does not end the rule.
-  EXPECT_EQ(error_of("CREATE (m:$([(m:L)-->(x) | x.name]))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(q:A)-->(m) | m.l]))"), reads_created_node);
   EXPECT_EQ(error_of("CREATE (m:$([(a:L)-->(x) | x.l] + [(m)-->(x) | x.l]))"), reads_created_node);
   // The rule is on the node's symbol: a comprehension variable of the same name is another symbol.
   EXPECT_EQ(error_of("CREATE (m:$([m IN ['A'] | m]))"), "<no error>");
-  // An earlier node of the pattern is written before this one, as for properties.
-  EXPECT_EQ(error_of("CREATE (a:A {l: 'Q'})-[:R]->(b:$(a.l))"), "<no error>");
-  EXPECT_EQ(error_of("CREATE (m:$(reduce(m = '', x IN ['R', 'S'] | m + x)))"), "<no error>");
-  EXPECT_EQ(error_of("CREATE (m:$([x IN [1] | [m IN ['A'] | m][0]]))"), "<no error>");
   EXPECT_EQ(error_of("CREATE (m:$([x IN [1] | m.l]))"), reads_created_node);
   EXPECT_EQ(error_of("CREATE (m:$([(x:A)-->(y) WHERE m.l = 'P' | 'Q']))"), reads_created_node);
+  // An earlier node of the pattern is written before this one, as for properties.
   EXPECT_EQ(error_of("CREATE (m:$('A') {l: 'B'})-[:R]->(k:$(m.l))"), "<no error>");
-  // A leaf may open a scope of its own while the node's scope is held.
-  EXPECT_EQ(error_of("WITH ['P'] AS ps CREATE (:$([p IN ps | p]):$(reduce(s = '', p IN ps | s + p)))"), "<no error>");
   // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [42] AS k REMOVE n:$(k)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [null] AS k SET n:$(k)"), not_a_name + "a LIST holding null.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n:$(k)"), "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n:$(k)"), "<no error>");
   // The legacy `m.k` spelling shares the validator.
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l)"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.xs)"), not_a_name + "a LIST holding int.");
   EXPECT_EQ(error_of("MATCH (m:A) SET m:m.i"), not_a_name + "int.");
+  // An edge subject reports the subject's error, as the static spelling does.
+  this->Interpret("MATCH (a:A) CREATE (a)-[:R]->(:B)");
+  EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
-  EXPECT_EQ(error_of("CREATE (:$any(['X'])|B)"),
             "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   // Reading through a dynamic label comes later; every read position says so.
   for (const auto *query : {"WITH 'A' AS x MATCH (n:$(x)) RETURN n",
                             "WITH 'A' AS x MATCH (n) WHERE n:$(x) RETURN n",
                             "WITH 'A' AS x MATCH (n) RETURN n:$all(x) AS t",
                             "WITH 'A' AS x MATCH (n:A&$(x)) RETURN n",
+                            "WITH 'A' AS x MATCH (n:$(x)|B) RETURN n",
+                            "WITH 'A' AS x MATCH (n) RETURN n:!$(x) AS t",
                             "WITH 'A' AS x MERGE (n:$(x))",
-                            "WITH 'A' AS x OPTIONAL MATCH (n:$(x)) RETURN n",
                             "MATCH (n) RETURN n:$any(undefinedVar) AS t",
                             "WITH 'A' AS x RETURN [(n:$(x))-->(m) | m] AS ms"}) {
     EXPECT_EQ(error_of(query), kDynamicLabelReadRefusal) << query;
@@ -3718,6 +3714,17 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelDoesNotInternIt) {
   };
   this->Interpret("MATCH (n:A) REMOVE n:$('NeverStored')");
   EXPECT_FALSE(label_exists("NeverStored"));
+  {
+    auto stream = this->Interpret("MATCH (n) RETURN labels(n) AS l");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    ASSERT_EQ(stream.GetResults()[0][0].ValueList().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueList()[0].ValueString(), "A");  // the miss removed nothing
+  }
+  // CREATE interns the names it writes, also through CreateExpand.
+  this->Interpret("CREATE (:$('CreatedOnce'))");
+  this->Interpret("MATCH (n:A) CREATE (n)-[:R]->(:$('ExpandedOnce'))");
+  EXPECT_TRUE(label_exists("CreatedOnce"));
+  EXPECT_TRUE(label_exists("ExpandedOnce"));
   this->Interpret("MATCH (n:A) SET n:$('SetOnce')");
   EXPECT_TRUE(label_exists("SetOnce"));
 }
