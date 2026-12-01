@@ -49,7 +49,8 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
 std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   auto leaf = [](const LabelTerm &term) -> std::optional<QueryLabelType> {
     if (const auto *label = term.As<Label>()) return label->label;
-    // A `$any` leaf needs one of its names, which a list of labels to write cannot state.
+    // A `$any` leaf needs one of its names, which a list of labels to write cannot state. Defensive in B1:
+    // the symbol generator refuses `$any` in CREATE/MERGE before any caller reaches this.
     if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->quantifier == Dynamic::Quantifier::kAll) {
       return dynamic->expression;
     }
@@ -110,9 +111,9 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
   // A label named by an expression is evaluated per row, so the term is held whole.
-  bool names_by_expression = false;
-  term.ForEachDynamic([&](const LabelTerm::Dynamic &) { names_by_expression = true; });
-  if (names_by_expression) return storage.Create<LabelsTest>(subject, std::move(term));
+  if (term.AnyDynamic([](const LabelTerm::Dynamic &) { return true; })) {
+    return storage.Create<LabelsTest>(subject, std::move(term));
+  }
   if (auto labels = term.Conjunction()) {
     std::vector<LabelIx> plain;
     plain.reserve(labels->size());

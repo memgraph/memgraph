@@ -1023,33 +1023,26 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   auto const scope_idx = scopes_.size() - 1;
   auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
-  if ((scope.in_create || scope.in_merge) && node_atom.label_term_) {
-    node_atom.label_term_->ForEachDynamic([](const LabelTerm::Dynamic &leaf) {
-      if (leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny) {
-        throw SemanticException(
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
-      }
-    });
+  const bool writes_node = scope.in_create || scope.in_merge;
+  if (writes_node && node_atom.label_term_ && node_atom.label_term_->AnyDynamic([](const LabelTerm::Dynamic &leaf) {
+        return leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny;
+      })) {
+    throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   }
-  if ((scope.in_create || scope.in_merge) && !labels) {
+  if (writes_node && !labels) {
     throw SemanticException(
         "Only label conjunctions are allowed when creating or merging a node; '|', '!' and '%' are for MATCH and "
         "expressions.");
   }
-  auto check_node_semantic = [&node_atom, scope_idx, this]() {
-    auto &scope = scopes_[scope_idx];
-    const auto &node_name = node_atom.identifier_->name_;
-    if ((scope.in_create || scope.in_merge) && node_atom.HasLabelsOrProperties() && HasSymbol(node_name)) {
-      throw SemanticException("Cannot create node '" + node_name +
-                              "' with labels or properties, because it is already declared.");
-    }
-    scope.in_pattern_atom_identifier = true;
-    node_atom.identifier_->Accept(*this);
-    scope.in_pattern_atom_identifier = false;
-  };
-
+  const auto &node_name = node_atom.identifier_->name_;
+  if (writes_node && node_atom.HasLabelsOrProperties() && HasSymbol(node_name)) {
+    throw SemanticException("Cannot create node '" + node_name +
+                            "' with labels or properties, because it is already declared.");
+  }
   scope.in_node_atom = true;
-  check_node_semantic();
+  scope.in_pattern_atom_identifier = true;
+  node_atom.identifier_->Accept(*this);
+  scope.in_pattern_atom_identifier = false;
 
   // Like the properties, after the node's symbol: a read of the node resolves to it and is refused by symbol.
   if (node_atom.label_term_) {
