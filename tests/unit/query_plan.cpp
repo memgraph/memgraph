@@ -9156,7 +9156,7 @@ TYPED_TEST(TestPlanner, PreferCompositeIndexOverSinglePropertyIndex) {
 /// so it is answered here rather than through a planned query.
 namespace {
 
-using Cacher = memgraph::query::plan::impl::PropertyLookupRewriter;
+using Rewriter = memgraph::query::plan::impl::PropertyLookupRewriter;
 
 /// One property, by how many lookups name it and how many of those every row reaches.
 struct Reads {
@@ -9164,10 +9164,10 @@ struct Reads {
   size_t on_every_row;
 };
 
-auto GatheredWith(std::vector<Reads> const &per_property) -> Cacher::Gathered {
-  auto gathered = Cacher::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true}, .properties = {}};
+auto GatheredWith(std::vector<Reads> const &per_property) -> Rewriter::Gathered {
+  auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true}, .properties = {}};
   for (auto property = size_t{0}; property < per_property.size(); ++property) {
-    auto const index = Cacher::AstPropertyIndex{
+    auto const index = Rewriter::AstPropertyIndex{
         memgraph::query::PropertyIx{.name = "p" + std::to_string(property), .ix = static_cast<int64_t>(property)}};
     auto const &reads = per_property[property];
     for (auto lookup = size_t{0}; lookup < reads.lookups; ++lookup) gathered.Note(index, lookup < reads.on_every_row);
@@ -9180,29 +9180,29 @@ auto GatheredWith(std::vector<Reads> const &per_property) -> Cacher::Gathered {
 TEST(PrefetchPropertiesDecision, ARepeatedPropertyPaysWhateverTheOperatorKeeps) {
   // One property two lookups name, both of which every row reaches: a pass reads it once and
   // removes the second read.
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Cacher::ValueUse::kDiscarded).has_value());
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Cacher::ValueUse::kKept).has_value());
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, OneLookupPaysNeither) {
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Cacher::ValueUse::kDiscarded).has_value());
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Cacher::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, TwoPropertiesReadOnceEachPayOnlyAKeptValue) {
   // Two reads either way, so the only thing a pass offers is reading them together, which is worth
   // a slot to an operator that was going to hold the value and not to one that discards it.
-  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Cacher::ValueUse::kDiscarded).has_value());
-  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Cacher::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
+  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
 
   // A property no row is certain to read is not one a pass may read, so the second property here
   // leaves the first on its own and there is nothing to batch it with.
-  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass(Cacher::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
-  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Cacher::ValueUse::kDiscarded).has_value());
-  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Cacher::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
+  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
 }
 
 // Every shape of up to three properties, each read up to three times with every number of those
@@ -9243,8 +9243,8 @@ TEST(PrefetchPropertiesDecision, PaysWhenAReadIsRemovedOrAKeptValueSharesAPass) 
     }
 
     auto const gathered = GatheredWith(shape);
-    auto const discarded = gathered.PropertiesWorthOnePass(Cacher::ValueUse::kDiscarded);
-    auto const kept = gathered.PropertiesWorthOnePass(Cacher::ValueUse::kKept);
+    auto const discarded = gathered.PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded);
+    auto const kept = gathered.PropertiesWorthOnePass(Rewriter::ValueUse::kKept);
 
     EXPECT_EQ(discarded.has_value(), removed >= 1) << "a discarded value pays for its slot only with a read removed";
     EXPECT_EQ(kept.has_value(), removed >= 1 || readable.size() >= 2) << "a kept value was going to a slot anyway";
