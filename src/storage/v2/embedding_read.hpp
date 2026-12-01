@@ -17,7 +17,7 @@ namespace memgraph::storage {
 
 /// What a read does with a property held in a vector index.
 ///
-/// `Coordinates` reconstructs the numbers from the index, so the value answers on its own.
+/// `Value` reads the coordinates out of the index, so what it leaves answers on its own.
 /// `Reference` leaves the value naming the index instead, which answers only by reading the record
 /// again, and so costs nothing until something asks.
 ///
@@ -26,6 +26,6 @@ namespace memgraph::storage {
 /// may still have come from a read that asked for a reference. Whoever turns the value into
 /// something a query can use therefore has to be told, which is why this travels with the read
 /// rather than beside it.
-enum class EmbeddingRead : uint8_t { Coordinates, Reference };
+enum class EmbeddingRead : uint8_t { Value, Reference };
 
 }  // namespace memgraph::storage

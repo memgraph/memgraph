@@ -6040,7 +6040,7 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     if (context.evaluation_context.lazy_vector_refs) {
       fill_the_row.template operator()<storage::EmbeddingRead::Reference>();
     } else {
-      fill_the_row.template operator()<storage::EmbeddingRead::Coordinates>();
+      fill_the_row.template operator()<storage::EmbeddingRead::Value>();
     }
   }
   return true;

@@ -943,7 +943,7 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
     // Reading one property at a time decodes, so reading a set of them has to as well. The index is
     // read here, under the lock, because only the live value may be read from it: a value a delta
     // carries below brings its own floats.
-    if constexpr (kEmbeddings == EmbeddingRead::Coordinates) {
+    if constexpr (kEmbeddings == EmbeddingRead::Value) {
       auto const decoder = IndexedPropertyDecoder<Vertex>{
           .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = vertex_};
       for (auto &value : out) decoder.DecodeProperty(value);
@@ -985,9 +985,8 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
 
 // Two ways to treat an embedding and no others, so callers in other translation units get both from
 // here rather than the body.
-template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Coordinates>(OrderedPropertyPaths const &,
-                                                                                     std::span<PropertyValue>,
-                                                                                     View) const;
+template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Value>(OrderedPropertyPaths const &,
+                                                                               std::span<PropertyValue>, View) const;
 template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
                                                                                    std::span<PropertyValue>,
                                                                                    View) const;

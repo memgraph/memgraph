@@ -122,7 +122,7 @@ void TextEdgeIndex::CreateIndex(const TextEdgeIndexSpec &index_info, VerticesIte
         continue;
       }
       // Throws if the edge cannot be read, as reading its properties one set at a time did.
-      edge.ReadPropertyValues<EmbeddingRead::Coordinates>(ordered, values, View::NEW).value();
+      edge.ReadPropertyValues<EmbeddingRead::Value>(ordered, values, View::NEW).value();
       auto fields = TextFieldsOf(ordered.paths(), values, name_id_mapper);
       TextEdgeIndex::AddEdgeToTextIndex(edge.Gid().AsInt(),
                                         edge.FromVertex().Gid().AsInt(),
