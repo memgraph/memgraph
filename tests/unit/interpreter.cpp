@@ -3857,6 +3857,10 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n) RETURN n:$any(['A', 1]) AS t"), not_a_name + "a LIST holding int.");
   EXPECT_EQ(error_of("MATCH (n) RETURN n:$(['A', '']) AS t"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH ()-[r]->() RETURN r:$('A') AS t"), "Only nodes have labels.");
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {  // disk storage has no enums
+    this->Interpret("CREATE ENUM Status VALUES { Good }");
+    EXPECT_EQ(error_of("MATCH (n) RETURN n:$(Status::Good) AS t"), not_a_name + "enum.");
+  }
   EXPECT_EQ(rows("OPTIONAL MATCH (n:Nope) RETURN n:$(42) AS t"), (Rows{"null"}));
   // Names a leaf reads resolve as in an expression; MATCH lets them come later in the same MATCH.
   EXPECT_EQ(error_of("MATCH (n:$(zz)) RETURN n"), "Unbound variable: zz.");
