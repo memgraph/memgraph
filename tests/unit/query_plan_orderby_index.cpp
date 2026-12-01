@@ -1650,11 +1650,11 @@ TYPED_TEST(OrderByIndexTest, DynamicPropertyKeyNotEliminated) {
     memgraph::query::Clause *write = nullptr;
     if (remove) {
       auto *remove_property = this->storage.template Create<memgraph::query::RemoveProperty>();
-      remove_property->dynamic_lookup_ = key;
+      remove_property->target_ = key;
       write = remove_property;
     } else {
       auto *set_property = this->storage.template Create<memgraph::query::SetProperty>();
-      set_property->dynamic_lookup_ = key;
+      set_property->target_ = key;
       set_property->expression_ = LITERAL(1);
       write = set_property;
     }

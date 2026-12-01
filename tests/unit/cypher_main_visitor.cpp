@@ -2255,11 +2255,11 @@ TEST_P(CypherMainVisitorTest, Set) {
   {
     auto *set_property = dynamic_cast<SetProperty *>(single_query->clauses_[0]);
     ASSERT_TRUE(set_property);
-    ASSERT_TRUE(set_property->property_lookup_);
-    auto *identifier1 = dynamic_cast<Identifier *>(set_property->property_lookup_->expression_);
+    ASSERT_TRUE(std::get<PropertyLookup *>(set_property->target_));
+    auto *identifier1 = dynamic_cast<Identifier *>(std::get<PropertyLookup *>(set_property->target_)->expression_);
     ASSERT_TRUE(identifier1);
     ASSERT_EQ(identifier1->name_, "a");
-    ASSERT_EQ(set_property->property_lookup_->property_, ast_generator.Prop("x"));
+    ASSERT_EQ(std::get<PropertyLookup *>(set_property->target_)->property_, ast_generator.Prop("x"));
     auto *identifier2 = dynamic_cast<Identifier *>(set_property->expression_);
     ASSERT_EQ(identifier2->name_, "b");
   }
@@ -2304,11 +2304,11 @@ TEST_P(CypherMainVisitorTest, Remove) {
   {
     auto *remove_property = dynamic_cast<RemoveProperty *>(single_query->clauses_[0]);
     ASSERT_TRUE(remove_property);
-    ASSERT_TRUE(remove_property->property_lookup_);
-    auto *identifier1 = dynamic_cast<Identifier *>(remove_property->property_lookup_->expression_);
+    ASSERT_TRUE(std::get<PropertyLookup *>(remove_property->target_));
+    auto *identifier1 = dynamic_cast<Identifier *>(std::get<PropertyLookup *>(remove_property->target_)->expression_);
     ASSERT_TRUE(identifier1);
     ASSERT_EQ(identifier1->name_, "a");
-    ASSERT_EQ(remove_property->property_lookup_->property_, ast_generator.Prop("x"));
+    ASSERT_EQ(std::get<PropertyLookup *>(remove_property->target_)->property_, ast_generator.Prop("x"));
   }
   {
     auto *remove_labels = dynamic_cast<RemoveLabels *>(single_query->clauses_[1]);
@@ -2338,25 +2338,35 @@ TEST_P(CypherMainVisitorTest, SetAndRemoveDynamicPropertyKey) {
   };
   auto *set_dynamic = dynamic_cast<SetProperty *>(clauses[0]);
   ASSERT_TRUE(set_dynamic);
-  EXPECT_FALSE(set_dynamic->property_lookup_);
-  expect_n_of_k(set_dynamic->dynamic_lookup_);
+  ASSERT_TRUE(std::holds_alternative<SubscriptOperator *>(set_dynamic->target_));
+  expect_n_of_k(std::get<SubscriptOperator *>(set_dynamic->target_));
   auto *value = dynamic_cast<Identifier *>(set_dynamic->expression_);
   ASSERT_TRUE(value);
   EXPECT_EQ(value->name_, "v");
   auto *set_static = dynamic_cast<SetProperty *>(clauses[1]);
   ASSERT_TRUE(set_static);
-  EXPECT_TRUE(set_static->property_lookup_);
-  EXPECT_FALSE(set_static->dynamic_lookup_);
+  ASSERT_TRUE(std::holds_alternative<PropertyLookup *>(set_static->target_));
+  EXPECT_TRUE(std::get<PropertyLookup *>(set_static->target_));
   auto *remove_dynamic = dynamic_cast<RemoveProperty *>(clauses[2]);
   ASSERT_TRUE(remove_dynamic);
-  EXPECT_FALSE(remove_dynamic->property_lookup_);
-  expect_n_of_k(remove_dynamic->dynamic_lookup_);
+  ASSERT_TRUE(std::holds_alternative<SubscriptOperator *>(remove_dynamic->target_));
+  expect_n_of_k(std::get<SubscriptOperator *>(remove_dynamic->target_));
   auto *remove_static = dynamic_cast<RemoveProperty *>(clauses[3]);
   ASSERT_TRUE(remove_static);
-  EXPECT_TRUE(remove_static->property_lookup_);
-  EXPECT_FALSE(remove_static->dynamic_lookup_);
+  ASSERT_TRUE(std::holds_alternative<PropertyLookup *>(remove_static->target_));
+  EXPECT_TRUE(std::get<PropertyLookup *>(remove_static->target_));
   CheckRWType(query, kWrite);
 }
+
+namespace {
+SubscriptOperator *DynamicTargetOf(Clause *clause) {
+  const PropertyTarget *target = nullptr;
+  if (auto *set = dynamic_cast<SetProperty *>(clause)) target = &set->target_;
+  if (auto *remove = dynamic_cast<RemoveProperty *>(clause)) target = &remove->target_;
+  auto *const *lookup = target ? std::get_if<SubscriptOperator *>(target) : nullptr;
+  return lookup ? *lookup : nullptr;
+}
+}  // namespace
 
 // The subject is any expression whose last access is a subscript.
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
@@ -2370,9 +2380,7 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
     ASSERT_TRUE(query) << text;
     auto *clause = query->single_query_->clauses_[0];
-    SubscriptOperator *lookup = nullptr;
-    if (auto *set = dynamic_cast<SetProperty *>(clause)) lookup = set->dynamic_lookup_;
-    if (auto *remove = dynamic_cast<RemoveProperty *>(clause)) lookup = remove->dynamic_lookup_;
+    auto *lookup = DynamicTargetOf(clause);
     ASSERT_TRUE(lookup) << text;
     auto *key = dynamic_cast<Identifier *>(lookup->expression2_);
     ASSERT_TRUE(key) << text;
@@ -2381,10 +2389,7 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
   auto subject_of = [&](const char *text) -> Expression * {
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
     if (!query) return nullptr;
-    SubscriptOperator *lookup = nullptr;
-    if (auto *set = dynamic_cast<SetProperty *>(query->single_query_->clauses_[0])) lookup = set->dynamic_lookup_;
-    if (auto *remove = dynamic_cast<RemoveProperty *>(query->single_query_->clauses_[0]))
-      lookup = remove->dynamic_lookup_;
+    auto *lookup = DynamicTargetOf(query->single_query_->clauses_[0]);
     return lookup ? lookup->expression1_ : nullptr;
   };
   EXPECT_TRUE(dynamic_cast<Identifier *>(subject_of("SET (n)[k] = 1")));
@@ -10462,8 +10467,8 @@ TEST_P(CypherMainVisitorTest, TestNestedPropertyUpdate) {
     auto *set_property = dynamic_cast<SetProperty *>(query->single_query_->clauses_[1]);
     ASSERT_NE(set_property, nullptr);
 
-    ASSERT_EQ(set_property->property_lookup_->property_path_.size(), 2);
-    ASSERT_EQ(set_property->property_lookup_->lookup_mode_, PropertyLookup::LookupMode::REPLACE);
+    ASSERT_EQ(std::get<PropertyLookup *>(set_property->target_)->property_path_.size(), 2);
+    ASSERT_EQ(std::get<PropertyLookup *>(set_property->target_)->lookup_mode_, PropertyLookup::LookupMode::REPLACE);
   }
   {
     auto &ast_generator = *GetParam();
@@ -10475,8 +10480,8 @@ TEST_P(CypherMainVisitorTest, TestNestedPropertyUpdate) {
     auto *set_property = dynamic_cast<SetProperty *>(query->single_query_->clauses_[1]);
     ASSERT_NE(set_property, nullptr);
 
-    ASSERT_EQ(set_property->property_lookup_->property_path_.size(), 2);
-    ASSERT_EQ(set_property->property_lookup_->lookup_mode_, PropertyLookup::LookupMode::APPEND);
+    ASSERT_EQ(std::get<PropertyLookup *>(set_property->target_)->property_path_.size(), 2);
+    ASSERT_EQ(std::get<PropertyLookup *>(set_property->target_)->lookup_mode_, PropertyLookup::LookupMode::APPEND);
   }
   {
     auto &ast_generator = *GetParam();
@@ -10487,7 +10492,7 @@ TEST_P(CypherMainVisitorTest, TestNestedPropertyUpdate) {
     auto *remove_property = dynamic_cast<RemoveProperty *>(query->single_query_->clauses_[1]);
     ASSERT_NE(remove_property, nullptr);
 
-    ASSERT_EQ(remove_property->property_lookup_->property_path_.size(), 2);
+    ASSERT_EQ(std::get<PropertyLookup *>(remove_property->target_)->property_path_.size(), 2);
   }
 }
 

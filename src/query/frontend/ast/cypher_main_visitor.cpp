@@ -4560,17 +4560,18 @@ antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ct
   // SetProperty
   if (ctx->propertyExpression()) {
     auto *set_property = storage_->Create<SetProperty>();
-    set_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    auto *property_lookup = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    set_property->target_ = property_lookup;
     set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     if (!ctx->getTokens(MemgraphCypher::PLUS_EQ).empty()) {
-      set_property->property_lookup_->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
+      property_lookup->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
     }
     return static_cast<Clause *>(set_property);
   }
 
   if (auto *target = ctx->expression2b()) {
     auto *set_property = storage_->Create<SetProperty>();
-    set_property->dynamic_lookup_ = DynamicPropertyTarget(target);
+    set_property->target_ = DynamicPropertyTarget(target);
     set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     return static_cast<Clause *>(set_property);
   }
@@ -4606,12 +4607,12 @@ antlrcpp::Any CypherMainVisitor::visitRemoveItem(MemgraphCypher::RemoveItemConte
   // RemoveProperty
   if (ctx->propertyExpression()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
-    remove_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    remove_property->target_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
     return static_cast<Clause *>(remove_property);
   }
   if (auto *target = ctx->expression2b()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
-    remove_property->dynamic_lookup_ = DynamicPropertyTarget(target);
+    remove_property->target_ = DynamicPropertyTarget(target);
     return static_cast<Clause *>(remove_property);
   }
 
