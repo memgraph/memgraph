@@ -82,7 +82,6 @@ struct ENodeBase {
 };
 
 inline auto ENodeBase::canonicalize(UnionFind &uf) const -> ENodeBase {
-  // Check if canonicalization is actually needed (quick optimization)
   bool needs_canonicalization = false;
   for (auto child : children_) {
     if (EClassId{uf.Find(child.value_of())} != child) {
@@ -92,11 +91,9 @@ inline auto ENodeBase::canonicalize(UnionFind &uf) const -> ENodeBase {
   }
 
   if (!needs_canonicalization) {
-    // Children are already canonical, just copy the existing
     return *this;
   }
 
-  // Only create new vector if canonicalization is actually needed
   auto canonical_children = utils::small_vector<EClassId>{};
   canonical_children.reserve(children_.size());
 
@@ -144,11 +141,9 @@ inline auto ENodeBase::canonicalize(UnionFind &uf, ENodeContext &ctx) const -> E
   }
 
   if (!needs_canonicalization) {
-    // Children are already canonical, just copy the existing vector
     return *this;
   }
 
-  // Move the canonical children from buffer (they've been computed in the single pass)
   return ENodeBase{disambiguator_, utils::small_vector<EClassId>(canonical_children.begin(), canonical_children.end())};
 }
 
