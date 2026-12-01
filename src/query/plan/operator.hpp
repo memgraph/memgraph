@@ -1510,8 +1510,8 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
   std::shared_ptr<LogicalOperator> input_;
   StorageProperty property_;
   /// The node or relationship written to.
-  Expression *subject_;
-  Expression *rhs_;
+  Expression *subject_{nullptr};
+  Expression *rhs_{nullptr};
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;
@@ -1694,7 +1694,7 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
   std::shared_ptr<LogicalOperator> input_;
   StorageProperty property_;
   /// The node or relationship written to.
-  Expression *subject_;
+  Expression *subject_{nullptr};
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;

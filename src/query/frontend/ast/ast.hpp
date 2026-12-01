@@ -2922,7 +2922,7 @@ class SetProperty : public memgraph::query::Clause {
     return visitor.PostVisit(*this);
   }
 
-  PropertyTarget target_{static_cast<PropertyLookup *>(nullptr)};
+  PropertyTarget target_;
   memgraph::query::Expression *expression_{nullptr};
 
   SetProperty *Clone(AstStorage *storage) const override {
@@ -3030,7 +3030,7 @@ class RemoveProperty : public memgraph::query::Clause {
     return visitor.PostVisit(*this);
   }
 
-  PropertyTarget target_{static_cast<PropertyLookup *>(nullptr)};
+  PropertyTarget target_;
 
   RemoveProperty *Clone(AstStorage *storage) const override {
     RemoveProperty *object = storage->Create<RemoveProperty>();

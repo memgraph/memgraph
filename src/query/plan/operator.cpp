@@ -7159,8 +7159,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       if (std::holds_alternative<Expression *>(self_.property_)) {
         throw QueryRuntimeException(
             "Properties can only be removed from vertices and edges. To remove a key inside a map property of a node "
-            "or relationship, use "
-            "n.a.b.");
+            "or relationship, use n.a.b.");
       }
       [[fallthrough]];
     default:
