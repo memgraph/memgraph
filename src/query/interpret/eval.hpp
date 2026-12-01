@@ -47,6 +47,30 @@
 
 namespace memgraph::query {
 
+inline constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
+inline constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+inline constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
+/// cannot name a label raises at once. Reads and writes share it.
+template <typename Fn>
+void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
+  if (value.IsNull()) {
+    fn(std::optional<std::string_view>{});
+  } else if (value.IsString()) {
+    fn(std::optional<std::string_view>{value.ValueString()});
+  } else if (value.IsList()) {
+    for (const auto &item : value.ValueList()) {
+      if (!item.IsString()) {
+        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
+      }
+      fn(std::optional<std::string_view>{item.ValueString()});
+    }
+  } else {
+    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
+  }
+}
+
 /// Test a label term against one already-fetched vertex. `has_label` answers for a single label and
 /// `has_any_label` for the `%` wildcard; both read the vertex the caller evaluated once.
 /// An `And` with no operands comes from a `$param` bound to an empty list and holds.
