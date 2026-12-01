@@ -171,10 +171,12 @@ PrometheusMetrics::PrometheusMetrics()
               .Help("Unix time of the last snapshot, or of the last check that found nothing new to write; 0 until "
                     "then")
               .Register(registry_)},
-      snapshot_failures_family_{prometheus::BuildCounter()
-                                    .Name("memgraph_snapshot_failures_total")
-                                    .Help("Snapshots that failed, by reason: no_space or write_error")
-                                    .Register(registry_)},
+      snapshot_failures_family_{
+          prometheus::BuildCounter()
+              .Name("memgraph_snapshot_failures_total")
+              .Help("Snapshots that failed, by reason: no_space or write_error. Rarely, an aborted "
+                    "snapshot counts as write_error")
+              .Register(registry_)},
       db_memory_tracked_family_{prometheus::BuildGauge()
                                     .Name("memgraph_db_memory_tracked_bytes")
                                     .Help("Total tracked memory usage of the database in bytes")
