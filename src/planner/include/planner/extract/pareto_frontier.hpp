@@ -342,6 +342,19 @@ struct ParetoFrontier {
     return ParetoFrontier{std::move(out)};
   }
 
+  /// Whether no two alternatives are comparable: the invariant every
+  /// constructor and composition establishes, and later prunes trust. Compares
+  /// every pair, so it is for checks, not hot paths.
+  [[nodiscard]] auto is_antichain() const -> bool {
+    auto const all = alts();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+      for (std::size_t j = i + 1; j < all.size(); ++j) {
+        if (dominance_compare<Dims...>(all[i], all[j]) != std::partial_ordering::unordered) return false;
+      }
+    }
+    return true;
+  }
+
  private:
   // std::vector chosen so ParetoFrontier moves stay pointer-swap; small_vector's
   // element-wise move dominates here because Alt is large with a non-trivial move.

@@ -161,18 +161,8 @@ TEST(OutputDemand, FrontierStaysPrunedWhenOwnSymsJoinIntroduces) {
   auto out = eg.MakeOutput(bind, {named});
 
   test::CostHarness h{eg, out};
-  auto const alts = h.alts(out);
-  ASSERT_FALSE(alts.empty());
-  for (std::size_t i = 0; i < alts.size(); ++i) {
-    for (std::size_t j = i + 1; j < alts.size(); ++j) {
-      EXPECT_EQ((planner::core::extract::dominance_compare<AlternativeDim_Cost,
-                                                           AlternativeDim_Cardinality,
-                                                           AlternativeDim_Required,
-                                                           AlternativeDim_Introduces>(alts[i], alts[j])),
-                std::partial_ordering::unordered)
-          << "Alts " << i << " and " << j << " are comparable: a dominated Alt survived";
-    }
-  }
+  ASSERT_FALSE(h.alts(out).empty());
+  EXPECT_TRUE(h.frontier(out).is_antichain()) << "a dominated Alt survived";
 }
 
 // ===========================================================================
