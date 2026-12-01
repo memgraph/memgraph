@@ -13,7 +13,7 @@
 
 # mgagent (Memgraph Agent) package, from Memgraph's download site. Bumping
 # MGAGENT_VERSION is all an upgrade needs.
-ARG MGAGENT_VERSION=v0.2.0
+ARG MGAGENT_VERSION=v0.2.2
 ARG MGAGENT_BASE_URL=https://download.memgraph.com/memgraph-agent/${MGAGENT_VERSION}
 # Selects the per-arch stage below. Defaults to TARGETARCH, but package_docker
 # passes --build-arg TARGETARCH="" (so the package mount paths resolve), so it

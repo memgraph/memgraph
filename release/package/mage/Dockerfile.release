@@ -1,6 +1,6 @@
 # mgagent (Memgraph Agent) package, from Memgraph's download site. Bumping
 # MGAGENT_VERSION is all an upgrade needs.
-ARG MGAGENT_VERSION=v0.2.0
+ARG MGAGENT_VERSION=v0.2.2
 ARG MGAGENT_BASE_URL=https://download.memgraph.com/memgraph-agent/${MGAGENT_VERSION}
 
 # Per-arch stages because the artifacts are named x86_64/aarch64 rather than
