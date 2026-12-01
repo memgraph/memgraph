@@ -11317,7 +11317,11 @@ TEST_P(CypherMainVisitorTest, BackticksNameALabelContainingADot) {
 // expression. The refusal is the parser's own, because the grammar lets the two meet.
 TEST_P(CypherMainVisitorTest, LabelNamedByExpressionIsRefusedInADisjunction) {
   auto &ast_generator = *GetParam();
-  for (const auto *query : {"CREATE (n:A|x.y)", "MATCH (n:A|x.y) RETURN n", "MERGE (n:x.y|A)"}) {
+  for (const auto *query : {"CREATE (n:A|x.y)",
+                            "MATCH (n:A|x.y) RETURN n",
+                            "MERGE (n:x.y|A)",
+                            "MATCH (n:x.y&!A) RETURN n",
+                            "CREATE (n:x.y&(A|B))"}) {
     try {
       ast_generator.ParseQuery(query);
       ADD_FAILURE() << "expected a syntax error for " << query;

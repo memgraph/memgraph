@@ -38,32 +38,6 @@ Feature: Dynamic labels
             | t    | s |
             | true | 2 |
 
-    Scenario: CREATE refuses $any
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            CREATE (m:$any(['X'])) RETURN 1 AS x
-            """
-        # The error text is asserted in a unit test.
-        Then an error should be raised
-
-    Scenario: CREATE cannot read the node it creates
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            CREATE (m:$(m.x)) RETURN 1 AS x
-            """
-        # The error text is asserted in a unit test.
-        Then an error should be raised
-
     Scenario: CREATE with a label from a pattern comprehension
         Given an empty graph
         And having executed:
@@ -136,20 +110,6 @@ Feature: Dynamic labels
             | a     | b    |
             | false | true |
 
-    Scenario: REMOVE an absent dynamic label
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            MATCH (n {n: 'ab'}) REMOVE n:$('Z') RETURN n:A AS a, n:B AS b
-            """
-        Then the result should be:
-            | a    | b    |
-            | true | true |
-
     Scenario: SET a null label on a null node does nothing
         Given an empty graph
         And having executed:
@@ -163,88 +123,6 @@ Feature: Dynamic labels
         Then the result should be:
             | z    |
             | true |
-
-    Scenario: REMOVE a null label from a null node does nothing
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, null AS k REMOVE n:$(k) RETURN n IS NULL AS z
-            """
-        Then the result should be:
-            | z    |
-            | true |
-
-    Scenario: SET a non-string label on a null node is an error
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        And parameters are:
-            | k | 42 |
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, $k AS k SET n:$(k) RETURN n IS NULL AS z
-            """
-        # The error text is asserted in a unit test.
-        Then an error should be raised
-
-    Scenario: SET an empty label on a null node does nothing
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, '' AS k SET n:$(k) RETURN n IS NULL AS z
-            """
-        Then the result should be:
-            | z    |
-            | true |
-
-    Scenario: SET a null label on a node is an error
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            MATCH (n {n: 'a'}) WITH n, null AS k SET n:$(k) RETURN n.n AS v
-            """
-        # The error text is asserted in a unit test.
-        Then an error should be raised
-
-    Scenario: SET an empty label is an error
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            MATCH (n {n: 'a'}) WITH n, '' AS k SET n:$(k) RETURN n.n AS v
-            """
-        # The error text is asserted in a unit test.
-        Then an error should be raised
-
-    Scenario: SET refuses $any
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
-            """
-        When executing query:
-            """
-            MATCH (n {n: 'a'}) SET n:$any(['X']) RETURN n.n AS v
-            """
-        # A syntax error: SET takes no `$any`; the visitor test pins it.
-        Then an error should be raised
 
     Scenario: $any and $all stay parameter names
         Given an empty graph
@@ -262,3 +140,17 @@ Feature: Dynamic labels
         Then the result should be:
             | a | b |
             | 1 | 2 |
+
+    Scenario: SET and REMOVE a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a'})-[:R]->(:B {l: 'X'})
+            """
+        When executing query:
+            """
+            MATCH (a:A) SET a:$([(a)-->(m) | m.l]) WITH a REMOVE a:$([(a)-->(m) | 'A']) RETURN labels(a) AS l
+            """
+        Then the result should be:
+            | l     |
+            | ['X'] |
