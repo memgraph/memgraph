@@ -546,6 +546,7 @@ auto ReplicationHandler::GetReplicationHealth() const -> std::optional<metrics::
                              return std::pair{storage::replication::ReplicaStatusName(candidate), candidate == state};
                            }) |
                            r::to<std::vector>(),
+                 .state_known = state.has_value(),
                  .txns_behind = txns_behind});
           });
     });

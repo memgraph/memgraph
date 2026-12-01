@@ -26,6 +26,8 @@ struct ReplicaHealth {
   std::string_view mode;
   // Every state the replica can be in, each flagged true when it is the current one.
   std::vector<std::pair<std::string_view, bool>> states;
+  // False when the replica's state was busy, so `states` is not known and its gauges keep their last values.
+  bool state_known{true};
   int64_t txns_behind;
 };
 

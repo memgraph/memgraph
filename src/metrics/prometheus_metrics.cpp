@@ -1727,7 +1727,9 @@ void PrometheusMetrics::UpdateReplicationGauges(ReplicationHealth const &health)
       it = entries.emplace(std::move(key), std::move(gauges)).first;
     }
     auto const &gauges = it->second;
-    for (auto const &[gauge, state] : rv::zip(gauges.states, replica.states)) gauge->Set(state.second ? 1.0 : 0.0);
+    if (replica.state_known) {
+      for (auto const &[gauge, state] : rv::zip(gauges.states, replica.states)) gauge->Set(state.second ? 1.0 : 0.0);
+    }
     gauges.txns_behind->Set(static_cast<double>(replica.txns_behind));
   }
 }
