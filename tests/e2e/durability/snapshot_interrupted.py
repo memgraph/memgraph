@@ -13,7 +13,6 @@
 # them and recovers from the last complete snapshot. tests/e2e/no_space_preload.so blocks fsync on snapshot files
 # while its stall trigger file exists, so the instance is killed with the snapshot written but not yet complete.
 
-import glob
 import os
 import shutil
 import sys
@@ -122,8 +121,8 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
         snapshot_thread.start()
 
         def interrupted_files_present():
-            tmp_files = glob.glob(os.path.join(snapshot_directory, "*.tmp"))
-            parts = [path for path in tmp_files if "_part_" in os.path.basename(path)]
+            tmp_files = [name for name in snapshot_files(snapshot_directory) if name.endswith(".tmp")]
+            parts = [name for name in tmp_files if "_part_" in name]
             return len(tmp_files) > len(parts) and (parts or not parallel)
 
         wait_for(
