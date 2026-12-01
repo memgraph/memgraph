@@ -6241,8 +6241,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
   if (const auto it = key_ids.find(name); it != key_ids.end()) return it->second;  // skips the name-id mapper
   auto id = intern ? std::optional{dba.NameToProperty(name)} : dba.NameToPropertyIfExists(name);
-  // Capped so per-row unique keys do not grow the cursor without bound.
-  if (constexpr size_t kMaxCachedKeys = 1024; id && key_ids.size() < kMaxCachedKeys) key_ids.emplace(name, *id);
+  if (id) key_ids.emplace(name, *id);
   return id;
 }
 }  // namespace

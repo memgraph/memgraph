@@ -12,14 +12,16 @@
 #pragma once
 
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include <boost/unordered/unordered_flat_map.hpp>
 
 #include "query/common.hpp"
 #include "query/frontend/semantic/symbol.hpp"
@@ -415,7 +417,13 @@ using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
 
 /// The `n[key]` names a cursor resolved, and their ids. Names are never unmapped, so an entry stays valid.
-using PropertyKeyIds = std::map<std::string, storage::PropertyId, std::less<>>;
+struct PropertyKeyHash {
+  using is_transparent = void;
+
+  size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
+};
+
+using PropertyKeyIds = boost::unordered_flat_map<std::string, storage::PropertyId, PropertyKeyHash, std::equal_to<>>;
 
 struct NodeCreationInfo {
   static const utils::TypeInfo kType;
