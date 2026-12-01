@@ -378,8 +378,9 @@ JsonWriter::JsonWriter(WriteConfig config, std::optional<std::string> file, bool
   struct stat existing{};
   const bool exists = ::lstat(file_->c_str(), &existing) == 0;
   // An access ACL also lives on the inode, and with one the mode's group bits are its mask.
-  bool in_place = exists && !(S_ISREG(existing.st_mode) && existing.st_nlink == 1 && existing.st_uid == ::geteuid() &&
-                              ::lgetxattr(file_->c_str(), kAccessAcl, nullptr, 0) < 0);
+  const bool replaceable = exists && S_ISREG(existing.st_mode) && existing.st_nlink == 1 &&
+                           existing.st_uid == ::geteuid() && ::lgetxattr(file_->c_str(), kAccessAcl, nullptr, 0) < 0;
+  bool in_place = exists && !replaceable;
 
   if (!in_place) {
     if (exists) {

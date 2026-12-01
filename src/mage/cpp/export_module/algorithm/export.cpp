@@ -185,7 +185,8 @@ mgp::Value GraphKey(mgp_map *graph_map, const char *key) {
 }
 
 bool IsPopulated(const mgp::Value &value) {
-  return !value.IsNull() && !(value.IsList() && mgp::list_size(mgp::value_get_list(value.ptr())) == 0);
+  const bool empty_list = value.IsList() && mgp::list_size(mgp::value_get_list(value.ptr())) == 0;
+  return !value.IsNull() && !empty_list;
 }
 
 // The relationship half of a graph map: `relationships`, or `edges` as project() produces. An empty list does not
@@ -219,6 +220,9 @@ void InsertNullable(mgp_result_record *record, const char *field, const std::opt
 // finishes the output — for a file that means flushing and renaming the temporary into place.
 void EmitResult(mgp_result *result, JsonWriter &&writer, const Options &options, std::string_view source_prefix,
                 std::chrono::steady_clock::time_point started_at) {
+  const auto node_count = writer.NodeCount();
+  const auto relationship_count = writer.RelationshipCount();
+  const auto property_count = writer.PropertyCount();
   auto retained = std::move(writer).Finish();
   std::optional<std::string> payload;
   if (Streaming(options)) payload = std::move(retained);
@@ -229,14 +233,13 @@ void EmitResult(mgp_result *result, JsonWriter &&writer, const Options &options,
   auto *raw_record = mgp::result_new_record(result);
   mgp::Record record{raw_record};
   InsertNullable(raw_record, kReturnFile, options.echoed_file);
-  record.Insert(kReturnSource,
-                fmt::format("{}: nodes({}), rels({})", source_prefix, writer.NodeCount(), writer.RelationshipCount()));
+  record.Insert(kReturnSource, fmt::format("{}: nodes({}), rels({})", source_prefix, node_count, relationship_count));
   record.Insert(kReturnFormat, kFormatJson);
-  record.Insert(kReturnNodes, static_cast<std::int64_t>(writer.NodeCount()));
-  record.Insert(kReturnRelationships, static_cast<std::int64_t>(writer.RelationshipCount()));
-  record.Insert(kReturnProperties, static_cast<std::int64_t>(writer.PropertyCount()));
+  record.Insert(kReturnNodes, static_cast<std::int64_t>(node_count));
+  record.Insert(kReturnRelationships, static_cast<std::int64_t>(relationship_count));
+  record.Insert(kReturnProperties, static_cast<std::int64_t>(property_count));
   record.Insert(kReturnTime, static_cast<std::int64_t>(elapsed.count()));
-  record.Insert(kReturnRows, static_cast<std::int64_t>(writer.NodeCount() + writer.RelationshipCount()));
+  record.Insert(kReturnRows, static_cast<std::int64_t>(node_count + relationship_count));
   record.Insert(kReturnBatchSize, kBatchSize);
   record.Insert(kReturnBatches, kBatches);
   record.Insert(kReturnDone, true);
