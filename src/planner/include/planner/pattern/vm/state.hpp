@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -81,25 +82,32 @@ struct VMStateConfig {
   std::size_t num_slots;
 };
 
-/// Hashes and compares interned matches by their bindings, which live in the
-/// arena: the set of yielded matches stores only offsets.
-struct InternedTuple {
+/// Where the yielded set's matches live and how many bindings each holds.
+struct TupleLayout {
   MatchArena const *arena = nullptr;
   std::size_t width = 0;
+};
+
+/// Hashes and compares interned matches by their bindings, which live in the
+/// arena: the set of yielded matches stores only offsets. Reads the layout
+/// through a pointer, so the set keeps its buckets when the layout changes.
+struct InternedTuple {
+  TupleLayout const *layout = nullptr;
 
   /// One multiply per binding, as FxHash does: every yield waits on this
   /// chain before it can probe the set, so it is kept short. The set mixes the
   /// result once more, since this hasher does not claim to avalanche.
   auto operator()(PatternMatch match) const -> std::size_t {
     std::uint64_t hash = 0;
-    for (auto const id : arena->bindings(match, width)) {
+    for (auto const id : layout->arena->bindings(match, layout->width)) {
       hash = (std::rotl(hash, 5) ^ id.value_of()) * 0x517cc1b727220a95ULL;
     }
     return static_cast<std::size_t>(hash);
   }
 
   auto operator()(PatternMatch a, PatternMatch b) const -> bool {
-    return std::ranges::equal(arena->bindings(a, width), arena->bindings(b, width));
+    auto const &arena = *layout->arena;
+    return std::ranges::equal(arena.bindings(a, layout->width), arena.bindings(b, layout->width));
   }
 };
 
@@ -125,7 +133,10 @@ struct VMState {
   /// The matches yielded so far in this execution. One tuple can be reached
   /// along several paths (different e-nodes, different wildcard or root
   /// choices), so a tuple is emitted only the first time it is reached.
-  boost::unordered_flat_set<PatternMatch, InternedTuple, InternedTuple> yielded;
+  /// On the heap so its address, which the set's hasher holds, survives a move.
+  std::unique_ptr<TupleLayout> layout = std::make_unique<TupleLayout>();
+  boost::unordered_flat_set<PatternMatch, InternedTuple, InternedTuple> yielded{
+      0, InternedTuple{layout.get()}, InternedTuple{layout.get()}};
 
   // Program counter
   std::size_t pc{0};
@@ -194,10 +205,9 @@ struct VMState {
   /// Inlined into the dispatch loop: it runs once per match, and as a call it
   /// saved and restored the loop's registers each time.
   [[nodiscard]] [[gnu::always_inline]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
-    auto const &key = yielded.hash_function();
-    if (key.arena != &arena || key.width != slots.size()) [[unlikely]] {
-      auto const fresh = InternedTuple{.arena = &arena, .width = slots.size()};
-      yielded = decltype(yielded)(0, fresh, fresh);
+    if (layout->arena != &arena) [[unlikely]] {
+      yielded.clear();
+      layout->arena = &arena;
     }
     auto const match = arena.intern(slots);
     if (yielded.insert(match).second) return match;
@@ -216,6 +226,7 @@ inline void VMState::reset(VMStateConfig const &cfg) {
   assert(cfg.num_eclass_regs <= eclass_regs.size() && cfg.num_enode_regs <= enode_regs.size());
 
   yielded.clear();
+  layout->width = cfg.num_slots;
 }
 
 }  // namespace memgraph::planner::core::pattern::vm
