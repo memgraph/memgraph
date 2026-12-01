@@ -146,7 +146,7 @@ void ObserveDurabilityThroughput(std::string const &instance_name, double bytes_
 
 void ReplicationFailureCounters::AddReplica(std::string_view const replica) const {
   if (!family) return;
-  std::lock_guard const lock{state->mutex};
+  std::scoped_lock const lock{state->mutex};
   if (state->by_replica.contains(replica)) return;
   ReplicaSeries series{};
   for (std::size_t outcome = 0; outcome < series.size(); ++outcome) {
@@ -161,7 +161,7 @@ void ReplicationFailureCounters::AddReplica(std::string_view const replica) cons
 }
 
 void ReplicationFailureCounters::RemoveReplica(std::string_view const replica) const {
-  std::lock_guard const lock{state->mutex};
+  std::scoped_lock const lock{state->mutex};
   auto const it = state->by_replica.find(replica);
   if (it == state->by_replica.end()) return;
   RemoveSeries(*family, it->second);
@@ -170,14 +170,14 @@ void ReplicationFailureCounters::RemoveReplica(std::string_view const replica) c
 
 void ReplicationFailureCounters::Increment(std::string_view const replica, ReplicationFailureOutcome const outcome,
                                            ReplicationFailureReason const reason) const {
-  std::lock_guard const lock{state->mutex};
+  std::scoped_lock const lock{state->mutex};
   if (auto const it = state->by_replica.find(replica); it != state->by_replica.end()) {
     it->second[std::to_underlying(outcome)][std::to_underlying(reason)]->Increment();
   }
 }
 
 auto ReplicationFailureCounters::Total(ReplicationFailureOutcome const outcome) const -> int64_t {
-  std::lock_guard const lock{state->mutex};
+  std::scoped_lock const lock{state->mutex};
   double total = 0;
   for (auto const &series : state->by_replica | rv::values) {
     for (auto const *const counter : series[std::to_underlying(outcome)]) total += counter->Value();
@@ -186,7 +186,7 @@ auto ReplicationFailureCounters::Total(ReplicationFailureOutcome const outcome) 
 }
 
 void ReplicationFailureCounters::RemoveAll() const {
-  std::lock_guard const lock{state->mutex};
+  std::scoped_lock const lock{state->mutex};
   for (auto const &series : state->by_replica | rv::values) RemoveSeries(*family, series);
   state->by_replica.clear();
 }
@@ -1922,10 +1922,10 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
                    .value = static_cast<int64_t>(counter.Value())});
   }
   for (auto const &[index, outcome] : kReplicationFailureOutcomes | rv::enumerate) {
-    out.push_back({std::string{outcome.info_name},
-                   "Transaction",
-                   "Counter",
-                   h.replication_failures.Total(static_cast<ReplicationFailureOutcome>(index))});
+    out.push_back({.name = std::string{outcome.info_name},
+                   .type = "Transaction",
+                   .metric_type = "Counter",
+                   .value = h.replication_failures.Total(static_cast<ReplicationFailureOutcome>(index))});
   }
 
   // QueryType
