@@ -501,9 +501,7 @@ void Filters::CollectPatternFilters(Pattern &pattern, SymbolTable &symbol_table,
   auto add_node_filter = [&](NodeAtom *node) {
     const auto &node_symbol = symbol_table.at(*node->identifier_);
     const auto conjunction = node->LabelConjunction();
-    const bool has_dynamic_label =
-        node->label_term_ && node->label_term_->AnyDynamic([](const LabelTerm::Dynamic &) { return true; });
-    if (!conjunction || has_dynamic_label) {
+    if (!conjunction || (node->label_term_ && node->label_term_->HasDynamic())) {
       // Pattern position and WHERE position have to yield the same filters, so the term goes through the
       // very analysis a WHERE expression gets; it peels the static labels off for the scan.
       CollectFilterExpression(LabelsTest::Make(storage, node->identifier_, *node->label_term_),

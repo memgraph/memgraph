@@ -18,6 +18,7 @@
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -124,6 +125,11 @@ struct LabelTerm {
   template <typename Pred>
   bool AnyDynamic(const Pred &pred) const;
 
+  /// Whether some label is named by an expression, so the term is evaluated per row.
+  bool HasDynamic() const {
+    return AnyDynamic([](const Dynamic &) { return true; });
+  }
+
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
 
@@ -153,8 +159,6 @@ bool LabelTerm::AnyDynamic(const Pred &pred) const {
 
 template <typename Self, typename Fn>
 void LabelTerm::ForEachDynamic(this Self &self, const Fn &fn) {
-  // A `Not` holds its operand by pointer, so the term's constness is restored by hand.
-  using Term = std::conditional_t<std::is_const_v<Self>, const LabelTerm, LabelTerm>;
   auto each_operand = [&](auto &operands) {
     for (auto &operand : operands) operand.ForEachDynamic(fn);
   };
@@ -163,7 +167,7 @@ void LabelTerm::ForEachDynamic(this Self &self, const Fn &fn) {
                  [&](detail::SameIgnoringConst<And> auto &conjunction) { each_operand(conjunction.operands); },
                  [&](detail::SameIgnoringConst<Or> auto &disjunction) { each_operand(disjunction.operands); },
                  [&](detail::SameIgnoringConst<Not> auto &negation) {
-                   static_cast<Term &>(*negation.operand).ForEachDynamic(fn);
+                   std::forward_like<Self &>(*negation.operand).ForEachDynamic(fn);  // the pointer drops constness
                  },
                  [](detail::SameIgnoringConst<Label> auto &) {},
                  [](detail::SameIgnoringConst<Wildcard> auto &) {},

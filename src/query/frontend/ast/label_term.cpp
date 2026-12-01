@@ -112,7 +112,7 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
   // A label named by an expression is evaluated per row, so the term is held whole.
-  if (term.AnyDynamic([](const LabelTerm::Dynamic &) { return true; })) {
+  if (term.HasDynamic()) {
     return storage.Create<LabelsTest>(subject, std::move(term));
   }
   if (auto labels = term.Conjunction()) {

@@ -21,6 +21,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -1377,15 +1378,15 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
   bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
     const bool all = leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAll;
-    bool holds = all;
+    std::optional<bool> decided;  // set by the first name that settles the answer; later names are still checked
     ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
-      if (!name) throw QueryRuntimeException("{} null.", kNotALabelName);
-      if (name->empty()) throw QueryRuntimeException("A dynamic label must not be empty.");
-      if (holds != all) return;  // decided; the remaining names are still checked
+      if (!name) throw QueryRuntimeException(kNullLabelName);
+      if (name->empty()) throw QueryRuntimeException(kEmptyLabelName);
+      if (decided) return;
       const auto label = dba_->NameToLabelIfExists(*name);
-      if ((label && HasLabel(vertex, *label)) != all) holds = !all;
+      if ((label && HasLabel(vertex, *label)) != all) decided = !all;
     });
-    return holds;
+    return decided.value_or(all);
   }
 
   /// Whether the vertex carries any label, which is what `%` asks. The same MERGE hack applies.

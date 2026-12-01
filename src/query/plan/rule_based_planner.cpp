@@ -579,7 +579,7 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
     return false;
   }
 
-  // The subject and each dynamic label's expression are parts, as the three of an `IfOperator`.
+  // The subject and each dynamic label's expression are parts, as the three operands of an `IfOperator` are.
   bool PreVisit(LabelsTest &labels_test) override {
     std::vector<ExpressionPart> parts;
     auto add_part = [&](Expression *expression) {
