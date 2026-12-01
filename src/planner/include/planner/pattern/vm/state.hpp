@@ -186,13 +186,10 @@ struct VMState {
     return symbol_eclasses_iters[reg];
   }
 
-  /// Binds a slot. Always succeeds: whether a value was explored before
+  /// Binds a slot. Never rejects a value: whether one was explored before
   /// depends on every enclosing loop, not only on the slots bound so far, so
   /// pruning on it loses matches.
-  [[nodiscard]] auto try_bind(std::size_t slot, EClassId eclass) -> bool {
-    slots[slot] = eclass;
-    return true;
-  }
+  void bind(std::size_t slot, EClassId eclass) { slots[slot] = eclass; }
 
   /// Kept so that compiled MarkSeen instructions stay valid; does nothing.
   void mark_seen(std::size_t /*slot*/) {}

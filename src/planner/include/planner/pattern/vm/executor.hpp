@@ -226,7 +226,7 @@ class VMExecutor {
 
   [[nodiscard]] [[gnu::always_inline]] auto exec_check_symbol_arity(Instruction instr) -> bool;
 
-  [[nodiscard]] [[gnu::always_inline]] auto exec_bind_slot(Instruction instr) -> bool;
+  [[gnu::always_inline]] void exec_bind_slot(Instruction instr);
 
   [[nodiscard]] [[gnu::always_inline]] auto exec_check_slot(Instruction instr) -> bool;
 
@@ -397,7 +397,8 @@ op_CheckSymbolArity:
   NEXT_OR_JUMP(exec_check_symbol_arity(instr));
 
 op_BindSlot:
-  NEXT_OR_JUMP(exec_bind_slot(instr));
+  exec_bind_slot(instr);
+  NEXT();
 
 op_CheckSlot:
   NEXT_OR_JUMP(exec_check_slot(instr));
@@ -606,17 +607,12 @@ auto VMExecutor<Symbol, Analysis, DevMode>::exec_check_symbol_arity(Instruction 
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
-auto VMExecutor<Symbol, Analysis, DevMode>::exec_bind_slot(Instruction instr) -> bool {
+void VMExecutor<Symbol, Analysis, DevMode>::exec_bind_slot(Instruction instr) {
   auto eclass = state_.eclass_regs[instr.src];
-  bool is_new = state_.try_bind(instr.arg, eclass);
+  state_.bind(instr.arg, eclass);
   if constexpr (DevMode) {
-    if (is_new) {
-      collector_.on_bind(state_.pc, instr.arg, eclass);
-    } else {
-      collector_.on_bind_duplicate(state_.pc, instr.arg, eclass);
-    }
+    collector_.on_bind(state_.pc, instr.arg, eclass);
   }
-  return is_new;
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
