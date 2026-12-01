@@ -922,7 +922,7 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
     return;
 
   // Each round takes what is queued, canonicalises and dedupes it at once,
-  // and repairs those classes in ascending id order, as the Rust port does.
+  // and repairs those classes in ascending id order.
   // Merges the round makes queue their roots for the next round. The batch
   // and the worklist trade buffers, so neither allocates once grown.
   auto &batch = ctx.rebuild_batch;
