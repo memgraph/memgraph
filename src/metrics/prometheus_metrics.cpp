@@ -94,6 +94,18 @@ prometheus::Histogram::BucketBoundaries const kLatencyBuckets{0.00001, 0.00005, 
 
 inline prometheus::Histogram::BucketBoundaries const kThroughputBuckets{1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
 
+template <std::size_t N>
+auto AddLabelledCounters(prometheus::Family<prometheus::Counter> &family, prometheus::Labels labels,
+                         std::string const &label_name, std::array<CounterLabelValue, N> const &values)
+    -> std::array<CounterHandle, N> {
+  std::array<CounterHandle, N> counters;
+  for (auto const &[counter, value] : rv::zip(counters, values)) {
+    labels.insert_or_assign(label_name, std::string{value.label});
+    counter.counter = &family.Add(labels);
+  }
+  return counters;
+}
+
 auto ReplicationFailureSeries(prometheus::Labels series, std::string_view const replica,
                               ReplicationFailureOutcome const outcome, ReplicationFailureReason const reason)
     -> prometheus::Labels {
