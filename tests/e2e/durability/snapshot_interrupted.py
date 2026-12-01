@@ -14,10 +14,10 @@
 # while its stall trigger file exists, so the instance is killed with the snapshot written but not yet complete.
 
 import glob
+import multiprocessing
 import os
 import shutil
 import sys
-import threading
 import time
 
 import interactive_mg_runner
@@ -109,9 +109,11 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
     complete_snapshots = snapshot_files(snapshot_directory)
     assert len(complete_snapshots) == 1, complete_snapshots
 
+    # A separate process, because pymgclient holds the GIL while the query blocks on the stalled snapshot.
+    snapshot_process = multiprocessing.Process(target=create_snapshot_ignoring_errors)
     open(trigger, "w").close()
     try:
-        threading.Thread(target=create_snapshot_ignoring_errors, daemon=True).start()
+        snapshot_process.start()
 
         def interrupted_files_present():
             tmp_files = glob.glob(os.path.join(snapshot_directory, "*.tmp"))
@@ -122,6 +124,10 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
         interactive_mg_runner.kill(instance_description(test_name, parallel, recover=False), "main")
     finally:
         os.remove(trigger)
+        if snapshot_process.pid is not None:
+            snapshot_process.join(timeout=10)
+        if snapshot_process.is_alive():
+            snapshot_process.kill()
     assert any(name.endswith(".tmp") for name in snapshot_files(snapshot_directory))
 
     interactive_mg_runner.start(instance_description(test_name, parallel, recover=True), "main")
