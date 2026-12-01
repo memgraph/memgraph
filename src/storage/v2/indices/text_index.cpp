@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <range/v3/all.hpp>
 #include "mgcxx_text_search.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
 #include "storage/v2/indices/text_index_utils.hpp"

@@ -15,6 +15,7 @@
 #include <limits>
 
 #include "materialise_edges.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"

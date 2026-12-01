@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include "mgcxx_text_search.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/exceptions.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"

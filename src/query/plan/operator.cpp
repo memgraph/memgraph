@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/plan/operator.hpp"
+#include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
 #include "query/relations/comparability.hpp"
@@ -67,6 +68,7 @@
 #include "query/procedure/module.hpp"
 #include "query/trigger_context.hpp"
 #include "query/typed_value.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_iterator.hpp"
 #include "storage/v2/property_value.hpp"
@@ -6038,9 +6040,9 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     };
 
     if (context.evaluation_context.lazy_vector_refs) {
-      fill_the_row.template operator()<storage::EmbeddingRead::Reference>();
+      fill_the_row.operator()<storage::EmbeddingRead::Reference>();
     } else {
-      fill_the_row.template operator()<storage::EmbeddingRead::Value>();
+      fill_the_row.operator()<storage::EmbeddingRead::Value>();
     }
   }
   return true;
