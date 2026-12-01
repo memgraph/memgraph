@@ -417,8 +417,10 @@ class PropertyLookupCacher final : public ExpressionVisitor<void> {
   NOT_ENTERED(AndOperator)
   NOT_ENTERED(OrOperator)
 
-  // Always evaluated, so entering these would be safe. An entry or an element consumes the value
-  // rather than handing it back, though, so a slot taken for one adds a write and removes no read.
+  // Always evaluated, so entering these would be safe, and left for a later pass rather than for a
+  // reason. An entry or an element consumes the value rather than handing it back, so a slot taken
+  // for a single lookup adds a write and removes no read. Two lookups of one property in the same
+  // literal would pay, which is the case entering these would win.
   NOT_ENTERED(ListLiteral)
   NOT_ENTERED(MapLiteral)
 
