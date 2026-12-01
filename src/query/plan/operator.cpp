@@ -619,7 +619,13 @@ enum class LabelLookup : uint8_t { kIntern, kIfExists };
 struct RowLabels {
   std::vector<storage::LabelId> ids;
   const char *unnamed_error{nullptr};
+
+  void ThrowIfUnnamed() const {
+    if (unnamed_error) throw QueryRuntimeException(std::string_view{unnamed_error});
+  }
 };
+
+constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
 
 /// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
 /// cannot name a label raises at once.
@@ -632,13 +638,12 @@ void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
   } else if (value.IsList()) {
     for (const auto &item : value.ValueList()) {
       if (!item.IsString()) {
-        throw QueryRuntimeException("A dynamic label must be a STRING or a LIST of STRINGs, got a LIST holding {}.",
-                                    item.type());
+        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
       }
       fn(std::optional<std::string_view>{item.ValueString()});
     }
   } else {
-    throw QueryRuntimeException("A dynamic label must be a STRING or a LIST of STRINGs, got {}.", value.type());
+    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
   }
 }
 
@@ -675,7 +680,7 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
 std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
                                              ExpressionEvaluator &evaluator, DbAccessor *dba) {
   auto row = EvaluateRowLabels(labels, evaluator, dba, LabelLookup::kIntern);
-  if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
+  row.ThrowIfUnnamed();
   return std::move(row.ids);
 }
 
@@ -7080,7 +7085,7 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor, LabelLookup::kIntern);
+  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor, LabelLookup::kIntern);
   const auto &labels = row.ids;
 
 #ifdef MG_ENTERPRISE
@@ -7094,7 +7099,7 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto add_label = [&](TypedValue &vertex_value) {
     // Skip setting labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
+    row.ThrowIfUnnamed();
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
     auto &vertex = vertex_value.ValueVertex();
 
@@ -7459,7 +7464,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 #else
   constexpr bool checks_labels = false;
 #endif
-  auto row = EvaluateRowLabels(
+  const auto row = EvaluateRowLabels(
       self_.labels_, evaluator, context.db_accessor, checks_labels ? LabelLookup::kIntern : LabelLookup::kIfExists);
   const auto &labels = row.ids;
 
@@ -7473,7 +7478,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto remove_label = [&](TypedValue &vertex_value) {
     // Skip removing labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
-    if (row.unnamed_error) throw QueryRuntimeException(std::string_view{row.unnamed_error});
+    row.ThrowIfUnnamed();
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
     auto &vertex = vertex_value.ValueVertex();
 

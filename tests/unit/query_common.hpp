@@ -323,7 +323,7 @@ inline LabelTerm LabelTermWildcard() { return LabelTerm{LabelTerm::Wildcard{}}; 
 
 /// The legacy `variable.prop` leaf.
 inline LabelTerm LabelTermPropertyLookup(Expression *expression) {
-  return LabelTerm{LabelTerm::Dynamic{.expression = expression, .legacy = true}};
+  return LabelTerm{LabelTerm::Dynamic::PropertyLookup(expression)};
 }
 
 inline LabelTerm LabelTermNot(LabelTerm operand) { return LabelTerm{LabelTerm::Not{std::move(operand)}}; }

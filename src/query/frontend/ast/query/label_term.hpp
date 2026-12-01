@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -40,6 +41,13 @@ struct LabelTerm {
   /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
     enum class Quantifier : uint8_t { kAll, kAny };
+
+    static Dynamic All(Expression *expression) { return {expression, Quantifier::kAll, false}; }
+
+    static Dynamic Any(Expression *expression) { return {expression, Quantifier::kAny, false}; }
+
+    static Dynamic PropertyLookup(Expression *expression) { return {expression, Quantifier::kAll, true}; }
+
     Expression *expression{nullptr};
     Quantifier quantifier{Quantifier::kAll};
     bool legacy{false};
@@ -95,6 +103,10 @@ struct LabelTerm {
   template <typename Fn>
   void ForEachDynamic(const Fn &fn) const;
 
+  /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one.
+  template <typename Pred>
+  bool AnyDynamic(const Pred &pred) const;
+
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
 
@@ -117,6 +129,18 @@ void LabelTerm::ForEachDynamic(const Fn &fn) const {
   } else if (const auto *negation = As<Not>()) {
     negation->operand->ForEachDynamic(fn);
   }
+}
+
+template <typename Pred>
+bool LabelTerm::AnyDynamic(const Pred &pred) const {
+  if (const auto *leaf = As<Dynamic>()) return pred(*leaf);
+  auto any_operand = [&](const std::vector<LabelTerm> &operands) {
+    return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
+  };
+  if (const auto *conjunction = As<And>()) return any_operand(conjunction->operands);
+  if (const auto *disjunction = As<Or>()) return any_operand(disjunction->operands);
+  if (const auto *negation = As<Not>()) return negation->operand->AnyDynamic(pred);
+  return false;
 }
 
 }  // namespace memgraph::query
