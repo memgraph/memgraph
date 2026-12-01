@@ -24,6 +24,7 @@ namespace {
 // Exposes the id->name lookup without the MG_ASSERT of IdToName, so a missing entry is a test failure.
 class InspectableNameIdMapper : public memgraph::storage::NameIdMapper {
  public:
+  using NameIdMapper::hit_cache_;
   using NameIdMapper::MaybeIdToName;
 };
 }  // namespace
@@ -92,4 +93,32 @@ TEST(NameIdMapper, NewNamesResolveConcurrently) {
     ASSERT_EQ(unresolved.load(), 0) << "round " << round;
     for (int t = 1; t < kThreads; ++t) ASSERT_EQ(ids[t], ids[0]) << "round " << round << ", thread " << t;
   }
+}
+
+TEST(NameIdMapper, ClearEmptiesTheHitCache) {
+  InspectableNameIdMapper mapper;
+  ASSERT_EQ(mapper.NameToId("a"), 0);
+  ASSERT_EQ(mapper.NameToId("b"), 1);
+  ASSERT_EQ(mapper.NameToId("b"), 1);
+
+  mapper.Clear();
+
+  for (const auto &slot : mapper.hit_cache_) ASSERT_EQ(slot.load(), nullptr);
+  ASSERT_EQ(mapper.NameToId("b"), 0);
+  ASSERT_EQ(mapper.IdToName(0), "b");
+}
+
+// More names than cache slots, so names share slots; every lookup must still return the name's own id.
+TEST(NameIdMapper, CollidingNamesResolveCorrectly) {
+  constexpr int kNames = 2048;
+  memgraph::storage::NameIdMapper mapper;
+  auto name = [](int i) { return fmt::format("collide_{}", i); };
+  std::vector<uint64_t> first(kNames);
+  for (int i = 0; i < kNames; ++i) first[i] = mapper.NameToId(name(i));
+
+  for (int i = kNames - 1; i >= 0; --i) {
+    ASSERT_EQ(mapper.NameToId(name(i)), first[i]) << name(i);
+    ASSERT_EQ(mapper.IdToName(first[i]), name(i));
+  }
+  for (int i = 0; i < kNames; ++i) ASSERT_EQ(mapper.NameToId(name(i)), first[i]) << name(i);
 }
