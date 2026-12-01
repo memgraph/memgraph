@@ -1733,7 +1733,10 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
       {"WriteWriteConflicts", "Transaction", "Counter", static_cast<int64_t>(h.write_write_conflicts.Value())});
   out.push_back({"TransientErrors", "Transaction", "Counter", static_cast<int64_t>(h.transient_errors.Value())});
   for (auto const &[counter, reason] : rv::zip(h.aborted_queries, kAbortedQueryReasons)) {
-    out.push_back({std::string{reason.info_name}, "Transaction", "Counter", static_cast<int64_t>(counter.Value())});
+    out.push_back({.name = std::string{reason.info_name},
+                   .type = "Transaction",
+                   .metric_type = "Counter",
+                   .value = static_cast<int64_t>(counter.Value())});
   }
 
   // QueryType
