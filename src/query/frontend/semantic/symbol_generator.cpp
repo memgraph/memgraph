@@ -16,6 +16,7 @@
 #include "query/frontend/semantic/symbol_generator.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -552,6 +553,15 @@ bool SymbolGenerator::PostVisit(Match &) {
     ident->MapTo(symbol);
   }
   scope.identifiers_in_match.clear();
+  for (const auto &name : scope.leaf_comprehension_names) {
+    if (scope.symbols.contains(name)) {
+      throw SemanticException(
+          "A pattern comprehension in a MATCH label cannot use '{}', which the same MATCH binds. Test the label in "
+          "WHERE.",
+          name);
+    }
+  }
+  scope.leaf_comprehension_names.clear();
   return true;
 }
 
@@ -595,6 +605,8 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
 
   const bool is_in_pattern_comprehension_filter =
       scope.in_pattern_comprehension && scopes_.size() > 1 && scopes_[scopes_.size() - 2].in_where;
+  const bool is_in_label_leaf_comprehension =
+      scope.in_pattern_comprehension && scopes_.size() > 1 && scopes_[scopes_.size() - 2].in_label_leaf;
 
   Symbol symbol;
   if (scope.in_label_leaf && scope.in_match) {
@@ -605,8 +617,12 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     }
     symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
   } else if (scope.in_label_leaf) {
-    const bool bound =
-        (scope.in_call_subquery && !scope.in_with) ? scope.symbols.contains(ident.name_) : HasSymbol(ident.name_);
+    // `CALL {}` hides an un-imported name also from a scope its body nests, except in a WITH, which reads outer names.
+    auto const call_scope = std::ranges::find_if(scopes_ | std::views::reverse, &Scope::in_call_subquery);
+    const bool in_call_with = call_scope != std::ranges::rend(scopes_) && call_scope->in_with;
+    const bool bound = in_call_with             ? HasSymbol(ident.name_)
+                       : scope.in_call_subquery ? scope.symbols.contains(ident.name_)
+                                                : name_in_scope;
     if (!bound && !ConsumePredefinedIdentifier(ident.name_)) throw UnboundVariableError(ident.name_);
     symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
   } else if ((scope.in_subquery_body || is_in_pattern_comprehension_filter) &&
@@ -649,6 +665,16 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     //  since `n` now references the bound node instead of declaring it.
     if ((scope.in_create_node || scope.in_create_edge) && name_in_scope) {
       throw RedeclareVariableError(ident.name_);
+    }
+    // A leaf can be a filter, and a filter waits for every user-declared name its comprehension pattern holds.
+    if (is_in_label_leaf_comprehension && !name_in_scope) {
+      // A MATCH leaf name may refer to a later binding of the MATCH, so declaring one here is ambiguous.
+      auto const leaf = std::ranges::find_if(scopes_ | std::views::reverse,
+                                             [](const Scope &outer) { return !outer.in_pattern_comprehension; });
+      if (ident.user_declared_ && leaf != std::ranges::rend(scopes_) && leaf->in_match && leaf->in_label_leaf) {
+        leaf->leaf_comprehension_names.push_back(ident.name_);
+      }
+      ident.user_declared_ = false;
     }
     auto type = Symbol::Type::VERTEX;
     if (scope.visiting_edge) {
@@ -696,11 +722,17 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
   }
 
-  if (labelled_node_symbol_ == symbol) {
+  if (!written_after_labels_.empty() && written_after_labels_.front() == symbol) {
     throw SemanticException(
         "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
         "WITH ... AS l CREATE ({}:$(l)).",
         ident.name_,
+        ident.name_);
+  }
+  if (std::ranges::contains(written_after_labels_, symbol)) {
+    throw SemanticException(
+        "A dynamic label in CREATE or MERGE cannot read '{}', which the pattern writes after the label. Compute the "
+        "label first: WITH ... AS l.",
         ident.name_);
   }
   // The operator that binds the symbol is the one that reads the comprehension's result, so no placement works.
@@ -967,6 +999,7 @@ bool SymbolGenerator::PreVisit(Delete & /*delete*/) {
 bool SymbolGenerator::PreVisit(Pattern &pattern) {
   auto &scope = scopes_.back();
   scope.in_pattern = true;
+  if (scope.in_create || scope.in_merge) written_pattern_ = &pattern;
   if ((scope.in_create || scope.in_merge) && pattern.atoms_.size() == 1U) {
     MG_ASSERT(utils::IsSubtype(*pattern.atoms_[0], NodeAtom::kType), "Expected a single NodeAtom in Pattern");
     scope.in_create_node = true;
@@ -978,6 +1011,7 @@ bool SymbolGenerator::PreVisit(Pattern &pattern) {
 bool SymbolGenerator::PostVisit(Pattern &) {
   auto &scope = scopes_.back();
   scope.in_pattern = false;
+  if (scope.in_create || scope.in_merge) written_pattern_ = nullptr;
   scope.in_create_node = false;
   return true;
 }
@@ -1025,14 +1059,22 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   // CREATE and MERGE refuse a read of the node they write (by symbol, in `Visit(Identifier &)`).
   if (node_atom.label_term_) {
     const bool in_create = scopes_[scope_idx].in_create;
-    if (writes_node) labelled_node_symbol_ = symbol_table_->at(*node_atom.identifier_);
+    if (writes_node) {
+      // The node first: its own text. An edge into the node is the atom before it; a later one is unbound here.
+      written_after_labels_ = {symbol_table_->at(*node_atom.identifier_),
+                               symbol_table_->at(*written_pattern_->identifier_)};
+      const auto &atoms = written_pattern_->atoms_;
+      if (auto atom = std::ranges::find(atoms, static_cast<PatternAtom *>(&node_atom)); atom != atoms.begin()) {
+        written_after_labels_.push_back(symbol_table_->at(*(*std::prev(atom))->identifier_));
+      }
+    }
     node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
       if (!in_create) RefuseLabelRead(leaf);
       scopes_[scope_idx].in_label_leaf = true;
       leaf.expression->Accept(*this);
       scopes_[scope_idx].in_label_leaf = false;
     });
-    if (writes_node) labelled_node_symbol_.reset();
+    if (writes_node) written_after_labels_.clear();
   }
 
   if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&node_atom.properties_)) {
