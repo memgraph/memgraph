@@ -74,6 +74,11 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       "WHERE {r}.p > 1 AND {r}.q < 50",
       // Starts the scan at a, which leaves the predicate on the record above the expansion.
       "WHERE a.id >= 1 AND {r}.p > 1 AND {r}.p < 50",
+      // Holds a whole plan branch of its own, which the predicate's other terms are tested
+      // alongside. A pass hung inside that branch reads for the operators in it rather than for
+      // this predicate.
+      "WHERE EXISTS { MATCH ({r})-[:E]->() } AND {r}.p > 1 AND {r}.p < 50",
+      "WHERE size([({r})-[:E]->() | 1]) >= 0 AND {r}.p > 1 AND {r}.p < 50",
   };
   static constexpr std::string_view kMiddles[] = {
       "",
