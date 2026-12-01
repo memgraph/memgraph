@@ -164,6 +164,7 @@ cleanup_vpc_dependencies() {
             echo "$enis"
             break
         fi
+        local eni status attachment
         while read -r eni status attachment; do
             [[ -z "$eni" ]] && continue
             if [[ "$status" != "available" && -n "$attachment" && "$attachment" != "None" ]]; then
@@ -243,13 +244,19 @@ cleanup_orphaned_cluster_stack() {
 
     # Nodegroup stacks depend on the cluster stack and must go first. A first
     # attempt may fail on the same VPC dependencies, so retry after the sweep.
-    local ng_stacks ng_stack
-    ng_stacks=$(aws cloudformation list-stacks --region "$CLUSTER_REGION" --output text \
-        --stack-status-filter CREATE_COMPLETE CREATE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED DELETE_FAILED UPDATE_COMPLETE \
-        --query "StackSummaries[?starts_with(StackName, 'eksctl-${CLUSTER_NAME}-nodegroup-')].StackName" 2>&1) || {
-        log_error "Cannot list nodegroup stacks: $ng_stacks"
+    # Keep stderr out of the captured list so CLI warnings are not treated as stack names.
+    local ng_stacks ng_stack ng_err
+    ng_err=$(mktemp)
+    if ! ng_stacks=$(aws cloudformation list-stacks --region "$CLUSTER_REGION" --output text \
+            --stack-status-filter CREATE_COMPLETE CREATE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED \
+                DELETE_FAILED DELETE_IN_PROGRESS UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE UPDATE_ROLLBACK_FAILED \
+            --query "StackSummaries[?starts_with(StackName, 'eksctl-${CLUSTER_NAME}-nodegroup-')].StackName" \
+            2>"$ng_err"); then
+        log_error "Cannot list nodegroup stacks: $(cat "$ng_err")"
+        rm -f "$ng_err"
         return 1
-    }
+    fi
+    rm -f "$ng_err"
     local remaining=()
     for ng_stack in $ng_stacks; do
         log_info "Deleting orphaned nodegroup stack $ng_stack..."
@@ -258,8 +265,17 @@ cleanup_orphaned_cluster_stack() {
             || remaining+=("$ng_stack")
     done
 
+    # Only sweep a VPC that eksctl tagged as belonging to this cluster.
     if [[ -n "$vpc_id" ]]; then
-        cleanup_vpc_dependencies "$vpc_id"
+        local vpc_owner
+        vpc_owner=$(aws ec2 describe-vpcs --region "$CLUSTER_REGION" --vpc-ids "$vpc_id" \
+            --query "Vpcs[0].Tags[?Key=='alpha.eksctl.io/cluster-name'].Value | [0]" \
+            --output text 2>/dev/null) || vpc_owner=""
+        if [[ "$vpc_owner" == "$CLUSTER_NAME" ]]; then
+            cleanup_vpc_dependencies "$vpc_id"
+        else
+            log_warn "VPC $vpc_id is not tagged as owned by $CLUSTER_NAME (owner: '${vpc_owner:-none}'); skipping dependency cleanup"
+        fi
     fi
 
     for ng_stack in "${remaining[@]}"; do
