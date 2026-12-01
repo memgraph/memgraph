@@ -20,7 +20,6 @@
 #include <optional>
 #include <ranges>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -587,15 +586,6 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
   const bool name_in_scope = HasSymbol(ident.name_, from);
   const bool shadows_outer_name = !name_in_scope && from != 0 && HasSymbol(ident.name_);
 
-  // A label leaf reads names as an expression does. In MATCH they may come later in the same clause, as
-  // property-map names do; the node atom's own rules below are for the names a pattern declares.
-  if (scope.in_label_leaf && scope.in_match) {
-    // A name bound before this MATCH may be one a subquery body reads from outside.
-    if (HasSymbol(ident.name_, from)) RecordSubqueryReference(GetOrCreateSymbol(ident.name_, true, Symbol::Type::ANY));
-    scope.identifiers_in_match.emplace_back(&ident);
-    return true;
-  }
-
   if (!scope.in_label_leaf && scope.in_subquery_pattern && (scope.visiting_edge || scope.in_node_atom)) {
     if (!name_in_scope && !ConsumePredefinedIdentifier(ident.name_) && ident.user_declared_) {
       throw SemanticException("Unbounded variables are not allowed in {}!",
@@ -607,7 +597,14 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
       scope.in_pattern_comprehension && scopes_.size() > 1 && scopes_[scopes_.size() - 2].in_where;
 
   Symbol symbol;
-  if (scope.in_label_leaf) {
+  if (scope.in_label_leaf && scope.in_match) {
+    // A name not visible yet may be bound later in this MATCH; one the leaf binds itself is visible only now.
+    if (!name_in_scope) {
+      scope.identifiers_in_match.emplace_back(&ident);
+      return true;
+    }
+    symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
+  } else if (scope.in_label_leaf) {
     const bool bound =
         (scope.in_call_subquery && !scope.in_with) ? scope.symbols.contains(ident.name_) : HasSymbol(ident.name_);
     if (!bound && !ConsumePredefinedIdentifier(ident.name_)) throw UnboundVariableError(ident.name_);
