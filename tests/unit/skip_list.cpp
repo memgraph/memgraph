@@ -9,7 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <atomic>
 #include <optional>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -1016,6 +1019,56 @@ class CountingResource : public memgraph::utils::MemoryResource {
 };
 
 }  // namespace
+
+// Each accessor takes an id; a list read only through ConstAccessor must still free its id blocks.
+TEST(SkipListGc, ConstAccessorsDoNotAccumulateIdBlocks) {
+  constexpr uint64_t kIdsPerBlock = memgraph::utils::kSkipListGcBlockSize * 64;
+  constexpr uint64_t kBlockBytes = memgraph::utils::kSkipListGcBlockSize * 8 + 64;
+  CountingResource r;
+  memgraph::utils::SkipList<int> list{&r};
+  list.access().insert(1);
+  {
+    auto warmup = std::as_const(list).access();
+  }
+  const auto baseline = r.bytes_in_use.load();
+
+  for (uint64_t i = 0; i < 4 * kIdsPerBlock; ++i) {
+    auto acc = std::as_const(list).access();
+  }
+  EXPECT_LE(r.bytes_in_use.load() - baseline, 2 * kBlockBytes);
+}
+
+// Threads cross id-block boundaries together; every accessor stays usable and blocks stay bounded.
+TEST(SkipListGc, ThreadsCrossingIdBlocksStayBounded) {
+  constexpr uint64_t kIdsPerBlock = memgraph::utils::kSkipListGcBlockSize * 64;
+  constexpr uint64_t kBlockBytes = memgraph::utils::kSkipListGcBlockSize * 8 + 64;
+  constexpr int kThreads = 8;
+  CountingResource r;
+  memgraph::utils::SkipList<int> list{&r};
+  list.access().insert(1);
+  std::atomic<uint64_t> found{0};
+  {
+    std::vector<std::jthread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&list, &found, t] {
+        for (uint64_t i = 0; i < kIdsPerBlock; ++i) {
+          if (t % 2 == 0) {
+            auto acc = std::as_const(list).access();
+            found.fetch_add(acc.contains(1) ? 1 : 0, std::memory_order_relaxed);
+          } else {
+            auto acc = list.access();
+            found.fetch_add(acc.contains(1) ? 1 : 0, std::memory_order_relaxed);
+          }
+        }
+      });
+    }
+  }
+  EXPECT_EQ(found.load(), kThreads * kIdsPerBlock);
+  {
+    auto acc = std::as_const(list).access();
+  }
+  EXPECT_LE(r.bytes_in_use.load(), (kThreads + 4) * kBlockBytes);
+}
 
 // Releasing the removing accessor must unblock reclamation on the next run_gc.
 // Guards against re-regressing the tag/live_horizon off-by-one.
