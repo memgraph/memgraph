@@ -3363,8 +3363,8 @@ LabelTerm OnlyConjoined(LabelTerm term) {
   const bool conjoined = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
   if (NamesALabelByPropertyLookup(term) && !conjoined) {
     throw SyntaxException(
-        "A label named by an expression can only be joined by ':' or '&'. For a label whose name contains a "
-        "dot, put the name in backticks.");
+        "A label named by a property lookup ('m.k') can only be joined by ':' or '&'. For a label whose name "
+        "contains a dot, put the name in backticks.");
   }
   return term;
 }
