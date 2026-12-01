@@ -665,6 +665,35 @@ TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedLabelsTest) {
   }
 }
 
+// A dynamic label's expression is a child of the test: it is compared, and substituted like the subject.
+TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedDynamicLabelsTest) {
+  auto &ast_generator = *GetParam();
+  auto const order_by = [&](auto const *text) {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    return dynamic_cast<Return *>(query->single_query_->clauses_[1])->body_.order_by[0].expression;
+  };
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.k)",
+                           "MATCH (n) RETURN n:$any(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:A&!$(n.k) AS a, count(*) AS c ORDER BY n:A&!$(n.k)"}) {
+    auto *item = dynamic_cast<Identifier *>(order_by(text));
+    ASSERT_TRUE(item) << text;
+    EXPECT_EQ(item->name_, "a");
+  }
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.j)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)"}) {
+    EXPECT_FALSE(dynamic_cast<Identifier *>(order_by(text))) << text;
+  }
+  // A child that repeats a projected item is read through it.
+  auto *labels_test =
+      dynamic_cast<LabelsTest *>(order_by("MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY n:$(n.k)"));
+  ASSERT_TRUE(labels_test && labels_test->Term());
+  auto const *leaf = labels_test->Term()->As<LabelTerm::Dynamic>();
+  ASSERT_TRUE(leaf);
+  auto *k = dynamic_cast<Identifier *>(leaf->expression);
+  ASSERT_TRUE(k);
+  EXPECT_EQ(k->name_, "k");
+}
+
 TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedItemWithParameter) {
   auto &ast_generator = *GetParam();
   auto const order_by = [&](auto const *text) {
