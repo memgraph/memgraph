@@ -1887,12 +1887,14 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
   // Snapshot
   AppendHistogramPercentiles(out, "SnapshotCreationLatency", "Snapshot", *h.snapshot_creation_latency_seconds.get());
   AppendHistogramPercentiles(out, "SnapshotRecoveryLatency", "Snapshot", *h.snapshot_recovery_latency_seconds.get());
-  out.push_back(
-      {"SnapshotFailuresNoSpace", "Snapshot", "Counter", static_cast<int64_t>(h.snapshot_failures_no_space.Value())});
-  out.push_back({"SnapshotFailuresWriteError",
-                 "Snapshot",
-                 "Counter",
-                 static_cast<int64_t>(h.snapshot_failures_write_error.Value())});
+  out.push_back({.name = "SnapshotFailuresNoSpace",
+                 .type = "Snapshot",
+                 .metric_type = "Counter",
+                 .value = static_cast<int64_t>(h.snapshot_failures_no_space.Value())});
+  out.push_back({.name = "SnapshotFailuresWriteError",
+                 .type = "Snapshot",
+                 .metric_type = "Counter",
+                 .value = static_cast<int64_t>(h.snapshot_failures_write_error.Value())});
 
   return out;
 }
@@ -2287,12 +2289,20 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
 
 std::vector<MetricInfo> PrometheusMetrics::GetProcessMetricsInfo() const {
   std::vector<MetricInfo> out;
-  out.push_back({"ProcessStartTime", "General", "Gauge", static_cast<int64_t>(process_start_time_->Value())});
+  out.push_back({.name = "ProcessStartTime",
+                 .type = "General",
+                 .metric_type = "Gauge",
+                 .value = static_cast<int64_t>(process_start_time_->Value())});
   if (worker_pool_resolver_) {
     auto const pool = worker_pool_resolver_();
-    out.push_back({"Workers", "General", "Gauge", static_cast<int64_t>(pool.workers)});
-    out.push_back({"WorkersBusy", "General", "Gauge", static_cast<int64_t>(pool.busy)});
-    out.push_back({"WorkerQueueLength", "General", "Gauge", static_cast<int64_t>(pool.queued)});
+    out.push_back(
+        {.name = "Workers", .type = "General", .metric_type = "Gauge", .value = static_cast<int64_t>(pool.workers)});
+    out.push_back(
+        {.name = "WorkersBusy", .type = "General", .metric_type = "Gauge", .value = static_cast<int64_t>(pool.busy)});
+    out.push_back({.name = "WorkerQueueLength",
+                   .type = "General",
+                   .metric_type = "Gauge",
+                   .value = static_cast<int64_t>(pool.queued)});
   }
   return out;
 }
