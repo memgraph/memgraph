@@ -701,9 +701,12 @@ ReplicationStorageClient::~ReplicationStorageClient() {
 
 void ReplicationStorageClient::Start(Storage *storage, DatabaseProtector const &protector) {
   spdlog::info("Replication client started for database \"{}\"", storage->name());
-  failure_counters_ =
-      std::make_unique<metrics::ReplicationFailureCounters>(storage->metric_handles_.replication_failures);
-  failure_counters_->AddReplica(client_.name_);
+  // Commit replication skips ASYNC replicas, so they never fail one.
+  if (client_.mode_ != replication_coordination_glue::ReplicationMode::ASYNC) {
+    failure_counters_ =
+        std::make_unique<metrics::ReplicationFailureCounters>(storage->metric_handles_.replication_failures);
+    failure_counters_->AddReplica(client_.name_);
+  }
   TryCheckReplicaStateSync(storage, protector);
 }
 

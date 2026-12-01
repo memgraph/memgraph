@@ -102,6 +102,13 @@ def test_unconfirmed_sync_commit_counts_as_committed_failure(test_name):
     assert replication_failures("aborted") == 0
 
 
+def test_async_replica_has_no_series(test_name):
+    instances = instances_description(test_name)
+    instances["main"]["setup_queries"] = ["REGISTER REPLICA replica ASYNC TO '127.0.0.1:10001';"]
+    interactive_mg_runner.start_all(instances, keep_directories=False)
+    assert replication_failure_series() == []
+
+
 def test_after_commit_trigger_counts_its_own_commit(test_name):
     cursor = start_with_replica_down(test_name)
     execute_and_fetch_all(
