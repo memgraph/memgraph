@@ -96,6 +96,26 @@ TEST_F(MatchIndexTest, RetiringSeveralIdsOfOneClassIndexesItOnce) {
   EXPECT_EQ(EntriesFor(matcher, Op::F), std::vector{egraph.find(f_a)});
 }
 
+// A symbol's list stays ascending when one update both gives an older class a
+// symbol and brings in enough new symbols for the index to grow.
+TEST_F(MatchIndexTest, ListsStayAscendingWhenAnUpdateAddsManySymbols) {
+  // Merged once, so it keeps its id when the B e-node is merged in below.
+  auto const older = merge(leaf(Op::A), leaf(Op::A, 1));
+  auto const newer = leaf(Op::B);
+  egraph.rebuild(proc_ctx_);
+  matcher.rebuild_index();
+  ASSERT_LT(egraph.find(older), newer);
+
+  merge(older, leaf(Op::B, 1));
+  auto updated = std::vector{egraph.find(older)};
+  for (int symbol = 64; symbol < 128; ++symbol) updated.push_back(leaf(static_cast<Op>(symbol)));
+  egraph.rebuild(proc_ctx_);
+  matcher.retire(egraph.retired_eclasses());
+  matcher.rebuild_index(updated);
+
+  EXPECT_EQ(EntriesFor(matcher, Op::B), (std::vector{egraph.find(older), newer}));
+}
+
 // A merged class is one root candidate, which is what lets the symbol-rooted
 // loop drop its duplicate suppression.
 TEST_F(MatchIndexTest, MergedClassIsOneRootCandidate) {
