@@ -146,22 +146,24 @@ class MatcherIndex {
  private:
   void rebuild_index_full();
 
-  /// Appends `id` to `ids`, which stays ascending and distinct unless `id`
-  /// sorts before its last element; `unsorted` collects those lists.
-  void append(std::vector<EClassId> &ids, EClassId id) {
+  /// Appends `id` to `sym`'s list, which stays ascending and distinct unless
+  /// `id` sorts before its last element; `unsorted_` collects those symbols.
+  void append(Symbol sym, EClassId id) {
+    auto &ids = index_[sym];
     if (!ids.empty() && ids.back() >= id) {
       if (ids.back() == id) return;
-      unsorted_.push_back(&ids);
+      unsorted_.push_back(sym);
     }
     ids.push_back(id);
   }
 
   /// Sorts and dedupes every list an append left out of order.
   void restore_order() {
-    for (auto *ids : unsorted_) {
-      std::ranges::sort(*ids);
-      auto const [first, last] = std::ranges::unique(*ids);
-      ids->erase(first, last);
+    for (auto const sym : unsorted_) {
+      auto &ids = index_.find(sym)->second;
+      std::ranges::sort(ids);
+      auto const [first, last] = std::ranges::unique(ids);
+      ids.erase(first, last);
     }
     unsorted_.clear();
   }
@@ -171,8 +173,9 @@ class MatcherIndex {
 
   EGraph<Symbol, Analysis> const *egraph_;
   IndexType index_;
-  // Scratch reused across calls.
-  std::vector<std::vector<EClassId> *> unsorted_;
+  // Scratch reused across calls. Symbols rather than lists: inserting a new
+  // symbol can rehash the index, which moves every list.
+  std::vector<Symbol> unsorted_;
   std::vector<std::uint8_t> retiring_;  // a byte per e-class id, set while retire() runs
   std::vector<EClassId> survivors_;
   std::vector<EClassId> merged_;
@@ -194,7 +197,7 @@ void MatcherIndex<Symbol, Analysis>::rebuild_index_full() {
   // Canonical e-classes come in id order, so each list is built ascending.
   for (auto const &[eclass_id, eclass] : egraph_->canonical_classes()) {
     for (auto const &enode_id : eclass.nodes()) {
-      append(index_[egraph_->get_enode(enode_id).symbol()], eclass_id);
+      append(egraph_->get_enode(enode_id).symbol(), eclass_id);
     }
   }
   restore_order();
@@ -207,7 +210,7 @@ void MatcherIndex<Symbol, Analysis>::rebuild_index(std::span<EClassId const> new
     auto canonical_id = egraph_->find(eclass_id);
     auto const &eclass = egraph_->eclass(canonical_id);
     for (auto const &enode_id : eclass.nodes()) {
-      append(index_[egraph_->get_enode(enode_id).symbol()], canonical_id);
+      append(egraph_->get_enode(enode_id).symbol(), canonical_id);
     }
   }
   restore_order();
