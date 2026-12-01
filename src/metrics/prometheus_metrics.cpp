@@ -975,7 +975,7 @@ PrometheusMetrics::PrometheusMetrics()
       memory_tracked_bytes_{memory_tracked_family_.Add({})},
       replication_role_family_{prometheus::BuildGauge()
                                    .Name("memgraph_replication_role")
-                                   .Help("1 for the instance's current replication role, 0 otherwise")
+                                   .Help("1 if the instance's replication role is the `role` label, otherwise 0")
                                    .Register(registry_)},
       accepts_writes_family_{prometheus::BuildGauge()
                                  .Name("memgraph_accepts_writes")
@@ -988,8 +988,8 @@ PrometheusMetrics::PrometheusMetrics()
                                       .Register(registry_)},
       replica_state_family_{prometheus::BuildGauge()
                                 .Name("memgraph_replica_state")
-                                .Help("1 for the replica's current state on the database, as seen by the main, "
-                                      "0 otherwise")
+                                .Help("1 if the replica's state on the database, as seen by the main, is the `state` "
+                                      "label, otherwise 0. Keeps its last value while the replica's state is busy.")
                                 .Register(registry_)},
       replica_txns_behind_family_{prometheus::BuildGauge()
                                       .Name("memgraph_replica_transactions_behind")
