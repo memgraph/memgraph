@@ -85,6 +85,11 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // replaces every property the record holds, the second updates the ones its map names.
       "SET {r} = {p: 99}",
       "SET {r} += {p: 99}",
+      // Writes no property, and changes which labels the record has between the view a predicate
+      // reads and the view a clause above it does. What a label decides about a record is then one
+      // thing at one view and another at the other.
+      "SET {r}:Secret",
+      "REMOVE {r}:Secret",
   };
   static constexpr std::string_view kTails[] = {
       "RETURN {r}.p AS x",
