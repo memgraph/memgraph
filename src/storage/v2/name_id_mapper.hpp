@@ -109,10 +109,8 @@ class NameIdMapper {
     return maybe_name.value();
   }
 
-  // Resets the mapper to its initial empty state. Used when scrubbing a storage
-  // back to empty (e.g. bringing up a broken database after recovery failure).
-  // Must not run concurrently with NameToId (the hit cache reads nodes without an accessor)
-  // or while threads hold references returned by IdToName.
+  // Resets the mapper to empty, e.g. to scrub a storage after a failed recovery.
+  // Must not run concurrently with NameToId or while IdToName references are held.
   virtual void Clear() {
     for (auto &slot : hit_cache_) slot.store(nullptr, std::memory_order_release);
     name_to_id_.clear();
@@ -138,8 +136,8 @@ class NameIdMapper {
     return result->name;
   }
 
-  std::atomic<uint64_t> counter_{0};
   static constexpr size_t kHitCacheSlots = 256;
+  std::atomic<uint64_t> counter_{0};
   // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor.
   std::array<std::atomic<const MapNameToId *>, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
