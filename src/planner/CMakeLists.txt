@@ -48,9 +48,7 @@ target_sources(mg-planner
 
     PRIVATE
     # egraph/ (module implementation units)
-    src/egraph/eclass.cpp
     src/egraph/egraph.cpp
-    src/egraph/enode.cpp
     # pattern/
     src/pattern/match.cpp
     src/pattern/match_index.cpp
