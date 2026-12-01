@@ -370,25 +370,21 @@ auto PatternsCompiler<Symbol>::compile_patterns(std::span<Pattern<Symbol> const>
     return CompiledMatcher<Symbol>{};
   }
 
-  // Filter out patterns that contribute no bindings or checks (e.g., pure wildcards,
-  // symbols with only wildcard children). Such patterns cannot affect match results.
-  auto effective = std::vector<Pattern<Symbol>>{};
-  effective.reserve(patterns.size());
-  std::ranges::copy_if(
-      patterns, std::back_inserter(effective), [](auto const &pat) { return !pat.var_slots().empty(); });
-  if (effective.empty()) {
-    return CompiledMatcher<Symbol>{};
+  // A pattern naming no variable has no slot to carry its e-class into the
+  // join, so the program could not require it to match.
+  if (std::ranges::any_of(patterns, [](auto const &pat) { return pat.var_slots().empty(); })) {
+    throw std::invalid_argument("pattern compiler: a pattern binds no variable");
   }
 
   reset();
 
   // Build unified slot map
-  build_slot_map(effective);
+  build_slot_map(patterns);
 
   // Compute emission plan (join order + hoisting tree)
-  auto const plan = compute_emit_plan(effective);
+  auto const plan = compute_emit_plan(patterns);
 
-  auto backtrack_addr = emit_patterns(effective, plan);
+  auto backtrack_addr = emit_patterns(patterns, plan);
 
   // Emit yield and continue loop
   emit(Instruction::yield(backtrack_addr));

@@ -45,8 +45,6 @@ struct CompilerTestCase {
 // clang-format off
 static auto const kCompilerCases = std::vector<CompilerTestCase>{
     // --- Single patterns ---
-    {"Single_Wildcard",                                                          // _
-     [] { return std::vector{make_wildcard_pattern()}; }},
     {"Single_Var",                                                               // ?x
      [] { return std::vector{make_var_pattern(kVarX)}; }},
     {"Single_Neg_x",                                                             // ?r=Neg(?x)
@@ -193,12 +191,6 @@ static auto const kCompilerCases = std::vector<CompilerTestCase>{
     // --- Join: edge cases (degenerate patterns) ---
     {"Join_TwoVarOnly",                                                          // ?x, ?y
      [] { return std::vector{make_var_pattern(kVarX), make_var_pattern(kVarY)}; }},
-    {"Join_SymbolAndWildcard",                                                   // F(?x), _
-     [] {
-       return std::vector{
-           TestPattern::build(Op::F, {Var{kVarX}}),
-           make_wildcard_pattern()};
-     }},
     {"Join_AlreadyBoundVar",                                                     // F(?x,?y), ?x
      [] {
        return std::vector{
@@ -488,6 +480,14 @@ TEST(PatternVM_Compiler_Validation, NoPatternsCompileToNothing) {
   ASSERT_EQ(compiled.code().size(), 1U);
   EXPECT_EQ(compiled.code()[0].op, VMOp::Halt);
   EXPECT_EQ(compiled.num_slots(), 0U);
+}
+
+TEST(PatternVM_Compiler_Validation, PatternBindingNoVariableIsRejected) {
+  // F(?x), _ : the second pattern can neither bind nor filter what the join
+  // yields, so compiling it would silently drop a condition the rule states.
+  TestPatternsCompiler compiler;
+  auto const patterns = std::vector{TestPattern::build(Op::F, {Var{kVarX}}), make_wildcard_pattern()};
+  EXPECT_THROW((void)compiler.compile(patterns), std::invalid_argument);
 }
 
 TEST_F(PatternVM_Compiler, ReusedCompilerEmitsWhatAFreshOneDoes) {

@@ -187,13 +187,6 @@ auto const kMatchingCases = std::to_array<MatchingTestCase>({
   return {{{{kVarX, b}}, {{kVarX, a}}}};
 }},
 
-{Single | Wildcard_, "NoVarsNoResults", [](auto &t) -> MatchingExpected {
-  t.use_patterns(make_wildcard_pattern());
-  t.leaf(Op::A);
-  t.leaf(Op::B);
-  return {};
-}},
-
 // ============================================================================
 // Single Pattern: Nesting
 // ============================================================================
