@@ -14,15 +14,16 @@
 # while its stall trigger file exists, so the instance is killed with the snapshot written but not yet complete.
 
 import glob
-import multiprocessing
 import os
 import shutil
 import sys
+import threading
 import time
 
 import interactive_mg_runner
 import pytest
 from common import connect, execute_and_fetch_all, get_data_path, get_logs_path
+from neo4j import GraphDatabase
 
 interactive_mg_runner.SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 interactive_mg_runner.PROJECT_DIR = os.path.normpath(
@@ -70,20 +71,23 @@ def snapshot_files(snapshot_directory):
     return {name for name in os.listdir(snapshot_directory) if os.path.isfile(os.path.join(snapshot_directory, name))}
 
 
-def wait_for(predicate, timeout_sec=30):
+def wait_for(predicate, describe, timeout_sec=30):
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if predicate():
             return
         time.sleep(0.1)
-    pytest.fail("Timed out waiting for the interrupted snapshot to appear")
+    pytest.fail(f"Timed out waiting for the interrupted snapshot to appear: {describe()}")
 
 
-def create_snapshot_ignoring_errors():
+def create_snapshot(outcome):
+    # The neo4j driver releases the GIL while the query blocks on the stalled snapshot; mgclient doesn't.
     try:
-        execute_and_fetch_all(connect(host="localhost", port=7687).cursor(), "CREATE SNAPSHOT")
-    except Exception:
-        pass  # The instance is killed while the snapshot is stalled.
+        with GraphDatabase.driver("bolt://localhost:7687", auth=None) as driver:
+            with driver.session() as session:
+                outcome["result"] = session.run("CREATE SNAPSHOT").values()
+    except Exception as e:
+        outcome["error"] = repr(e)  # Expected once the instance is killed while the snapshot is stalled.
 
 
 @pytest.mark.parametrize("parallel", [False, True], ids=["single_threaded", "parallel"])
@@ -111,25 +115,24 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
     # CREATE SNAPSHOT skips an unchanged database. WAL is disabled, so this node is lost with the interrupted snapshot.
     execute_and_fetch_all(cursor, "CREATE (:Lost)")
 
-    # A separate process, because pymgclient holds the GIL while the query blocks on the stalled snapshot.
-    snapshot_process = multiprocessing.Process(target=create_snapshot_ignoring_errors)
+    outcome = {}
+    snapshot_thread = threading.Thread(target=create_snapshot, args=(outcome,), daemon=True)
     open(trigger, "w").close()
     try:
-        snapshot_process.start()
+        snapshot_thread.start()
 
         def interrupted_files_present():
             tmp_files = glob.glob(os.path.join(snapshot_directory, "*.tmp"))
             parts = [path for path in tmp_files if "_part_" in os.path.basename(path)]
             return len(tmp_files) > len(parts) and (parts or not parallel)
 
-        wait_for(interrupted_files_present)
+        wait_for(
+            interrupted_files_present, lambda: f"query outcome {outcome}, files {snapshot_files(snapshot_directory)}"
+        )
         interactive_mg_runner.kill(instance_description(test_name, parallel, recover=False), "main")
     finally:
         os.remove(trigger)
-        if snapshot_process.pid is not None:
-            snapshot_process.join(timeout=10)
-        if snapshot_process.is_alive():
-            snapshot_process.kill()
+        snapshot_thread.join(timeout=10)
     assert any(name.endswith(".tmp") for name in snapshot_files(snapshot_directory))
 
     interactive_mg_runner.start(instance_description(test_name, parallel, recover=True), "main")
