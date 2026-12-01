@@ -6014,8 +6014,8 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
       return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
     };
 
-    auto const shape =
-        PropertyValueShape{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
+    auto const value_context =
+        PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
 
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
       auto const read_at = [&](storage::View view) {
@@ -6047,7 +6047,8 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
           frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
         } else {
           frame_writer.Write(cached.output_symbol, of_the_record([&](auto const &record) {
-                               return PropertyAsValue<kEmbeddings>(std::move(value), record, cached.property_id, shape);
+                               return PropertyAsValue<kEmbeddings>(
+                                   std::move(value), record, cached.property_id, value_context);
                              }));
         }
       }

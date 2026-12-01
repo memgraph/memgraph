@@ -1217,8 +1217,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 #endif
 
   /// How a value read at this evaluator's view is to be handed back.
-  PropertyValueShape ValueShape() {
-    return PropertyValueShape{.view = view_, .names = GetNameIdMapper(), .memory = ctx_->memory};
+  PropertyValueContext ValueContext() {
+    return PropertyValueContext{.view = view_, .names = GetNameIdMapper(), .memory = ctx_->memory};
   }
 
   /// The answer this evaluator's reads were given is only known while running, so it picks which
@@ -1228,10 +1228,10 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
                                TPropertyValue &&raw) {
     if (ctx_->lazy_vector_refs) {
       return PropertyAsValue<storage::EmbeddingRead::Reference>(
-          std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueShape());
+          std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueContext());
     }
     return PropertyAsValue<storage::EmbeddingRead::Value>(
-        std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueShape());
+        std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueContext());
   }
 
   template <class TRecordAccessor>

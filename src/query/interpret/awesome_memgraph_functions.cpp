@@ -52,8 +52,8 @@ namespace memgraph::query {
 namespace {
 
 /// How a function's reads of a record's properties are to hand their values back.
-PropertyValueShape ValueShapeOf(const FunctionContext &ctx) {
-  return PropertyValueShape{
+PropertyValueContext ValueContextOf(const FunctionContext &ctx) {
+  return PropertyValueContext{
       .view = ctx.view, .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), .memory = ctx.memory};
 }
 
@@ -61,12 +61,13 @@ PropertyValueShape ValueShapeOf(const FunctionContext &ctx) {
 /// picks which rule to use for each value it hands back.
 template <class TRecordAccessor, class TPropertyValue>
 TypedValue PropertyAsValueFor(const FunctionContext &ctx, TPropertyValue &&raw, TRecordAccessor const &record,
-                              storage::PropertyId property, PropertyValueShape const &shape) {
+                              storage::PropertyId property, PropertyValueContext const &value_context) {
   if (ctx.lazy_vector_refs) {
     return PropertyAsValue<storage::EmbeddingRead::Reference>(
-        std::forward<TPropertyValue>(raw), record, property, shape);
+        std::forward<TPropertyValue>(raw), record, property, value_context);
   }
-  return PropertyAsValue<storage::EmbeddingRead::Value>(std::forward<TPropertyValue>(raw), record, property, shape);
+  return PropertyAsValue<storage::EmbeddingRead::Value>(
+      std::forward<TPropertyValue>(raw), record, property, value_context);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -498,12 +499,12 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
           throw QueryRuntimeException("Unexpected error when getting properties.");
       }
     }
-    const auto shape = ValueShapeOf(ctx);
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &property : *maybe_props) {
       auto key = TypedValue::TString(dba->PropertyToName(property.first), ctx.memory);
       if (is_allowed(property.first)) {
         properties.emplace(std::move(key),
-                           PropertyAsValueFor(ctx, property.second, record_accessor, property.first, shape));
+                           PropertyAsValueFor(ctx, property.second, record_accessor, property.first, value_context));
       } else {
         properties.emplace(std::move(key), TypedValue(ctx.memory));
       }
@@ -1046,9 +1047,9 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
           throw QueryRuntimeException("Unexpected error when getting keys.");
       }
     }
-    const auto shape = ValueShapeOf(ctx);
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &[key, value] : *maybe_props) {
-      if (is_allowed(key)) values.emplace_back(PropertyAsValueFor(ctx, value, record_accessor, key, shape));
+      if (is_allowed(key)) values.emplace_back(PropertyAsValueFor(ctx, value, record_accessor, key, value_context));
     }
     return TypedValue(std::move(values));
   };

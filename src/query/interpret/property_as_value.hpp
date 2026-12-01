@@ -23,7 +23,7 @@
 namespace memgraph::query {
 
 /// What a read of a property needs in order to hand the value back the way the query asked for it.
-struct PropertyValueShape {
+struct PropertyValueContext {
   /// The view the read was made at, which a reference has to be read at too for it to answer what
   /// the read would have.
   storage::View view;
@@ -39,17 +39,17 @@ struct PropertyValueShape {
 /// coordinates themselves hands back the same value either way.
 ///
 /// `kEmbeddings` is the answer the read itself was given. It is a parameter rather than a field of
-/// the shape because it belongs to the read: no value can be asked which read produced it, so
+/// the context because it belongs to the read: no value can be asked which read produced it, so
 /// nothing here could check a field against the value in hand.
 template <storage::EmbeddingRead kEmbeddings, class TRecordAccessor, class TPropertyValue>
 TypedValue PropertyAsValue(TPropertyValue &&raw, TRecordAccessor const &record, storage::PropertyId property,
-                           PropertyValueShape const &shape) {
+                           PropertyValueContext const &value_context) {
   if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
     if (raw.IsVectorIndexId()) {
-      return TypedValue(VectorRefValue{record.impl_, property, shape.view}, shape.memory);
+      return TypedValue(VectorRefValue{record.impl_, property, value_context.view}, value_context.memory);
     }
   }
-  return TypedValue(std::forward<TPropertyValue>(raw), shape.names, shape.memory);
+  return TypedValue(std::forward<TPropertyValue>(raw), value_context.names, value_context.memory);
 }
 
 }  // namespace memgraph::query
