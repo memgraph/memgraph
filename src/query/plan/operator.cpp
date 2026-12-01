@@ -6310,8 +6310,8 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   TypedValue lhs = self_.subject_->Accept(evaluator);
   const auto maybe_property =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, last_key_);
-  TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
-  if (!maybe_property) return true;                // a null subject under a dynamic key
+  const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
+  if (!maybe_property) return true;                      // a null subject under a dynamic key
   const auto property = *maybe_property;
 
   switch (lhs.type()) {
