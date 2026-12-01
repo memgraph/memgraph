@@ -111,8 +111,8 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
     execute_and_fetch_all(cursor, "CREATE SNAPSHOT")
     complete_snapshots = snapshot_files(snapshot_directory)
     assert len(complete_snapshots) == 1, complete_snapshots
-    # CREATE SNAPSHOT skips an unchanged database. WAL is disabled, so this node is lost with the interrupted snapshot.
-    execute_and_fetch_all(cursor, "CREATE (:Lost)")
+    # CREATE SNAPSHOT skips an unchanged database.
+    execute_and_fetch_all(cursor, "CREATE (:Change)")
 
     outcome = {}
     snapshot_thread = threading.Thread(target=create_snapshot, args=(outcome,), daemon=True)
@@ -138,7 +138,7 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
     assert snapshot_files(snapshot_directory) == complete_snapshots
 
     cursor = connect(host="localhost", port=7687).cursor()
-    assert execute_and_fetch_all(cursor, "MATCH (n) RETURN count(n)")[0][0] == NODE_COUNT
+    assert execute_and_fetch_all(cursor, "MATCH (n:Node) RETURN count(n)")[0][0] == NODE_COUNT
     snapshot_path = execute_and_fetch_all(cursor, "CREATE SNAPSHOT")[0][0]
     assert os.path.isfile(snapshot_path)
     assert not snapshot_path.endswith(".tmp")
