@@ -1521,6 +1521,8 @@ TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetProperty) {
   Expression *key = LITERAL("cloned");
   auto set = std::make_shared<plan::SetProperty>(n.op_, StorageProperty{key}, IDENT("n")->MapTo(n.sym_), LITERAL(1));
   auto clone = set->Clone(&this->storage);
+  // A deep copy: the clone owns its own key expression.
+  EXPECT_NE(std::get<Expression *>(dynamic_cast<const plan::SetProperty &>(*clone).property_), key);
   auto context = MakeContext(this->storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*clone, &context));
   dba.AdvanceCommand();
