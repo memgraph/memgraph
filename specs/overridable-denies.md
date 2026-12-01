@@ -280,7 +280,10 @@ WEAKLY DENIED TO USER, PROPERTY PERMISSION GRANTED TO ROLE`. `{salary}` and
 on the `{*}` row only. A description says `WEAKLY DENIED` for a weak deny and
 `DENIED` for a strong one, for users and roles alike. A weak deny that a grant
 overrides shows as `GRANT`, and a weak deny under a strong deny shows as
-`STRONG DENY`; the role's own rows still list it.
+`STRONG DENY`; the role's own rows still list it. A description names only the
+sources that hold an entry on that exact rule and property: a role's grant on
+`:Label, :Other` is not named on the `:Label` row, even though it can apply to
+the same nodes.
 
 A row covers one rule. A node can match several label rules as well as the
 global `LABELS *` rules, and access to it combines all of them, so a row is not
