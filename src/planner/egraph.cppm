@@ -583,9 +583,7 @@ struct EGraph : private detail::EGraphBase {
       // cascade is the size of everything the cascade merged.
       auto &canonical_ids = ctx.canonical_eclass_ids;
       auto &marks = ctx.class_marks;
-      // Grown with headroom: a pass adds classes before every refresh, and
-      // growing to the exact size each time would copy the whole array then.
-      if (marks.size() < union_find_.Size()) marks.resize(std::bit_ceil(union_find_.Size()));
+      if (marks.size() < union_find_.Size()) marks.resize(union_find_.Size());
       canonical_ids.clear();
       for (auto const id : analysis_dirty_) {
         auto const canonical = find(id).value_of();
