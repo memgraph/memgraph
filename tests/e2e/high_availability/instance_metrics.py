@@ -261,5 +261,21 @@ def test_replication_role_follows_failover(test_name):
     mg_sleep_and_assert(1.0, partial(gauge_value, new_main, "memgraph_accepts_writes"))
 
 
+# A main restarted while no coordinator is up keeps writes disabled, and its gauges say so.
+def test_main_without_a_coordinator_does_not_accept_writes(test_name):
+    instances = get_memgraph_instances_description(test_name)
+    interactive_mg_runner.start_all(instances, keep_directories=False)
+    cursor = connect(host="localhost", port=7690).cursor()
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+    mg_sleep_and_assert(1.0, partial(gauge_value, "instance_3", "memgraph_accepts_writes"))
+
+    interactive_mg_runner.kill(instances, "coordinator_1")
+    interactive_mg_runner.kill(instances, "instance_3")
+    interactive_mg_runner.start(instances, "instance_3")
+
+    mg_sleep_and_assert({"instance_3": "main"}, partial(replication_roles, ["instance_3"]))
+    assert gauge_value("instance_3", "memgraph_accepts_writes") == 0.0
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))
