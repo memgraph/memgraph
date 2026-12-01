@@ -1087,7 +1087,8 @@ TEST_F(PatternVM_Matching, ParentWalk_RootBindingCheckedAfterASiblingAlternative
   // A = {F(), A(), F(B), G(A,A), G(A,B)}, B = {F(A,A)}. ?y = F(F(?y), G(?x, ?y))
   // enters at the inner F and walks up to the root, which binds ?y. A's first
   // G e-node, G(A,A), gives ?y = A and fails the root's binding; the second,
-  // G(A,B), matches. The merge order puts G(A,A) first.
+  // G(A,B), matches. The merge order puts G(A,A) first; were G(A,B) first, the
+  // match would not need the failed binding's alternatives at all.
   auto find = [&](EClassId id) { return egraph.find(id); };
   auto f_leaf = leaf(Op::F);
   auto a_leaf = leaf(Op::A);
@@ -1101,6 +1102,14 @@ TEST_F(PatternVM_Matching, ParentWalk_RootBindingCheckedAfterASiblingAlternative
   merge(g_ab, leaf(Op::A));
   rebuild_egraph();
   rebuild_index();
+
+  // The second child of each G in A's class, in iteration order.
+  auto g_second_children = std::vector<EClassId>{};
+  for (auto const enode_id : egraph.eclass(find(f_leaf)).nodes()) {
+    auto const &enode = egraph.get_enode(enode_id);
+    if (enode.symbol() == Op::G) g_second_children.push_back(find(enode.children()[1]));
+  }
+  ASSERT_EQ(g_second_children, (std::vector{find(f_leaf), find(b)})) << "G(A,A) must come before G(A,B)";
 
   use_patterns(TestPattern::build(kVarY, Op::F, {Sym(Op::F, Var{kVarY}), Sym(Op::G, Var{kVarX}, Var{kVarY})}));
   run_compiled();
@@ -1652,13 +1661,20 @@ TEST_F(PatternVM_RootRestriction, FewerActiveIdsThanCandidatesMatchExactlyTheAct
 }
 
 TEST_F(PatternVM_RootRestriction, AnActiveIdMergedIntoARootRestrictsToThatRoot) {
-  auto const twin = node(Op::Add, xs[2], ys[2]);  // hashcons: the same e-class as roots[2]
+  // Both active ids name a root only through a merge: one is another Add, the
+  // other holds no Add of its own.
+  auto const z = leaf(Op::Const, 98);
+  auto const twin = node(Op::Add, xs[2], z);
+  merge(twin, roots[2]);
   auto const other = leaf(Op::Const, 99);
   merge(other, roots[3]);
   rebuild_egraph();
   rebuild_index();
+  ASSERT_NE(egraph.find(twin), twin);
+  ASSERT_NE(egraph.find(other), other);
+  auto const root2 = egraph.find(roots[2]);
   run_restricted({twin});
-  verify({match_of(2)});
+  verify({{{kTestRoot, root2}, {kVarX, xs[2]}, {kVarY, ys[2]}}, {{kTestRoot, root2}, {kVarX, xs[2]}, {kVarY, z}}});
   run_restricted({other});
   verify({{{kTestRoot, egraph.find(roots[3])}, {kVarX, xs[3]}, {kVarY, ys[3]}}});
 }
