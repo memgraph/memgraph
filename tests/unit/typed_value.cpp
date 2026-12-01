@@ -15,6 +15,7 @@
 //
 #include <cmath>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -1059,4 +1060,70 @@ TYPED_TEST(AllTypesFixture, TemporalArithmeticKeepsTheOperandAllocator) {
   auto const between = date - date;
   ASSERT_EQ(between.type(), TypedValue::Type::Duration);
   EXPECT_EQ(between.get_allocator().resource(), &memory) << "date difference dropped the operand's allocator";
+}
+
+// A pmr resource that hands out a fixed number of blocks and then fails, as a query's resource does
+// once the query reaches its memory limit.
+class BlockBudgetResource final : public memgraph::utils::MemoryResource {
+ public:
+  explicit BlockBudgetResource(int64_t budget) : budget_{budget} {}
+
+  int64_t outstanding() const { return outstanding_; }
+
+ private:
+  void *do_allocate(size_t bytes, size_t alignment) override {
+    if (budget_ == 0) throw std::bad_alloc{};
+    --budget_;
+    ++outstanding_;
+    return upstream_->allocate(bytes, alignment);
+  }
+
+  void do_deallocate(void *p, size_t bytes, size_t alignment) override {
+    --outstanding_;
+    upstream_->deallocate(p, bytes, alignment);
+  }
+
+  bool do_is_equal(memgraph::utils::MemoryResource const &other) const noexcept override { return this == &other; }
+
+  memgraph::utils::MemoryResource *upstream_{memgraph::utils::NewDeleteResource()};
+  int64_t budget_;
+  int64_t outstanding_{0};
+};
+
+namespace {
+// Long enough that each element needs a block of its own.
+TypedValue ListOfStrings() {
+  return TypedValue{std::vector<TypedValue>{TypedValue{"a string that does not fit inline"},
+                                            TypedValue{"another string that does not fit inline"}}};
+}
+}  // namespace
+
+// Assigning a value held in another allocator copies it into the target's allocator. When that copy
+// fails partway, the target must keep its old value, not be left a list it never finished building.
+TEST(TypedValue, MoveAssignmentAcrossAllocatorsThatFailsKeepsTheTarget) {
+  BlockBudgetResource memory{2};
+  {
+    TypedValue target{42, &memory};
+    auto source = ListOfStrings();
+
+    EXPECT_THROW(target = std::move(source), std::bad_alloc);
+
+    ASSERT_EQ(target.type(), TypedValue::Type::Int);
+    EXPECT_EQ(target.ValueInt(), 42);
+  }
+  EXPECT_EQ(memory.outstanding(), 0);
+}
+
+TEST(TypedValue, CopyAssignmentAcrossAllocatorsThatFailsKeepsTheTarget) {
+  BlockBudgetResource memory{2};
+  {
+    TypedValue target{42, &memory};
+    auto const source = ListOfStrings();
+
+    EXPECT_THROW(target = source, std::bad_alloc);
+
+    ASSERT_EQ(target.type(), TypedValue::Type::Int);
+    EXPECT_EQ(target.ValueInt(), 42);
+  }
+  EXPECT_EQ(memory.outstanding(), 0);
 }
