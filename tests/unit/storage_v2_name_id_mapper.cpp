@@ -11,7 +11,10 @@
 
 #include <atomic>
 #include <barrier>
+#include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -79,15 +82,16 @@ TEST(NameIdMapper, NewNamesResolveConcurrently) {
       for (int round = 0; round < kRounds; ++round) {
         sync.arrive_and_wait();
         for (int i = 0; i < kBatch; ++i) {
-          const auto id = mapper.NameToId(name(round, i));
+          const auto expected = name(round, i);
+          const auto id = mapper.NameToId(expected);
           ids[t].push_back(id);
-          auto resolved = mapper.MaybeIdToName(id);
-          if (!resolved || resolved->get() != name(round, i)) unresolved.fetch_add(1, std::memory_order_relaxed);
+          const auto resolved = mapper.MaybeIdToName(id);
+          if (!resolved || resolved->get() != expected) unresolved.fetch_add(1, std::memory_order_relaxed);
         }
       }
     });
   }
-  threads.clear();
+  threads.clear();  // jthread joins
 
   ASSERT_EQ(unresolved.load(), 0);
   for (int round = 0; round < kRounds; ++round) {
@@ -102,7 +106,6 @@ TEST(NameIdMapper, ClearEmptiesTheHitCache) {
   InspectableNameIdMapper mapper;
   ASSERT_EQ(mapper.NameToId("a"), 0);
   ASSERT_EQ(mapper.NameToId("b"), 1);
-  ASSERT_EQ(mapper.NameToId("b"), 1);
 
   mapper.Clear();
 
@@ -111,11 +114,26 @@ TEST(NameIdMapper, ClearEmptiesTheHitCache) {
   ASSERT_EQ(mapper.IdToName(0), "b");
 }
 
-// More names than the 256 cache slots, so names share slots; every lookup must still return the name's own id.
+// More names than cache slots, so names share slots; each lookup must return the name's own id.
 TEST(NameIdMapper, CollidingNamesResolveCorrectly) {
-  constexpr uint64_t kNames = 2048;
-  memgraph::storage::NameIdMapper mapper;
+  InspectableNameIdMapper mapper;
+  const uint64_t names = 8 * mapper.hit_cache_.size();
   auto name = [](uint64_t i) { return fmt::format("collide_{}", i); };
-  for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
-  for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+  for (uint64_t i = 0; i < names; ++i) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+  // Reverse order: early names lost their slots to later ones.
+  for (uint64_t i = names; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+}
+
+// Both the insert path and a SkipList hit fill the name's own slot.
+TEST(NameIdMapper, LookupFillsItsSlot) {
+  InspectableNameIdMapper mapper;
+  auto &slot = mapper.hit_cache_[std::hash<std::string_view>{}("x") % mapper.hit_cache_.size()];
+  const auto id = mapper.NameToId("x");
+  ASSERT_NE(slot.load(), nullptr);
+  ASSERT_EQ(slot.load()->id, id);
+
+  slot.store(nullptr);
+  ASSERT_EQ(mapper.NameToId("x"), id);
+  ASSERT_NE(slot.load(), nullptr);
+  ASSERT_EQ(slot.load()->id, id);
 }
