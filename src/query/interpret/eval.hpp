@@ -1217,7 +1217,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   }
 #endif
 
-  // The one place a VectorRef is created, only under the lazy-refs gate; eager reads (floats filled) become a List.
+  // The one place an expression creates a VectorRef, only under the lazy-refs gate; eager reads
+  // (floats filled) become a List.
   template <class TRecordAccessor, class TPropertyValue>
   TypedValue MakePropertyValue(const TRecordAccessor &record_accessor, storage::PropertyId prop_id,
                                TPropertyValue &&raw) {

@@ -19,15 +19,11 @@ namespace memgraph::query {
 /// Whether a query's reads may leave a vector embedding as a reference to the index holding its
 /// coordinates, rather than reading the coordinates themselves.
 ///
-/// A reference answers by reading the record again when something asks for its coordinates, which
-/// puts two requirements on the query that holds one. The query must write nothing, because a
-/// reference read after a write to the same record answers with what the write left rather than what
-/// the read would have seen. And the accessor's snapshot must not move underneath it, which also
-/// requires the storage to have the index the reference names.
-///
-/// A plan classified as touching no graph at all does not qualify, which matters because that is the
-/// answer an operator contributes when it names no type. Reading nothing and being unable to say so
-/// are not the same, and only the plan that says it reads may hold a reference.
+/// A reference answers by reading the record again when something asks for its coordinates, so it
+/// is good only while that second read answers as the first would have. Two things are asked for
+/// here. The plan must only read, because a reference resolved after a write to the same record
+/// answers with what the write left rather than what the read would have seen. And the accessor
+/// must be able to hold one, which `DbAccessor::CanHoldLazyVectorRefs` decides.
 [[nodiscard]] inline bool EmbeddingsMayStayReferences(plan::ReadWriteTypeChecker::RWType rw_type,
                                                       DbAccessor const *dba) {
   return dba != nullptr && rw_type == plan::ReadWriteTypeChecker::RWType::R && dba->CanHoldLazyVectorRefs();
