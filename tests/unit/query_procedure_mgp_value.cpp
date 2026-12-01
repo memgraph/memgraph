@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -52,7 +53,7 @@ TEST(MgpValue, MoveConstructionOfStringDoesNotAllocate) {
 
   EXPECT_EQ(memory.allocations(), allocations_before);
   ASSERT_EQ(moved.type, MGP_VALUE_TYPE_STRING);
-  EXPECT_EQ(moved.string_v, text);
+  EXPECT_EQ(std::string_view(moved.string_v), text);
   EXPECT_EQ(moved.GetMemoryResource(), &memory);
 }
 
@@ -69,5 +70,6 @@ TEST(MgpValue, MoveConstructionOfListTakesOwnership) {
   EXPECT_EQ(memory.allocations(), allocations_before);
   ASSERT_EQ(moved.type, MGP_VALUE_TYPE_LIST);
   EXPECT_EQ(moved.list_v, list);
+  // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move,hicpp-invalid-access-moved)
   EXPECT_EQ(source.type, MGP_VALUE_TYPE_NULL);
 }
