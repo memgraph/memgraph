@@ -30,15 +30,11 @@ check_container_mgagent() {
     echo "mgagent settings directory is writable"
 
     # `docker exec` starts in WORKDIR; mgagent writes files relative to it.
-    # Only the MAGE images set a writable WORKDIR: the memgraph image keeps
-    # /usr/lib/memgraph, so mgagent there needs `docker exec -w /home/memgraph`.
-    if [[ "$IMAGE_TYPE" == "mage" ]]; then
-        if ! docker exec memgraph_smoke bash -c 'test -w "$PWD"' > /dev/null 2>&1; then
-            echo "Error: docker exec working directory ($(docker exec memgraph_smoke pwd 2>/dev/null)) is not writable"
-            exit 1
-        fi
-        echo "docker exec working directory is writable"
+    if ! docker exec memgraph_smoke bash -c 'test -w "$PWD"' > /dev/null 2>&1; then
+        echo "Error: docker exec working directory ($(docker exec memgraph_smoke pwd 2>/dev/null)) is not writable"
+        exit 1
     fi
+    echo "docker exec working directory is writable"
 
     # mgagent runs Python scripts in a venv, which needs ensurepip.
     if ! docker exec memgraph_smoke bash -c 'd=$(mktemp -d) && python3 -m venv "$d/venv" && rm -rf "$d"' > /dev/null 2>&1; then

@@ -169,7 +169,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-base --chown=memgraph:memgraph /home/memgraph/.local /home/memgraph/.local
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []
@@ -386,7 +386,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-fips /usr/local/lib/python3.12/dist-packages /usr/local/lib/python3.12/dist-packages
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []
