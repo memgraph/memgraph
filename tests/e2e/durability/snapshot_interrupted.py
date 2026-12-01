@@ -108,6 +108,8 @@ def test_interrupted_snapshot_is_deleted_on_restart(test_name, parallel, monkeyp
     execute_and_fetch_all(cursor, "CREATE SNAPSHOT")
     complete_snapshots = snapshot_files(snapshot_directory)
     assert len(complete_snapshots) == 1, complete_snapshots
+    # CREATE SNAPSHOT skips an unchanged database. WAL is disabled, so this node is lost with the interrupted snapshot.
+    execute_and_fetch_all(cursor, "CREATE (:Lost)")
 
     # A separate process, because pymgclient holds the GIL while the query blocks on the stalled snapshot.
     snapshot_process = multiprocessing.Process(target=create_snapshot_ignoring_errors)
