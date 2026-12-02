@@ -16,6 +16,7 @@
 
 #include "mg_procedure.h"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -839,21 +840,24 @@ struct mgp_graph {
   memgraph::query::ExecutionContext *ctx;
   memgraph::storage::StorageMode storage_mode;
 
+  /// An edge type name of up to 27 bytes, NUL-terminated, and its id.
   struct NamedEdgeType {
-    const char *name;
+    std::array<char, 28> name;
     memgraph::storage::EdgeTypeId id;
   };
 
   static constexpr size_t kMaxCachedEdgeTypes = 16;
+  using EdgeTypeCache =
+      memgraph::utils::static_vector<NamedEdgeType, sizeof(uint32_t) + (kMaxCachedEdgeTypes * sizeof(NamedEdgeType))>;
+  static_assert(EdgeTypeCache::N == kMaxCachedEdgeTypes);
 
   /// Edge types this graph already resolved by name, so reading many vertices' edges by type looks each name up
   /// once rather than once per vertex. It lives as long as the graph: one procedure call, or a batched procedure's
   /// initializer and first batch. Like the rest of the API it is not thread-safe.
-  /// It is inline rather than on the heap because the graph outlives the procedure's memory tracking, so a heap
-  /// allocation would be charged to the procedure's memory limit and never credited back. The names point into the
-  /// storage's name-id mapper, which never removes a name.
-  memgraph::utils::static_vector<NamedEdgeType, sizeof(uint32_t) + (kMaxCachedEdgeTypes * sizeof(NamedEdgeType))>
-      edge_type_cache{};
+  /// It holds its own copies of the names, inside the graph rather than on the heap: the graph outlives the
+  /// procedure's memory tracking, so a heap allocation would be charged to the procedure's memory limit and never
+  /// credited back. It is set up on first use, so a graph that never reads edges by type does not clear it.
+  std::optional<EdgeTypeCache> edge_type_cache;
 
   /// The id of the edge type `name`, from `edge_type_cache` when it is there.
   memgraph::storage::EdgeTypeId NameToEdgeType(const char *name);

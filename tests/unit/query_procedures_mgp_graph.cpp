@@ -676,26 +676,32 @@ std::multiset<std::string> TypeNames(TypedEdges const &edges) {
 
 std::set<std::string> CachedEdgeTypeNames(mgp_graph const &graph) {
   std::set<std::string> names;
-  for (auto const &cached : graph.edge_type_cache) names.insert(cached.name);
+  if (graph.edge_type_cache) {
+    for (auto const &cached : *graph.edge_type_cache) names.insert(cached.name.data());
+  }
   return names;
 }
 }  // namespace
 
 TYPED_TEST(MgpGraphTest, EdgesIteratorByTypes) {
-  // When the transaction starts, a has out-edges A, B, C to b and an in-edge A from b. The transaction then adds a
-  // second B out-edge and removes the C one, so View::OLD and View::NEW read different edges. Each typed read is
-  // compared with the plain iterator's edges filtered to the same types, and comes first, so on disk it is the read
-  // that loads the vertex's edges.
+  // When the transaction starts, a has edges A, B and LONG to b, LONG being a name too long to be remembered. The
+  // transaction then adds a second B edge and removes the LONG one, so View::OLD and View::NEW read different edges,
+  // as a's out-edges and as b's in-edges. Each typed read is compared with the plain iterator's edges filtered to the
+  // same types, and comes before the plain read.
+  const std::string long_name = "A_TYPE_NAME_TOO_LONG_TO_BE_REMEMBERED";
   std::array<memgraph::storage::Gid, 2> ids{};
+  memgraph::storage::Gid long_edge{};
   {
     auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     ids = {accessor.InsertVertex().Gid(), accessor.InsertVertex().Gid()};
     auto a = accessor.FindVertex(ids[0], memgraph::storage::View::NEW);
     auto b = accessor.FindVertex(ids[1], memgraph::storage::View::NEW);
-    for (const auto *type : {"A", "B", "C"}) {
+    for (const auto &type : {std::string{"A"}, std::string{"B"}}) {
       ASSERT_TRUE(accessor.InsertEdge(&a.value(), &b.value(), accessor.NameToEdgeType(type)).has_value());
     }
-    ASSERT_TRUE(accessor.InsertEdge(&b.value(), &a.value(), accessor.NameToEdgeType("A")).has_value());
+    auto edge = accessor.InsertEdge(&a.value(), &b.value(), accessor.NameToEdgeType(long_name));
+    ASSERT_TRUE(edge.has_value());
+    long_edge = edge->Gid();
     ASSERT_FALSE(!accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   auto &dba = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
@@ -705,47 +711,46 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypes) {
     ASSERT_TRUE(dba.InsertEdge(&a.value(), &b.value(), dba.NameToEdgeType("B")).has_value());
     auto out_edges = a->OutEdges(memgraph::storage::View::NEW);
     ASSERT_TRUE(out_edges.has_value());
-    std::optional<memgraph::query::EdgeAccessor> c_edge;
-    for (auto edge : out_edges->edges) {
-      if (edge.EdgeType() == dba.NameToEdgeType("C")) c_edge = edge;
+    std::optional<memgraph::query::EdgeAccessor> edge;
+    for (auto candidate : out_edges->edges) {
+      if (candidate.Gid() == long_edge) edge = candidate;
     }
-    ASSERT_TRUE(c_edge.has_value());
-    ASSERT_TRUE(dba.RemoveEdge(&*c_edge).has_value());
+    ASSERT_TRUE(edge.has_value());
+    ASSERT_TRUE(dba.RemoveEdge(&*edge).has_value());
   }
   for (const auto view : {memgraph::storage::View::OLD, memgraph::storage::View::NEW}) {
     for (const bool in : {false, true}) {
       SCOPED_TRACE(std::string{view == memgraph::storage::View::OLD ? "View::OLD, " : "View::NEW, "} +
-                   (in ? "in-edges" : "out-edges"));
+                   (in ? "in-edges of b" : "out-edges of a"));
       auto graph = mgp_graph{.impl = &dba, .view = view, .ctx = nullptr, .storage_mode = dba.GetStorageMode()};
-      MgpVertexPtr a{EXPECT_MGP_NO_ERROR(
-          mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{ids[0].AsInt()}, &this->memory)};
-      ASSERT_NE(a, nullptr);
+      MgpVertexPtr v{EXPECT_MGP_NO_ERROR(
+          mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{ids[in ? 1 : 0].AsInt()}, &this->memory)};
+      ASSERT_NE(v, nullptr);
       auto by_types = [&](std::vector<mgp_edge_type> const &types) {
-        return EdgesOf(EdgesByTypes(a.get(), in, types, &this->memory).get());
+        return EdgesOf(EdgesByTypes(v.get(), in, types, &this->memory).get());
       };
-      const auto a_only = by_types({{"A"}});
-      const auto b_only = by_types({{"B"}});
-      const auto a_and_c = by_types({{"A"}, {"C"}});
+      // One buffer passed with "A", then with "B": the call must not keep the caller's name.
+      std::string reused{"A"};
+      const auto a_from_buffer = by_types({{reused.c_str()}});
+      reused = "B";
+      const auto b_from_buffer = by_types({{reused.c_str()}});
+      const auto a_and_long = by_types({{"A"}, {long_name.c_str()}});
       const auto b_twice = by_types({{"B"}, {"B"}});
-      const auto every_type = by_types({{"A"}, {"B"}, {"C"}});
+      const auto every_type = by_types({{"A"}, {"B"}, {long_name.c_str()}});
       const auto unknown = by_types({{"NO_SUCH_TYPE"}});
-      const auto all = EdgesOf(AllEdges(a.get(), in, &this->memory).get());
-      if (in) {
-        ASSERT_EQ(TypeNames(all), (std::multiset<std::string>{"A"}));
-      } else {
-        ASSERT_EQ(TypeNames(all),
-                  (view == memgraph::storage::View::OLD ? std::multiset<std::string>{"A", "B", "C"}
-                                                        : std::multiset<std::string>{"A", "B", "B"}))
-            << "the views must differ for this test to tell them apart";
-      }
-      EXPECT_EQ(a_only, OfTypes(all, {"A"}));
-      EXPECT_EQ(b_only, OfTypes(all, {"B"}));
-      EXPECT_EQ(a_and_c, OfTypes(all, {"A", "C"}));
+      const auto all = EdgesOf(AllEdges(v.get(), in, &this->memory).get());
+      ASSERT_EQ(TypeNames(all),
+                (view == memgraph::storage::View::OLD ? std::multiset<std::string>{"A", "B", long_name}
+                                                      : std::multiset<std::string>{"A", "B", "B"}))
+          << "the views must differ for this test to tell them apart";
+      EXPECT_EQ(a_from_buffer, OfTypes(all, {"A"}));
+      EXPECT_EQ(b_from_buffer, OfTypes(all, {"B"}));
+      EXPECT_EQ(a_and_long, OfTypes(all, {"A", long_name}));
       EXPECT_EQ(b_twice, OfTypes(all, {"B"})) << "a repeated type must not repeat edges";
       EXPECT_EQ(every_type, all);
       EXPECT_TRUE(unknown.empty());
-      EXPECT_EQ(CachedEdgeTypeNames(graph), (std::set<std::string>{"A", "B", "C", "NO_SUCH_TYPE"}))
-          << "the names asked for are remembered for the rest of the call";
+      EXPECT_EQ(CachedEdgeTypeNames(graph), (std::set<std::string>{"A", "B", "NO_SUCH_TYPE"}))
+          << "the short names asked for are remembered for the rest of the call";
     }
   }
 }
@@ -767,7 +772,8 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypesArguments) {
       for (auto const &name : names) types.push_back({name.c_str()});
       const auto found = EdgesOf(EdgesByTypes(v.get(), in, types, &this->memory).get());
       EXPECT_EQ(found, EdgesOf(AllEdges(v.get(), in, &this->memory).get()));
-      EXPECT_EQ(graph.edge_type_cache.size(), mgp_graph::kMaxCachedEdgeTypes);
+      ASSERT_TRUE(graph.edge_type_cache.has_value());
+      EXPECT_EQ(graph.edge_type_cache->size(), mgp_graph::kMaxCachedEdgeTypes);
       EXPECT_FALSE(CachedEdgeTypeNames(graph).contains("EDGE"));
       EXPECT_EQ(EdgesOf(EdgesByTypes(v.get(), in, {{"EDGE"}}, &this->memory).get()), found)
           << "a name past the limit is looked up again";

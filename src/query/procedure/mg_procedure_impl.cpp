@@ -2922,18 +2922,19 @@ void NextPermittedEdge(mgp_edges_iterator::RealCursor &c, const mgp_vertex &sour
 #endif
 
 memgraph::storage::EdgeTypeId mgp_graph::NameToEdgeType(const char *name) {
-  for (auto const &cached : edge_type_cache) {
-    if (std::strcmp(cached.name, name) == 0) return cached.id;
+  if (!edge_type_cache) edge_type_cache.emplace();
+  for (auto const &cached : *edge_type_cache) {
+    if (std::strcmp(cached.name.data(), name) == 0) return cached.id;
   }
-  auto const resolved = std::visit(
-      [name](auto *impl) {
-        auto const id = impl->NameToEdgeType(name);
-        return NamedEdgeType{.name = impl->EdgeTypeToName(id).c_str(), .id = id};
-      },
-      CheckedImpl());
-  // A procedure uses a handful of types. Past the cap, which bounds the scan above, a name is looked up every time.
-  if (!edge_type_cache.is_full()) edge_type_cache.push_back(resolved);
-  return resolved.id;
+  auto const id = std::visit([name](auto *impl) { return impl->NameToEdgeType(name); }, CheckedImpl());
+  // A procedure uses a handful of short type names. Any other name, past the cap that bounds the scan above or too
+  // long to copy, is looked up every time.
+  NamedEdgeType resolved{.name = {}, .id = id};
+  if (auto const size = std::strlen(name) + 1; size <= resolved.name.size() && !edge_type_cache->is_full()) {
+    std::memcpy(resolved.name.data(), name, size);
+    edge_type_cache->push_back(resolved);
+  }
+  return id;
 }
 
 namespace {
