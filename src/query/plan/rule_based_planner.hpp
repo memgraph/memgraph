@@ -1275,7 +1275,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
         }
       }
 
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
 
       // we aggregate all the so far new symbols so we can test them in the next iteration against the new
       // expansion group
@@ -1406,9 +1406,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       bound_symbols.insert(edge_symbol);
       bound_symbols.insert(node2_symbol);
 
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
       last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
 
       return last_op;
     }
@@ -1418,13 +1418,13 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       last_op = std::make_unique<ScanAll>(std::move(last_op), node1_symbol, view);
       new_symbols.emplace_back(node1_symbol);
 
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
       last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
     } else if (!named_paths.empty()) {
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
       last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
     }
 
     if (expansion.edge) {
@@ -1603,9 +1603,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     last_op = EnsureCyphermorphism(std::move(last_op), edge_symbol, matching, bound_symbols);
 
-    last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+    last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
     last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);
-    last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+    last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table, view);
 
     return last_op;
   }
@@ -1807,9 +1807,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     return std::make_unique<Cartesian>(std::move(left), left_symbols, std::move(right), right_symbols);
   }
 
+  /// `view` is the one the clause being planned reads at, which the filter's own expressions need
+  /// as much as the scans below it do.
   std::unique_ptr<LogicalOperator> GenFilters(std::unique_ptr<LogicalOperator> last_op,
                                               std::unordered_set<Symbol> &bound_symbols, Filters &filters,
-                                              AstStorage &storage, const SymbolTable &symbol_table) {
+                                              AstStorage &storage, const SymbolTable &symbol_table,
+                                              storage::View view = storage::View::OLD) {
     auto pattern_filters = ExtractPatternFilters(filters, symbol_table, storage, bound_symbols);
     auto *filter_expr = impl::ExtractFilters(bound_symbols, filters, storage);
 
@@ -1818,7 +1821,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                            // Could do in the future when we have parse-time constants
       auto operator_filters = Filters::FromExpression(filter_expr, symbol_table, storage);
       last_op = std::make_unique<Filter>(
-          std::move(last_op), std::move(pattern_filters), filter_expr, std::move(operator_filters));
+          std::move(last_op), std::move(pattern_filters), filter_expr, std::move(operator_filters), view);
     }
     return last_op;
   }
