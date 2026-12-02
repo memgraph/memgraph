@@ -157,6 +157,28 @@ void ObserveDurabilityThroughput(std::string const &instance_name, double bytes_
   it->second->Observe(bytes_per_second);
 }
 
+constexpr std::array kReplicaHistograms{&ReplicaMetricHandles::start_txn_replication_seconds,
+                                        &ReplicaMetricHandles::finalize_txn_replication_seconds,
+                                        &ReplicaMetricHandles::replica_stream_seconds,
+                                        &ReplicaMetricHandles::prepare_commit_rpc_seconds,
+                                        &ReplicaMetricHandles::heartbeat_rpc_seconds,
+                                        &ReplicaMetricHandles::snapshot_rpc_seconds,
+                                        &ReplicaMetricHandles::current_wal_rpc_seconds,
+                                        &ReplicaMetricHandles::wal_files_rpc_seconds,
+                                        &ReplicaMetricHandles::frequent_heartbeat_rpc_seconds,
+                                        &ReplicaMetricHandles::system_recovery_rpc_seconds};
+
+// Histograms of one kind share their buckets, so adding the counts bucket by bucket merges them exactly.
+void Accumulate(prometheus::ClientMetric::Histogram &into, prometheus::ClientMetric::Histogram const &from) {
+  if (into.bucket.empty()) {
+    into = from;
+    return;
+  }
+  into.sample_count += from.sample_count;
+  into.sample_sum += from.sample_sum;
+  for (auto &&[total, bucket] : rv::zip(into.bucket, from.bucket)) total.cumulative_count += bucket.cumulative_count;
+}
+
 }  // namespace
 
 void ReplicationFailureCounters::AddReplica(std::string_view const replica) const {
@@ -1417,6 +1439,9 @@ void PrometheusMetrics::Release(std::string const &instance_name, ReplicaMetricH
   DMG_ASSERT(it != replicas_.entries.end(), "Releasing replica {} that holds no registration", instance_name);
   if (--it->second.registrations > 0) return;
 
+  for (auto const [index, member] : rv::enumerate(kReplicaHistograms)) {
+    Accumulate(replicas_.released_histograms[static_cast<std::size_t>(index)], (h.*member).Collect().histogram);
+  }
   start_txn_replication_family_.Remove(h.start_txn_replication_seconds.get());
   finalize_txn_replication_family_.Remove(h.finalize_txn_replication_seconds.get());
   replica_stream_family_.Remove(h.replica_stream_seconds.get());
@@ -1449,23 +1474,32 @@ void PrometheusMetrics::Release(std::string const &instance_name, InstanceMetric
   DMG_ASSERT(it != replicas_.instances.end(), "Releasing instance {} that holds no registration", instance_name);
   if (--it->second.registrations > 0) return;
 
+  Accumulate(replicas_.released_state_checks, h.state_check_rpc_seconds.Collect().histogram);
   state_check_rpc_histogram_family_.Remove(h.state_check_rpc_seconds.get());
   replicas_.instances.erase(it);
 }
 
 auto PrometheusMetrics::StateCheckHistograms() const -> std::vector<prometheus::ClientMetric::Histogram> {
   std::scoped_lock const lock{replicas_.mutex};
-  return replicas_.instances | rv::values |
-         rv::transform([](auto const &entry) { return entry.handles.state_check_rpc_seconds.Collect().histogram; }) |
-         r::to<std::vector>();
+  auto histograms =
+      replicas_.instances | rv::values |
+      rv::transform([](auto const &entry) { return entry.handles.state_check_rpc_seconds.Collect().histogram; }) |
+      r::to<std::vector>();
+  if (!replicas_.released_state_checks.bucket.empty()) histograms.push_back(replicas_.released_state_checks);
+  return histograms;
 }
 
 auto PrometheusMetrics::ReplicaHistograms(HistogramHandle ReplicaMetricHandles::*member) const
     -> std::vector<prometheus::ClientMetric::Histogram> {
   std::scoped_lock const lock{replicas_.mutex};
-  return replicas_.entries | rv::values |
-         rv::transform([member](auto const &entry) { return (entry.handles.*member).Collect().histogram; }) |
-         r::to<std::vector>();
+  auto histograms = replicas_.entries | rv::values |
+                    rv::transform([member](auto const &entry) { return (entry.handles.*member).Collect().histogram; }) |
+                    r::to<std::vector>();
+  auto const index = static_cast<std::size_t>(r::find(kReplicaHistograms, member) - kReplicaHistograms.begin());
+  if (auto const it = replicas_.released_histograms.find(index); it != replicas_.released_histograms.end()) {
+    histograms.push_back(it->second);
+  }
+  return histograms;
 }
 
 auto PrometheusMetrics::ReplicaRecoveries() const -> RecoveryTotals {

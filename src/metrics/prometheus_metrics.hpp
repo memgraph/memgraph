@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -428,6 +430,10 @@ class PrometheusMetrics {
     std::unordered_map<std::string, ReplicaEntry<InstanceMetricHandles>> instances;
     // Recovery counts of released registrations, so the totals reported without labels never decrease.
     RecoveryTotals released_recoveries;
+    // Observations of released registrations, merged per histogram and keyed by its place in the replica
+    // histogram list, so the percentiles reported without labels keep them.
+    std::map<std::size_t, prometheus::ClientMetric::Histogram> released_histograms;
+    prometheus::ClientMetric::Histogram released_state_checks;
   } replicas_;
 
   std::unordered_map<std::string, int64_t> legacy_json_prev_ha_counter_values_;
