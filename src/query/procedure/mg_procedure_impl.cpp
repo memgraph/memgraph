@@ -2921,16 +2921,19 @@ void NextPermittedEdge(mgp_edges_iterator::RealCursor &c, const mgp_vertex &sour
 }  // namespace
 #endif
 
-memgraph::storage::EdgeTypeId mgp_graph::KnownEdgeType(const char *name) {
-  // A procedure uses a handful of types. Only the first 16 are remembered, so a procedure that uses more looks the
-  // rest up every time, after comparing them with the remembered ones.
-  constexpr size_t kMaxKnownEdgeTypes = 16;
-  for (auto const &[known, id] : known_edge_types) {
-    if (std::strcmp(known.c_str(), name) == 0) return id;
+memgraph::storage::EdgeTypeId mgp_graph::NameToEdgeType(const char *name) {
+  for (auto const &cached : edge_type_cache) {
+    if (std::strcmp(cached.name, name) == 0) return cached.id;
   }
-  auto id = std::visit([name](auto *impl) { return impl->NameToEdgeType(name); }, CheckedImpl());
-  if (known_edge_types.size() < kMaxKnownEdgeTypes) known_edge_types.emplace_back(name, id);
-  return id;
+  auto const resolved = std::visit(
+      [name](auto *impl) {
+        auto const id = impl->NameToEdgeType(name);
+        return NamedEdgeType{.name = impl->EdgeTypeToName(id).c_str(), .id = id};
+      },
+      CheckedImpl());
+  // A procedure uses a handful of types. Past the cap, which bounds the scan above, a name is looked up every time.
+  if (!edge_type_cache.is_full()) edge_type_cache.push_back(resolved);
+  return resolved.id;
 }
 
 namespace {
@@ -2945,32 +2948,18 @@ memgraph::utils::pmr::vector<const memgraph::query::VirtualEdge *> KeptVirtualEd
   return kept;
 }
 
-/// The storage ids of `types`, through the names `graph` already looked up.
+/// The storage ids of `types`, through the names `graph` already resolved.
 std::vector<memgraph::storage::EdgeTypeId> EdgeTypeIds(mgp_graph *graph, std::span<const mgp_edge_type> types) {
   std::vector<memgraph::storage::EdgeTypeId> ids;
   ids.reserve(types.size());
   std::ranges::transform(
-      types, std::back_inserter(ids), [graph](const auto &type) { return graph->KnownEdgeType(type.name); });
+      types, std::back_inserter(ids), [graph](const auto &type) { return graph->NameToEdgeType(type.name); });
   return ids;
 }
 
-/// The edges of real vertex `v`, only those of `type_ids` when it is set.
+/// Only the edges whose type is one of `types`. As in the storage, no types means every edge.
 template <bool ForIn>
-auto ReadEdges(mgp_vertex *v, const std::vector<memgraph::storage::EdgeTypeId> *type_ids) {
-  return v->VisitReal([v, type_ids](auto &impl) {
-    if constexpr (ForIn) {
-      return type_ids ? impl.InEdges(v->graph->view, *type_ids) : impl.InEdges(v->graph->view);
-    } else {
-      return type_ids ? impl.OutEdges(v->graph->view, *type_ids) : impl.OutEdges(v->graph->view);
-    }
-  });
-}
-
-/// `types` set: only edges of those types, checked by the storage. Never empty: the storage reads an empty type list
-/// as every type.
-template <bool ForIn>
-mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory,
-                                      std::optional<std::span<const mgp_edge_type>> types = std::nullopt) {
+mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory, std::span<const mgp_edge_type> types = {}) {
   auto it = NewMgpObject<mgp_edges_iterator>(memory, *v);
   MG_ASSERT(it != nullptr);
 
@@ -2983,18 +2972,23 @@ mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory,
     }
     auto *vg = (*vg_acc)->getGraph();
     auto edges = ForIn ? vg->InEdges(v->GetVirtualNode().Gid()) : vg->OutEdges(v->GetVirtualNode().Gid());
-    auto &vc = types ? it->cursor.emplace<mgp_edges_iterator::VirtualCursor>(
-                           KeptVirtualEdges(edges, *types, it->GetMemoryResource()))
-                     : it->cursor.emplace<mgp_edges_iterator::VirtualCursor>(edges);
+    auto &vc = types.empty() ? it->cursor.emplace<mgp_edges_iterator::VirtualCursor>(edges)
+                             : it->cursor.emplace<mgp_edges_iterator::VirtualCursor>(
+                                   KeptVirtualEdges(edges, types, it->GetMemoryResource()));
     if (vc.it != vc.edges.end()) {
       it->current_e.emplace(**vc.it, v->graph, it->GetMemoryResource());
     }
     return it.release();
   }
 
-  DMG_ASSERT(!types || !types->empty(), "An empty type list would read every edge.");
-  const auto type_ids = types ? EdgeTypeIds(v->graph, *types) : std::vector<memgraph::storage::EdgeTypeId>{};
-  auto maybe_edges = ReadEdges<ForIn>(v, types ? &type_ids : nullptr);
+  const auto type_ids = EdgeTypeIds(v->graph, types);
+  auto maybe_edges = v->VisitReal([v, &type_ids](auto &impl) {
+    if constexpr (ForIn) {
+      return impl.InEdges(v->graph->view, type_ids);
+    } else {
+      return impl.OutEdges(v->graph->view, type_ids);
+    }
+  });
   if (!maybe_edges) {
     ThrowOnReadError(
         maybe_edges.error(), ForIn ? "get the inbound edges of" : "get the outbound edges of", ObjectKind::Vertex);

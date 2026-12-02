@@ -905,8 +905,10 @@ enum mgp_error mgp_vertex_iter_out_edges(struct mgp_vertex *v, struct mgp_memory
 /// Like mgp_vertex_iter_in_edges, but only edges of those types are copied into the iterator, so the others
 /// are never wrapped or named. The storage still reads every edge of `v` to check its type. Use it when a vertex
 /// has many edges and only a few types matter.
-/// `types` is read only during the call. The type names are remembered for the rest of the procedure call, so
-/// passing the same types for many vertices looks each name up once.
+/// The connection information of the vertex is copied when the iterator is created, therefore later creation or
+/// deletion of edges won't affect the iterated edges, however the property changes on the edges will be visible.
+/// `types` is read only during the call. The first 16 type names a procedure call passes are looked up once and
+/// remembered, so passing the same few types for many vertices is cheap.
 /// A type that no edge has matches nothing.
 /// The resulting mgp_edges_iterator needs to be deallocated with mgp_edges_iterator_destroy.
 /// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `num_types` is 0, if `types` is NULL, or if a name in `types`
@@ -921,8 +923,10 @@ enum mgp_error mgp_vertex_iter_in_edges_by_types(struct mgp_vertex *v, const str
 /// Like mgp_vertex_iter_out_edges, but only edges of those types are copied into the iterator, so the others
 /// are never wrapped or named. The storage still reads every edge of `v` to check its type. Use it when a vertex
 /// has many edges and only a few types matter.
-/// `types` is read only during the call. The type names are remembered for the rest of the procedure call, so
-/// passing the same types for many vertices looks each name up once.
+/// The connection information of the vertex is copied when the iterator is created, therefore later creation or
+/// deletion of edges won't affect the iterated edges, however the property changes on the edges will be visible.
+/// `types` is read only during the call. The first 16 type names a procedure call passes are looked up once and
+/// remembered, so passing the same few types for many vertices is cheap.
 /// A type that no edge has matches nothing.
 /// The resulting mgp_edges_iterator needs to be deallocated with mgp_edges_iterator_destroy.
 /// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `num_types` is 0, if `types` is NULL, or if a name in `types`

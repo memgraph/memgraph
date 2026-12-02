@@ -36,6 +36,7 @@
 #include "utils/pmr/map.hpp"
 #include "utils/pmr/string.hpp"
 #include "utils/pmr/vector.hpp"
+#include "utils/static_vector.hpp"
 #include "utils/temporal.hpp"
 #include "utils/variant_helpers.hpp"
 
@@ -837,13 +838,25 @@ struct mgp_graph {
   // `ctx` field is out of place here.
   memgraph::query::ExecutionContext *ctx;
   memgraph::storage::StorageMode storage_mode;
-  /// Edge type names this procedure call already looked up, so iterating many vertices' edges by type looks each
-  /// name up once rather than once per vertex. It lasts one call: a procedure called once per input row starts
-  /// empty each time. A procedure runs on a single thread, like the rest of the API.
-  std::vector<std::pair<std::string, memgraph::storage::EdgeTypeId>> known_edge_types{};
 
-  /// The id of the edge type `name`, from `known_edge_types` when it is there.
-  memgraph::storage::EdgeTypeId KnownEdgeType(const char *name);
+  struct NamedEdgeType {
+    const char *name;
+    memgraph::storage::EdgeTypeId id;
+  };
+
+  static constexpr size_t kMaxCachedEdgeTypes = 16;
+
+  /// Edge types this graph already resolved by name, so reading many vertices' edges by type looks each name up
+  /// once rather than once per vertex. It lives as long as the graph: one procedure call, or a batched procedure's
+  /// initializer and first batch. Like the rest of the API it is not thread-safe.
+  /// It is inline rather than on the heap because the graph outlives the procedure's memory tracking, so a heap
+  /// allocation would be charged to the procedure's memory limit and never credited back. The names point into the
+  /// storage's name-id mapper, which never removes a name.
+  memgraph::utils::static_vector<NamedEdgeType, sizeof(uint32_t) + (kMaxCachedEdgeTypes * sizeof(NamedEdgeType))>
+      edge_type_cache{};
+
+  /// The id of the edge type `name`, from `edge_type_cache` when it is there.
+  memgraph::storage::EdgeTypeId NameToEdgeType(const char *name);
 
   /// Null for the graph handed to a procedure that declared it needs none.
   [[nodiscard]] memgraph::query::DbAccessor *TryGetImpl() const {
