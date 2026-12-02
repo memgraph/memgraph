@@ -4182,9 +4182,10 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
 
   RunTriggersBeforeCommit(current_db, interpreter_context, transaction_status, user_or_role, trigger_context);
 
+  // Runs between the batch's commit and the start of the next batch, where storage forbids a throw: the batch is
+  // already committed, so a failing trigger must not fail the query, and nothing may leave this callback.
   auto const run_after_commit_triggers = [&] {
     if (db->trigger_store()->AfterCommitTriggers().size() == 0) return;
-    // The batch is already committed, so a failing trigger must not fail the query.
     try {
       RunTriggersAfterCommit(*current_db.db_acc_,
                              interpreter_context,
@@ -4192,7 +4193,12 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
                              user_or_role ? user_or_role->clone() : nullptr,
                              *current_db.db_transactional_accessor_);
     } catch (const std::exception &e) {
+      // The failure is often the memory limit, which logging it must not hit again.
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
       spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit: {}", e.what());
+    } catch (...) {
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit with an unknown error");
     }
   };
   return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
