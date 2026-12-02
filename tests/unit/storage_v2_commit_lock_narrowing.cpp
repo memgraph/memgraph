@@ -1126,7 +1126,7 @@ void PrepareDeleteWithoutPublish(InMemoryStorage &store, Gid gid, PreparedCommit
 }  // namespace
 
 // A fork taken while commit C is minted but unpublished is what a BEGIN now would see (watermark + 1 <= C),
-// so C stays undone for a reader at the fork and neither fast-discard nor GC may drop its deltas.
+// so C stays undone for a reader at the fork and neither fast-discard nor GC may unlink its deltas.
 TEST_F(LockFreeReadSnapshotRecovery, ForkPinInsideCommitWindow_ExcludesTheInFlightCommit_ON) {
   auto store = MakeWalStorageManualGc(storage_directory);
   const auto victim = CreateVertexWithProp(*store, 1);

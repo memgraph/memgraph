@@ -677,7 +677,12 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag,
       config_(static_cast<InMemoryStorage *>(storage_)->config_.salient.items) {}
 
 void InMemoryStorage::ForkPin::Release() {
-  if (auto *storage = std::exchange(storage_, nullptr)) storage->ReleaseForkPin(fork_ts_);
+  if (auto *storage = std::exchange(storage_, nullptr)) {
+    storage->ReleaseForkPin(fork_ts_);
+    // Reached from noexcept destructors; a commit-log block allocation failure must not leave the id unfinished.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    storage->commit_log_->MarkFinished(reader_id_);
+  }
 }
 #endif
 
@@ -3268,19 +3273,27 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
 
 std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
 InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
+  uint64_t reader_id = 0;
   {
-    // Check and self-pin in one critical section: a concurrent DROP BRANCH must not unpin fork_ts in between.
+    // Check, self-pin and mint in one critical section: a concurrent DROP BRANCH must not unpin fork_ts in between.
+    auto engine_guard = std::scoped_lock{engine_lock_};
     auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
     if (!version_fork_pins_.contains(fork_ts)) {
       return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
     }
     // Self-pin: a second reference to an already-pinned fork_ts, so a concurrent release of the owning pin (e.g. DROP
-    // BRANCH) cannot let GC reclaim the history this reader needs. The oldest pin is unchanged. The accessor's ForkPin
+    // BRANCH) cannot let GC unlink the history this reader needs. The oldest pin is unchanged. The accessor's ForkPin
     // releases it on commit, abort or destruction.
     version_fork_pins_.insert(fork_ts);
+    // Inserted first so an allocation failure leaks no id. Like a transaction start, the id stays active in commit_log_
+    // until the ForkPin releases it: pins only bound unlinking, and this id bounds freeing what was unlinked. Minted
+    // here, before the reader's transaction_id_ (CreateHistoricalTransaction, a later engine_lock_ section); in that
+    // gap CheckForFastDiscardOfDeltas may see no newer transaction, but it requires every pin to be above the commit
+    // and runs under engine_lock_, so the reader (read at fork_ts) starts after the discard.
+    reader_id = timestamp_++;
   }
-  // The handle releases the self-pin if accessor construction throws.
-  ForkPin pin{this, fork_ts};
+  // The handle finishes the id and releases the self-pin if accessor construction throws; nothing here can throw.
+  ForkPin pin{this, fork_ts, reader_id};
   auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
   std::unique_ptr<Storage::Accessor> accessor{new InMemoryAccessor{
       Storage::Accessor::historical_access, std::move(build_transaction), std::move(pin), timeout}};
