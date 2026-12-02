@@ -152,6 +152,7 @@ def get_instances_description_no_setup(test_name: str):
 
 RAFT_GAUGE = re.compile(r"^memgraph_raft_(\w+) (\S+)$", re.MULTILINE)
 RAFT_FOLLOWER = re.compile(r'^memgraph_raft_follower_lag_entries\{mg_instance="(\w+)"\}', re.MULTILINE)
+RAFT_LAG = re.compile(r'^memgraph_raft_follower_lag_entries\{mg_instance="(\w+)"\} (\S+)$', re.MULTILINE)
 
 
 def raft_gauges(port):
@@ -387,6 +388,34 @@ def test_raft_term_rises_when_the_leader_dies(test_name):
         only_new_leader_reports_the_other_survivor,
         lambda: {"coordinator_1": raft_followers(9095), "coordinator_2": raft_followers(9096)},
     )
+
+
+def raft_lag(port):
+    """Log entries each follower is behind, as the given coordinator reports them."""
+    with urllib.request.urlopen(f"http://localhost:{port}/metrics") as response:
+        return {name: float(lag) for name, lag in RAFT_LAG.findall(response.read().decode("utf-8"))}
+
+
+def test_raft_follower_lag_grows_while_a_follower_is_down(test_name):
+    inner_instances_description = get_instances_description_no_setup(test_name=test_name)
+    interactive_mg_runner.start_all(inner_instances_description, keep_directories=False)
+    coord_cursor_3 = connect(host="localhost", port=7692).cursor()
+    setup_queries = get_default_setup_queries()
+    for query in setup_queries:
+        execute_and_fetch_all(coord_cursor_3, query)
+    caught_up = {"coordinator_1": 0.0, "coordinator_2": 0.0}
+    mg_sleep_and_assert(caught_up, partial(raft_lag, 9097))
+
+    interactive_mg_runner.kill(inner_instances_description, "coordinator_1", keep_directories=True)
+    # Two of three coordinators are a majority, so both changes commit and append to the log.
+    execute_and_fetch_all(coord_cursor_3, "UNREGISTER INSTANCE instance_1;")
+    execute_and_fetch_all(coord_cursor_3, setup_queries[3])
+    mg_sleep_and_assert_eval_function(
+        lambda lag: lag.get("coordinator_1", 0) > 0 and lag.get("coordinator_2") == 0, partial(raft_lag, 9097)
+    )
+
+    interactive_mg_runner.start(inner_instances_description, "coordinator_1")
+    mg_sleep_and_assert(caught_up, partial(raft_lag, 9097))
 
 
 def test_leadership_change(test_name):
