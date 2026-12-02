@@ -16,7 +16,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
+#include <boost/unordered/unordered_flat_set.hpp>
 #include <nlohmann/json_fwd.hpp>
 
 #include "common_function_signatures.hpp"
@@ -29,6 +32,7 @@
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/description_store.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/edge_ref.hpp"
 #include "storage/v2/edges_chunked_iterable.hpp"
 #include "storage/v2/edges_iterable.hpp"
 #include "storage/v2/id_types.hpp"
@@ -92,10 +96,10 @@ constexpr StorageAccessType ToAccessType(utils::ResourceLockGuard::Type type) {
   }
 }
 
-class SharedAccessTimeout : public utils::BasicException {
+class SharedAccessTimeout : public utils::RetryableException {
  public:
   SharedAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get shared access to the storage. Try stopping other parallel queries. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
             "or via the --storage-access-timeout-sec flag. Run SHOW CONFIG to return the current value. "
@@ -103,10 +107,10 @@ class SharedAccessTimeout : public utils::BasicException {
   SPECIALIZE_GET_EXCEPTION_NAME(SharedAccessTimeout)
 };
 
-class UniqueAccessTimeout : public utils::BasicException {
+class UniqueAccessTimeout : public utils::RetryableException {
  public:
   UniqueAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get unique access to the storage. Try stopping other parallel queries. "
             "Note: Periodic snapshots also hold storage access. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
@@ -115,10 +119,10 @@ class UniqueAccessTimeout : public utils::BasicException {
   SPECIALIZE_GET_EXCEPTION_NAME(UniqueAccessTimeout)
 };
 
-class ReadOnlyAccessTimeout : public utils::BasicException {
+class ReadOnlyAccessTimeout : public utils::RetryableException {
  public:
   ReadOnlyAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get read-only access to the storage. Try stopping other parallel queries. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
             "or via the --storage-access-timeout-sec flag. Run SHOW CONFIG to return the current value. "
@@ -227,10 +231,13 @@ struct ColdTenantRecovery {
 nlohmann::json ToJson(const StorageInfo &info);
 
 struct EdgeInfoForDeletion {
-  std::unordered_set<Gid> partial_src_edge_ids{};
-  std::unordered_set<Gid> partial_dest_edge_ids{};
-  std::unordered_set<Vertex *> partial_src_vertices{};
-  std::unordered_set<Vertex *> partial_dest_vertices{};
+  // Edges are identified by the EdgeRef an adjacency entry already holds, so matching an entry never reads the
+  // Edge object; on a dense vertex that read would be a cache miss for every entry scanned.
+  boost::unordered_flat_set<EdgeRef> partial_src_edges{};
+  boost::unordered_flat_set<EdgeRef> partial_dest_edges{};
+  // How many of those edges each vertex holds in the matching direction, so its scan can stop once all are found.
+  std::unordered_map<Vertex *, size_t> partial_src_vertices{};
+  std::unordered_map<Vertex *, size_t> partial_dest_vertices{};
 };
 
 struct TTLReplicationArgs {
@@ -330,7 +337,7 @@ class Storage {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
 
-  StorageMode GetStorageMode() const noexcept;
+  StorageMode GetStorageMode() const noexcept { return storage_mode_; }
 
   // True iff this storage's durability mode keeps BOTH periodic snapshots AND a WAL
   // chain — the precondition for hot/cold suspend (suspend tears down RAM and relies
@@ -839,6 +846,10 @@ class Accessor {
   /// The storage mode this accessor's hold pins, in force for the life of that hold. Prefer it over
   /// Storage::GetStorageMode(), which holds nothing and is stale on return.
   StorageMode GetPinnedStorageMode() const noexcept;
+
+  /// True when a vertex or edge vector index exists. The index set only changes under UNIQUE access, so the
+  /// answer is fixed for the transaction's life unless this accessor is itself the UNIQUE holder.
+  bool HasVectorIndices() const;
 
   std::string id() const { return storage_->name(); }
 

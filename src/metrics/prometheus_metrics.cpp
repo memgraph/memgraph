@@ -17,7 +17,10 @@
 #include <prometheus/client_metric.h>
 #include <prometheus/detail/builder.h>
 #include <array>
+#include <cmath>
 
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,7 +29,10 @@
 #include "dbms/constants.hpp"
 #include "flags/coord_flag_env_handler.hpp"
 #include "flags/general.hpp"
+#include "license/license.hpp"
+#include "utils/build_info.hpp"
 #include "utils/logging.hpp"
+#include "utils/memory_tracker.hpp"
 #include "utils/stat.hpp"
 #ifdef MG_ENTERPRISE
 #include "coordination/include/coordination/instance_status.hpp"
@@ -75,11 +81,35 @@ bool IsLegacyCoordinatorDeltaMetric(std::string_view name) {
   return r::find(kLegacyCoordinatorDeltaMetrics, name) != kLegacyCoordinatorDeltaMetrics.end();
 }
 
-// 15 buckets covering 10µs to 60s
-prometheus::Histogram::BucketBoundaries const kLatencyBuckets{
-    0.00001, 0.00005, 0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0};
+// 20 buckets covering 10µs to 1h
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+prometheus::Histogram::BucketBoundaries const kLatencyBuckets{0.00001, 0.00005, 0.0001, 0.0005, 0.001,  0.005, 0.01,
+                                                              0.05,    0.1,     0.5,    1.0,    5.0,    10.0,  30.0,
+                                                              60.0,    120.0,   300.0,  600.0,  1800.0, 3600.0};
 
 inline prometheus::Histogram::BucketBoundaries const kThroughputBuckets{1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
+
+template <std::size_t N>
+auto AddLabelledCounters(prometheus::Family<prometheus::Counter> &family, prometheus::Labels labels,
+                         std::string const &label_name, std::array<CounterLabelValue, N> const &values)
+    -> std::array<CounterHandle, N> {
+  std::array<CounterHandle, N> counters;
+  for (auto const &[counter, value] : rv::zip(counters, values)) {
+    labels.insert_or_assign(label_name, std::string{value.label});
+    counter.counter = &family.Add(labels);
+  }
+  return counters;
+}
+
+auto AddQueryDurations(prometheus::Family<prometheus::Histogram> &family, prometheus::Labels labels)
+    -> std::array<HistogramHandle, kQueryOutcomes.size()> {
+  std::array<HistogramHandle, kQueryOutcomes.size()> histograms;
+  for (auto const &[histogram, outcome] : rv::zip(histograms, kQueryOutcomes)) {
+    labels.insert_or_assign("outcome", std::string{outcome.label});
+    histogram.histogram = &family.Add(labels, kLatencyBuckets);
+  }
+  return histograms;
+}
 
 void RemoveDurabilityThroughput(std::string_view instance_name,
                                 prometheus::Family<prometheus::Histogram> &throughput_family,
@@ -316,6 +346,10 @@ PrometheusMetrics::PrometheusMetrics()
                                   .Name("memgraph_unwind_operator_total")
                                   .Help("Number of times Unwind operator was used")
                                   .Register(registry_)},
+      cardinality_scale_operator_family_{prometheus::BuildCounter()
+                                             .Name("memgraph_cardinality_scale_operator_total")
+                                             .Help("Number of times CardinalityScale operator was used")
+                                             .Register(registry_)},
       distinct_operator_family_{prometheus::BuildCounter()
                                     .Name("memgraph_distinct_operator_total")
                                     .Help("Number of times Distinct operator was used")
@@ -497,6 +531,11 @@ PrometheusMetrics::PrometheusMetrics()
                                    .Name("memgraph_transient_errors_total")
                                    .Help("Total number of transient errors")
                                    .Register(registry_)},
+      aborted_queries_family_{
+          prometheus::BuildCounter()
+              .Name("memgraph_aborted_queries_total")
+              .Help("Number of queries aborted, by reason. A memory limit hit inside a procedure counts as a failure.")
+              .Register(registry_)},
       unreleased_delta_objects_family_{prometheus::BuildGauge()
                                            .Name("memgraph_unreleased_delta_objects")
                                            .Help("Total number of unreleased delta objects in memory")
@@ -672,6 +711,11 @@ PrometheusMetrics::PrometheusMetrics()
                                           .Name("memgraph_query_execution_latency_seconds")
                                           .Help("Query execution latency in seconds")
                                           .Register(registry_)},
+      query_duration_family_{prometheus::BuildHistogram()
+                                 .Name("memgraph_query_duration_seconds")
+                                 .Help("Server time per query, from parsing to its last result or commit, by "
+                                       "outcome: success, failure, or aborted")
+                                 .Register(registry_)},
       snapshot_creation_latency_family_{prometheus::BuildHistogram()
                                             .Name("memgraph_snapshot_creation_latency_seconds")
                                             .Help("Snapshot creation latency in seconds")
@@ -792,7 +836,26 @@ PrometheusMetrics::PrometheusMetrics()
       wal_throughput_family_{prometheus::BuildHistogram()
                                  .Name("memgraph_wal_throughput_bytes_per_second")
                                  .Help("Throughput of WAL files sent to each replica during recovery, in bytes/s")
-                                 .Register(registry_)}
+                                 .Register(registry_)},
+      build_info_family_{prometheus::BuildGauge()
+                             .Name("memgraph_build_info")
+                             .Help("Always 1; the labels describe the running build")
+                             .Register(registry_)},
+      memory_limit_family_{prometheus::BuildGauge()
+                               .Name("memgraph_memory_limit_bytes")
+                               .Help("Limit on total tracked memory, in bytes; a licence limit lowers it, except an "
+                                     "AI_PLATFORM licence, which limits graph memory instead")
+                               .Register(registry_)},
+      memory_tracked_family_{prometheus::BuildGauge()
+                                 .Name("memgraph_memory_tracked_bytes")
+                                 .Help("Memory tracked against the memory limit, in bytes")
+                                 .Register(registry_)},
+      license_expiry_family_{prometheus::BuildGauge()
+                                 .Name("memgraph_license_expiry_timestamp_seconds")
+                                 .Help("Unix time the licence expires; +Inf if it never expires")
+                                 .Register(registry_)},
+      memory_limit_bytes_{memory_limit_family_.Add({})},
+      memory_tracked_bytes_{memory_tracked_family_.Add({})}
 #ifdef MG_ENTERPRISE
       ,
       instance_up_family_{prometheus::BuildGauge()
@@ -826,6 +889,9 @@ PrometheusMetrics::PrometheusMetrics()
   global.memory_res_bytes = &memory_res_family_.Add(no_labels);
   global.peak_memory_res_bytes = &peak_memory_res_family_.Add(no_labels);
 
+  auto const build = utils::GetBuildInfo();
+  build_info_family_.Add({{"version", build.version}, {"build_type", build.build_name}}).Set(1);
+
   global.database_suspends = &database_suspends_family_.Add(no_labels);
   global.database_resumes = &database_resumes_family_.Add(no_labels);
   global.cold_databases = &cold_databases_family_.Add(no_labels);
@@ -834,6 +900,8 @@ PrometheusMetrics::PrometheusMetrics()
   // No-db fallback counters: same family as per-db, but with no database label.
   // Incremented only when a query fires outside any database context.
   global.transient_errors = &transient_errors_family_.Add(no_labels);
+  global.aborted_queries = AddLabelledCounters(aborted_queries_family_, no_labels, "reason", kAbortedQueryReasons);
+  global.query_duration_seconds = AddQueryDurations(query_duration_family_, no_labels);
   global.failed_query = &failed_query_family_.Add(no_labels);
   global.failed_prepare = &failed_prepare_family_.Add(no_labels);
   global.failed_pull = &failed_pull_family_.Add(no_labels);
@@ -990,6 +1058,7 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
       .merge_operator = {&merge_operator_family_.Add(labels)},
       .optional_operator = {&optional_operator_family_.Add(labels)},
       .unwind_operator = {&unwind_operator_family_.Add(labels)},
+      .cardinality_scale_operator = {&cardinality_scale_operator_family_.Add(labels)},
       .distinct_operator = {&distinct_operator_family_.Add(labels)},
       .union_operator = {&union_operator_family_.Add(labels)},
       .cartesian_operator = {&cartesian_operator_family_.Add(labels)},
@@ -1032,6 +1101,8 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
       .successful_query = {&successful_query_family_.Add(labels)},
       .write_write_conflicts = {&write_write_conflicts_family_.Add(labels)},
       .transient_errors = {&transient_errors_family_.Add(labels)},
+      .aborted_queries = AddLabelledCounters(aborted_queries_family_, labels, "reason", kAbortedQueryReasons),
+      .query_duration_seconds = AddQueryDurations(query_duration_family_, labels),
       .unreleased_delta_objects = {&unreleased_delta_objects_family_.Add(labels)},
       .read_query = {&read_query_family_.Add(labels)},
       .write_query = {&write_query_family_.Add(labels)},
@@ -1166,6 +1237,7 @@ void PrometheusMetrics::RemoveHandlesFromFamilies(DatabaseMetricHandles const &h
   merge_operator_family_.Remove(h.merge_operator.get());
   optional_operator_family_.Remove(h.optional_operator.get());
   unwind_operator_family_.Remove(h.unwind_operator.get());
+  cardinality_scale_operator_family_.Remove(h.cardinality_scale_operator.get());
   distinct_operator_family_.Remove(h.distinct_operator.get());
   union_operator_family_.Remove(h.union_operator.get());
   cartesian_operator_family_.Remove(h.cartesian_operator.get());
@@ -1208,6 +1280,8 @@ void PrometheusMetrics::RemoveHandlesFromFamilies(DatabaseMetricHandles const &h
   successful_query_family_.Remove(h.successful_query.get());
   write_write_conflicts_family_.Remove(h.write_write_conflicts.get());
   transient_errors_family_.Remove(h.transient_errors.get());
+  for (auto const &counter : h.aborted_queries) aborted_queries_family_.Remove(counter.get());
+  for (auto const &histogram : h.query_duration_seconds) query_duration_family_.Remove(histogram.get());
   unreleased_delta_objects_family_.Remove(h.unreleased_delta_objects.get());
   read_query_family_.Remove(h.read_query.get());
   write_query_family_.Remove(h.write_query.get());
@@ -1307,6 +1381,18 @@ void PrometheusMetrics::UpdateGauges() {
   }
 
   global.memory_res_bytes->Set(static_cast<double>(utils::GetMemoryRES()));
+  memory_limit_bytes_.Set(static_cast<double>(utils::total_memory_tracker.HardLimit()));
+  memory_tracked_bytes_.Set(static_cast<double>(utils::total_memory_tracker.Amount()));
+
+  auto const valid_until = license::global_license_checker.GetLicenseInfo().WithLock([](auto const &info) {
+    return info && info->is_valid ? std::optional{info->license.valid_until} : std::nullopt;
+  });
+  if (valid_until) {
+    license_expiry_family_.Add({}).Set(*valid_until == 0 ? std::numeric_limits<double>::infinity()
+                                                         : static_cast<double>(*valid_until));
+  } else if (license_expiry_family_.Has({})) {
+    license_expiry_family_.Remove(&license_expiry_family_.Add({}));
+  }
 
 #ifdef MG_ENTERPRISE
   std::vector<coordination::InstanceStatus> instances;
@@ -1400,7 +1486,7 @@ double HistogramPercentile(prometheus::Histogram const &h, double quantile) {
   uint64_t prev_count = 0;
   for (auto const &bucket : hdata.bucket) {
     if (static_cast<double>(bucket.cumulative_count) >= target) {
-      if (bucket.cumulative_count == prev_count) return prev_bound;
+      if (bucket.cumulative_count == prev_count || std::isinf(bucket.upper_bound)) return prev_bound;
       double const frac =
           (target - static_cast<double>(prev_count)) / static_cast<double>(bucket.cumulative_count - prev_count);
       return prev_bound + (frac * (bucket.upper_bound - prev_bound));
@@ -1437,7 +1523,7 @@ double MergedHistogramPercentile(std::vector<prometheus::ClientMetric::Histogram
     for (auto const &hd : hdatas) cumulative += hd.bucket[i].cumulative_count;
     double const upper = hdatas[0].bucket[i].upper_bound;
     if (static_cast<double>(cumulative) >= target) {
-      if (cumulative == prev_cumulative) return prev_bound;
+      if (cumulative == prev_cumulative || std::isinf(upper)) return prev_bound;
       double const frac =
           (target - static_cast<double>(prev_cumulative)) / static_cast<double>(cumulative - prev_cumulative);
       return prev_bound + (frac * (upper - prev_bound));
@@ -1594,6 +1680,10 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
   out.push_back({"MergeOperator", "Operator", "Counter", static_cast<int64_t>(h.merge_operator.Value())});
   out.push_back({"OptionalOperator", "Operator", "Counter", static_cast<int64_t>(h.optional_operator.Value())});
   out.push_back({"UnwindOperator", "Operator", "Counter", static_cast<int64_t>(h.unwind_operator.Value())});
+  out.push_back({.name = "CardinalityScaleOperator",
+                 .type = "Operator",
+                 .metric_type = "Counter",
+                 .value = static_cast<int64_t>(h.cardinality_scale_operator.Value())});
   out.push_back({"DistinctOperator", "Operator", "Counter", static_cast<int64_t>(h.distinct_operator.Value())});
   out.push_back({"UnionOperator", "Operator", "Counter", static_cast<int64_t>(h.union_operator.Value())});
   out.push_back({"CartesianOperator", "Operator", "Counter", static_cast<int64_t>(h.cartesian_operator.Value())});
@@ -1681,6 +1771,12 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
   out.push_back(
       {"WriteWriteConflicts", "Transaction", "Counter", static_cast<int64_t>(h.write_write_conflicts.Value())});
   out.push_back({"TransientErrors", "Transaction", "Counter", static_cast<int64_t>(h.transient_errors.Value())});
+  for (auto const &[counter, reason] : rv::zip(h.aborted_queries, kAbortedQueryReasons)) {
+    out.push_back({.name = std::string{reason.info_name},
+                   .type = "Transaction",
+                   .metric_type = "Counter",
+                   .value = static_cast<int64_t>(counter.Value())});
+  }
 
   // QueryType
   out.push_back({"ReadQuery", "QueryType", "Counter", static_cast<int64_t>(h.read_query.Value())});
@@ -1700,6 +1796,9 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
 
   // Query
   AppendHistogramPercentiles(out, "QueryExecutionLatency", "Query", *h.query_execution_latency_seconds.get());
+  for (auto const &[histogram, outcome] : rv::zip(h.query_duration_seconds, kQueryOutcomes)) {
+    AppendHistogramPercentiles(out, std::string{outcome.info_name}, "Query", *histogram.get());
+  }
 
   // Snapshot
   AppendHistogramPercentiles(out, "SnapshotCreationLatency", "Snapshot", *h.snapshot_creation_latency_seconds.get());
@@ -1763,6 +1862,7 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
   int64_t total_merge_operator = 0;
   int64_t total_optional_operator = 0;
   int64_t total_unwind_operator = 0;
+  int64_t total_cardinality_scale_operator = 0;
   int64_t total_distinct_operator = 0;
   int64_t total_union_operator = 0;
   int64_t total_cartesian_operator = 0;
@@ -1860,6 +1960,7 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
       total_merge_operator += static_cast<int64_t>(h.merge_operator.Value());
       total_optional_operator += static_cast<int64_t>(h.optional_operator.Value());
       total_unwind_operator += static_cast<int64_t>(h.unwind_operator.Value());
+      total_cardinality_scale_operator += static_cast<int64_t>(h.cardinality_scale_operator.Value());
       total_distinct_operator += static_cast<int64_t>(h.distinct_operator.Value());
       total_union_operator += static_cast<int64_t>(h.union_operator.Value());
       total_cartesian_operator += static_cast<int64_t>(h.cartesian_operator.Value());
@@ -1960,6 +2061,10 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfoForJson() {
   out.push_back({"MergeOperator", "Operator", "Counter", total_merge_operator});
   out.push_back({"OptionalOperator", "Operator", "Counter", total_optional_operator});
   out.push_back({"UnwindOperator", "Operator", "Counter", total_unwind_operator});
+  out.push_back({.name = "CardinalityScaleOperator",
+                 .type = "Operator",
+                 .metric_type = "Counter",
+                 .value = total_cardinality_scale_operator});
   out.push_back({"DistinctOperator", "Operator", "Counter", total_distinct_operator});
   out.push_back({"UnionOperator", "Operator", "Counter", total_union_operator});
   out.push_back({"CartesianOperator", "Operator", "Counter", total_cartesian_operator});
@@ -2307,6 +2412,7 @@ nlohmann::json PrometheusMetrics::GetTelemetryCounters() const {
   int64_t merge_op = 0;
   int64_t optional_op = 0;
   int64_t unwind_op = 0;
+  int64_t cardinality_scale_op = 0;
   int64_t distinct_op = 0;
   int64_t union_op = 0;
   int64_t cartesian_op = 0;
@@ -2402,6 +2508,7 @@ nlohmann::json PrometheusMetrics::GetTelemetryCounters() const {
       merge_op += static_cast<int64_t>(h.merge_operator.Value());
       optional_op += static_cast<int64_t>(h.optional_operator.Value());
       unwind_op += static_cast<int64_t>(h.unwind_operator.Value());
+      cardinality_scale_op += static_cast<int64_t>(h.cardinality_scale_operator.Value());
       distinct_op += static_cast<int64_t>(h.distinct_operator.Value());
       union_op += static_cast<int64_t>(h.union_operator.Value());
       cartesian_op += static_cast<int64_t>(h.cartesian_operator.Value());
@@ -2499,6 +2606,7 @@ nlohmann::json PrometheusMetrics::GetTelemetryCounters() const {
     {"MergeOperator", merge_op},
     {"OptionalOperator", optional_op},
     {"UnwindOperator", unwind_op},
+    {"CardinalityScaleOperator", cardinality_scale_op},
     {"DistinctOperator", distinct_op},
     {"UnionOperator", union_op},
     {"CartesianOperator", cartesian_op},

@@ -115,6 +115,11 @@ add_unit_test(interpreter
     TEST_PROPERTIES COST 150
 )
 
+add_unit_test(ai_license_embedding_memory
+    SOURCES ai_license_embedding_memory.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg-dbms
+)
+
 add_unit_test(query_plan_pruning_bfs
     SOURCES query_plan_pruning_bfs.cpp
     LINK_TARGETS mg-query
@@ -230,6 +235,16 @@ add_unit_test(query_plan_v2_algebra
 # ============================================================================
 add_unit_test(query_plan_v2_converter
     SOURCES query_plan_v2_converter.cpp
+    LINK_TARGETS mg-query mg-planner mg::query::plan_v2::test_support
+)
+
+add_unit_test(query_plan_v2_demand
+    SOURCES query_plan_v2_demand.cpp
+    LINK_TARGETS mg-query mg-planner mg::query::plan_v2::test_support
+)
+
+add_unit_test(query_plan_v2_resolve
+    SOURCES query_plan_v2_resolve.cpp
     LINK_TARGETS mg-query mg-planner mg::query::plan_v2::test_support
 )
 
@@ -507,6 +522,11 @@ add_unit_test(socket
 # Test mg-utils
 add_unit_test(utils_algorithm
     SOURCES utils_algorithm.cpp
+    LINK_TARGETS mg-utils
+)
+
+add_unit_test(utils_constexpr_bitset
+    SOURCES utils_constexpr_bitset.cpp
     LINK_TARGETS mg-utils
 )
 
@@ -933,6 +953,16 @@ add_unit_test(storage_v2_edge_inmemory
     LINK_TARGETS mg::storage
 )
 
+# A reader that kept an edge's lock across a nested read of the same edge would spin against a
+# writer with nothing asserting on it, so the defect this pins wedges rather than fails. The
+# default cap names it either way; this test answers in a fraction of a second, so a far tighter
+# one still trips only on a hang and reports it sooner.
+add_unit_test(storage_v2_property_size
+    SOURCES storage_v2_property_size.cpp
+    LINK_TARGETS mg::storage
+    TEST_PROPERTIES TIMEOUT 120
+)
+
 add_unit_test(storage_v2_light_edges
     SOURCES storage_v2_light_edges.cpp
     LINK_TARGETS mg::storage mg-dbms
@@ -1351,7 +1381,7 @@ add_unit_test(counter
 
 add_unit_test(prometheus_metrics
     SOURCES prometheus_metrics.cpp
-    LINK_TARGETS mg-metrics mg-dbms disk_test_utils
+    LINK_TARGETS mg-metrics mg-dbms mg-license disk_test_utils
 )
 
 # Test coordination

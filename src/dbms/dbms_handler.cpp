@@ -25,7 +25,6 @@
 #include "dbms/constants.hpp"
 #include "dbms/global.hpp"
 #include "dbms/rpc.hpp"
-#include "license/license.hpp"
 #include "memory/global_memory_control.hpp"  // memory::PurgeUnusedMemory (synchronous reclaim on suspend)
 #include "query/db_accessor.hpp"
 #include "query/exceptions.hpp"
@@ -798,7 +797,8 @@ DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, system
   auto new_db = db_handler_.New(storage_config);
 
   if (new_db) {  // Success
-                 // Save delta
+    if (ttl_user_check_) (*new_db)->storage()->ttl_.SetUserCheck(ttl_user_check_);
+    // Save delta
     UpdateDurability(storage_config);
     if (txn) {
       txn->AddAction<CreateDatabase>(storage_config.salient, new_db.value());
@@ -965,15 +965,8 @@ std::optional<memgraph::metrics::StorageSnapshot> DbmsHandler::TryGetStorageSnap
 }
 
 void DbmsHandler::RecoverStorageReplication(DatabaseAccess db_acc, replication::RoleMainData &role_main_data) {
-  auto const is_enterprise = license::global_license_checker.IsEnterpriseValidFast();
-  if (is_enterprise || db_acc->name() == dbms::kDefaultDB) {
-    // Handle global replication state
-    spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
-    // RECOVER REPLICA CONNECTIONS
-    memgraph::dbms::RestoreReplication(role_main_data, db_acc);
-  } else if (!role_main_data.registered_replicas_.empty()) {
-    spdlog::warn("Multi-tenant replication is currently not supported!");
-  }
+  spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
+  memgraph::dbms::RestoreReplication(role_main_data, db_acc);
 }
 
 void DbmsHandler::RestoreTriggers(query::InterpreterContext *ic) {
@@ -1594,8 +1587,8 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
         if (txn) txn->AddAction<ResumeDatabase>(salient.uuid, acc);
         spdlog::info("hot/cold: database '{}' resumed (COLD -> HOT)", name);
       });
-      best_effort("post-publish resume arm", [&] {
-        if (on_published_) on_published_(acc);
+      best_effort("applying the TTL user check", [&] {
+        if (ttl_user_check_) acc->storage()->ttl_.SetUserCheck(ttl_user_check_);
       });
       // Winner's own successful publish: a real COLD -> HOT rebuild, so already_hot is false.
       if (already_hot) *already_hot = false;

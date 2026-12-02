@@ -20,6 +20,7 @@
 #include <range/v3/all.hpp>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -151,6 +152,34 @@ bool HasUpdate(const CypherQuery &query) {
   auto const updates = [](const SingleQuery *single_query) { return single_query && single_query->has_update; };
   return updates(query.single_query_) ||
          std::ranges::any_of(query.cypher_unions_, [&](const auto *u) { return updates(u->single_query_); });
+}
+
+template <typename... TExpression>
+bool IsAnyOf(const Expression *expression) {
+  return ((utils::Downcast<const TExpression>(expression) != nullptr) || ...);
+}
+
+/// Whether `expression` has a common v3.13 KSHORTEST filter shape (boolean or null). A subset: the
+/// runtime weight check catches the rest.
+bool IsBooleanShaped(const Expression *expression) {
+  if (const auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) return literal->value_.IsBool();
+  if (const auto *function = utils::Downcast<const Function>(expression)) {
+    return function->function_name_ == kStartsWith || function->function_name_ == kEndsWith ||
+           function->function_name_ == kContains;
+  }
+  return IsAnyOf<OrOperator,
+                 XorOperator,
+                 AndOperator,
+                 NotOperator,
+                 EqualOperator,
+                 NotEqualOperator,
+                 LessOperator,
+                 GreaterOperator,
+                 LessEqualOperator,
+                 GreaterEqualOperator,
+                 IsNullOperator,
+                 InListOperator,
+                 RegexMatch>(expression);
 }
 }  // namespace
 
@@ -817,6 +846,18 @@ antlrcpp::Any CypherMainVisitor::visitDropPointIndex(MemgraphCypher::DropPointIn
   return index_query;
 }
 
+namespace {
+// A record is read for a whole set of properties in one pass, and such a pass answers a property
+// named twice only once, so the repeat would be indexed as a missing value rather than refused.
+void CheckTextIndexPropertiesAreUnique(std::vector<PropertyIx> const &properties) {
+  auto sorted = properties;
+  std::ranges::sort(sorted, {}, &PropertyIx::ix);
+  if (std::ranges::adjacent_find(sorted, {}, &PropertyIx::ix) != sorted.end()) {
+    throw SemanticException("Properties cannot be repeated in a text index.");
+  }
+}
+}  // namespace
+
 antlrcpp::Any CypherMainVisitor::visitCreateTextIndex(MemgraphCypher::CreateTextIndexContext *ctx) {
   auto *index_query = storage_->Create<TextIndexQuery>();
   index_query->index_name_ = std::any_cast<std::string>(ctx->indexName()->accept(this));
@@ -827,6 +868,7 @@ antlrcpp::Any CypherMainVisitor::visitCreateTextIndex(MemgraphCypher::CreateText
       index_query->properties_.emplace_back(std::any_cast<PropertyIx>(property_key_name_ctx->accept(this)));
     }
   }
+  CheckTextIndexPropertiesAreUnique(index_query->properties_);
   return index_query;
 }
 
@@ -846,6 +888,7 @@ antlrcpp::Any CypherMainVisitor::visitCreateTextEdgeIndex(MemgraphCypher::Create
       index_query->properties_.emplace_back(std::any_cast<PropertyIx>(property_key_name_ctx->accept(this)));
     }
   }
+  CheckTextIndexPropertiesAreUnique(index_query->properties_);
   query_ = index_query;
   return index_query;
 }
@@ -2013,7 +2056,6 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   // consecutive SET clauses are undefined behaviour in neo4j.
   bool has_update = false;
   bool has_return = false;
-  bool has_optional_match = false;
   bool has_call_procedure = false;
   bool calls_write_procedure = false;
   bool has_any_update = false;
@@ -2077,14 +2119,9 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       has_load_parquet |= is_load_parquet;
       has_load_jsonl |= is_load_jsonl;
 
-    } else if (auto *match = utils::Downcast<Match>(clause)) {
+    } else if (utils::IsSubtype(clause_type, Match::kType)) {
       if (has_update || has_return) {
         throw SemanticException("MATCH can't be put after RETURN clause or after an update.");
-      }
-      if (match->optional_) {
-        has_optional_match = true;
-      } else if (has_optional_match) {
-        throw SemanticException("MATCH can't be put after OPTIONAL MATCH.");
       }
       check_write_procedure("MATCH");
     } else if (utils::IsSubtype(clause_type, Create::kType) || utils::IsSubtype(clause_type, Delete::kType) ||
@@ -2109,7 +2146,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
         throw SemanticException("RETURN can't be put before WITH.");
       }
       check_write_procedure("WITH");
-      has_update = has_return = has_optional_match = false;
+      has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");
     }
@@ -2517,6 +2554,9 @@ antlrcpp::Any CypherMainVisitor::visitGrantPrivilege(MemgraphCypher::GrantPrivil
 antlrcpp::Any CypherMainVisitor::visitDenyPrivilege(MemgraphCypher::DenyPrivilegeContext *ctx) {
   auto *auth = storage_->Create<AuthQuery>();
   auth->action_ = AuthQuery::Action::DENY_PRIVILEGE;
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
   std::tie(auth->user_or_role_, auth->entity_type_) =
       std::any_cast<std::pair<std::string, AuthQuery::UserOrRoleType>>(ctx->target->accept(this));
   if (ctx->systemPrivileges) {
@@ -2725,13 +2765,17 @@ antlrcpp::Any CypherMainVisitor::visitGrantPropertyPermission(MemgraphCypher::Gr
 }
 
 antlrcpp::Any CypherMainVisitor::visitDenyPropertyPermission(MemgraphCypher::DenyPropertyPermissionContext *ctx) {
-  return BuildPropertyPermissionQuery(storage_,
-                                      AuthQuery::Action::DENY_PROPERTY_PERMISSION,
-                                      ctx->permTypes,
-                                      ctx->propList,
-                                      ctx->entityTypeSpec(),
-                                      ctx->target,
-                                      this);
+  auto *auth = BuildPropertyPermissionQuery(storage_,
+                                            AuthQuery::Action::DENY_PROPERTY_PERMISSION,
+                                            ctx->permTypes,
+                                            ctx->propList,
+                                            ctx->entityTypeSpec(),
+                                            ctx->target,
+                                            this);
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
+  return auth;
 }
 
 antlrcpp::Any CypherMainVisitor::visitRevokePropertyPermission(MemgraphCypher::RevokePropertyPermissionContext *ctx) {
@@ -2863,6 +2907,12 @@ antlrcpp::Any CypherMainVisitor::visitPrivilege(MemgraphCypher::PrivilegeContext
   if (ctx->RELOAD_TLS()) return AuthQuery::Privilege::RELOAD_TLS;
   if (ctx->COORDINATOR_READ()) return AuthQuery::Privilege::COORDINATOR_READ;
   if (ctx->COORDINATOR_WRITE()) return AuthQuery::Privilege::COORDINATOR_WRITE;
+  if (ctx->COORDINATOR()) {
+    throw SemanticException(
+        "The COORDINATOR privilege was removed in Memgraph 3.13 and never gated any operation. Remove this statement. "
+        "To control access to high availability coordinators, grant COORDINATOR_READ or COORDINATOR_WRITE on a "
+        "coordinator.");
+  }
   LOG_FATAL("Should not get here - unknown privilege!");
 }
 
@@ -3638,10 +3688,12 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
 
   auto relationshipLambdas = relationshipDetail->relationshipLambda();
   if (variableExpansion) {
-    if (relationshipDetail->total_weight && edge->type_ != EdgeAtom::Type::WEIGHTED_SHORTEST_PATH &&
-        edge->type_ != EdgeAtom::Type::ALL_SHORTEST_PATHS)
+    const bool weight_lambda_comes_first = edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH ||
+                                           edge->type_ == EdgeAtom::Type::ALL_SHORTEST_PATHS ||
+                                           edge->type_ == EdgeAtom::Type::KSHORTEST;
+    if (relationshipDetail->total_weight && !weight_lambda_comes_first)
       throw SemanticException(
-          "Variable for total weight is allowed only with weighted and all shortest "
+          "Variable for total weight is allowed only with weighted, all shortest and K shortest "
           "path expansion.");
     auto visit_lambda = [this](auto *lambda) {
       EdgeAtom::Lambda edge_lambda;
@@ -3669,6 +3721,17 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         anonymous_identifiers.push_back(&edge->total_weight_);
       }
     };
+    // KSHORTEST's weight lambda sees one edge and its node, never a path. WSHORTEST and ALLSHORTEST
+    // still accept an accumulator the body does not read.
+    auto visit_weight_lambda = [&]() {
+      edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
+      if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->weight_lambda_.accumulated_path) {
+        throw SemanticException(
+            "The lambda for calculating weights cannot take the accumulated path or the accumulated weight. {}",
+            EdgeAtom::kKShortestWeightFirstHint);
+      }
+      visit_total_weight();
+    };
     switch (relationshipLambdas.size()) {
       case 0:
         if (edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH)
@@ -3693,12 +3756,12 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         }
         break;
       case 1:
-        if (edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH ||
-            edge->type_ == EdgeAtom::Type::ALL_SHORTEST_PATHS) {
-          // For wShortest and allShortest, the first (and required) lambda is
-          // used for weight calculation.
-          edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
-          visit_total_weight();
+        if (weight_lambda_comes_first) {
+          visit_weight_lambda();
+          // The stripper turns literals into parameters, so a constant `true` reaches the runtime check instead.
+          if (edge->type_ == EdgeAtom::Type::KSHORTEST && IsBooleanShaped(edge->weight_lambda_.expression)) {
+            throw SemanticException("{}", EdgeAtom::kKShortestWeightFirstHint);
+          }
           // Add mandatory inner variables for filter lambda.
           anonymous_identifiers.push_back(&edge->filter_lambda_.inner_edge);
           anonymous_identifiers.push_back(&edge->filter_lambda_.inner_node);
@@ -3712,23 +3775,20 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         } else {
           // Other variable expands only have the filter lambda.
           edge->filter_lambda_ = visit_lambda(relationshipLambdas[0]);
-          // A bidirectional search reusing inner searches has no one path leading to the tested edge.
-          if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->filter_lambda_.accumulated_path) {
-            throw SemanticException("KSHORTEST expansion does not support the accumulated path in a filter lambda.");
-          }
           if (edge->filter_lambda_.accumulated_weight) {
             throw SemanticException(
-                "Accumulated weight in filter lambda can be used only with "
-                "shortest paths expansion.");
+                "Accumulated weight in filter lambda can be used only with shortest paths expansion.");
           }
         }
         break;
       case 2:
-        if (edge->type_ != EdgeAtom::Type::WEIGHTED_SHORTEST_PATH && edge->type_ != EdgeAtom::Type::ALL_SHORTEST_PATHS)
-          throw SemanticException("Only one filter lambda can be supplied.");
-        edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
-        visit_total_weight();
+        if (!weight_lambda_comes_first) throw SemanticException("Only one filter lambda can be supplied.");
+        visit_weight_lambda();
         edge->filter_lambda_ = visit_lambda(relationshipLambdas[1]);
+        // KSHORTEST's bidirectional and spur searches have no one path leading to the tested edge.
+        if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->filter_lambda_.accumulated_path) {
+          throw SemanticException("KSHORTEST expansion does not support the accumulated path in a filter lambda.");
+        }
         break;
       default:
         throw SemanticException("Only one filter lambda can be supplied.");

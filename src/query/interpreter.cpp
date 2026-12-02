@@ -11,6 +11,7 @@
 
 #include "query/interpreter.hpp"
 #include <fmt/format.h>
+#include <numeric>
 #include "ctre.hpp"
 #include "memory/db_arena_fwd.hpp"
 
@@ -69,6 +70,7 @@
 #include "license/license.hpp"
 #include "memory/global_memory_control.hpp"
 #include "memory/query_memory_control.hpp"
+#include "metrics/metric_handles.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
@@ -1409,6 +1411,8 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                                     : auth::MatchingMode::ANY;
   auto property_permission_types = auth_query->property_permission_types_;
 #endif
+  auto const deny_strength = auth_query->deny_strength_ == AuthQuery::DenyStrength::WEAK ? auth::DenyStrength::WEAK
+                                                                                         : auth::DenyStrength::STRONG;
   auto password = EvaluateOptionalExpression(auth_query->password_, evaluator);
 
   auto oldPassword = EvaluateOptionalExpression(auth_query->old_password_, evaluator);
@@ -1845,6 +1849,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
       callback.fn = [auth,
                      user_or_role,
                      privileges,
+                     deny_strength,
                      entity_type,
                      interpreter = &interpreter
 #ifdef MG_ENTERPRISE
@@ -1863,6 +1868,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                             edge_type_privileges
 #endif
                             ,
+                            deny_strength,
                             entity_type,
                             interpreter->auth_transaction_ptr(),
                             interpreter->system_transaction_ptr());
@@ -2227,6 +2233,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                      property_entity_kind,
                      property_matching_mode,
                      property_permission_types,
+                     deny_strength,
                      entity_type,
                      interpreter = &interpreter] {
         auto *auth_tx = interpreter->auth_transaction_ptr();
@@ -2253,6 +2260,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                                            property_matching_mode,
                                            entity_type,
                                            perm_type,
+                                           deny_strength,
                                            auth_tx,
                                            system_tx);
               break;
@@ -2410,7 +2418,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
     case ReplicationInfoQuery::Action::SHOW_REPLICAS: {
       bool full_info = false;
 #ifdef MG_ENTERPRISE
-      full_info = license::global_license_checker.IsEnterpriseValidFast();
+      full_info = true;
 #endif
 
       callback.header = {"name", "socket_address", "sync_mode", "system_info", "data_info"};
@@ -3760,6 +3768,8 @@ PullPlan::PullPlan(const std::shared_ptr<PlanWrapper> plan, const Parameters &pa
   ctx_.symbol_table = plan->symbol_table();
   ctx_.evaluation_context.timestamp = QueryTimestamp();
   ctx_.evaluation_context.parameters = parameters;
+  ctx_.evaluation_context.lazy_vector_refs =
+      dba != nullptr && plan->rw_type() == plan::ReadWriteTypeChecker::RWType::R && dba->CanHoldLazyVectorRefs();
   // Nothing a plan without an accessor can evaluate resolves an id, so there is nothing to resolve.
   if (dba != nullptr) {
     ctx_.evaluation_context.properties = NamesToProperties(plan->ast_storage().properties_, dba);
@@ -5945,6 +5955,9 @@ PreparedQuery PrepareTtlQuery(ParsedQuery parsed_query, bool in_explicit_transac
 
   MG_ASSERT(current_db.db_acc_, "Time to live query expects a current DB");
   auto db_acc = *current_db.db_acc_;
+  if (db_acc->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
+    throw DisabledForOnDisk("TTL");
+  }
 
   MG_ASSERT(current_db.db_transactional_accessor_, "Time to live query expects a current DB transaction");
   auto *dba = &*current_db.execution_db_accessor_;
@@ -6699,7 +6712,7 @@ Callback SwitchMemoryDevice(storage::StorageMode current_mode, storage::StorageM
             main_guard.unlock();
             in.SwitchToOnDisk();
           })) {  // Try exclusively failed
-        throw utils::BasicException(
+        throw RetryBasicException(
             "You cannot switch from an in-memory storage mode to the on-disk storage mode when there are "
             "multiple sessions active. Close all other sessions and try again. As Memgraph Lab uses "
             "multiple sessions to run queries in parallel, "
@@ -6922,10 +6935,14 @@ PreparedQuery PrepareCreateSnapshotQuery(ParsedQuery parsed_query, bool in_expli
                        storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
           break;
         case storage::InMemoryStorage::CreateSnapshotError::AbortSnapshot:
+          throw RetryBasicException("Failed to create snapshot. {}.",
+                                    storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
+        // NoSpaceLeft: a full disk persists until an operator frees space, so retrying cannot succeed.
         case storage::InMemoryStorage::CreateSnapshotError::NoSpaceLeft:
           throw utils::BasicException("Failed to create snapshot. {}.",
                                       storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
         case storage::InMemoryStorage::CreateSnapshotError::AlreadyRunning:
+          throw RetryBasicException(storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
         case storage::InMemoryStorage::CreateSnapshotError::NothingNewToWrite:
           throw utils::BasicException(storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
       }
@@ -7021,10 +7038,10 @@ PreparedQuery PrepareRecoverSnapshotQuery(ParsedQuery parsed_query, bool in_expl
                   "Please clean them manually, or re-run RECOVER SNAPSHOT ... FORCE.");
             }
             case DownloadFailure: {
-              throw utils::BasicException("Failed to download snapshot file from {}", path);
+              throw RetryBasicException("Failed to download snapshot file from {}", path);
             }
             case S3GetFailure: {
-              throw utils::BasicException("Failed to download snapshot file from s3 {}", path);
+              throw RetryBasicException("Failed to download snapshot file from s3 {}", path);
             }
             case S3MissingAwsRegion: {
               throw utils::BasicException(utils::AwsValidationErrorToStr(utils::AwsValidationError::AWS_REGION));
@@ -8831,6 +8848,23 @@ PreparedQuery PrepareConstraintQuery(ParsedQuery parsed_query, bool in_explicit_
       .rw_type = RWType::NONE};
 }
 
+#ifdef MG_ENTERPRISE
+// Applies only to names minted by CREATE/RENAME; databases restored or replicated under older names are not checked.
+constexpr size_t kMaxDatabaseNameLength = 63;
+constexpr std::string_view kInvalidDatabaseNameMsg =
+    "Invalid database name: a name must be 1-63 bytes long, contain no control characters, and not start or end with "
+    "a space.";
+
+bool IsValidDatabaseName(std::string_view name) {
+  if (name.empty() || name.size() > kMaxDatabaseNameLength) return false;
+  if (name.front() == ' ' || name.back() == ' ') return false;
+  return std::ranges::none_of(name, [](char c) {
+    const auto u = static_cast<unsigned char>(c);
+    return u < 0x20 || u == 0x7F;
+  });
+}
+#endif
+
 PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterContext *interpreter_context,
                                         Interpreter &interpreter) {
 #ifdef MG_ENTERPRISE
@@ -8849,6 +8883,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
       if (is_replica) {
         throw QueryException("Query forbidden on the replica!");
       }
+      if (!IsValidDatabaseName(query->db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
       return PreparedQuery{
           .header = {"STATUS"},
           .privileges = std::move(parsed_query.required_privileges),
@@ -8877,10 +8912,6 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
               }
             } else {
               res = "Successfully created database " + db_name;
-              db_handler->Get(db_name)->storage()->ttl_.SetUserCheck([interpreter_context]() {
-                const auto locked_repl_state = interpreter_context->repl_state->ReadLock();
-                return locked_repl_state->IsMainWriteable();
-              });
             }
             status.emplace_back(std::vector<TypedValue>{TypedValue(res)});
             auto pull_plan = std::make_shared<PullPlanVector>(std::move(status));
@@ -8980,6 +9011,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
       if (!query->new_db_name_) {
         throw QueryException("New database name is required for RENAME DATABASE query.");
       }
+      if (!IsValidDatabaseName(*query->new_db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
 
       return PreparedQuery{
           .header = {"STATUS"},
@@ -10621,13 +10653,13 @@ Interpreter::ParseRes Interpreter::Parse(const std::string &query_string, UserPa
     return TransactionQuery::ROLLBACK;
   }
 
+  const utils::Timer parsing_timer;
   try {
     if (!in_explicit_transaction_) {
       // BEGIN has a different execution path; for implicit transaction start the timer as soon as possible
       current_timeout_deadline_ = CreateTimeoutDeadline(extras, interpreter_context_->config);
     }
     // NOTE: query_string is not BEGIN, COMMIT or ROLLBACK
-    const utils::Timer parsing_timer;
     memgraph::logging::EmitSessionTraceEvent("Query parsing started.");
     std::string database_uuid;
     if (current_db_.db_acc_) database_uuid = std::string{current_db_.db_acc_->get()->uuid()};
@@ -10650,9 +10682,46 @@ Interpreter::ParseRes Interpreter::Parse(const std::string &query_string, UserPa
       h->failed_query.Increment();
     else
       metrics::Metrics().global.failed_query->Increment();
+    ObserveQueryDuration(parsing_timer.Elapsed().count(), metrics::QueryOutcome::FAILURE);
     AbortCommand({});
     throw;
   }
+}
+
+void Interpreter::ObserveQueryDuration(double seconds, metrics::QueryOutcome outcome) {
+  auto const index = std::to_underlying(outcome);
+  if (auto *h = current_db_.db_acc_ ? (*current_db_.db_acc_)->metric_handles() : nullptr)
+    h->query_duration_seconds[index].Observe(seconds);
+  else
+    metrics::Metrics().global.query_duration_seconds[index].Observe(seconds);
+}
+
+bool Interpreter::CountAbortedQuery(utils::BasicException const &e) {
+  auto const reason = std::invoke([&e]() -> std::optional<metrics::AbortedQueryReason> {
+    if (dynamic_cast<utils::OutOfMemoryException const *>(&e)) return metrics::AbortedQueryReason::MEMORY_LIMIT;
+    auto const *abort = dynamic_cast<HintedAbortError const *>(&e);
+    if (!abort) return std::nullopt;
+    switch (abort->Reason()) {
+      case AbortReason::TIMEOUT:
+        return metrics::AbortedQueryReason::TIMEOUT;
+      case AbortReason::TERMINATED:
+        return metrics::AbortedQueryReason::TERMINATED;
+      case AbortReason::SHUTDOWN:
+        return metrics::AbortedQueryReason::SHUTDOWN;
+      case AbortReason::NO_ABORT:
+      case AbortReason::EXCEPTION:
+        return std::nullopt;
+    }
+    std::unreachable();
+  });
+  if (!reason) return false;
+
+  auto const index = std::to_underlying(*reason);
+  if (auto *h = current_db_.db_acc_ ? (*current_db_.db_acc_)->metric_handles() : nullptr)
+    h->aborted_queries[index].Increment();
+  else
+    metrics::Metrics().global.aborted_queries[index].Increment();
+  return true;
 }
 
 Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParameters_fn params_getter,
@@ -10680,6 +10749,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
   MG_ASSERT(std::holds_alternative<ParseInfo>(parse_res), "Unkown ParseRes type");
 
   auto &parse_info = std::get<ParseInfo>(parse_res);
+  utils::Timer const prepare_timer;
+  auto const query_seconds = [&] { return parse_info.parsing_time + prepare_timer.Elapsed().count(); };
   auto &parsed_query = parse_info.parsed_query;
 
   // SHOW TRANSACTIONS lists this text. A statement that sets a password is rebuilt from its parsed fields, so no
@@ -11317,6 +11388,7 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
 
     // prepare is done, move system txn guard to be owned by interpreter
     system_transaction_ = std::move(system_transaction);
+    query_execution->server_seconds = query_seconds();
     return {.headers = query_execution->prepared_query->header,
             .privileges = query_execution->prepared_query->privileges,
             .qid = qid,
@@ -11335,6 +11407,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       h->failed_prepare.Increment();
     else
       metrics::Metrics().global.failed_prepare->Increment();
+    ObserveQueryDuration(query_seconds(),
+                         CountAbortedQuery(e) ? metrics::QueryOutcome::ABORTED : metrics::QueryOutcome::FAILURE);
     AbortCommand(query_execution_ptr);
     throw;
   }
@@ -11695,7 +11769,7 @@ void Interpreter::CommitAuthTransaction() {
   auto claimed = TransactionStatus::ACTIVE;
   while (!transaction_status_.compare_exchange_weak(claimed, TransactionStatus::STARTED_COMMITTING)) {
     if (claimed == TransactionStatus::TERMINATED) {
-      throw memgraph::utils::BasicException(
+      throw RetryBasicException(
           "Aborting transaction commit because the transaction was requested to stop from other session. ");
     }
     MG_ASSERT(claimed == TransactionStatus::ACTIVE || claimed == TransactionStatus::VERIFYING,
@@ -11862,7 +11936,7 @@ void Interpreter::Commit() {
   auto expected = TransactionStatus::ACTIVE;
   while (!transaction_status_.compare_exchange_weak(expected, TransactionStatus::STARTED_COMMITTING)) {
     if (expected == TransactionStatus::TERMINATED) {
-      throw memgraph::utils::BasicException(
+      throw RetryBasicException(
           "Aborting transaction commit because the transaction was requested to stop from other session. ");
     }
     expected = TransactionStatus::ACTIVE;
@@ -11927,8 +12001,14 @@ void Interpreter::Commit() {
                         user_or_role_,
                         interpreter_context_->auth_checker);
       } catch (const utils::BasicException &e) {
-        throw utils::BasicException(
-            fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what()));
+        auto message =
+            fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
+        // Preserve the retryability of the original failure: a retryable exception (serialization
+        // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
+        if (dynamic_cast<const utils::RetryableException *>(&e)) {
+          throw RetryBasicException(std::move(message));
+        }
+        throw utils::BasicException(std::move(message));
       }
     }
     SPDLOG_DEBUG("Finished executing before commit triggers");
