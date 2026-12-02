@@ -7084,6 +7084,12 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         throw QueryRuntimeException("Unexpected error when removing property.");
     }
   };
+  // A key no element has: write nothing, but storage raises a write's errors. Relies on InitProperties
+  // running SetProperty's pre-write checks (lock, PrepareForWrite, deleted, edge properties on).
+  auto check_writable = [&throw_remove_error](auto *record) {
+    std::map<storage::PropertyId, storage::PropertyValue> none;
+    if (auto res = record->InitProperties(none); !res) throw_remove_error(res.error());
+  };
   auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
     auto maybe_old_value = record->RemoveProperty(property);
     if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
@@ -7098,7 +7104,10 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
-      if (!maybe_property) break;  // a key no element has
+      if (!maybe_property) {
+        check_writable(&lhs.ValueVertex());
+        break;
+      }
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(
@@ -7118,7 +7127,10 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
       break;
     case TypedValue::Type::Edge:
-      if (!maybe_property) break;  // a key no element has
+      if (!maybe_property) {
+        check_writable(&lhs.ValueEdge());
+        break;
+      }
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))

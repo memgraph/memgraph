@@ -3648,6 +3648,42 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyDoesNotInternIt) {
   EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);  // the miss left the other properties
 }
 
+// A REMOVE of a never-stored key writes nothing, but raises the errors the static spelling raises.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::utils::BasicException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  // `WITH` after DELETE: without it Delete buffers and REMOVE still sees a live element.
+  const auto static_vertex = error_of("CREATE (n:D) WITH n DELETE n WITH n REMOVE n.staticV RETURN 1");
+  const auto static_edge = error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r.staticE RETURN 1");
+  ASSERT_NE(static_vertex, "<no error>");
+  ASSERT_NE(static_edge, "<no error>");
+  EXPECT_EQ(error_of("CREATE (n:D) WITH n DELETE n WITH n REMOVE n['neverV'] RETURN 1"), static_vertex);
+  EXPECT_EQ(error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r['neverE'] RETURN 1"), static_edge);
+  EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverV").has_value());
+  EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverE").has_value());
+}
+
+// With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does. It writes no delta,
+// so unlike the static spelling it does not block a writer that comes after it.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyConflictsWithAConcurrentWriter) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
+  }
+  this->Interpret("CREATE (:A)");
+  InterpreterFaker writer{&this->interpreter_context, this->db};
+  writer.Interpret("BEGIN");
+  writer.Interpret("MATCH (n:A) SET n.held = 1");
+  EXPECT_THROW(this->Interpret("MATCH (n:A) REMOVE n.staticSer"), memgraph::query::TransactionSerializationException);
+  EXPECT_THROW(this->Interpret("MATCH (n:A) REMOVE n['neverSer']"), memgraph::query::TransactionSerializationException);
+  writer.Interpret("ROLLBACK");
+}
+
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {
   constexpr std::size_t kMaxSize = 2;
   memgraph::query::AstCache cache{kMaxSize};
