@@ -10,6 +10,7 @@
 # licenses/APL.txt.
 
 import os
+import re
 import shutil
 import sys
 import threading
@@ -21,6 +22,7 @@ from unittest.mock import patch
 import interactive_mg_runner
 import pytest
 from common import connect, execute_and_fetch_all, get_data_path, get_logs_path
+from mg_utils import mg_sleep_and_assert_eval_function
 
 interactive_mg_runner.SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 interactive_mg_runner.PROJECT_DIR = os.path.normpath(
@@ -133,7 +135,13 @@ def more_snapshots_than(dir, before):
     return number_of_snapshots(dir) > before
 
 
-CRON_FALLBACK_LOG = "Until the license is valid, snapshots are taken every 1 seconds."
+def cron_fallback_log(seconds):
+    return f"Until the license is valid, snapshots are taken every {seconds} seconds, starting at "
+
+
+def next_snapshot_second(cursor):
+    rows = execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
+    return int(re.search(r"T\d\d:\d\d:(\d\d)", rows[0][1]).group(1))
 
 
 # Need to constantly make changes to the database to trigger snapshots
@@ -347,7 +355,8 @@ def test_cron_flag_without_license(test_name):
                 "--also-log-to-stderr",
                 "--data-recovery-on-startup=false",
                 "--storage-snapshot-interval-sec=0",
-                "--storage-snapshot-interval=*/1 * * * * *",
+                # Fires only in the first half of each minute; its period, a day's 43200 fires spread evenly, is 2 s.
+                "--storage-snapshot-interval=0-29 * * * * *",
                 "--storage-snapshot-retention-count=20",
             ],
             "log_file": f"{get_logs_path(FILE, test_name)}/cron_flag.log",
@@ -362,17 +371,24 @@ def test_cron_flag_without_license(test_name):
     cursor = connect(host="localhost", port=7687).cursor()
 
     with writing_in_the_background():
-        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
-        assert more_snapshots_than(snapshots_dir, 0), "No snapshot on the cron period without a licence"
+        mg_sleep_and_assert_eval_function(
+            lambda second: second >= 30, lambda: next_snapshot_second(cursor), max_duration=70, time_between_attempt=0.5
+        )
+        assert number_of_snapshots(snapshots_dir) > 0, "No snapshot on the cron period without a licence"
 
         execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'organization.name' TO '{organization_name}';")
         execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
+        for _ in range(10):
+            assert next_snapshot_second(cursor) < 30, "A licensed cron schedule outside the cron's seconds"
+            time.sleep(0.5)
         before = number_of_snapshots(snapshots_dir)
-        assert more_snapshots_than(snapshots_dir, before), "No snapshot after the licence was set"
+        mg_sleep_and_assert_eval_function(
+            lambda count: count > before, lambda: number_of_snapshots(snapshots_dir), max_duration=40
+        )
 
     logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
     logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
-    assert logs.count(CRON_FALLBACK_LOG) == 1
+    assert logs.count(cron_fallback_log(2)) == 1
 
 
 def test_sec_interval_without_license(test_name):
@@ -455,7 +471,7 @@ def test_cron_runs_on_its_period_after_license_lost(test_name):
     # The log file name gains a date suffix, so read every file in the test's log directory.
     logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
     logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
-    assert logs.count(CRON_FALLBACK_LOG) == 1
+    assert logs.count(cron_fallback_log(1)) == 1
 
 
 def test_new_database_follows_runtime_interval(test_name):
