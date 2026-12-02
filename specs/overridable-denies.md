@@ -274,8 +274,11 @@ the way enforcement combines it: the user's own entries and those of every role
 they hold on that database. Privileges such as `CREATE` already worked this way;
 labels, edge types, and properties now do too. Each row's `effective` value is
 the result, and its `description` says which of the user's own entries and
-their roles' entries hold that privilege, for example `PROPERTY PERMISSION
-WEAKLY DENIED TO USER, PROPERTY PERMISSION GRANTED TO ROLE`. `{salary}` and
+their roles' entries hold that privilege, with the roles described by their
+combined result, as for role grants elsewhere. A role's weak deny that another
+role's grant overrides is therefore not named; `SHOW PRIVILEGES FOR <role>`
+lists it. For example, `PROPERTY PERMISSION WEAKLY DENIED TO USER, PROPERTY
+PERMISSION GRANTED TO ROLE`. `{salary}` and
 `{*}` are separate entries with separate rows, so a role's `{*}` grant appears
 on the `{*}` row only. A description says `WEAKLY DENIED` for a weak deny and
 `DENIED` for a strong one, for users and roles alike. A weak deny that a grant
