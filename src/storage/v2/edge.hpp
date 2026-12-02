@@ -55,7 +55,7 @@ struct Edge {
   // Fast-discard cleanup, runs without `lock`; enterprise must not lose a concurrent SetBranched.
   void ClearDeltaUnlocked() {
 #ifdef MG_ENTERPRISE
-    delta_.AtomicSetPtr(nullptr);
+    delta_.AtomicClearPtr();
 #else
     SetDelta(nullptr);
 #endif
