@@ -337,6 +337,14 @@ class Storage {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
 
+  std::optional<EdgeTypeId> NameToEdgeTypeIfExists(std::string_view name) const {
+    const auto id = name_id_mapper_->NameToIdIfExists(name);
+    if (!id) {
+      return std::nullopt;
+    }
+    return EdgeTypeId::FromUint(*id);
+  }
+
   StorageMode GetStorageMode() const noexcept { return storage_mode_; }
 
   // True iff this storage's durability mode keeps BOTH periodic snapshots AND a WAL
@@ -842,6 +850,10 @@ class Accessor {
   }
 
   EdgeTypeId NameToEdgeType(std::string_view name) { return storage_->NameToEdgeType(name); }
+
+  std::optional<EdgeTypeId> NameToEdgeTypeIfExists(std::string_view name) const {
+    return storage_->NameToEdgeTypeIfExists(name);
+  }
 
   /// The storage mode this accessor's hold pins, in force for the life of that hold. Prefer it over
   /// Storage::GetStorageMode(), which holds nothing and is stale on return.

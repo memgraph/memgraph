@@ -729,11 +729,14 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypes) {
       auto by_types = [&](std::vector<mgp_edge_type> const &types) {
         return EdgesOf(EdgesByTypes(v.get(), in, types, &this->memory).get());
       };
-      // One buffer passed with "A", then with "B": the call must not keep the caller's name.
+      // One buffer passed with "A", then with "B", and changed back before the second iterator is read: neither
+      // the call nor the iterator may keep the caller's name.
       std::string reused{"A"};
       const auto a_from_buffer = by_types({{reused.c_str()}});
       reused = "B";
-      const auto b_from_buffer = by_types({{reused.c_str()}});
+      auto b_iterator = EdgesByTypes(v.get(), in, {{reused.c_str()}}, &this->memory);
+      reused = "A";
+      const auto b_from_buffer = EdgesOf(b_iterator.get());
       const auto a_and_long = by_types({{"A"}, {long_name.c_str()}});
       const auto b_twice = by_types({{"B"}, {"B"}});
       const auto every_type = by_types({{"A"}, {"B"}, {long_name.c_str()}});
@@ -749,8 +752,9 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypes) {
       EXPECT_EQ(b_twice, OfTypes(all, {"B"})) << "a repeated type must not repeat edges";
       EXPECT_EQ(every_type, all);
       EXPECT_TRUE(unknown.empty());
-      EXPECT_EQ(CachedEdgeTypeNames(graph), (std::set<std::string>{"A", "B", "NO_SUCH_TYPE"}))
-          << "the short names asked for are remembered for the rest of the call";
+      EXPECT_FALSE(dba.NameToEdgeTypeIfExists("NO_SUCH_TYPE").has_value()) << "a read must not register a name";
+      EXPECT_EQ(CachedEdgeTypeNames(graph), (std::set<std::string>{"A", "B"}))
+          << "the short names the database has are remembered for the rest of the call";
     }
   }
 }
@@ -768,6 +772,8 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypesArguments) {
       std::vector<std::string> names;
       for (int i = 0; i < 20; ++i) names.push_back("UNUSED_" + std::to_string(i));
       names.emplace_back("EDGE");
+      // Only names the database has are remembered.
+      for (auto const &name : names) std::get<memgraph::query::DbAccessor *>(graph.impl)->NameToEdgeType(name);
       std::vector<mgp_edge_type> types;
       for (auto const &name : names) types.push_back({name.c_str()});
       const auto found = EdgesOf(EdgesByTypes(v.get(), in, types, &this->memory).get());
@@ -777,6 +783,21 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypesArguments) {
       EXPECT_FALSE(CachedEdgeTypeNames(graph).contains("EDGE"));
       EXPECT_EQ(EdgesOf(EdgesByTypes(v.get(), in, {{"EDGE"}}, &this->memory).get()), found)
           << "a name past the limit is looked up again";
+    }
+    {
+      SCOPED_TRACE("names of 27 and 28 bytes");
+      mgp_graph fresh = this->CreateGraph(memgraph::storage::View::NEW);
+      MgpVertexPtr w{EXPECT_MGP_NO_ERROR(
+          mgp_vertex *, mgp_graph_get_vertex_by_id, &fresh, mgp_vertex_id{ids[in ? 1 : 0].AsInt()}, &this->memory)};
+      ASSERT_NE(w, nullptr);
+      const std::string fits(27, 'F');
+      const std::string too_long(28, 'L');
+      auto *dba = std::get<memgraph::query::DbAccessor *>(fresh.impl);
+      dba->NameToEdgeType(fits);
+      dba->NameToEdgeType(too_long);
+      EXPECT_TRUE(
+          EdgesOf(EdgesByTypes(w.get(), in, {{fits.c_str()}, {too_long.c_str()}}, &this->memory).get()).empty());
+      EXPECT_EQ(CachedEdgeTypeNames(fresh), std::set<std::string>{fits});
     }
     mgp_edges_iterator *iter = nullptr;
     const mgp_edge_type null_name{nullptr};
@@ -855,7 +876,7 @@ TYPED_TEST(MgpGraphTest, EdgesIteratorByTypesInProjectedSubgraph) {
     const auto b_only = EdgesOf(EdgesByTypes(v.get(), in, {{"B"}}, &this->memory).get());
     const auto a_and_b = EdgesOf(EdgesByTypes(v.get(), in, {{"A"}, {"B"}}, &this->memory).get());
     const auto all = EdgesOf(AllEdges(v.get(), in, &this->memory).get());
-    ASSERT_EQ(all.size(), 2);
+    ASSERT_EQ(all, (TypedEdges{{"A", edge_a->Gid().AsInt()}, {"B", edge_b->Gid().AsInt()}}));
     EXPECT_EQ(b_only, OfTypes(all, {"B"})) << "the B edge outside the projection must stay out";
     EXPECT_EQ(a_and_b, all);
   }

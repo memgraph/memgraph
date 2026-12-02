@@ -847,6 +847,7 @@ struct mgp_graph {
   };
 
   static constexpr size_t kMaxCachedEdgeTypes = 16;
+  /// static_vector takes a size in bytes: its uint32_t count, then the entries.
   using EdgeTypeCache =
       memgraph::utils::static_vector<NamedEdgeType, sizeof(uint32_t) + (kMaxCachedEdgeTypes * sizeof(NamedEdgeType))>;
   static_assert(EdgeTypeCache::N == kMaxCachedEdgeTypes);
@@ -859,8 +860,8 @@ struct mgp_graph {
   /// credited back. It is set up on first use, so a graph that never reads edges by type does not clear it.
   std::optional<EdgeTypeCache> edge_type_cache;
 
-  /// The id of the edge type `name`, from `edge_type_cache` when it is there.
-  memgraph::storage::EdgeTypeId NameToEdgeType(const char *name);
+  /// The id of the edge type `name` if the database has it, from `edge_type_cache` when it is there.
+  std::optional<memgraph::storage::EdgeTypeId> NameToEdgeTypeIfExists(const char *name);
 
   /// Null for the graph handed to a procedure that declared it needs none.
   [[nodiscard]] memgraph::query::DbAccessor *TryGetImpl() const {

@@ -910,7 +910,7 @@ enum mgp_error mgp_vertex_iter_out_edges(struct mgp_vertex *v, struct mgp_memory
 /// The edges may come in a different order than mgp_vertex_iter_in_edges returns them.
 /// `types` is read only during the call. Type names may be remembered for the rest of the procedure call, so passing
 /// the same few types for many vertices is cheap.
-/// A type that no edge has matches nothing.
+/// A type that no edge has matches nothing, and a name the database has never seen is not registered.
 /// The resulting mgp_edges_iterator needs to be deallocated with mgp_edges_iterator_destroy.
 /// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `num_types` is 0, if `types` is NULL, or if a name in `types`
 /// is NULL.
@@ -929,7 +929,7 @@ enum mgp_error mgp_vertex_iter_in_edges_by_types(struct mgp_vertex *v, const str
 /// The edges may come in a different order than mgp_vertex_iter_out_edges returns them.
 /// `types` is read only during the call. Type names may be remembered for the rest of the procedure call, so passing
 /// the same few types for many vertices is cheap.
-/// A type that no edge has matches nothing.
+/// A type that no edge has matches nothing, and a name the database has never seen is not registered.
 /// The resulting mgp_edges_iterator needs to be deallocated with mgp_edges_iterator_destroy.
 /// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `num_types` is 0, if `types` is NULL, or if a name in `types`
 /// is NULL.

@@ -2921,15 +2921,17 @@ void NextPermittedEdge(mgp_edges_iterator::RealCursor &c, const mgp_vertex &sour
 }  // namespace
 #endif
 
-memgraph::storage::EdgeTypeId mgp_graph::NameToEdgeType(const char *name) {
+std::optional<memgraph::storage::EdgeTypeId> mgp_graph::NameToEdgeTypeIfExists(const char *name) {
   if (!edge_type_cache) edge_type_cache.emplace();
   for (auto const &cached : *edge_type_cache) {
     if (std::strcmp(cached.name.data(), name) == 0) return cached.id;
   }
-  auto const id = std::visit([name](auto *impl) { return impl->NameToEdgeType(name); }, CheckedImpl());
-  // A procedure uses a handful of short type names. Any other name, past the cap that bounds the scan above or too
-  // long to copy, is looked up every time.
-  NamedEdgeType resolved{.name = {}, .id = id};
+  // A name the database does not have is not remembered, so a type the procedure creates later in the call is found.
+  auto const id = getImpl()->NameToEdgeTypeIfExists(name);
+  if (!id) return std::nullopt;
+  // A name longer than 27 bytes, or one that comes when 16 are already remembered, is looked up every time. The cap
+  // bounds the scan above.
+  NamedEdgeType resolved{.name = {}, .id = *id};
   if (auto const size = std::strlen(name) + 1; size <= resolved.name.size() && !edge_type_cache->is_full()) {
     std::memcpy(resolved.name.data(), name, size);
     edge_type_cache->push_back(resolved);
@@ -2949,12 +2951,14 @@ memgraph::utils::pmr::vector<const memgraph::query::VirtualEdge *> KeptVirtualEd
   return kept;
 }
 
-/// The storage ids of `types`, through the names `graph` already resolved.
+/// The storage ids of `types`, through the names `graph` already resolved. A read does not register a name: one the
+/// database has never seen gets an id no edge has, so it matches nothing while the storage still checks the vertex.
 std::vector<memgraph::storage::EdgeTypeId> EdgeTypeIds(mgp_graph *graph, std::span<const mgp_edge_type> types) {
   std::vector<memgraph::storage::EdgeTypeId> ids;
   ids.reserve(types.size());
-  std::ranges::transform(
-      types, std::back_inserter(ids), [graph](const auto &type) { return graph->NameToEdgeType(type.name); });
+  std::ranges::transform(types, std::back_inserter(ids), [graph](const auto &type) {
+    return graph->NameToEdgeTypeIfExists(type.name).value_or(memgraph::storage::kInvalidEdgeTypeId);
+  });
   return ids;
 }
 
