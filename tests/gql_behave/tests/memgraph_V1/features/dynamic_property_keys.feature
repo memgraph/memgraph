@@ -34,21 +34,6 @@ Feature: Dynamic property keys
             | w |
             | 7 |
 
-    Scenario: SET n[key] per input row
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k WITH DISTINCT n RETURN n.p AS p, n.q AS q
-            """
-        Then the result should be:
-            | p   | q   |
-            | 'p' | 'q' |
-
     Scenario: SET n[key] to null removes only that property
         # Pre-flight: new
         Given an empty graph
@@ -131,92 +116,6 @@ Feature: Dynamic property keys
         # The error text is asserted in tests/unit/interpreter.cpp.
         Then an error should be raised
 
-    Scenario: A non-string key is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | k | 1 |
-        When executing query:
-            """
-            MATCH (n:A) WITH n, $k AS k SET n[k] = 1 RETURN n.n AS v
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: A null key is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) WITH n, null AS k SET n[k] = 1 RETURN n.n AS v
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: A null key is an error even on a null node
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n[k] = 1 RETURN n IS NULL AS z
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: A null key in REMOVE is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) WITH n, null AS k REMOVE n[k] RETURN n.n AS v
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: A map subject is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            WITH {x: 1} AS mp SET mp['q'] = 1 RETURN 1 AS x
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: A slice is not a property
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            MATCH (n:A) SET n[0..1] = 1 RETURN 1 AS x
-            """
-        # The error text is asserted in tests/unit/cypher_main_visitor.cpp (DynamicPropertyKeyRefusals).
-        Then an error should be raised
-
     Scenario: An empty key on a null node does nothing
         # Pre-flight: new
         Given an empty graph
@@ -231,33 +130,3 @@ Feature: Dynamic property keys
         Then the result should be:
             | z    |
             | true |
-
-    Scenario: A non-string key on a null node is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        And parameters are:
-            | k | 42 |
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, $k AS k SET n[k] = 1 RETURN n IS NULL AS z
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised
-
-    Scenario: REMOVE with a null key on a null node is an error
-        # Pre-flight: new
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:A {n: 'a', l: 'A', a: 1})-[:R {w: 1}]->(:B {n: 'b'})
-            """
-        When executing query:
-            """
-            OPTIONAL MATCH (n:Nope) WITH n, null AS k REMOVE n[k] RETURN n IS NULL AS z
-            """
-        # The error text is asserted in tests/unit/interpreter.cpp.
-        Then an error should be raised

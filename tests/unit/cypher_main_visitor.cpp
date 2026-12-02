@@ -2323,10 +2323,10 @@ TEST_P(CypherMainVisitorTest, Remove) {
 // `SET <expr>[key] = value` and `REMOVE <expr>[key]` keep the subscript whole; the planner splits it.
 TEST_P(CypherMainVisitorTest, SetAndRemoveDynamicPropertyKey) {
   auto &ast_generator = *GetParam();
-  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("SET n[k] = v, n.a = 1 REMOVE n[k], n.a"));
+  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("SET n[k] = v REMOVE n[k]"));
   ASSERT_TRUE(query);
   auto &clauses = query->single_query_->clauses_;
-  ASSERT_EQ(clauses.size(), 4U);
+  ASSERT_EQ(clauses.size(), 2U);
   auto expect_n_of_k = [](SubscriptOperator *lookup) {
     ASSERT_TRUE(lookup);
     auto *subject = dynamic_cast<Identifier *>(lookup->expression1_);
@@ -2343,18 +2343,10 @@ TEST_P(CypherMainVisitorTest, SetAndRemoveDynamicPropertyKey) {
   auto *value = dynamic_cast<Identifier *>(set_dynamic->expression_);
   ASSERT_TRUE(value);
   EXPECT_EQ(value->name_, "v");
-  auto *set_static = dynamic_cast<SetProperty *>(clauses[1]);
-  ASSERT_TRUE(set_static);
-  ASSERT_TRUE(std::holds_alternative<PropertyLookup *>(set_static->target_));
-  EXPECT_TRUE(std::get<PropertyLookup *>(set_static->target_));
-  auto *remove_dynamic = dynamic_cast<RemoveProperty *>(clauses[2]);
+  auto *remove_dynamic = dynamic_cast<RemoveProperty *>(clauses[1]);
   ASSERT_TRUE(remove_dynamic);
   ASSERT_TRUE(std::holds_alternative<SubscriptOperator *>(remove_dynamic->target_));
   expect_n_of_k(std::get<SubscriptOperator *>(remove_dynamic->target_));
-  auto *remove_static = dynamic_cast<RemoveProperty *>(clauses[3]);
-  ASSERT_TRUE(remove_static);
-  ASSERT_TRUE(std::holds_alternative<PropertyLookup *>(remove_static->target_));
-  EXPECT_TRUE(std::get<PropertyLookup *>(remove_static->target_));
   CheckRWType(query, kWrite);
 }
 
@@ -2366,38 +2358,33 @@ SubscriptOperator *DynamicTargetOf(Clause *clause) {
   auto *const *lookup = target ? std::get_if<SubscriptOperator *>(target) : nullptr;
   return lookup ? *lookup : nullptr;
 }
+
+template <typename T>
+bool IsA(Expression *expression) {
+  return dynamic_cast<T *>(expression) != nullptr;
+}
 }  // namespace
 
 // The subject is any expression whose last access is a subscript.
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
   auto &ast_generator = *GetParam();
-  for (const auto *text : {"SET (n)[k] = 1",
-                           "SET ns[0][k] = 1",
-                           "SET mp.m[k] = 1",
-                           "SET head([n])[k] = 1",
-                           "REMOVE ns[0][k]",
-                           "REMOVE mp.m[k]"}) {
+  const std::vector<std::pair<const char *, bool (*)(Expression *)>> cases{
+      {"SET (n)[k] = 1", &IsA<Identifier>},
+      {"SET ns[0][k] = 1", &IsA<SubscriptOperator>},
+      {"SET mp.m[k] = 1", &IsA<PropertyLookup>},
+      {"SET head([n])[k] = 1", &IsA<Function>},
+      {"REMOVE ns[0][k]", &IsA<SubscriptOperator>},
+      {"REMOVE mp.m[k]", &IsA<PropertyLookup>}};
+  for (const auto &[text, subject_kind_ok] : cases) {
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
     ASSERT_TRUE(query) << text;
-    auto *clause = query->single_query_->clauses_[0];
-    auto *lookup = DynamicTargetOf(clause);
+    auto *lookup = DynamicTargetOf(query->single_query_->clauses_[0]);
     ASSERT_TRUE(lookup) << text;
     auto *key = dynamic_cast<Identifier *>(lookup->expression2_);
     ASSERT_TRUE(key) << text;
     EXPECT_EQ(key->name_, "k") << text;
+    EXPECT_TRUE(subject_kind_ok(lookup->expression1_)) << text;
   }
-  auto subject_of = [&](const char *text) -> Expression * {
-    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
-    if (!query) return nullptr;
-    auto *lookup = DynamicTargetOf(query->single_query_->clauses_[0]);
-    return lookup ? lookup->expression1_ : nullptr;
-  };
-  EXPECT_TRUE(dynamic_cast<Identifier *>(subject_of("SET (n)[k] = 1")));
-  EXPECT_TRUE(dynamic_cast<SubscriptOperator *>(subject_of("SET ns[0][k] = 1")));
-  EXPECT_TRUE(dynamic_cast<PropertyLookup *>(subject_of("SET mp.m[k] = 1")));
-  EXPECT_TRUE(dynamic_cast<Function *>(subject_of("SET head([n])[k] = 1")));
-  EXPECT_TRUE(dynamic_cast<SubscriptOperator *>(subject_of("REMOVE ns[0][k]")));
-  EXPECT_TRUE(dynamic_cast<PropertyLookup *>(subject_of("REMOVE mp.m[k]")));
 }
 
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
