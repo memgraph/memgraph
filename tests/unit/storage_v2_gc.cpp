@@ -1942,6 +1942,7 @@ TEST(StorageV2Gc, ConcurrentDeleteAndGcUAFSmoke) {
 }
 
 // Readers reach the name mapper's lists through const accessors, which never free accessor-id blocks.
+// FreeMemory() runs the same function as periodic storage GC, so this covers both paths.
 TEST(StorageV2Gc, FreeMemoryReleasesNameMapperIdBlocks) {
   std::unique_ptr<ms::Storage> store(
       std::make_unique<ms::InMemoryStorage>(ms::Config{.gc = {.type = ms::Config::Gc::Type::NONE}}));
