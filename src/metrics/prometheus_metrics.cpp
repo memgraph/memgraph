@@ -1343,7 +1343,7 @@ void PrometheusMetrics::UpdateGauges() {
 
   {
     // Followers change with elections and membership, so series of coordinators no longer reported are removed.
-    std::lock_guard const lock{raft_followers_.mutex};
+    std::scoped_lock const lock{raft_followers_.mutex};
     decltype(raft_followers_.gauges) current;
     if (raft) {
       for (auto const &follower : raft->followers) {
