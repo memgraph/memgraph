@@ -6364,6 +6364,41 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingOnlyPropertyIndex) {
   DeleteListContent(&right_subquery_part);
 }
 
+TYPED_TEST(TestPlanner, ORLabelGroupKeepsConjunctiveLabelPropertyIndex) {
+  // Test MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop = 1 RETURN n
+  FakeDbAccessor dba;
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
+  auto label1_id = dba.Label("Label1");
+  auto label2_id = dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+
+  dba.SetIndexCount(label1_id, 1);
+  dba.SetIndexCount(label2_id, 1);
+  dba.SetIndexCount(label3_id, 100);
+  // An index on one disjunct alone would drop Label2 rows; only the Label3 index may serve the seek.
+  dba.SetIndexCount(label1_id, property.second, 1);
+  dba.SetIndexCount(label3_id, property.second, 1);
+
+  auto lit_1 = LITERAL(1);
+  auto node_identifier = IDENT("n");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                         WHERE(AND(OR(LABELS_TEST(node_identifier, label1_ix), LABELS_TEST(node_identifier, label2_ix)),
+                                   EQ(PROPERTY_LOOKUP(dba, "n", property.second), lit_1))),
+                         RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAllByLabelProperties(
+                label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)}),
+            ExpectFilter(),
+            ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
