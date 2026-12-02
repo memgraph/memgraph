@@ -353,6 +353,7 @@ class SkipListGc final {
       MG_ASSERT(block != nullptr, "Missing SkipListGc block!");
     }
     const uint64_t offset = id - block->first_id;
+    DMG_ASSERT(offset < kIdsInBlock, "SkipListGc block does not cover the released id!");
     const uint64_t value = uint64_t{1} << (offset % kIdsInField);
     auto ret = block->field[offset / kIdsInField].fetch_or(value, std::memory_order_acq_rel);
     MG_ASSERT(!(ret & value), "A SkipList Accessor was released twice!");
