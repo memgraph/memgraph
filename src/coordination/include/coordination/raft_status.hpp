@@ -22,7 +22,6 @@ namespace memgraph::coordination {
 struct RaftFollower {
   std::string name;
   uint64_t lag_entries;
-  double last_response_seconds;
 };
 
 struct RaftStatus {

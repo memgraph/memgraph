@@ -829,12 +829,7 @@ PrometheusMetrics::PrometheusMetrics()
                                             .Help("Raft log entries the follower is behind the leader; reported by "
                                                   "the leader. A new leader reports stale values until each follower "
                                                   "accepts an append")
-                                            .Register(registry_)},
-      raft_follower_last_response_seconds_family_{prometheus::BuildGauge()
-                                                      .Name("memgraph_raft_follower_last_response_seconds")
-                                                      .Help("Seconds since the follower last answered the leader; "
-                                                            "reported by the leader")
-                                                      .Register(registry_)}
+                                            .Register(registry_)}
 #endif
 {
   // Populate GlobalMetricHandles — only session, memory, and HA metrics
@@ -1354,16 +1349,13 @@ void PrometheusMetrics::UpdateGauges() {
       for (auto const &follower : raft->followers) {
         prometheus::Labels const labels{{"mg_instance", follower.name}};
         auto &lag = raft_follower_lag_entries_family_.Add(labels);
-        auto &last_response = raft_follower_last_response_seconds_family_.Add(labels);
         lag.Set(static_cast<double>(follower.lag_entries));
-        last_response.Set(follower.last_response_seconds);
-        current.emplace(follower.name, std::pair{&lag, &last_response});
+        current.emplace(follower.name, &lag);
       }
     }
-    for (auto const &[name, gauges] : raft_followers_.gauges) {
+    for (auto const &[name, gauge] : raft_followers_.gauges) {
       if (current.contains(name)) continue;
-      raft_follower_lag_entries_family_.Remove(gauges.first);
-      raft_follower_last_response_seconds_family_.Remove(gauges.second);
+      raft_follower_lag_entries_family_.Remove(gauge);
     }
     raft_followers_.gauges = std::move(current);
   }

@@ -547,12 +547,11 @@ class PrometheusMetrics {
   prometheus::Family<prometheus::Gauge> &raft_term_family_;
   prometheus::Family<prometheus::Gauge> &raft_has_leader_family_;
   prometheus::Family<prometheus::Gauge> &raft_follower_lag_entries_family_;
-  prometheus::Family<prometheus::Gauge> &raft_follower_last_response_seconds_family_;
 
   struct {
     std::mutex mutex;
-    // Lag and last-response gauges of each follower, while this coordinator is the leader.
-    std::unordered_map<std::string, std::pair<prometheus::Gauge *, prometheus::Gauge *>> gauges;
+    // Lag gauge of each follower, while this coordinator is the leader.
+    std::unordered_map<std::string, prometheus::Gauge *> gauges;
   } raft_followers_;
 
   struct {

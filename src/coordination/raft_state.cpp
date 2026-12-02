@@ -649,8 +649,7 @@ auto RaftState::GetRaftStatus() const -> RaftStatus {
       .has_leader = raft_server_->get_leader() != -1,
       .followers = raft_server_->get_peer_info_all() | std::views::transform([last_log_idx](auto const &peer) {
                      return RaftFollower{.name = fmt::format("coordinator_{}", peer.id_),
-                                         .lag_entries = last_log_idx - std::min(peer.last_log_idx_, last_log_idx),
-                                         .last_response_seconds = static_cast<double>(peer.last_succ_resp_us_) / 1e6};
+                                         .lag_entries = last_log_idx - std::min(peer.last_log_idx_, last_log_idx)};
                    }) |
                    std::ranges::to<std::vector>()};
 }
