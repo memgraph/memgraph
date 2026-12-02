@@ -69,6 +69,10 @@ class DiskStorage final : public Storage {
 
     ~DiskAccessor() override;
 
+   protected:
+    void EndTransaction() override;
+
+   public:
     VertexAccessor CreateVertex() override;
 
     std::optional<VertexAccessor> FindVertex(Gid gid, View view) override;
@@ -648,6 +652,9 @@ class DiskStorage final : public Storage {
   DurableMetadata *GetDurableMetadata() { return &durable_metadata_; }
 
  private:
+  std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+                                         std::optional<IsolationLevel> override_isolation_level) override;
+
   void LoadPersistingMetadataInfo();
 
   uint64_t GetDiskSpaceUsage() const;

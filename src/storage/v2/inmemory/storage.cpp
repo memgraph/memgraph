@@ -657,7 +657,9 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
-InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() {
+InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() { InMemoryAccessor::EndTransaction(); }
+
+void InMemoryStorage::InMemoryAccessor::EndTransaction() {
   if (is_transaction_active_) {
     // Sampled before Abort(), which moves commit_info into the graveyard. One CommitInfo is shared
     // by every delta a transaction writes, so publishing restamps all of them at once.
@@ -5161,6 +5163,11 @@ std::unique_ptr<Storage::Accessor> InMemoryStorage::ReadOnlyAccess(
     std::optional<IsolationLevel> override_isolation_level, std::optional<std::chrono::milliseconds> timeout) {
   return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{
       this, override_isolation_level, AcquireGuardOrThrow(this, StorageAccessType::READ_ONLY, timeout)});
+}
+
+std::unique_ptr<Storage::Accessor> InMemoryStorage::AccessOnHold(
+    utils::ResourceLockGuard guard, std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, std::move(guard)});
 }
 
 std::unique_ptr<Storage::Accessor> InMemoryStorage::TryAccess(StorageAccessType rw_type,

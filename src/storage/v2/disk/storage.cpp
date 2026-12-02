@@ -325,11 +325,13 @@ DiskStorage::DiskAccessor::DiskAccessor(DiskStorage *storage, std::optional<Isol
 
 DiskStorage::DiskAccessor::DiskAccessor(DiskAccessor &&other) noexcept : Accessor(std::move(other)) {}
 
-DiskStorage::DiskAccessor::~DiskAccessor() {
+DiskStorage::DiskAccessor::~DiskAccessor() { DiskAccessor::EndTransaction(); }
+
+void DiskStorage::DiskAccessor::EndTransaction() {
   if (is_transaction_active_) {
-    Abort();
+    DiskAccessor::Abort();
   }
-  FinalizeTransaction();
+  DiskAccessor::FinalizeTransaction();
 }
 
 void DiskStorage::LoadPersistingMetadataInfo() {
@@ -2563,6 +2565,11 @@ std::unique_ptr<Storage::Accessor> DiskStorage::Access(StorageAccessType rw_type
   }
   return std::unique_ptr<DiskAccessor>(
       new DiskAccessor{this, override_isolation_level, AcquireGuardOrThrow(this, rw_type, std::nullopt)});
+}
+
+std::unique_ptr<Storage::Accessor> DiskStorage::AccessOnHold(utils::ResourceLockGuard guard,
+                                                             std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<DiskAccessor>(new DiskAccessor{this, override_isolation_level, std::move(guard)});
 }
 
 std::unique_ptr<Storage::Accessor> DiskStorage::UniqueAccess(std::optional<IsolationLevel> override_isolation_level,

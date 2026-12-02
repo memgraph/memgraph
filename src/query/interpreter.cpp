@@ -4131,7 +4131,8 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 
 namespace {
 void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user);
+                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
+                            storage::Storage::Accessor &user_transaction);
 
 void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
                              std::atomic<TransactionStatus> *transaction_status,
@@ -4188,7 +4189,8 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
       RunTriggersAfterCommit(*current_db.db_acc_,
                              interpreter_context,
                              std::move(trigger_context),
-                             user_or_role ? user_or_role->clone() : nullptr);
+                             user_or_role ? user_or_role->clone() : nullptr,
+                             *current_db.db_transactional_accessor_);
     } catch (const std::exception &e) {
       spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit: {}", e.what());
     }
@@ -11734,14 +11736,19 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
   return storage::CommitArgs::make_replica_read();
 }
 
+// The user transaction is committed but not yet finalized, which keeps what it deleted readable. Each trigger
+// runs in a transaction of its own on the user transaction's hold of the storage lock, borrowed rather than
+// taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
 void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user) {
+                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
+                            storage::Storage::Accessor &user_transaction) {
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
+    if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
     QueryAllocator execution_memory{db_acc->DbQueryMemoryTracker()};
 
     // create a new transaction for each trigger
-    auto tx_acc = db_acc->Access(memgraph::storage::WRITE);
+    auto tx_acc = user_transaction.BorrowHold();
     DbAccessor db_accessor{tx_acc.get()};
     // Runs a plan that revisits vertices, on a transaction only this thread reads.
     db_accessor.EnableDeltaChainCache();
@@ -12212,7 +12219,7 @@ void Interpreter::Commit() {
                    triggering_user =
                        user_or_role_ ? user_or_role_->clone() : nullptr /* deep copy (otherwise not thread safe) */,
                    user_transaction = std::move(current_db_.db_transactional_accessor_)]() {
-        RunTriggersAfterCommit(db_acc, interpreter_context, trigger_context, triggering_user);
+        RunTriggersAfterCommit(db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction);
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)
       });

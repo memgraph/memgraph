@@ -523,6 +523,11 @@ class Storage {
   auto get_database_protector_factory() const -> std::function<std::unique_ptr<DatabaseProtector>()> {
     return database_protector_factory_;
   }
+
+ private:
+  /// An accessor on a hold the caller already owns; it acquires nothing. Used by Accessor::BorrowHold.
+  virtual std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+                                                 std::optional<IsolationLevel> override_isolation_level) = 0;
 };
 
 inline std::ostream &operator<<(std::ostream &os, StorageAccessType type) {
@@ -589,6 +594,23 @@ class Accessor {
   /// twice: once by the callee, again when this accessor is destroyed. What the callee requires of
   /// the hold is the callee's to check.
   auto ReleaseGuard() -> utils::ResourceLockGuard { return std::move(guard_); }
+
+  /// Hands the hold a BorrowHold() accessor borrowed back to its lender, after ending the borrower's
+  /// transaction, which needs the hold.
+  struct ReturnHold {
+    Accessor *lender;
+    void operator()(Accessor *borrower) const;
+  };
+
+  using BorrowedAccessor = std::unique_ptr<Accessor, ReturnHold>;
+
+  /// A second accessor, with a transaction of its own, on this accessor's hold of main_lock_.
+  ///
+  /// A thread that holds main_lock_ must not take a second hold: the lock admits a waiting UNIQUE
+  /// before new shared holds, and that UNIQUE waits for the first hold, so neither ever moves.
+  /// Borrowing keeps a single hold. This accessor holds nothing until the borrowed one is destroyed,
+  /// and must not be used until then.
+  auto BorrowHold(std::optional<IsolationLevel> override_isolation_level = {}) -> BorrowedAccessor;
 
   virtual VertexAccessor CreateVertex() = 0;
 
@@ -1405,6 +1427,10 @@ class Accessor {
   virtual storage::ttl::TtlInfo GetTtlConfig() const = 0;
 #endif
  protected:
+  /// Ends the transaction as destruction does: aborts it if still active, then finalizes it.
+  /// Ending it again does nothing.
+  virtual void EndTransaction() = 0;
+
   Storage *storage_;
   /// One guard for all four ways to hold main_lock_. The mode is mutable state, not a property of
   /// this type: a READ_ONLY hold downgrades to READ, and ReleaseUniqueGuard() leaves nothing held.

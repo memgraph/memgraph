@@ -3286,6 +3286,46 @@ TEST_F(StorageTryAccessTest, ReadOnlyHeldBlocksNewWrite) {
   EXPECT_NO_THROW(write_acc->Abort());
 }
 
+// A thread that holds main_lock_ and needs a second transaction borrows its hold. Taking a second
+// hold would wait behind a pending UNIQUE, and that UNIQUE waits for the first hold.
+TEST_F(StorageTryAccessTest, BorrowedHoldDoesNotWaitBehindAPendingUnique) {
+  using namespace memgraph::storage;
+
+  auto lender = store.Access(WRITE);
+  ASSERT_TRUE(lender->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+
+  std::atomic<bool> unique_acquired{false};
+  std::jthread unique_taker{[&] {
+    auto unique = store.UniqueAccess();
+    unique_acquired = true;
+    unique->Abort();
+  }};
+  // A pending UNIQUE refuses new shared holds even where the held ones would admit them.
+  for (auto probe = store.TryAccess(WRITE); probe != nullptr; probe = store.TryAccess(WRITE)) {
+    probe->Abort();
+    probe.reset();
+    std::this_thread::yield();
+  }
+
+  {
+    auto borrower = lender->BorrowHold();
+    EXPECT_EQ(lender->type(), NO_ACCESS);
+    EXPECT_EQ(borrower->type(), WRITE);
+    borrower->CreateVertex();
+    ASSERT_TRUE(borrower->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  EXPECT_EQ(lender->type(), WRITE) << "the borrowed hold must come back to its lender";
+  EXPECT_FALSE(unique_acquired) << "the hold was never let go, so the UNIQUE must still be waiting";
+
+  lender.reset();
+  unique_taker.join();
+  EXPECT_TRUE(unique_acquired);
+
+  auto reader = store.Access(READ);
+  EXPECT_EQ(reader->ApproximateVertexCount(), 1) << "the borrower's transaction must have committed";
+  reader->Abort();
+}
+
 // In analytical mode an expansion is only ever the copy taken under the vertex's lock, with no
 // deltas to replay over it afterwards.
 //

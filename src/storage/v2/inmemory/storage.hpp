@@ -211,6 +211,10 @@ class InMemoryStorage final : public Storage {
 
     ~InMemoryAccessor() override;
 
+   protected:
+    void EndTransaction() override;
+
+   public:
     /// @throw std::bad_alloc
     VertexAccessor CreateVertex() override;
 
@@ -851,6 +855,11 @@ class InMemoryStorage final : public Storage {
 
   void FreeMemory(utils::ResourceLockGuard main_guard, bool periodic) override;
 
+ private:
+  std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+                                         std::optional<IsolationLevel> override_isolation_level) override;
+
+ public:
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
   utils::FileRetainer::FileLockerAccessor::ret_type LockPath();
   utils::FileRetainer::FileLockerAccessor::ret_type UnlockPath();

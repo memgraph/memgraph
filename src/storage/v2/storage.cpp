@@ -34,6 +34,7 @@
 #include "storage/v2/view.hpp"
 #include "utils/atomic_memory_block.hpp"
 #include "utils/logging.hpp"
+#include "utils/memory_tracker.hpp"
 #include "utils/resource_lock.hpp"
 #include "utils/small_vector.hpp"
 #include "utils/variant_helpers.hpp"
@@ -151,6 +152,20 @@ Storage::Accessor::Accessor(Accessor &&other) noexcept
   // Don't allow the other accessor to abort our transaction in destructor.
   other.is_transaction_active_ = false;
   other.commit_timestamp_.reset();
+}
+
+auto Accessor::BorrowHold(std::optional<IsolationLevel> override_isolation_level) -> BorrowedAccessor {
+  DMG_ASSERT(guard_.owns_lock(), "only a held guard can be borrowed");
+  // A throw once the guard has left this accessor would release the hold instead of lending it.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  auto borrower = storage_->AccessOnHold(std::move(guard_), override_isolation_level);
+  return BorrowedAccessor{borrower.release(), ReturnHold{this}};
+}
+
+void Accessor::ReturnHold::operator()(Accessor *borrower) const {
+  borrower->EndTransaction();
+  lender->guard_ = borrower->ReleaseGuard();
+  delete borrower;
 }
 
 IsolationLevel Storage::GetIsolationLevel() const noexcept { return isolation_level_; }
