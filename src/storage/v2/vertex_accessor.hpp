@@ -98,6 +98,14 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
+  /// Like GetProperty, naming which of this transaction's own commands the read may see rather than
+  /// choosing between this command and the one before it.
+  ///
+  /// Does not use the transaction's delta-chain cache, which is keyed by view. What that cache
+  /// should be keyed by once a read can name any coordinate is an open question, so this replays
+  /// the chain every time and is not yet a path to read a hot vertex through.
+  Result<PropertyValue> GetProperty(PropertyId property, BeforeCommand coordinate) const;
+
   /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;

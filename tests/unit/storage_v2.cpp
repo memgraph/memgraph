@@ -128,6 +128,98 @@ TYPED_TEST(StorageV2Test, Abort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
+
+// A read at a view sees the writes of the commands before it, and `OLD` means the command before
+// this one rather than the start of the transaction. Three commands each write the property, so the
+// two views name two of the three states and the first is not among them.
+TYPED_TEST(StorageV2Test, AViewNamesTheCommandBeforeItRatherThanTheFirst) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(0)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const at_new = vertex.GetProperty(prop, memgraph::storage::View::NEW);
+  ASSERT_TRUE(at_new.has_value());
+  EXPECT_EQ(at_new->ValueInt(), 2) << "NEW is the state this command left";
+
+  auto const at_old = vertex.GetProperty(prop, memgraph::storage::View::OLD);
+  ASSERT_TRUE(at_old.has_value());
+  EXPECT_EQ(at_old->ValueInt(), 1) << "OLD is the command before this one, not the first";
+
+  acc->Abort();
+}
+
+// A read names the commands it is allowed to see, rather than choosing between the current one and
+// the one before it. The same three writes are then all reachable: the state after any command is
+// the state a read excluding every later command sees.
+TYPED_TEST(StorageV2Test, AReadNamesTheCommandsItSees) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(0)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const read = [&](uint64_t before) {
+    auto got = vertex.GetProperty(prop, memgraph::storage::BeforeCommand{before});
+    EXPECT_TRUE(got.has_value());
+    return got->ValueInt();
+  };
+
+  // The state the first command left, which neither view can name.
+  EXPECT_EQ(read(1), 0);
+  EXPECT_EQ(read(2), 1);
+  EXPECT_EQ(read(3), 2);
+
+  acc->Abort();
+}
+
+// What a read can tell apart is a write, not a command. A stretch of commands that wrote nothing is
+// one state however long it is, so coordinates inside it may be given the same number: that is what
+// lets reads between two writes share a coordinate, and so share whatever is cached under it.
+//
+// Both directions are asked for here. Without the second, a rule that answered the same thing to
+// every coordinate would satisfy the first.
+TYPED_TEST(StorageV2Test, OnlyAWriteSeparatesTwoCoordinates) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto const read = [&](auto const &vertex, uint64_t before) {
+    auto got = vertex.GetProperty(prop, memgraph::storage::BeforeCommand{before});
+    EXPECT_TRUE(got.has_value());
+    return got->ValueInt();
+  };
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(7)).has_value());
+  acc->AdvanceCommand();  // command 1 writes nothing
+  acc->AdvanceCommand();  // command 2 writes nothing
+  acc->AdvanceCommand();  // command 3 writes nothing
+
+  // Every coordinate after the one write and before the next sees the same state, so a planner may
+  // hand them all one number.
+  EXPECT_EQ(read(vertex, 1), 7);
+  EXPECT_EQ(read(vertex, 2), 7);
+  EXPECT_EQ(read(vertex, 3), 7);
+  EXPECT_EQ(read(vertex, 4), 7);
+
+  // A write separates the coordinate it was made at from the one before it, so those two may not be
+  // given the same number.
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(8)).has_value());
+  EXPECT_EQ(read(vertex, 3), 7) << "a coordinate before the write still sees the old state";
+  EXPECT_EQ(read(vertex, 4), 8) << "the coordinate the write was made at sees the new one";
+
+  acc->Abort();
+}
+
 TYPED_TEST(StorageV2Test, AdvanceCommandCommit) {
   memgraph::storage::Gid gid1 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   memgraph::storage::Gid gid2 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
