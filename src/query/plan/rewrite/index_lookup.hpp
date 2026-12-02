@@ -1168,8 +1168,10 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return !IsCorrelatedStringPredicate(scanned_symbol, filter);
   }
 
-  auto GetCandidateLabelPropertiesIndices(const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols)
-      -> CandidateLabelPropertiesIndices {
+  // With include_or_labels=false only labels every row must carry are candidates, so the index can serve the
+  // scan alone; the OR-label groups stay as a residual Filter.
+  auto GetCandidateLabelPropertiesIndices(const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols,
+                                          bool include_or_labels = true) -> CandidateLabelPropertiesIndices {
     auto candidate_label_properties_indices = CandidateLabelPropertiesIndices{};
 
     namespace r = ranges;
@@ -1187,7 +1189,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     };
 
     auto labelIXs = filters_.FilteredLabels(symbol) | r::to_vector;
-    auto or_labels = filters_.FilteredOrLabels(symbol);
+    auto or_labels = include_or_labels ? filters_.FilteredOrLabels(symbol) : std::vector<std::vector<LabelIx>>{};
     for (auto const &label_vec : or_labels) {
       labelIXs.insert(
           labelIXs.end(), std::make_move_iterator(label_vec.begin()), std::make_move_iterator(label_vec.end()));
@@ -1276,7 +1278,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return utils::CompareDecimal(new_stats->statistic, found->index_stats->statistic);
     };
 
-    auto const candidate_label_properties_indices = GetCandidateLabelPropertiesIndices(symbol, bound_symbols);
+    auto const candidate_label_properties_indices =
+        GetCandidateLabelPropertiesIndices(symbol, bound_symbols, /*include_or_labels=*/false);
 
     // try and match requested hint with candidate index
     for (const auto &[index_type, label, properties] : index_hints_.label_property_index_hints_) {
@@ -1962,7 +1965,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     std::optional<LabelPropertyIndex> found_index = FindBestLabelPropertiesIndex(node_symbol, bound_symbols);
     if (found_index &&
         // Use label+property index if we satisfy max_vertex_count.
-        (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) && or_labels.empty()) {
+        (!max_vertex_count || *max_vertex_count >= found_index->vertex_count)) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
