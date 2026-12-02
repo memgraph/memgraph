@@ -104,6 +104,29 @@ void RecordSnapshotFailure(metrics::DatabaseMetricHandles const &handles, durabi
   }
 }
 
+constexpr auto ToMetricReason(ReplicaFailureReason const reason) -> metrics::ReplicationFailureReason {
+  switch (reason) {
+    case ReplicaFailureReason::NOT_IN_SYNC:
+      return metrics::ReplicationFailureReason::NOT_IN_SYNC;
+    case ReplicaFailureReason::RPC_ERROR:
+      return metrics::ReplicationFailureReason::RPC_ERROR;
+    case ReplicaFailureReason::DIVERGED:
+      return metrics::ReplicationFailureReason::DIVERGED;
+    case ReplicaFailureReason::TIMEOUT:
+      return metrics::ReplicationFailureReason::TIMEOUT;
+  }
+  std::unreachable();
+}
+
+// Counts each replica that did not confirm the commit, and returns the error.
+auto CountReplicationFailures(metrics::ReplicationFailureCounters const &counters, ReplicationError error)
+    -> ReplicationError {
+  auto const outcome = error.transaction_committed ? metrics::ReplicationFailureOutcome::COMMITTED
+                                                   : metrics::ReplicationFailureOutcome::ABORTED;
+  for (auto const &failure : error.failures) counters.Increment(failure.name, outcome, ToMetricReason(failure.reason));
+  return error;
+}
+
 constexpr auto ActionToStorageOperation(MetadataDelta::Action const action) -> durability::StorageMetadataOperation {
   // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
 #define add_case(E)              \
@@ -1224,7 +1247,9 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           replicating_txn.UpdateCommitTsInfo();
 
           if (!failures.empty()) {
-            return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = true}};
+            return std::unexpected{CountReplicationFailures(
+                mem_storage->metric_handles_.replication_failures,
+                ReplicationError{.failures = std::move(failures), .transaction_committed = true})};
           }
           return {};
         }
@@ -1268,7 +1293,9 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           publish_done = true;
           if (engine_guard.owns_lock()) engine_guard.unlock();
           AbortAndResetCommitTs();
-          return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = false}};
+          return std::unexpected{CountReplicationFailures(
+              mem_storage->metric_handles_.replication_failures,
+              ReplicationError{.failures = std::move(failures), .transaction_committed = false})};
         }
 
         if (repl_prepare_phase_ok) {
@@ -1278,6 +1305,10 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           with_engine_lock([&] { PublishCommit(durability_commit_timestamp, engine_guard); });
           // After publish: main's commit_ts_info_ is bumped in PublishCommit; replica caches must not lead it.
           replicating_txn.UpdateCommitTsInfo();
+          for (auto const &failure : replicating_txn.FinalizeFailures()) {
+            mem_storage->metric_handles_.replication_failures.Increment(
+                failure.name, metrics::ReplicationFailureOutcome::COMMITTED, ToMetricReason(failure.reason));
+          }
         }
 
         return {};

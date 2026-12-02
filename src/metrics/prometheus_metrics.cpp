@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include <prometheus/client_metric.h>
 #include <prometheus/detail/builder.h>
+#include <prometheus/metric_family.h>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -27,6 +28,7 @@
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "dbms/constants.hpp"
@@ -104,6 +106,22 @@ auto AddLabelledCounters(prometheus::Family<prometheus::Counter> &family, promet
   return counters;
 }
 
+auto ReplicationFailureSeries(prometheus::Labels series, std::string_view const replica,
+                              ReplicationFailureOutcome const outcome, ReplicationFailureReason const reason)
+    -> prometheus::Labels {
+  series.emplace("mg_instance", replica);
+  series.emplace("outcome", kReplicationFailureOutcomes[std::to_underlying(outcome)].label);
+  series.emplace("reason", kReplicationFailureReasons[std::to_underlying(reason)]);
+  return series;
+}
+
+void RemoveSeries(prometheus::Family<prometheus::Counter> &family,
+                  ReplicationFailureCounters::ReplicaSeries const &series) {
+  for (auto const &by_reason : series) {
+    for (auto *const counter : by_reason) family.Remove(counter);
+  }
+}
+
 auto AddQueryDurations(prometheus::Family<prometheus::Histogram> &family, prometheus::Labels labels)
     -> std::array<HistogramHandle, kQueryOutcomes.size()> {
   std::array<HistogramHandle, kQueryOutcomes.size()> histograms;
@@ -137,6 +155,53 @@ void ObserveDurabilityThroughput(std::string const &instance_name, double bytes_
 }
 
 }  // namespace
+
+void ReplicationFailureCounters::AddReplica(std::string_view const replica) const {
+  if (!family) return;
+  std::scoped_lock const lock{state->mutex};
+  if (state->by_replica.contains(replica)) return;
+  ReplicaSeries series{};
+  for (std::size_t outcome = 0; outcome < series.size(); ++outcome) {
+    for (std::size_t reason = 0; reason < series[outcome].size(); ++reason) {
+      series[outcome][reason] = &family->Add(ReplicationFailureSeries(labels,
+                                                                      replica,
+                                                                      static_cast<ReplicationFailureOutcome>(outcome),
+                                                                      static_cast<ReplicationFailureReason>(reason)));
+    }
+  }
+  state->by_replica.emplace(replica, series);
+}
+
+void ReplicationFailureCounters::RemoveReplica(std::string_view const replica) const {
+  std::scoped_lock const lock{state->mutex};
+  auto const it = state->by_replica.find(replica);
+  if (it == state->by_replica.end()) return;
+  RemoveSeries(*family, it->second);
+  state->by_replica.erase(it);
+}
+
+void ReplicationFailureCounters::Increment(std::string_view const replica, ReplicationFailureOutcome const outcome,
+                                           ReplicationFailureReason const reason) const {
+  std::scoped_lock const lock{state->mutex};
+  if (auto const it = state->by_replica.find(replica); it != state->by_replica.end()) {
+    it->second[std::to_underlying(outcome)][std::to_underlying(reason)]->Increment();
+  }
+}
+
+auto ReplicationFailureCounters::Total(ReplicationFailureOutcome const outcome) const -> int64_t {
+  std::scoped_lock const lock{state->mutex};
+  double total = 0;
+  for (auto const &series : state->by_replica | rv::values) {
+    for (auto const *const counter : series[std::to_underlying(outcome)]) total += counter->Value();
+  }
+  return static_cast<int64_t>(total);
+}
+
+void ReplicationFailureCounters::RemoveAll() const {
+  std::scoped_lock const lock{state->mutex};
+  for (auto const &series : state->by_replica | rv::values) RemoveSeries(*family, series);
+  state->by_replica.clear();
+}
 
 PrometheusMetrics::PrometheusMetrics()
     // Per-database families
@@ -564,6 +629,11 @@ PrometheusMetrics::PrometheusMetrics()
               .Name("memgraph_aborted_queries_total")
               .Help("Number of queries aborted, by reason. A memory limit hit inside a procedure counts as a failure.")
               .Register(registry_)},
+      replication_failures_family_{prometheus::BuildCounter()
+                                       .Name("memgraph_replication_failures_total")
+                                       .Help("Number of commits a replica did not confirm, by replica, what happened "
+                                             "to the transaction, and why; a commit counts once per such replica")
+                                       .Register(registry_)},
       unreleased_delta_objects_family_{prometheus::BuildGauge()
                                            .Name("memgraph_unreleased_delta_objects")
                                            .Help("Total number of unreleased delta objects in memory")
@@ -1168,6 +1238,7 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
       .transient_errors = {&transient_errors_family_.Add(labels)},
       .aborted_queries = AddLabelledCounters(aborted_queries_family_, labels, "reason", kAbortedQueryReasons),
       .query_duration_seconds = AddQueryDurations(query_duration_family_, labels),
+      .replication_failures = {.family = &replication_failures_family_, .labels = labels},
       .unreleased_delta_objects = {&unreleased_delta_objects_family_.Add(labels)},
       .read_query = {&read_query_family_.Add(labels)},
       .write_query = {&write_query_family_.Add(labels)},
@@ -1353,6 +1424,7 @@ void PrometheusMetrics::RemoveHandlesFromFamilies(DatabaseMetricHandles const &h
   transient_errors_family_.Remove(h.transient_errors.get());
   for (auto const &counter : h.aborted_queries) aborted_queries_family_.Remove(counter.get());
   for (auto const &histogram : h.query_duration_seconds) query_duration_family_.Remove(histogram.get());
+  h.replication_failures.RemoveAll();
   unreleased_delta_objects_family_.Remove(h.unreleased_delta_objects.get());
   read_query_family_.Remove(h.read_query.get());
   write_query_family_.Remove(h.write_query.get());
@@ -1860,6 +1932,12 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
                    .type = "Transaction",
                    .metric_type = "Counter",
                    .value = static_cast<int64_t>(counter.Value())});
+  }
+  for (auto const &[index, outcome] : kReplicationFailureOutcomes | rv::enumerate) {
+    out.push_back({.name = std::string{outcome.info_name},
+                   .type = "Transaction",
+                   .metric_type = "Counter",
+                   .value = h.replication_failures.Total(static_cast<ReplicationFailureOutcome>(index))});
   }
 
   // QueryType
