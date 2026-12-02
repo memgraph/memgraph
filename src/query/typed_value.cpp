@@ -1539,14 +1539,11 @@ TypedValue &TypedValue::MoveAssignComplex(TypedValue &&other) {
 
       return *this;
     }
-    if (alloc_ == other.alloc_) {
-      // A move within one allocator only takes ownership, so it cannot throw.
-      std::destroy_at(this);
-      // NOLINTNEXTLINE(cppcoreguidelines-c-copy-assignment-signature,misc-unconventional-assign-operator)
-      return *std::construct_at(std::launder(this), std::move(other));
-    }
-    // Across allocators the value is copied into this value's allocator, which can throw (e.g. on the memory
-    // limit). The copy is made before this value is destroyed, so a failure leaves this value intact.
+    // The replacement is taken from the source before this value is destroyed, for two reasons. The source can
+    // be held within this value, as an element of its list is, and destroying this value first would leave the
+    // source released and read after its owner. And across allocators the value is copied rather than moved,
+    // which can throw (e.g. on the memory limit), and a failure then leaves this value intact. Within one
+    // allocator the replacement only takes ownership, so moving it in cannot throw.
     TypedValue moved(std::move(other), alloc_);
     std::destroy_at(this);
     // NOLINTNEXTLINE(cppcoreguidelines-c-copy-assignment-signature,misc-unconventional-assign-operator)
