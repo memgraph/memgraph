@@ -1223,7 +1223,7 @@ class Filter : public memgraph::query::plan::LogicalOperator {
          const std::vector<std::shared_ptr<LogicalOperator>> &pattern_filters, Expression *expression);
   Filter(const std::shared_ptr<LogicalOperator> &input,
          const std::vector<std::shared_ptr<LogicalOperator>> &pattern_filters, Expression *expression,
-         Filters all_filters);
+         Filters all_filters, storage::View view = storage::View::OLD);
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
@@ -1238,6 +1238,13 @@ class Filter : public memgraph::query::plan::LogicalOperator {
   std::vector<std::shared_ptr<memgraph::query::plan::LogicalOperator>> pattern_filters_;
   Expression *expression_;
   memgraph::query::plan::Filters all_filters_;
+  /// The view this filter's own expressions read a record at.
+  ///
+  /// A clause sees what the clauses before it did, and within one command nothing folds a write
+  /// into the older view, so a filter planned after a write reads the newer one. That is the same
+  /// decision the scans below it were planned with, and it has to reach the filter's expressions
+  /// too: they read the record themselves rather than through the scan.
+  storage::View view_{storage::View::OLD};
 
   static std::string SingleFilterName(const query::plan::FilterInfo &single_filter);
 
