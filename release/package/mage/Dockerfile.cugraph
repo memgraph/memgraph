@@ -54,6 +54,10 @@ FROM nvidia/cuda:${CUDA_VERSION_MINOR}-runtime-ubuntu24.04 AS prod
 
 USER root
 
+# The base image's constraint (cuda>=13.4, no GeForce exemption) would refuse
+# GeForce hosts below R615; CUDA 13 minor-version compatibility needs R580+.
+ENV NVIDIA_REQUIRE_CUDA="cuda>=13.0"
+
 ARG TARGETARCH
 ARG PY_VERSION_DEFAULT=3.12
 ARG MEMGRAPH_REF
