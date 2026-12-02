@@ -1464,9 +1464,6 @@ int main(int argc, char **argv) {
   interpreter_context_.UnregisterDropDrainHook();
   websocket_server.AwaitShutdown();
   memgraph::memory::UnsetHooks();
-#ifdef MG_ENTERPRISE
-  std::visit([](auto &s) { s.AwaitShutdown(); }, metrics_server);
-#endif
 
   if (!is_coordinator_instance) {
     try {
