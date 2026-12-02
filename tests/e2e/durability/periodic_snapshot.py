@@ -10,16 +10,19 @@
 # licenses/APL.txt.
 
 import os
+import re
 import shutil
 import sys
 import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Dict
+from unittest.mock import patch
 
 import interactive_mg_runner
 import pytest
 from common import connect, execute_and_fetch_all, get_data_path, get_logs_path
+from mg_utils import mg_sleep_and_assert_eval_function
 
 interactive_mg_runner.SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 interactive_mg_runner.PROJECT_DIR = os.path.normpath(
@@ -32,7 +35,12 @@ FILE = "periodic_snapshot"
 
 
 @pytest.fixture(autouse=True)
-def cleanup_after_test():
+def cleanup_after_test(request):
+    # Tests count log lines, so start without the logs of an earlier run.
+    shutil.rmtree(
+        os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, request.node.name)),
+        ignore_errors=True,
+    )
     yield
     interactive_mg_runner.kill_all(keep_directories=False)
 
@@ -117,6 +125,23 @@ def number_of_snapshots(dir):
         return len(files)
     except:
         return 0
+
+
+def more_snapshots_than(dir, before):
+    tries = 0
+    while number_of_snapshots(dir) <= before and tries < 10:
+        tries += 1
+        time.sleep(1)
+    return number_of_snapshots(dir) > before
+
+
+def cron_fallback_log(seconds):
+    return f"Until the license is valid, snapshots are taken every {seconds} seconds, starting at "
+
+
+def next_snapshot_second(cursor):
+    rows = execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
+    return int(re.search(r"T\d\d:\d\d:(\d\d)", rows[0][1]).group(1))
 
 
 # Need to constantly make changes to the database to trigger snapshots
@@ -315,6 +340,225 @@ def test_interval_flag_analytical(set, test_name):
     interactive_mg_runner.start(memgraph_instances(test_name, "IN_MEMORY_ANALYTICAL"), "interval_flag")
     main_test_analytical(snapshots_path(FILE, test_name), set)
     interactive_mg_runner.kill_all(keep_directories=False)
+
+
+def test_cron_flag_without_license(test_name):
+    """A cron schedule given at startup without a licence runs on its period, then on cron once a licence is set."""
+    license_key = os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE", "")
+    organization_name = os.environ.get("MEMGRAPH_ORGANIZATION_NAME", "")
+    if not (license_key and organization_name):
+        pytest.skip("needs an enterprise license (MEMGRAPH_ENTERPRISE_LICENSE + MEMGRAPH_ORGANIZATION_NAME)")
+    instance = {
+        "cron_flag": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--data-recovery-on-startup=false",
+                "--storage-snapshot-interval-sec=0",
+                # Fires only in the first half of each minute; its period, a day's 43200 fires spread evenly, is 2 s.
+                "--storage-snapshot-interval=0-29 * * * * *",
+                "--storage-snapshot-retention-count=20",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/cron_flag.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    with patch.dict(os.environ):
+        del os.environ["MEMGRAPH_ENTERPRISE_LICENSE"]
+        del os.environ["MEMGRAPH_ORGANIZATION_NAME"]
+        interactive_mg_runner.start(instance, "cron_flag")
+    snapshots_dir = snapshots_path(FILE, test_name)
+    cursor = connect(host="localhost", port=7687).cursor()
+
+    with writing_in_the_background():
+        mg_sleep_and_assert_eval_function(
+            lambda second: second >= 30, lambda: next_snapshot_second(cursor), max_duration=70, time_between_attempt=0.5
+        )
+        assert number_of_snapshots(snapshots_dir) > 0, "No snapshot on the cron period without a licence"
+
+        execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'organization.name' TO '{organization_name}';")
+        execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
+        for _ in range(10):
+            assert next_snapshot_second(cursor) < 30, "A licensed cron schedule outside the cron's seconds"
+            time.sleep(0.5)
+        before = number_of_snapshots(snapshots_dir)
+        mg_sleep_and_assert_eval_function(
+            lambda count: count > before, lambda: number_of_snapshots(snapshots_dir), max_duration=40
+        )
+
+    logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
+    logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
+    assert logs.count(cron_fallback_log(2)) == 1
+
+
+def test_sec_interval_without_license(test_name):
+    """Without a licence, a schedule in seconds still takes snapshots, and a cron schedule is refused."""
+    instance = {
+        "sec_interval_flag": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--data-recovery-on-startup=false",
+                "--storage-snapshot-interval-sec=0",
+                "--storage-snapshot-interval=1",
+                "--storage-snapshot-retention-count=20",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/sec_interval_flag.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    with patch.dict(os.environ):
+        os.environ.pop("MEMGRAPH_ENTERPRISE_LICENSE", None)
+        os.environ.pop("MEMGRAPH_ORGANIZATION_NAME", None)
+        interactive_mg_runner.start(instance, "sec_interval_flag")
+    cursor = connect(host="localhost", port=7687).cursor()
+
+    with pytest.raises(Exception, match="a valid license is needed"):
+        execute_and_fetch_all(cursor, "SET DATABASE SETTING 'storage.snapshot.interval' TO '*/1 * * * * *';")
+
+    snapshots_dir = snapshots_path(FILE, test_name)
+    with writing_in_the_background():
+        tries = 0
+        while number_of_snapshots(snapshots_dir) == 0 and tries < 10:
+            tries += 1
+            time.sleep(1)
+        assert number_of_snapshots(snapshots_dir) > 0, "No snapshot from a schedule in seconds without a licence"
+
+
+def test_cron_runs_on_its_period_after_license_lost(test_name):
+    """Losing the licence moves cron snapshots onto the cron's period, logged once, and back to cron with the licence."""
+    license_key = os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE", "")
+    organization_name = os.environ.get("MEMGRAPH_ORGANIZATION_NAME", "")
+    if not (license_key and organization_name):
+        pytest.skip("needs an enterprise license (MEMGRAPH_ENTERPRISE_LICENSE + MEMGRAPH_ORGANIZATION_NAME)")
+    instance = {
+        "cron_flag": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--data-recovery-on-startup=false",
+                "--storage-snapshot-interval-sec=0",
+                "--storage-snapshot-interval=300",
+                "--storage-snapshot-retention-count=20",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/cron_flag.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    with patch.dict(os.environ):
+        del os.environ["MEMGRAPH_ENTERPRISE_LICENSE"]
+        del os.environ["MEMGRAPH_ORGANIZATION_NAME"]
+        interactive_mg_runner.start(instance, "cron_flag")
+    snapshots_dir = snapshots_path(FILE, test_name)
+    cursor = connect(host="localhost", port=7687).cursor()
+    execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'organization.name' TO '{organization_name}';")
+    execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
+    execute_and_fetch_all(cursor, "SET DATABASE SETTING 'storage.snapshot.interval' TO '*/1 * * * * *';")
+
+    with writing_in_the_background():
+        assert more_snapshots_than(snapshots_dir, 0), "No snapshot while licensed"
+        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
+
+        execute_and_fetch_all(cursor, "SET DATABASE SETTING 'enterprise.license' TO '';")
+        assert execute_and_fetch_all(cursor, "SHOW NEXT SNAPSHOT;")
+        before = number_of_snapshots(snapshots_dir)
+        assert more_snapshots_than(snapshots_dir, before), "No snapshot on the cron period after the licence was lost"
+
+        execute_and_fetch_all(cursor, f"SET DATABASE SETTING 'enterprise.license' TO '{license_key}';")
+        before = number_of_snapshots(snapshots_dir)
+        assert more_snapshots_than(snapshots_dir, before), "No snapshot after the license returned"
+
+    # The log file name gains a date suffix, so read every file in the test's log directory.
+    logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
+    logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
+    assert logs.count(cron_fallback_log(1)) == 1
+
+
+def test_new_database_follows_runtime_interval(test_name):
+    """A database created after the snapshot interval is changed at runtime uses the changed interval."""
+    if not (os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE") and os.environ.get("MEMGRAPH_ORGANIZATION_NAME")):
+        pytest.skip("needs an enterprise license (MEMGRAPH_ENTERPRISE_LICENSE + MEMGRAPH_ORGANIZATION_NAME)")
+    instance = {
+        "runtime_interval": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--storage-snapshot-interval-sec=0",
+                "--storage-snapshot-interval=300",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/runtime_interval.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    interactive_mg_runner.start(instance, "runtime_interval")
+    cursor = connect(host="localhost", port=7687).cursor()
+    execute_and_fetch_all(cursor, "SET DATABASE SETTING 'storage.snapshot.interval' TO '1';")
+    execute_and_fetch_all(cursor, "CREATE DATABASE tenant;")
+    execute_and_fetch_all(cursor, "USE DATABASE tenant;")
+    execute_and_fetch_all(cursor, "CREATE ();")
+
+    tries = 0
+    while not execute_and_fetch_all(cursor, "SHOW SNAPSHOTS;") and tries < 10:
+        tries += 1
+        time.sleep(1)
+    assert execute_and_fetch_all(cursor, "SHOW SNAPSHOTS;"), "The new database kept the startup interval"
+
+
+def test_resumed_database_follows_runtime_interval(test_name):
+    """A database resumed after the snapshot interval is changed at runtime uses the changed interval."""
+    if not (os.environ.get("MEMGRAPH_ENTERPRISE_LICENSE") and os.environ.get("MEMGRAPH_ORGANIZATION_NAME")):
+        pytest.skip("needs an enterprise license (MEMGRAPH_ENTERPRISE_LICENSE + MEMGRAPH_ORGANIZATION_NAME)")
+    instance = {
+        "resumed_interval": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--storage-snapshot-interval-sec=0",
+                "--storage-snapshot-interval=300",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/resumed_interval.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    interactive_mg_runner.start(instance, "resumed_interval")
+    cursor = connect(host="localhost", port=7687).cursor()
+    execute_and_fetch_all(cursor, "CREATE DATABASE tenant;")
+    execute_and_fetch_all(cursor, "SET DATABASE SETTING 'storage.snapshot.interval' TO '1';")
+    execute_and_fetch_all(cursor, "SUSPEND DATABASE tenant;")
+    execute_and_fetch_all(cursor, "RESUME DATABASE tenant;")
+    execute_and_fetch_all(cursor, "USE DATABASE tenant;")
+    resumed = len(execute_and_fetch_all(cursor, "SHOW SNAPSHOTS;"))
+    execute_and_fetch_all(cursor, "CREATE ();")
+
+    tries = 0
+    while len(execute_and_fetch_all(cursor, "SHOW SNAPSHOTS;")) == resumed and tries < 10:
+        tries += 1
+        time.sleep(1)
+    assert (
+        len(execute_and_fetch_all(cursor, "SHOW SNAPSHOTS;")) > resumed
+    ), "The resumed database kept the startup interval"
+
+
+@pytest.mark.parametrize("interval", ["-1", "604801"])
+def test_out_of_range_interval_flag_refused(interval, test_name):
+    """A snapshot interval outside the allowed range stops startup."""
+    instance = {
+        "out_of_range_interval_flag": {
+            "args": [
+                "--log-level=TRACE",
+                "--also-log-to-stderr",
+                "--storage-snapshot-interval-sec=0",
+                f"--storage-snapshot-interval={interval}",
+            ],
+            "log_file": f"{get_logs_path(FILE, test_name)}/out_of_range_interval_flag.log",
+            "data_directory": get_data_path(FILE, test_name),
+        }
+    }
+    with pytest.raises(AssertionError, match="failed to start"):
+        interactive_mg_runner.start(instance, "out_of_range_interval_flag")
+    logs_dir = os.path.join(interactive_mg_runner.BUILD_DIR, "e2e", "logs", get_logs_path(FILE, test_name))
+    logs = "".join(open(os.path.join(logs_dir, name)).read() for name in os.listdir(logs_dir))
+    assert "Snapshot interval must be between 0 and 604800 seconds." in logs
 
 
 # Interface doesn't support failure, so can't reliably test if both flags cause a fault
