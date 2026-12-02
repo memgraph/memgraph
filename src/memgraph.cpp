@@ -1399,7 +1399,13 @@ int main(int argc, char **argv) {
     spdlog::trace("Shutting down websocket server");
     websocket_server.Shutdown();
 #ifdef MG_ENTERPRISE
-    std::visit([](auto &s) { s.Shutdown(); }, metrics_server);
+    // A scrape reads the coordinator, so the metrics server must finish its running scrape before the reset below.
+    std::visit(
+        [](auto &s) {
+          s.Shutdown();
+          s.AwaitShutdown();
+        },
+        metrics_server);
     if (coordinator_state && coordinator_state->IsCoordinator()) {
       // Coordinator instance destruction will handle the complete shutdown
       coordinator_state.reset();
