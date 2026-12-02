@@ -742,6 +742,44 @@ TEST_F(AuthQueryHandlerFixture, GivenUserWeakGlobalDenyWhenRoleGrantsGloballyThe
                  "GLOBAL PROPERTY PERMISSION WEAKLY DENIED TO USER, GLOBAL PROPERTY PERMISSION GRANTED TO ROLE"}}));
 }
 
+// Each row resolves its own rule, with the roles combined: {C}.name reads GRANT here although a node carrying both
+// :A and :C is denied, because grants_c denies :A and so cannot override the user's weak deny on that node.
+TEST_F(AuthQueryHandlerFixture, GivenUserWeakPropertyDenyWhenTwoRolesThenRowsResolvePerRule) {
+  using memgraph::auth::PropertyPermissionType;
+  auto const read = PropertyPermissionType::READ;
+  memgraph::auth::Role grants_c{"grants_c", memgraph::auth::Permissions{}};
+  grants_c.property_access_handler().label_properties().Grant({"C"}, "name", read);
+  grants_c.property_access_handler().label_properties().Deny({"A"}, "*", read);
+  auth.value()->SaveRole(grants_c);
+  memgraph::auth::Role grants_a{"grants_a", memgraph::auth::Permissions{}};
+  grants_a.property_access_handler().label_properties().Grant({"A"}, "name", read);
+  auth.value()->SaveRole(grants_a);
+
+  memgraph::auth::User user{user_name, std::nullopt, perms};
+  user.property_access_handler().label_properties().Deny(
+      {"C"}, "name", read, memgraph::auth::MatchingMode::ANY, memgraph::auth::DenyStrength::WEAK);
+  user.AddRole(grants_c);
+  user.AddRole(grants_a);
+  auth.value()->SaveUser(user);
+
+  using Row = std::vector<std::string>;
+  std::vector<Row> rows;
+  for (auto const &row : auth_handler.GetPrivileges(
+           user_name, std::optional<std::string>{std::string{memgraph::dbms::kDefaultDB}}, nullptr)) {
+    rows.push_back(
+        {std::string{row[0].ValueString()}, std::string{row[1].ValueString()}, std::string{row[2].ValueString()}});
+  }
+  std::ranges::sort(rows);
+  EXPECT_EQ(
+      rows,
+      (std::vector<Row>{
+          {"READ {*} ON NODES CONTAINING LABELS :A MATCHING ANY", "STRONG DENY", "PROPERTY PERMISSION DENIED TO ROLE"},
+          {"READ {name} ON NODES CONTAINING LABELS :A MATCHING ANY", "GRANT", "PROPERTY PERMISSION GRANTED TO ROLE"},
+          {"READ {name} ON NODES CONTAINING LABELS :C MATCHING ANY",
+           "GRANT",
+           "PROPERTY PERMISSION WEAKLY DENIED TO USER, PROPERTY PERMISSION GRANTED TO ROLE"}}));
+}
+
 TEST_F(AuthQueryHandlerFixture, GivenUserWhenRolesOverrideWeakPropertyDenyThenOneResolvedRowPerDatabase) {
   using memgraph::auth::PropertyPermissionType;
   memgraph::auth::Role worker{"worker", memgraph::auth::Permissions{}};
