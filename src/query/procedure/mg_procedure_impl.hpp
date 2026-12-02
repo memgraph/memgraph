@@ -106,7 +106,7 @@ struct mgp_value {
   mgp_value(mgp_value &&, allocator_type);
 
   /// Move construct, memgraph::utils::MemoryResource is inherited.
-  mgp_value(mgp_value &&other) noexcept : mgp_value(other, other.alloc) {}
+  mgp_value(mgp_value &&other) noexcept : mgp_value(std::move(other), other.alloc) {}
 
   /// Copy-assignment is not allowed to preserve immutability.
   mgp_value &operator=(const mgp_value &) = delete;

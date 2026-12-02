@@ -13,6 +13,7 @@
 
 #include "storage/v2/edge.hpp"
 #include "storage/v2/edge_ref.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/result.hpp"
 #include "storage/v2/view.hpp"
 
@@ -91,7 +92,7 @@ class EdgeAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
-  /// Like GetProperty, but an embedding stays its compact VectorIndexId reference instead of being reconstructed.
+  /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
 
@@ -101,7 +102,7 @@ class EdgeAccessor final {
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> Properties(View view) const;
 
-  /// Like Properties, but embeddings stay compact VectorIndexId references.
+  /// Like Properties, with `EmbeddingRead::Reference` for every property at once.
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> PropertiesCompact(View view) const;
 
@@ -110,6 +111,10 @@ class EdgeAccessor final {
   /// kept between rows reads a row without allocating.
   ///
   /// Configured without properties on edges, every slot reads Null, as asking one at a time does.
+  ///
+  /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
+  /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
   Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
                                   View view) const;
 

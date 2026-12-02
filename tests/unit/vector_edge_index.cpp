@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 #include <sys/types.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -23,7 +24,9 @@
 #include "flags/run_time_configurable.hpp"
 #include "glue/communication.hpp"
 #include "query/exceptions.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
+#include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/indices/point_index.hpp"
 #include "storage/v2/indices/text_edge_index.hpp"
 #include "storage/v2/indices/text_index.hpp"
@@ -1635,4 +1638,43 @@ TEST_F(VectorEdgeIndexTest, AbortMapStyleWriteRestoresEmbedding) {
     ASSERT_EQ(result.size(), 1);
     EXPECT_EQ(std::get<0>(result[0]).Gid(), edge_gid);
   }
+}
+
+// A read of a set of properties can leave a relationship's embedding naming the index that holds
+// its coordinates and carrying none of them, as it can for a node. Only the embedding is left that
+// way: every other property of the set reads its value.
+TEST_F(VectorEdgeIndexTest, ReadingASetOfPropertiesCanLeaveAVectorAReference) {
+  auto const other = std::string{"other_property"};
+  Gid edge_gid;
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    auto [from, to, edge] =
+        this->CreateEdge(acc.get(),
+                         test_property,
+                         PropertyValue(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)}),
+                         test_edge_type);
+    ASSERT_NO_ERROR(edge.SetProperty(acc->NameToProperty(other), PropertyValue("x")));
+    edge_gid = edge.Gid();
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  this->CreateEdgeIndex(2, 10);
+
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  auto edge = acc->FindEdge(edge_gid, View::OLD).value();
+  auto const embedding = acc->NameToProperty(test_property);
+  auto const plain = acc->NameToProperty(other);
+
+  auto const ordered = OrderedPropertyPaths::FromPropertyIds(std::array{embedding, plain});
+  auto values = std::vector<PropertyValue>(ordered.size());
+  ASSERT_TRUE(edge.ReadPropertyValues<EmbeddingRead::Reference>(ordered, values, View::OLD).has_value());
+
+  auto const embedding_slot = ordered.paths()[0].back() == embedding ? 0 : 1;
+  auto const &as_a_reference = values[embedding_slot];
+  ASSERT_EQ(as_a_reference.type(), PropertyValue::Type::VectorIndexId);
+  EXPECT_FALSE(as_a_reference.ValueVectorIndexIds().empty());
+  EXPECT_TRUE(as_a_reference.ValueVectorIndexList().empty());
+
+  auto const &plain_value = values[1 - embedding_slot];
+  ASSERT_EQ(plain_value.type(), PropertyValue::Type::String);
+  EXPECT_EQ(plain_value.ValueString(), "x");
 }

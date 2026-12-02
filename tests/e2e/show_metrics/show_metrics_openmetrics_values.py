@@ -11,6 +11,7 @@
 
 import re
 import sys
+import time
 import urllib.request
 from collections import defaultdict
 
@@ -23,6 +24,11 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "vertex_count",
     "edge_count",
     "disk_usage_bytes",
+    "snapshot_running_seconds",
+    "gc_running_seconds",
+    "longest_transaction_seconds",
+    "last_snapshot_timestamp_seconds",
+    "snapshot_failures_total",
     "db_memory_tracked_bytes",
     "db_peak_memory_tracked_bytes",
     "db_storage_memory_tracked_bytes",
@@ -325,6 +331,24 @@ def test_openmetrics_latency_histograms_have_buckets_up_to_an_hour():
         bounds[name].add(float(le))
     assert bounds
     assert {name: les for name, les in bounds.items() if les != LATENCY_BUCKET_BOUNDS} == {}
+
+
+def test_openmetrics_last_snapshot_timestamp(populated_databases):
+    conn = mgclient.connect(host="localhost", port=7687)
+    conn.autocommit = True
+    before = time.time()
+    execute(conn.cursor(), "CREATE SNAPSHOT")
+    m = parse_openmetrics(scrape_openmetrics())
+    assert before <= om_get(m, "memgraph_last_snapshot_timestamp_seconds", "memgraph") <= time.time()
+
+
+def test_openmetrics_longest_transaction(populated_databases):
+    conn = mgclient.connect(host="localhost", port=7687)
+    execute(conn.cursor(), "MATCH (n) RETURN count(n)")
+    time.sleep(1)
+    m = parse_openmetrics(scrape_openmetrics())
+    conn.rollback()
+    assert om_get(m, "memgraph_longest_transaction_seconds", "memgraph") >= 1
 
 
 if __name__ == "__main__":

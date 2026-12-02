@@ -70,7 +70,6 @@
 #include "license/license.hpp"
 #include "memory/global_memory_control.hpp"
 #include "memory/query_memory_control.hpp"
-#include "metrics/metric_handles.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
@@ -82,6 +81,7 @@
 #include "query/cypher_query_interpreter.hpp"
 #include "query/dependant_symbol_visitor.hpp"
 #include "query/dump.hpp"
+#include "query/embedding_reads.hpp"
 #include "query/exceptions.hpp"
 #include "query/frame_change_caching.hpp"
 #include "query/frontend/ast/ast.hpp"
@@ -3768,8 +3768,7 @@ PullPlan::PullPlan(const std::shared_ptr<PlanWrapper> plan, const Parameters &pa
   ctx_.symbol_table = plan->symbol_table();
   ctx_.evaluation_context.timestamp = QueryTimestamp();
   ctx_.evaluation_context.parameters = parameters;
-  ctx_.evaluation_context.lazy_vector_refs =
-      dba != nullptr && plan->rw_type() == plan::ReadWriteTypeChecker::RWType::R && dba->CanHoldLazyVectorRefs();
+  ctx_.evaluation_context.lazy_vector_refs = EmbeddingsMayStayReferences(plan->rw_type(), dba);
   // Nothing a plan without an accessor can evaluate resolves an id, so there is nothing to resolve.
   if (dba != nullptr) {
     ctx_.evaluation_context.properties = NamesToProperties(plan->ast_storage().properties_, dba);
@@ -8164,6 +8163,8 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
         }
         auto const global = metrics::Metrics().GetGlobalMetricsInfo();
         metric_rows.insert(metric_rows.end(), global.begin(), global.end());
+        auto const process = metrics::Metrics().GetProcessMetricsInfo();
+        metric_rows.insert(metric_rows.end(), process.begin(), process.end());
         std::vector<std::vector<TypedValue>> results;
         results.reserve(metric_rows.size());
         for (auto const &m : metric_rows) {

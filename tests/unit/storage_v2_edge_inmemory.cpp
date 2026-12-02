@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "materialise_edges.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
@@ -5853,7 +5854,8 @@ TEST_P(StorageEdgeTest, EdgeReadsASetOfPropertiesInOnePass) {
   auto const paths =
       memgraph::storage::OrderedPropertyPaths{std::vector<memgraph::storage::PropertyPath>{first, second, absent}};
   auto values = std::array<memgraph::storage::PropertyValue, 3>{};
-  auto const read = edge.ReadPropertyValues(paths, values, memgraph::storage::View::NEW);
+  auto const read =
+      edge.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(paths, values, memgraph::storage::View::NEW);
   ASSERT_TRUE(read.has_value());
 
   if (GetParam().properties_on_edges) {

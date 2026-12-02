@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include "mgcxx_text_search.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/exceptions.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
@@ -122,7 +123,7 @@ void TextEdgeIndex::CreateIndex(const TextEdgeIndexSpec &index_info, VerticesIte
         continue;
       }
       // Throws if the edge cannot be read, as reading its properties one set at a time did.
-      edge.ReadPropertyValues(ordered, values, View::NEW).value();
+      edge.ReadPropertyValues<EmbeddingRead::Value>(ordered, values, View::NEW).value();
       auto fields = TextFieldsOf(ordered.paths(), values, name_id_mapper);
       TextEdgeIndex::AddEdgeToTextIndex(edge.Gid().AsInt(),
                                         edge.FromVertex().Gid().AsInt(),

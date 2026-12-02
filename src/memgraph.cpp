@@ -513,7 +513,7 @@ int main(int argc, char **argv) {
   }
   std::cout << "You are running Memgraph v" << gflags::VersionString() << std::endl;
   std::cout << "To get started with Memgraph, visit https://memgr.ph/start" << std::endl;
-  std::cout << MgAgentStartupMessage() << '\n';
+  std::cout << MgAgentStartupMessage() << '\n' << std::flush;
 
   // Logged as an error as well as printed: once the process reaches the limit, the allocator can no longer return
   // memory to the OS and resident memory only grows, and the log is what reaches log collectors.
@@ -524,14 +524,14 @@ int main(int argc, char **argv) {
           fmt::format("Max virtual memory areas vm.max_map_count {} is too low, increase to at least {}",
                       vm_max_map_count.value(),
                       kMgVmMaxMapCount);
-      std::cout << message << '\n';
+      std::cout << message << '\n' << std::flush;
       spdlog::error("{}", message);
     }
   } else {
     auto const message =
         fmt::format("Can't get info on vm.max_map_count, check whether it is too low, vm.max_map_count is at least {}",
                     kMgVmMaxMapCount);
-    std::cout << message << '\n';
+    std::cout << message << '\n' << std::flush;
     spdlog::warn("{}", message);
   }
 
@@ -1129,6 +1129,11 @@ int main(int argc, char **argv) {
                          []() {});
 #endif
     io_n_threads = 1U;
+    memgraph::metrics::Metrics().SetWorkerPoolResolver([&worker_pool_] {
+      return memgraph::metrics::WorkerPoolStats{.workers = worker_pool_->GetNumMixedWorkers(),
+                                                .busy = worker_pool_->GetNumBusyMixedWorkers(),
+                                                .queued = worker_pool_->GetNumQueuedTasks()};
+    });
   }
 
   // Used by interpreter context
@@ -1160,6 +1165,11 @@ int main(int argc, char **argv) {
       worker_pool_ ? &*worker_pool_ : nullptr);
 
   auto &interpreter_context_ = memgraph::query::InterpreterContextHolder::GetInstance();
+  memgraph::metrics::Metrics().SetTransactionAgeResolver([&interpreter_context_] {
+    return interpreter_context_.interpreters.WithLock([](auto const &interpreters) {
+      return memgraph::query::InterpreterContext::LongestTransactionSeconds(interpreters);
+    });
+  });
   if (!is_coordinator_instance) {
     MG_ASSERT(db_acc.has_value(), "Failed to access the main database");
 

@@ -33,6 +33,7 @@
 #include "flags/run_time_configurable.hpp"
 #include "memory/db_arena_fwd.hpp"
 #include "memory/global_memory_control.hpp"
+#include "metrics/metric_handles.hpp"
 #include "replication_coordination_glue/mode.hpp"
 #include "replication_coordination_glue/role.hpp"
 #include "requests/requests.hpp"
@@ -87,6 +88,44 @@ namespace {
 // Sub-directory holding durability files superseded by a new base state. Kept in sync with the name
 // utils::GetFilesFromDir filters out, so archived files are invisible to every directory scan.
 constexpr std::string_view kOldDurabilityDir = ".old";
+
+void MarkSnapshotCurrent(metrics::DatabaseMetricHandles const &handles) {
+  handles.last_snapshot_timestamp_seconds.Set(
+      std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+// kAborted covers both a requested abort and a failed write; only the latter is a failure.
+void RecordSnapshotFailure(metrics::DatabaseMetricHandles const &handles, durability::SnapshotCreationError const error,
+                           std::atomic_bool const &abort_requested) {
+  if (error == durability::SnapshotCreationError::kNoSpaceLeft) {
+    handles.snapshot_failures_no_space.Increment();
+  } else if (!abort_requested.load(std::memory_order_acquire)) {
+    handles.snapshot_failures_write_error.Increment();
+  }
+}
+
+constexpr auto ToMetricReason(ReplicaFailureReason const reason) -> metrics::ReplicationFailureReason {
+  switch (reason) {
+    case ReplicaFailureReason::NOT_IN_SYNC:
+      return metrics::ReplicationFailureReason::NOT_IN_SYNC;
+    case ReplicaFailureReason::RPC_ERROR:
+      return metrics::ReplicationFailureReason::RPC_ERROR;
+    case ReplicaFailureReason::DIVERGED:
+      return metrics::ReplicationFailureReason::DIVERGED;
+    case ReplicaFailureReason::TIMEOUT:
+      return metrics::ReplicationFailureReason::TIMEOUT;
+  }
+  std::unreachable();
+}
+
+// Counts each replica that did not confirm the commit, and returns the error.
+auto CountReplicationFailures(metrics::ReplicationFailureCounters const &counters, ReplicationError error)
+    -> ReplicationError {
+  auto const outcome = error.transaction_committed ? metrics::ReplicationFailureOutcome::COMMITTED
+                                                   : metrics::ReplicationFailureOutcome::ABORTED;
+  for (auto const &failure : error.failures) counters.Increment(failure.name, outcome, ToMetricReason(failure.reason));
+  return error;
+}
 
 constexpr auto ActionToStorageOperation(MetadataDelta::Action const action) -> durability::StorageMetadataOperation {
   // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
@@ -1208,7 +1247,9 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           replicating_txn.UpdateCommitTsInfo();
 
           if (!failures.empty()) {
-            return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = true}};
+            return std::unexpected{CountReplicationFailures(
+                mem_storage->metric_handles_.replication_failures,
+                ReplicationError{.failures = std::move(failures), .transaction_committed = true})};
           }
           return {};
         }
@@ -1252,7 +1293,9 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           publish_done = true;
           if (engine_guard.owns_lock()) engine_guard.unlock();
           AbortAndResetCommitTs();
-          return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = false}};
+          return std::unexpected{CountReplicationFailures(
+              mem_storage->metric_handles_.replication_failures,
+              ReplicationError{.failures = std::move(failures), .transaction_committed = false})};
         }
 
         if (repl_prepare_phase_ok) {
@@ -1262,6 +1305,10 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
           with_engine_lock([&] { PublishCommit(durability_commit_timestamp, engine_guard); });
           // After publish: main's commit_ts_info_ is bumped in PublishCommit; replica caches must not lead it.
           replicating_txn.UpdateCommitTsInfo();
+          for (auto const &failure : replicating_txn.FinalizeFailures()) {
+            mem_storage->metric_handles_.replication_failures.Increment(
+                failure.name, metrics::ReplicationFailureOutcome::COMMITTED, ToMetricReason(failure.reason));
+          }
         }
 
         return {};
@@ -3144,6 +3191,7 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
                                                             &snapshot_progress_,
                                                             "storage_mode_change");
       if (!snapshot_path) {
+        RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
         // Analytical writes never reached a WAL, so this snapshot is the only durable record the episode
         // will ever have. Completing the switch without it would leave the data live in memory but absent
         // from durability, and the next recovery would silently drop it. Stay analytical instead: the
@@ -3158,6 +3206,7 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
         }
         throw utils::RetryableException(kMsg);
       }
+      MarkSnapshotCurrent(metric_handles_);
 
       // Publish the snapshot's timestamp as the cached ldt. Analytical writes never reach
       // FinalizeCommitPhase, so without this main keeps advertising the pre-analytical ldt and a replica
@@ -4697,8 +4746,10 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                     .storage_uuid_ = storage_uuid,
                                     .last_durable_ts_ = *transaction->last_durable_ts_};
 
-    if (!force && last_snapshot_digest_ == current_digest)
+    if (!force && last_snapshot_digest_ == current_digest) {
+      MarkSnapshotCurrent(metric_handles_);
       return std::unexpected{CreateSnapshotError::NothingNewToWrite};
+    }
   }
 
   const auto snapshot_path = durability::CreateSnapshot(this,
@@ -4715,9 +4766,11 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                                         &snapshot_progress_,
                                                         trigger);
   if (!snapshot_path) {
-    return std::unexpected{snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft
-                               ? CreateSnapshotError::NoSpaceLeft
-                               : CreateSnapshotError::AbortSnapshot};
+    RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
+    if (snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft) {
+      return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+    }
+    return std::unexpected{CreateSnapshotError::AbortSnapshot};
   }
 
   // Update digest only after the file has been created. Only in transaction because digests are used only in
@@ -4730,6 +4783,7 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
     auto snapshot_elapsed = std::chrono::duration<double>(timer.Elapsed());
     metric_handles_.snapshot_creation_latency_seconds.Observe(snapshot_elapsed.count());
   }
+  MarkSnapshotCurrent(metric_handles_);
 
   return *snapshot_path;
 }

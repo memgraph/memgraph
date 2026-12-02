@@ -21,6 +21,7 @@
 
 #include "disk_test_utils.hpp"
 #include "storage/v2/disk/storage.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -3411,7 +3412,9 @@ TEST(StorageV2PropertySet, AVertexAnswersPropertiesAskedForInAnyOrder) {
   auto const descending = std::array{apple, zebra};
   auto const ordered = memgraph::storage::OrderedPropertyPaths::FromPropertyIds(descending);
   auto values = std::vector<memgraph::storage::PropertyValue>(ordered.size());
-  ASSERT_TRUE(v.ReadPropertyValues(ordered, values, memgraph::storage::View::NEW).has_value());
+  ASSERT_TRUE(
+      v.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(ordered, values, memgraph::storage::View::NEW)
+          .has_value());
 
   EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
   EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);
@@ -3435,7 +3438,9 @@ TEST(StorageV2PropertySet, AnEdgeAnswersPropertiesAskedForInAnyOrder) {
   auto const descending = std::array{apple, zebra};
   auto const ordered = memgraph::storage::OrderedPropertyPaths::FromPropertyIds(descending);
   auto values = std::vector<memgraph::storage::PropertyValue>(ordered.size());
-  ASSERT_TRUE(edge.ReadPropertyValues(ordered, values, memgraph::storage::View::NEW).has_value());
+  ASSERT_TRUE(
+      edge.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(ordered, values, memgraph::storage::View::NEW)
+          .has_value());
 
   EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
   EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);

@@ -1060,3 +1060,84 @@ TYPED_TEST(AllTypesFixture, TemporalArithmeticKeepsTheOperandAllocator) {
   ASSERT_EQ(between.type(), TypedValue::Type::Duration);
   EXPECT_EQ(between.get_allocator().resource(), &memory) << "date difference dropped the operand's allocator";
 }
+
+namespace {
+
+/// One index, named the way the value in hand names one: a stored value by id, an external one by
+/// name.
+template <class TIds>
+TIds OneIndex() {
+  TIds ids;
+  if constexpr (std::same_as<typename TIds::value_type, std::string>) {
+    ids.emplace_back("an_index");
+  } else {
+    ids.emplace_back(7);
+  }
+  return ids;
+}
+
+/// An embedding left as a reference: it names the index holding its coordinates and carries none of
+/// them. A value naming no index is not this, because a vector property with nothing in it is stored
+/// as a plain empty list.
+template <class TPropertyValue>
+TPropertyValue AnEmbeddingLeftAsAReference() {
+  typename TPropertyValue::VectorIndexIdData data;
+  data.ids = OneIndex<decltype(data.ids)>();
+  return TPropertyValue{std::move(data)};
+}
+
+template <class TPropertyValue>
+TPropertyValue AnEmbeddingCarryingItsCoordinates() {
+  typename TPropertyValue::VectorIndexIdData data;
+  data.ids = OneIndex<decltype(data.ids)>();
+  for (float const coordinate : {1.0F, 2.0F, 3.0F}) data.vector.emplace_back(coordinate);
+  return TPropertyValue{std::move(data)};
+}
+
+}  // namespace
+
+// Only the code that knows a read left an embedding a reference may turn one into a value, because
+// the reference has to be read again to answer with coordinates. Reaching a conversion here means
+// that code was skipped, and the coordinates are not available to this conversion at all. Answering
+// with a list of no elements would hand the query an embedding of nothing, which no caller can tell
+// apart from a vector that is genuinely empty.
+TEST(TypedValueEmbedding, ConvertingAReferenceIsRefused) {
+  // Named, so this reaches the conversion that copies. A temporary would be moved from instead,
+  // which the test below covers.
+  auto const reference = AnEmbeddingLeftAsAReference<PropertyValue>();
+  EXPECT_THROW(TypedValue(reference, nullptr), TypedValueException);
+}
+
+TEST(TypedValueEmbedding, ConvertingAReferenceIsRefusedWhenItIsMovedFrom) {
+  auto reference = AnEmbeddingLeftAsAReference<PropertyValue>();
+  EXPECT_THROW(TypedValue(std::move(reference), nullptr), TypedValueException);
+}
+
+TEST(TypedValueEmbedding, ConvertingAnExternalReferenceIsRefused) {
+  using External = memgraph::storage::ExternalPropertyValue;
+  // Named, so this reaches the conversion that copies, and braced, since `TypedValue(reference)`
+  // declares a variable rather than building one.
+  auto const reference = AnEmbeddingLeftAsAReference<External>();
+  EXPECT_THROW(TypedValue{reference}, TypedValueException);
+}
+
+TEST(TypedValueEmbedding, ConvertingAnExternalReferenceIsRefusedWhenItIsMovedFrom) {
+  using External = memgraph::storage::ExternalPropertyValue;
+  auto reference = AnEmbeddingLeftAsAReference<External>();
+  EXPECT_THROW(TypedValue(std::move(reference)), TypedValueException);
+}
+
+// An embedding that carries its coordinates is the ordinary case and still reads as the list it
+// stands for, so the refusal above costs nothing a query does.
+TEST(TypedValueEmbedding, OneCarryingItsCoordinatesReadsAsItsList) {
+  TypedValue const value{AnEmbeddingCarryingItsCoordinates<PropertyValue>(), nullptr};
+  ASSERT_EQ(value.type(), TypedValue::Type::List);
+  ASSERT_EQ(value.ValueList().size(), 3U);
+  EXPECT_DOUBLE_EQ(value.ValueList()[0].ValueDouble(), 1.0);
+  EXPECT_DOUBLE_EQ(value.ValueList()[2].ValueDouble(), 3.0);
+
+  using External = memgraph::storage::ExternalPropertyValue;
+  TypedValue const external{AnEmbeddingCarryingItsCoordinates<External>()};
+  ASSERT_EQ(external.type(), TypedValue::Type::List);
+  EXPECT_EQ(external.ValueList().size(), 3U);
+}

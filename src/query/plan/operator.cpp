@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/plan/operator.hpp"
+#include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
 #include "query/relations/comparability.hpp"
@@ -67,6 +68,7 @@
 #include "query/procedure/module.hpp"
 #include "query/trigger_context.hpp"
 #include "query/typed_value.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_iterator.hpp"
 #include "storage/v2/property_value.hpp"
@@ -5993,28 +5995,54 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     }
 #endif
 
-    // NEW so that the row sees writes made earlier in this same transaction, as a
-    // property lookup evaluated at this point would.
-    auto const read =
-        reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues(group.ordered(), slots, storage::View::NEW)
-                       : input_value.ValueEdge().impl_.ReadPropertyValues(group.ordered(), slots, storage::View::NEW);
-    if (!read) ThrowPropertyReadError(read.error());
+    // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
+    // leave it the same reference. A slot is read where that lookup's value would have been, and a
+    // row may hold it to the end of the query, so reading coordinates here holds every row's at once
+    // where a reference holds none.
+    //
+    // One answer governs both the read and what the slots are then written as. A slot read as a
+    // reference has to be written as one, and no slot can be asked which read produced it, so the
+    // two cannot be decided separately.
+    auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
+      // NEW so that the row sees writes made earlier in this same transaction, as a
+      // property lookup evaluated at this point would.
+      auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
+                                             group.ordered(), slots, storage::View::NEW)
+                                       : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
+                                             group.ordered(), slots, storage::View::NEW);
+      if (!read) ThrowPropertyReadError(read.error());
 
-    for (std::size_t slot = 0; slot != slots.size(); ++slot) {
-      auto const &cached = group.property_at_slot(slot);
-      auto &value = slots[slot];
+      for (std::size_t slot = 0; slot != slots.size(); ++slot) {
+        auto const &cached = group.property_at_slot(slot);
+        auto &value = slots[slot];
 #ifdef MG_ENTERPRISE
-      // Decided above, before the record was read.
-      if (!value.IsNull() && !allowed_by_slot_[slot]) {
-        value = storage::PropertyValue{};
-      }
+        // Decided above, before the record was read.
+        if (!value.IsNull() && !allowed_by_slot_[slot]) {
+          value = storage::PropertyValue{};
+        }
 #endif
-      if (value.IsNull()) {
-        frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
-      } else {
+        if (value.IsNull()) {
+          frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
+          continue;
+        }
+        if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
+          if (value.IsVectorIndexId()) {
+            auto const ref =
+                reads_a_vertex ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
+                               : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
+            frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
+            continue;
+          }
+        }
         frame_writer.Write(cached.output_symbol,
                            TypedValue(std::move(value), name_id_mapper, context.evaluation_context.memory));
       }
+    };
+
+    if (context.evaluation_context.lazy_vector_refs) {
+      fill_the_row.operator()<storage::EmbeddingRead::Reference>();
+    } else {
+      fill_the_row.operator()<storage::EmbeddingRead::Value>();
     }
   }
   return true;
@@ -7939,9 +7967,6 @@ class AggregateCursor : public Cursor {
   void ProcessOne(const Frame &frame, ExpressionEvaluator *evaluator) {
     // Preallocated group_by, since most of the time the aggregation key won't be unique
     reused_group_by_.clear();
-    // This evaluator spans every input row, and a row can carry a record an earlier operator has since
-    // written to. Naming the record an entry was read from does not catch that.
-    evaluator->ResetPropertyLookupCache();
 
     // An aggregation with no grouping key has exactly one group, so holding it spares every row
     // after the first a hash and a probe that can have only one answer. The held group keeps its
