@@ -36,6 +36,66 @@ class QueryExecution : public QueryExecutionFixture<StorageType> {
 
 TYPED_TEST_SUITE(QueryExecution, StorageTypes);
 
+/// A clause sees what the clauses before it did, so a pattern a subquery matches reaches a record
+/// an earlier clause created, however the read is spelled. The planner already decides that a
+/// branch after a write reads the newer view; these ask whether every read in the branch does.
+#define CHECK_A_CREATED_RECORD_IS_READ(query)   \
+  do {                                          \
+    this->Execute("MATCH (n) DETACH DELETE n"); \
+    auto rows = this->Execute(query);           \
+    ASSERT_EQ(rows.size(), 1U);                 \
+    EXPECT_TRUE(rows[0][0].ValueBool());        \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughANamedProperty) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE m.a > 0 AND m.a < 5 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughANameKeyedProperty) {
+  CHECK_A_CREATED_RECORD_IS_READ(
+      "CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE m[\"a\"] > 0 AND m[\"a\"] < 5 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughALabelTest) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m) WHERE m:L } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughThePropertiesFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE properties(m).a > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheKeysFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE size(keys(m)) > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheLabelsFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m) WHERE size(labels(m)) > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheDegreeFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE degree(m) = 0 } AS e");
+}
+
+/// A clause is given the writes of the clauses before it and none of the writes of those after,
+/// which decides both how many rows a write-then-read query produces and what a later branch of a
+/// union can see. The two shapes below are the worked examples of that rule, with the counts it
+/// gives.
+TYPED_TEST(QueryExecution, AReadAfterAWriteSeesItForEveryRow) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE (), ()");
+
+  // Each clause consumes every row before the next one starts, so the second match sees the two
+  // records the first create made as well as the two it started with, and pairs each of its four
+  // with the two rows reaching it.
+  auto rows = this->Execute("MATCH () CREATE () WITH * MATCH () CREATE () RETURN count(*) AS rows");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 8);
+
+  auto total = this->Execute("MATCH (n) RETURN count(n) AS total");
+  ASSERT_EQ(total.size(), 1U);
+  EXPECT_EQ(total[0][0].ValueInt(), 12);
+}
+
 TYPED_TEST(QueryExecution, MissingOptionalIntoExpand) {
   // validating bug where expanding from Null (due to a preceeding optional
   // match) exhausts the expansion cursor, even if it's input is still not
