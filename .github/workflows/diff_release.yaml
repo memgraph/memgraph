@@ -84,6 +84,33 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: |
+          set -euo pipefail
+          payload=$(printf '{"organizationName":"CI - %s"}' "$(hostname)")
+          response=$(curl -sS --fail --retry 3 --retry-delay 5 --max-time 30 \
+            -X POST "$CI_LICENSE_API_ENDPOINT" \
+            -H "Authorization: Bearer $CI_LICENSE_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+          license_key=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("licenseKey") or "")' <<<"$response")
+          organization_name=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("organizationName") or "")' <<<"$response")
+          expiration_date=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("expirationDate") or "")' <<<"$response")
+          if [[ -z "$license_key" || -z "$organization_name" ]]; then
+            echo "::error::License API response is missing licenseKey or organizationName"
+            exit 1
+          fi
+          # Mask before the values can appear anywhere in the log.
+          echo "::add-mask::${license_key}"
+          echo "::add-mask::${organization_name}"
+          # Values written to GITHUB_ENV override the workflow-level env for later steps in this job.
+          echo "MEMGRAPH_ENTERPRISE_LICENSE=${license_key}" >> "$GITHUB_ENV"
+          echo "MEMGRAPH_ORGANIZATION_NAME=${organization_name}" >> "$GITHUB_ENV"
+          echo "Fetched enterprise license (expires ${expiration_date:-unknown})"
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
