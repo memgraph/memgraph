@@ -588,6 +588,7 @@ bool EdgeAccessor::GetVectorInto(PropertyId property, View view, std::vector<flo
   return true;
 }
 
+template <EmbeddingRead kEmbeddings>
 Result<void> EdgeAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
                                               std::span<PropertyValue> out, View view) const {
   MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
@@ -609,10 +610,14 @@ Result<void> EdgeAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordere
     auto guard = std::shared_lock{edge_.ptr->lock};
     deleted = edge_.ptr->deleted();
     edge_.ptr->properties.ExtractPropertyValuesMissingAsNull(ordered_properties, out);
-    // Reading one property at a time decodes, so reading a set of them has to as well.
-    auto const decoder = IndexedPropertyDecoder<Edge>{
-        .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = edge_.ptr};
-    for (auto &value : out) decoder.DecodeProperty(value);
+    // Reading one property at a time decodes, so reading a set of them has to as well. The index is
+    // read here, under the lock, because only the live value may be read from it: a value a delta
+    // carries below brings its own floats.
+    if constexpr (kEmbeddings == EmbeddingRead::Value) {
+      auto const decoder = IndexedPropertyDecoder<Edge>{
+          .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = edge_.ptr};
+      for (auto &value : out) decoder.DecodeProperty(value);
+    }
     delta = edge_.ptr->delta();
   }
 
@@ -630,6 +635,13 @@ Result<void> EdgeAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordere
   if (!for_deleted_ && deleted) return std::unexpected{Error::DELETED_OBJECT};
   return {};
 }
+
+// Two ways to treat an embedding and no others, so callers in other translation units get both from
+// here rather than the body.
+template Result<void> EdgeAccessor::ReadPropertyValues<EmbeddingRead::Value>(OrderedPropertyPaths const &,
+                                                                             std::span<PropertyValue>, View) const;
+template Result<void> EdgeAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
+                                                                                 std::span<PropertyValue>, View) const;
 
 std::vector<PropertyId> EdgeAccessor::VectorIndexedProperties() const {
   return transaction_->active_indices_->vector_edge_->IndexedProperties(edge_type_);

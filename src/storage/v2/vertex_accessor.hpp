@@ -20,6 +20,7 @@
 
 #include "storage/v2/config.hpp"
 #include "storage/v2/edge_direction.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/hops_limit.hpp"
 #include "storage/v2/view.hpp"
 #include "utils/small_vector.hpp"
@@ -97,7 +98,7 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
-  /// Like GetProperty, but an embedding stays its compact VectorIndexId reference instead of being reconstructed.
+  /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
 
@@ -119,13 +120,17 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> Properties(View view) const;
 
-  /// Like Properties, but embeddings stay compact VectorIndexId references.
+  /// Like Properties, with `EmbeddingRead::Reference` for every property at once.
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> PropertiesCompact(View view) const;
 
   /// Reads `ordered_properties` into `out`, one slot each, in one pass over the record. A property
   /// the vertex does not carry reads as Null, so the slots line up whatever it holds, and a buffer
   /// kept between rows reads a row without allocating.
+  ///
+  /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
+  /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
   Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
                                   View view) const;
 

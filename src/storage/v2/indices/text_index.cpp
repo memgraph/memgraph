@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <range/v3/all.hpp>
 #include "mgcxx_text_search.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
 #include "storage/v2/indices/text_index_utils.hpp"
@@ -114,7 +115,7 @@ void TextIndex::CreateIndex(const TextIndexSpec &index_info, storage::VerticesIt
       continue;
     }
     // Throws if the vertex cannot be read, as reading its properties one set at a time did.
-    v.ReadPropertyValues(ordered, values, View::NEW).value();
+    v.ReadPropertyValues<EmbeddingRead::Value>(ordered, values, View::NEW).value();
     auto fields = TextFieldsOf(ordered.paths(), values, name_id_mapper);
     TextIndex::AddNodeToTextIndex(
         v.Gid().AsInt(), std::move(fields.properties), std::move(fields.all_property_values), index_data.context);
