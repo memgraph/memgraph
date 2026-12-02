@@ -6014,9 +6014,20 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     };
 
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      auto const read = of_the_record([&](auto const &accessor) {
-        return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, self_.view_);
-      });
+      auto const read_at = [&](storage::View view) {
+        return of_the_record([&](auto const &accessor) {
+          return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, view);
+        });
+      };
+
+      auto read = read_at(self_.view_);
+      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+        // A record this command created is absent at the older view, and the lookups this stands in
+        // for answer such a record by reading it again at the newer one. Answering the same way
+        // keeps the pass from refusing a query that would otherwise return a row. A reference is
+        // still made at the view the lookup would have made it at, below.
+        read = read_at(storage::View::NEW);
+      }
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {

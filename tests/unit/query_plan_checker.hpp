@@ -12,6 +12,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <climits>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -351,16 +352,29 @@ class ExpectCacheProperties : public OpChecker<CacheProperties> {
   /// One pass may read several symbols, each with its own properties, in the order they were met.
   explicit ExpectCacheProperties(std::vector<std::pair<std::string, size_t>> groups) : groups_(std::move(groups)) {}
 
+  /// Which properties one symbol's pass reads, for a test that a pass of the same size reading
+  /// other properties would otherwise satisfy. Unordered, since a pass settles its read order from
+  /// the properties rather than from the lookups it was built from.
+  ExpectCacheProperties(std::string input_symbol_name, std::vector<storage::PropertyId> properties)
+      : groups_{{std::move(input_symbol_name), properties.size()}}, exactly_{std::move(properties)} {}
+
   void ExpectOp(CacheProperties &op, const SymbolTable &) override {
     ASSERT_EQ(op.groups_.size(), groups_.size());
     for (size_t group = 0; group != groups_.size(); ++group) {
       EXPECT_EQ(op.groups_[group].input_symbol().name(), groups_[group].first);
       EXPECT_EQ(op.groups_[group].properties().size(), groups_[group].second);
     }
+
+    if (!exactly_) return;
+    ASSERT_EQ(op.groups_.size(), 1U) << "the properties are named for one symbol";
+    auto read = std::vector<storage::PropertyId>{};
+    for (auto const &cached : op.groups_[0].properties()) read.push_back(cached.property_id);
+    EXPECT_THAT(read, ::testing::UnorderedElementsAreArray(*exactly_));
   }
 
  private:
   std::vector<std::pair<std::string, size_t>> groups_;
+  std::optional<std::vector<storage::PropertyId>> exactly_;
 };
 
 using ExpectExpand = OpChecker<Expand>;

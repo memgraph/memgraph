@@ -9561,6 +9561,11 @@ TYPED_TEST(TestPlanner, CachePropertiesAFilterReadingOnePropertyTwice) {
 
 // A pass reads the properties every row asks for and leaves out the one only some rows reach, so
 // the lookup behind the short circuit keeps reading the record while the other two read slots.
+//
+// Both properties the pass reads are named inside the disjunction, one in each operand. A pass that
+// declined to look inside one would therefore find a single lookup and be worth nothing, which is
+// what makes the pass here evidence that the operand a row always reaches was told apart from the
+// one it may not.
 TYPED_TEST(TestPlanner, CachePropertiesLeavesOutAPropertyBehindAShortCircuit) {
   CachePropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
@@ -9569,15 +9574,17 @@ TYPED_TEST(TestPlanner, CachePropertiesLeavesOutAPropertyBehindAShortCircuit) {
   auto behind = PROPERTY_PAIR(dba, "c");
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                   RETURN(PROPERTY_LOOKUP(dba, "n", reached),
-                          AS("x"),
-                          PROPERTY_LOOKUP(dba, "n", also_reached),
+                   RETURN(PROPERTY_LOOKUP(dba, "n", also_reached),
                           AS("y"),
                           OR(LESS(PROPERTY_LOOKUP(dba, "n", reached), LITERAL(0)), PROPERTY_LOOKUP(dba, "n", behind)),
                           AS("z"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectCacheProperties("n", 2), ExpectProduce());
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectCacheProperties("n", {reached.second, also_reached.second}),
+            ExpectProduce());
 }
 
 // The filter's pass leaves the property in a slot that every row reaching the projection has

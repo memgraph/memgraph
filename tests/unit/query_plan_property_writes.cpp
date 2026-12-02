@@ -81,6 +81,25 @@ TEST_F(PropertyWritesOfAHiddenBranch, Conditional) {
   ExpectAnswersForEverything(op);
 }
 
+/// A filter's pattern filters are branches the walk does not reach from its input, so a write in
+/// one is a write the filter has to answer for. Asked of the branch rather than assumed either
+/// way, so a predicate holding a read-only pattern keeps the savings a write would cost it.
+TEST_F(PropertyWritesOfAHiddenBranch, AFilterAnswersForAWriteInAPatternFilter) {
+  auto const written = storage.GetPropertyIx("written_behind_the_pattern");
+  auto *lhs = storage.Create<PropertyLookup>(storage.Create<Identifier>("n"), written);
+  auto const writes_in_the_branch = std::shared_ptr<LogicalOperator>{
+      std::make_shared<plan::SetProperty>(NoInput(), memgraph::storage::PropertyId::FromUint(0), lhs, LITERAL(1))};
+  auto const op = Filter{NoInput(), std::vector<std::shared_ptr<LogicalOperator>>{writes_in_the_branch}, LITERAL(true)};
+
+  EXPECT_TRUE(PropertyWritesOf(op).MayWrite(AstPropertyIndex{written}));
+}
+
+TEST_F(PropertyWritesOfAHiddenBranch, AFilterWhosePatternFilterOnlyReadsAnswersForNothing) {
+  auto const op = Filter{NoInput(), std::vector<std::shared_ptr<LogicalOperator>>{EmptyBranch()}, LITERAL(true)};
+
+  EXPECT_FALSE(PropertyWritesOf(op).MayWrite(AstPropertyIndex{storage.GetPropertyIx("p")}));
+}
+
 /// The counterpart, so the tests above are known to be testing something: an operator with one
 /// input and nothing hidden behind it answers for nothing, and a property nobody writes is not
 /// reported as written.

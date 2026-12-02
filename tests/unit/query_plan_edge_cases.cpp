@@ -474,8 +474,39 @@ TYPED_TEST(QueryExecution, ADeletedRecordRefusesWithFlagOn) {
   CHECK_A_DELETED_RECORD_REFUSES("WITH n WHERE n.a > 0 AND n.a < 10 RETURN n.a AS a");
 }
 
-/// A predicate tests a record as it stood when the row was produced, which is before a write above
-/// the filter has run for any later row. Two paths into one record therefore both reach the write,
+/// A record this command created does not exist at the view a filter reads, and a lookup answers
+/// anyway by reading it again at the other view. A pass stands in for those lookups, so it has to
+/// answer as they would rather than refuse.
+#define CHECK_A_RECORD_THIS_COMMAND_CREATED_IS_READ()                                                           \
+  do {                                                                                                          \
+    this->Execute("MATCH (n) DETACH DELETE n");                                                                 \
+    /* The second merge matches on two properties, so it reads `a.p` twice, and `a` is the record the */        \
+    /* first merge has just created.                                                                  */        \
+    auto merged = this->Execute("MERGE (a {p: 5000}) MERGE (b {q: a.p, s: a.p}) RETURN b.q AS q, b.s AS s");    \
+    ASSERT_EQ(merged.size(), 1);                                                                                \
+    EXPECT_EQ(merged[0][0].ValueInt(), 5000);                                                                   \
+    EXPECT_EQ(merged[0][1].ValueInt(), 5000);                                                                   \
+                                                                                                                \
+    this->Execute("MATCH (n) DETACH DELETE n");                                                                 \
+    /* No record the command found passes the predicate, so the only one the scan reaches with it is */         \
+    /* the one the command created.                                                                  */         \
+    auto existed = this->Execute("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE m.a > 0 AND m.a < 5 } AS e"); \
+    ASSERT_EQ(existed.size(), 1);                                                                               \
+    EXPECT_TRUE(existed[0][0].ValueBool());                                                                     \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ARecordThisCommandCreatedIsReadWithFlagOff) {
+  CachePropertiesFlagGuard guard{false};
+  CHECK_A_RECORD_THIS_COMMAND_CREATED_IS_READ();
+}
+
+TYPED_TEST(QueryExecution, ARecordThisCommandCreatedIsReadWithFlagOn) {
+  CachePropertiesFlagGuard guard{true};
+  CHECK_A_RECORD_THIS_COMMAND_CREATED_IS_READ();
+}
+
+/// A predicate tests a record as this command found it, which is before a write above the filter
+/// has run for any row. Two paths into one record therefore both reach the write,
 /// whether the predicate read the record itself or a slot filled for it.
 #define CHECK_A_WRITE_ABOVE_A_FILTER_LEAVES_ITS_READS_ALONE()                                                   \
   do {                                                                                                          \

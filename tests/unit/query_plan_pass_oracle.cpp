@@ -140,6 +140,31 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
   return shapes;
 }
 
+/// Shapes where a record this command created is the one whose properties are read.
+///
+/// Written out rather than crossed with the axes above, because a read clause following a write one
+/// is given the writes already made, which puts the record back within reach of the view a
+/// predicate reads and leaves the shape proving nothing. What is left is the two places that read
+/// a record the same command made: the second of two merges, and a pattern the subquery of a
+/// projection matches.
+std::vector<std::string> ShapesReadingARecordThisCommandMade() {
+  return {
+      // No planted record carries this property, so the first merge creates the record the second
+      // one reads twice.
+      "MERGE (m {p: 150}) MERGE (n {q: m.p, s: m.p}) RETURN n.q AS x",
+      // The same shape against a record the first merge finds rather than makes, so the pair says
+      // whether the two arms differ over a created record or over every record.
+      "MERGE (m {p: 3}) MERGE (n {q: m.p, s: m.p}) RETURN n.q AS x",
+      // No planted record passes this predicate, so the only record the scan reaches with it is the
+      // one this command created.
+      "CREATE ({id: 9, p: 150, q: 150}) RETURN EXISTS { MATCH (m) WHERE m.p > 100 AND m.p < 200 } AS x",
+      "CREATE ({id: 9, p: 150, q: 150}) RETURN COUNT { MATCH (m) WHERE m.p > 100 AND m.p < 200 } AS x",
+      // Planted records pass as well, so one pass answers for both a record this command made and
+      // records it found.
+      "CREATE ({id: 9, p: 150, q: 150}) RETURN COUNT { MATCH (m) WHERE m.p > 1 AND m.p < 200 } AS x",
+  };
+}
+
 }  // namespace
 
 /// Reading a set of properties in one pass must answer what reading them one at a time answers, for
@@ -155,5 +180,20 @@ TYPED_TEST(PassOracle, OnePassAnswersWhatOneLookupAtATimeAnswers) {
     EXPECT_EQ(lookups.rows, pass.rows) << query;
     EXPECT_EQ(lookups.graph, pass.graph) << query;
     EXPECT_EQ(lookups.refusal, pass.refusal) << query;
+  }
+}
+
+/// A record this command created is absent at the view a predicate reads, and a lookup answers it
+/// by reading the record again at the view the write left it in. One pass stands in for those
+/// lookups, so it has to answer rather than refuse.
+TYPED_TEST(PassOracle, OnePassAnswersForARecordThisCommandMade) {
+  for (const auto &query : ShapesReadingARecordThisCommandMade()) {
+    const auto lookups = this->RunWith(false, query);
+    const auto pass = this->RunWith(true, query);
+
+    EXPECT_EQ(lookups.rows, pass.rows) << query;
+    EXPECT_EQ(lookups.graph, pass.graph) << query;
+    EXPECT_EQ(lookups.refusal, pass.refusal) << query;
+    EXPECT_TRUE(pass.refusal.empty()) << "a pass refused a record this command made: " << query;
   }
 }

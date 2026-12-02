@@ -51,8 +51,6 @@ class PropertyWrites {
 
   void NoteEverything() { everything_ = true; }
 
-  [[nodiscard]] auto Nothing() const -> bool { return !everything_ && properties_.empty(); }
-
   [[nodiscard]] auto MayWrite(AstPropertyIndex property) const -> bool {
     return everything_ || std::ranges::find(properties_, property) != properties_.end();
   }
@@ -72,6 +70,10 @@ class PropertyWrites {
 /// both answer for everything. That costs a saving where a plan writes, and never an answer.
 template <class TOperator>
 struct OperatorWrites;
+
+/// Declared here so an operator holding a branch can ask this of it rather than answer for
+/// everything. Defined below, once the table every answer goes through is built.
+inline void NotePropertyWrites(LogicalOperator const &op, PropertyWrites &writes);
 
 namespace impl {
 
@@ -108,7 +110,20 @@ MG_PROPERTY_WRITES(ScanAllByPointWithinbbox, WritesNothing);
 MG_PROPERTY_WRITES(Expand, WritesNothing);
 MG_PROPERTY_WRITES(ExpandVariable, WritesNothing);
 MG_PROPERTY_WRITES(ConstructNamedPath, WritesNothing);
-MG_PROPERTY_WRITES(Filter, WritesNothing);
+
+template <>
+struct OperatorWrites<Filter> {
+  /// A pattern filter is a plan of its own, reached from the filter rather than from its input, so
+  /// the walk up the inputs never arrives there. Asked of each such plan instead of assumed either
+  /// way: a predicate holding only a read keeps what a slot saves it, and one holding a write says
+  /// so.
+  static void Note(Filter const &op, PropertyWrites &writes) {
+    for (auto const &pattern_filter : op.pattern_filters_) {
+      if (pattern_filter) NotePropertyWrites(*pattern_filter, writes);
+    }
+  }
+};
+
 MG_PROPERTY_WRITES(Produce, WritesNothing);
 MG_PROPERTY_WRITES(Delete, WritesEverything);
 

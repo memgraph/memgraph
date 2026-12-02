@@ -1361,8 +1361,9 @@ class CachedPropertyGroup {
 ///
 /// `view` is the one the operator this pass reads for evaluates at, so a slot holds what that
 /// operator's own lookup would have read. The two differ for a record this command has written, and
-/// a filter tests a row against the record as the row was produced where a projection returns what
-/// the row's own writes left.
+/// a filter tests a row against the record as this command found it where a projection returns what
+/// the row's own writes left. A record this command created is absent at the older view, which a
+/// lookup answers by reading it again at the newer one, and so does a pass.
 class CacheProperties : public memgraph::query::plan::LogicalOperator {
  public:
   static const utils::TypeInfo kType;

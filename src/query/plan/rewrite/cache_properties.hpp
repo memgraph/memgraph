@@ -667,7 +667,8 @@ class CachePropertiesRewriter final : public HierarchicalLogicalOperatorVisitor 
   /// another read.
   PropertyWrites writes_;
   /// What each pass this rewrite hung leaves in the frame, so an operator above can read a slot
-  /// rather than the record again.
+  /// rather than the record again. Keyed by address, which holds because this rewrite only ever
+  /// adds a pass to the plan it is walking, and is itself gone before that plan runs.
   std::map<LogicalOperator const *, PropertyLookupCacher::AssignedSlots> slots_filled_by_;
 };
 
