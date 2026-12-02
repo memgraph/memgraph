@@ -779,6 +779,38 @@ Result<PropertyValue> VertexAccessor::GetProperty(PropertyId property, View view
   return GetPropertyImpl<false>(property, view, nullptr);
 }
 
+Result<PropertyValue> VertexAccessor::GetProperty(PropertyId property, BeforeCommand coordinate) const {
+  bool exists = true;
+  bool deleted = false;
+  Delta *delta = nullptr;
+  VertexReadLock read_lock{vertex_};
+  auto value = [&]() -> PropertyValue {
+    auto const guard = read_lock.AcquireLock();
+    deleted = vertex_->deleted();
+    delta = vertex_->delta();
+    return vertex_->properties.GetProperty(
+        property,
+        IndexedPropertyDecoder<Vertex>{
+            .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = vertex_});
+  }();
+
+  if (delta && transaction_->isolation_level != IsolationLevel::READ_UNCOMMITTED) [[unlikely]] {
+    ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &value, property](const Delta &delta) {
+      // clang-format off
+      DeltaDispatch(delta, utils::ChainedOverloaded{
+        Deleted_ActionMethod(deleted),
+        Exists_ActionMethod(exists),
+        PropertyValue_ActionMethod(value, property)
+      });
+      // clang-format on
+    });
+  }
+
+  if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
+  if (!for_deleted_ && deleted) return std::unexpected{Error::DELETED_OBJECT};
+  return std::move(value);
+}
+
 Result<PropertyValue> VertexAccessor::GetPropertyCompact(PropertyId property, View view) const {
   return GetPropertyImpl<true>(property, view, nullptr);
 }

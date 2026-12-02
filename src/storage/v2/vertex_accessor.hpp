@@ -98,6 +98,10 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
+  /// Like GetProperty, naming which of this transaction's own commands the read may see rather than
+  /// choosing between this command and the one before it.
+  Result<PropertyValue> GetProperty(PropertyId property, BeforeCommand coordinate) const;
+
   /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
