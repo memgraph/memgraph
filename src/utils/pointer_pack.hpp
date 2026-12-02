@@ -36,8 +36,8 @@ class PointerPack {
   void Store(uintptr_t value) { std::atomic_ref<uintptr_t>(storage_).store(value, std::memory_order_relaxed); }
 
   uintptr_t Load() const {
-#ifdef MG_ENTERPRISE
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast) -- atomic_ref needs a non-const T&; the object is mutable.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast) -- atomic_ref needs a non-const T&; PointerPack is never
+    // defined const.
     return std::atomic_ref<uintptr_t>(const_cast<uintptr_t &>(storage_)).load(std::memory_order_relaxed);
   }
 
@@ -83,13 +83,13 @@ class PointerPack {
     std::atomic_ref<uintptr_t>(storage_).fetch_and(~(1UL << Pos), std::memory_order_relaxed);
   }
 
-  /// Lock-free replace of the pointer, preserving flag bits set concurrently.
-  void AtomicSetPtr(T *ptr) {
-    std::atomic_ref<uintptr_t> ref(storage_);
-    auto cur = ref.load(std::memory_order_relaxed);
-    while (!ref.compare_exchange_weak(
-        cur, reinterpret_cast<uintptr_t>(ptr) | (cur & kFlagsMask), std::memory_order_relaxed)) {
-    }
+  /// Lock-free RMW: nulls the pointer and clears the flag bits at @p ClearPos in one step, keeping every other flag
+  /// (a concurrent AtomicSetBit is never lost).
+  template <int... ClearPos>
+  void AtomicClearPtr() {
+    static_assert(((ClearPos >= 0 && ClearPos < NumFlagBits) && ...));
+    constexpr uintptr_t kKeep = kFlagsMask & ~((uintptr_t{0} | ... | (uintptr_t{1} << ClearPos)));
+    std::atomic_ref<uintptr_t>(storage_).fetch_and(kKeep, std::memory_order_relaxed);
   }
 
   /// Lock-free read of the bit at @p Pos. Relaxed: a non-torn flag only, no ordering with prior writes.

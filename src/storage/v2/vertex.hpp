@@ -70,8 +70,7 @@ struct Vertex {
   // Fast-discard cleanup, runs without `lock`; enterprise must not lose a concurrent SetBranched.
   void ClearDeltaUnlocked() {
 #ifdef MG_ENTERPRISE
-    delta_.AtomicSetPtr(nullptr);
-    delta_.AtomicClearBit<kNonSeqDeltasBit>();
+    delta_.AtomicClearPtr<kNonSeqDeltasBit>();
 #else
     SetDelta(nullptr);
     set_has_uncommitted_non_sequential_deltas(false);
