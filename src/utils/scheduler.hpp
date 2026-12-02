@@ -22,6 +22,14 @@
 
 namespace memgraph::utils {
 
+// The first start + k * pause that is not before now.
+inline auto NextDue(std::chrono::system_clock::time_point start, std::chrono::milliseconds pause,
+                    std::chrono::system_clock::time_point now) -> std::chrono::system_clock::time_point {
+  if (start >= now) return start;
+  auto const behind = now - start;
+  return start + (behind / pause + (behind % pause != std::chrono::system_clock::duration::zero())) * pause;
+}
+
 struct SchedulerInterval {
   SchedulerInterval() = default;
 

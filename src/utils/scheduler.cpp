@@ -15,10 +15,8 @@
 #include <charconv>
 #include <ctime>
 #include <optional>
-#include <ranges>
 #include <sstream>
 #include <utility>
-#include <vector>
 
 #include "croncpp.h"
 #include "utils/logging.hpp"
@@ -66,15 +64,8 @@ void Scheduler::SetInterval_(std::chrono::milliseconds pause,
                              std::optional<std::chrono::system_clock::time_point> start_time) {
   DMG_ASSERT(pause > std::chrono::milliseconds(0), "Pause is invalid. Expected > 0, got {}.", pause.count());
 
-  // Setup
-  std::chrono::system_clock::time_point next_execution;
   const auto now = std::chrono::system_clock::now();
-  if (start_time) {
-    while (*start_time < now) *start_time += pause;
-    next_execution = *start_time;
-  } else {
-    next_execution = now;
-  }
+  auto next_execution = start_time ? NextDue(*start_time, pause, now) : now;
 
   // Function to calculate next
   *find_next_.Lock() = [=](const auto &now, const bool incr) mutable {
@@ -124,15 +115,6 @@ auto NextCronFire(cron::cronexpr const &cron, std::chrono::system_clock::time_po
   }
 }
 
-// The smallest distance between two set bits, counting the wrap from the last back to the first.
-std::optional<std::size_t> ShortestGap(std::string_view bits) {
-  auto const set = std::views::iota(0UZ, bits.size()) | std::views::filter([bits](auto i) { return bits[i] == '1'; }) |
-                   std::ranges::to<std::vector>();
-  if (set.size() < 2) return std::nullopt;
-  auto gap = bits.size() - set.back() + set.front();
-  for (auto const [lhs, rhs] : set | std::views::pairwise) gap = std::min(gap, rhs - lhs);
-  return gap;
-}
 }  // namespace
 
 void Scheduler::SetInterval_(std::string_view cron_expr) {
@@ -188,10 +170,9 @@ SchedulerInterval SchedulerInterval::AsPeriod(std::chrono::system_clock::time_po
   std::string minutes;
   std::string hours;
   fields >> seconds >> minutes >> hours;
-  for (auto const &[bits, unit] : {std::pair{std::string_view{seconds}, 1s}, {minutes, 1min}, {hours, 1h}}) {
-    if (auto const gap = ShortestGap(bits)) return SchedulerInterval{*gap * unit, next};
-  }
-  return SchedulerInterval{24h, next};
+  auto const fires_a_day =
+      std::ranges::count(seconds, '1') * std::ranges::count(minutes, '1') * std::ranges::count(hours, '1');
+  return SchedulerInterval{std::chrono::milliseconds{24h} / fires_a_day, next};
 }
 
 // Checking stop_possible() is necessary because otherwise calling IsRunning

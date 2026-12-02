@@ -47,6 +47,7 @@
 #include "utils/settings.hpp"
 #include "utils/string.hpp"
 #include "utils/synchronized.hpp"
+#include "utils/temporal.hpp"
 #include "utils/timezone.hpp"
 
 namespace {
@@ -313,9 +314,12 @@ void LogCronScheduleWithoutLicense() {
     spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
     return;
   }
-  spdlog::error("{} Until the license is valid, snapshots are taken every {} seconds.",
+  spdlog::error("{} Until the license is valid, snapshots are taken every {} seconds, starting at {}.",
                 kCronSnapshotNeedsLicense,
-                std::chrono::duration_cast<std::chrono::seconds>(period->period).count());
+                std::chrono::duration_cast<std::chrono::seconds>(period->period).count(),
+                memgraph::utils::LocalDateTime{
+                    memgraph::utils::NextDue(*period->start_time, period->period, std::chrono::system_clock::now())}
+                    .ToStringWTZ());
 }
 
 auto ToLLEnum(std::string_view val) {
