@@ -94,9 +94,10 @@ def test_ttl_on_resumed_tenant_deletes_nothing_without_licence(request):
     execute_and_fetch_all(cursor, "RESUME DATABASE tenant;")
     execute_and_fetch_all(cursor, "USE DATABASE tenant;")
 
+    expiry = execute_and_fetch_all(cursor, "RETURN timestamp() + 10000000;")[0][0]
+    execute_and_fetch_all(cursor, f"UNWIND range(1, 10) AS i CREATE (:TTL {{ttl: {expiry}}});")
     set_organization_name(cursor, ORGANIZATION_NAME + "-invalid")
-    execute_and_fetch_all(cursor, "UNWIND range(1, 10) AS i CREATE (:TTL {ttl: 0});")
-    time.sleep(3)
+    mg_sleep_and_assert(True, lambda: execute_and_fetch_all(cursor, "RETURN timestamp();")[0][0] > expiry + 2000000)
     assert ttl_nodes(cursor) == 10
 
     set_organization_name(cursor, ORGANIZATION_NAME)

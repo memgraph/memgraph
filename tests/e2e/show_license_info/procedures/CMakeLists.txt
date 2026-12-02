@@ -1,0 +1,1 @@
+copy_show_license_info_e2e_python_files(tenant_write.py)
