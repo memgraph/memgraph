@@ -31,7 +31,7 @@ namespace memgraph::storage {
 /// caller to apply the deltas.
 /// @return number of deltas that were processed
 template <typename TCallback>
-inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delta *delta, View view,
+inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delta *delta, BeforeCommand coordinate,
                                       const TCallback &callback) {
   // Avoid work if no deltas or
   // IsolationLevel::READ_UNCOMMITTED, where deltas are never applied
@@ -69,24 +69,14 @@ inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delt
       }
     }
 
-    // We shouldn't undo our newest changes because the user requested a NEW
-    // view of the database.
+    // A delta this read is allowed to see is not undone. The coordinate says which of our own
+    // commands those are, so the two views differ only in the number they carry: `OLD` excludes
+    // this command, `NEW` includes it.
     auto cid = delta->command_id;
-    if (view == View::NEW && ts == commit_timestamp && cid <= transaction->command_id) {
-      if (is_delta_non_sequential) {
-        delta = delta->next.load(std::memory_order_acquire);
-        continue;
-      } else {
-        break;
-      }
-    }
-
-    // We shouldn't undo our older changes because the user requested a OLD view
-    // of the database.
-    if (view == View::OLD && ts == commit_timestamp &&
-        (cid < transaction->command_id ||
+    if (ts == commit_timestamp &&
+        (cid < coordinate.command ||
          // This check is used for on-disk storage. The vertex is valid only if it was deserialized in this transaction.
-         (cid == transaction->command_id && delta->action == Delta::Action::DELETE_DESERIALIZED_OBJECT))) {
+         (cid == coordinate.command && delta->action == Delta::Action::DELETE_DESERIALIZED_OBJECT))) {
       if (is_delta_non_sequential) {
         delta = delta->next.load(std::memory_order_acquire);
         continue;
@@ -103,6 +93,18 @@ inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delt
     delta = delta->next.load(std::memory_order_acquire);
   }
   return n_processed;
+}
+
+/// Which commands a `view` lets a read see. `OLD` is every command before this one and `NEW` is
+/// those and this one, so the pair names two adjacent coordinates and nothing else.
+[[nodiscard]] inline BeforeCommand CoordinateOf(Transaction const *transaction, View view) {
+  return BeforeCommand{view == View::NEW ? transaction->command_id + 1 : transaction->command_id};
+}
+
+template <typename TCallback>
+inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delta *delta, View view,
+                                      const TCallback &callback) {
+  return ApplyDeltasForRead(transaction, delta, CoordinateOf(transaction, view), callback);
 }
 
 /// This function prepares the object for a write. It checks whether there are
