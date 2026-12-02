@@ -123,6 +123,8 @@ class NameIdMapper {
     counter_.store(0, std::memory_order_release);
   }
 
+  uint64_t IdBlockCount() { return name_to_id_.gc_block_count() + id_to_name_.gc_block_count(); }
+
  protected:
   std::optional<std::reference_wrapper<const std::string>> MaybeIdToName(uint64_t id) const {
     auto id_to_name_acc = id_to_name_.access();

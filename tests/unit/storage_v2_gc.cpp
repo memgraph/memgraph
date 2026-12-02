@@ -13,7 +13,9 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -26,6 +28,7 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage_v2_gc_metrics_fixture.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/skip_list.hpp"
 
 using testing::UnorderedElementsAre;
 
@@ -1936,4 +1939,20 @@ TEST(StorageV2Gc, ConcurrentDeleteAndGcUAFSmoke) {
     ASSERT_TRUE(vf.has_value());
     EXPECT_EQ(vf->OutEdges(ms::View::OLD)->edges.size(), 0);
   }
+}
+
+// Readers reach the name mapper's lists through const accessors, which never free accessor-id blocks.
+TEST(StorageV2Gc, FreeMemoryReleasesNameMapperIdBlocks) {
+  std::unique_ptr<ms::Storage> store(
+      std::make_unique<ms::InMemoryStorage>(ms::Config{.gc = {.type = ms::Config::Gc::Type::NONE}}));
+  const auto label = store->NameToLabel("label");
+  constexpr uint64_t kIdsInBlock = memgraph::utils::kSkipListGcBlockSize * 64;
+  for (uint64_t i = 0; i < 4 * kIdsInBlock; ++i) {
+    ASSERT_EQ(store->LabelToName(label), "label");
+  }
+  ASSERT_GE(store->name_id_mapper_->IdBlockCount(), 5);
+
+  store->FreeMemory();
+
+  EXPECT_LE(store->name_id_mapper_->IdBlockCount(), 2);
 }
