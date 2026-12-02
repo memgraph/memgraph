@@ -1149,7 +1149,7 @@ TEST_F(LockFreeReadSnapshotRecovery, ForkPinInsideCommitWindow_ExcludesTheInFlig
   EXPECT_EQ(store->VertexStoreSize(), 0U);
 }
 
-// With a live pin and no active transactions GC must not take the idle free-immediately path (narrowing ON).
+// GC must not unlink a commit made after a live pin (narrowing ON).
 TEST_F(LockFreeReadSnapshotRecovery, ForkPinBlocksGcIdleShortcut_ON) {
   auto store = MakeWalStorageManualGc(storage_directory);
   const auto victim = CreateVertexWithProp(*store, 1);
