@@ -1950,9 +1950,6 @@ TEST(StorageV2Gc, FreeMemoryReleasesNameMapperIdBlocks) {
   for (uint64_t i = 0; i < 4 * kIdsInBlock; ++i) {
     ASSERT_EQ(store->LabelToName(label), "label");
   }
-  // Holds while ReleaseId never frees blocks; a fix inside SkipListGc must drop this precondition.
-  ASSERT_GE(store->name_id_mapper_->IdBlockCount(), 5);
-
   store->FreeMemory();
 
   EXPECT_LE(store->name_id_mapper_->IdBlockCount(), 2);
