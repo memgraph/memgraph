@@ -1418,7 +1418,13 @@ int main(int argc, char **argv) {
     spdlog::trace("Shutting down websocket server");
     websocket_server.Shutdown();
 #ifdef MG_ENTERPRISE
-    std::visit([](auto &s) { s.Shutdown(); }, metrics_server);
+    // A scrape reads the coordinator, so the metrics server must finish its running scrape before the reset below.
+    std::visit(
+        [](auto &s) {
+          s.Shutdown();
+          s.AwaitShutdown();
+        },
+        metrics_server);
     if (coordinator_state && coordinator_state->IsCoordinator()) {
       // Coordinator instance destruction will handle the complete shutdown
       coordinator_state.reset();
@@ -1477,9 +1483,6 @@ int main(int argc, char **argv) {
   interpreter_context_.UnregisterDropDrainHook();
   websocket_server.AwaitShutdown();
   memgraph::memory::UnsetHooks();
-#ifdef MG_ENTERPRISE
-  std::visit([](auto &s) { s.AwaitShutdown(); }, metrics_server);
-#endif
 
   if (!is_coordinator_instance) {
     try {
