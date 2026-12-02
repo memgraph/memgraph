@@ -11742,6 +11742,9 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
 void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
                             TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
                             storage::Storage::Accessor &user_transaction) {
+  // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
+  // waiting for it cannot close a cycle with a pending UNIQUE.
+  std::lock_guard const one_run_at_a_time{db_acc->after_commit_triggers_mutex()};
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
     if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
