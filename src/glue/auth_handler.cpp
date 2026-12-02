@@ -518,11 +518,11 @@ std::vector<std::vector<memgraph::query::TypedValue>> ShowUserPropertyPermission
   auto const user_edge_types = user.GetUserPropertyEdgeTypePermissions(db_name);
   auto const role_edge_types = user.GetRolePropertyEdgeTypePermissions(db_name);
   std::vector<std::vector<memgraph::query::TypedValue>> result;
-  EmitPropertyPermissions(Merge(user_labels, role_labels),
+  EmitPropertyPermissions(user.GetPropertyLabelPermissions(db_name),
                           {{&user_labels, "USER"}, {&role_labels, "ROLE"}},
                           memgraph::auth::PropertyEntityKind::NODE,
                           result);
-  EmitPropertyPermissions(Merge(user_edge_types, role_edge_types),
+  EmitPropertyPermissions(user.GetPropertyEdgeTypePermissions(db_name),
                           {{&user_edge_types, "USER"}, {&role_edge_types, "ROLE"}},
                           memgraph::auth::PropertyEntityKind::EDGE,
                           result);
