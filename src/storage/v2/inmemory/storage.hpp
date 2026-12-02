@@ -878,7 +878,7 @@ class InMemoryStorage final : public Storage {
   // Min of version_fork_pins_ (kNoForkPin when empty); written under the lock so readers skip it.
   static constexpr uint64_t kNoForkPin = std::numeric_limits<uint64_t>::max();
 
-  // Oldest live fork pin, or kNoForkPin if none; the bound GC and fast-discard clamp to.
+  // Oldest live fork pin, or kNoForkPin if none; the bound GC's unlink horizon and fast-discard clamp to.
   uint64_t OldestForkPin() const;
 #endif
 
@@ -1278,7 +1278,7 @@ class InMemoryStorage final : public Storage {
   // published watermark + 1.
   uint64_t MintForkTsLocked();
 
-  // Live branch fork points (multiset: pins may share a fork_ts); GC's horizon is clamped to the oldest.
+  // Live branch fork points (multiset: pins may share a fork_ts); GC's unlink horizon is clamped to the oldest.
   utils::SpinLock version_fork_pin_lock_;
   std::multiset<uint64_t> version_fork_pins_;
   std::atomic<uint64_t> oldest_fork_pin_{kNoForkPin};

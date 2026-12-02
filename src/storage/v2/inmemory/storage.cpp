@@ -3131,8 +3131,7 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
 
 #ifdef MG_ENTERPRISE
 uint64_t InMemoryStorage::MintForkTsLocked() {
-  // The fork consumes its own timestamp like a transaction start: no reader or writer shares it, and the GC idle
-  // shortcut (mark_timestamp == OldestActive) cannot fire while a pin exists, since mark_timestamp > the pin.
+  // The fork consumes its own timestamp like a transaction start: no reader or writer shares it.
   // No transaction owns the id, so it is finished at once and OldestActive does not stall on it (the fork pin, not
   // the commit log, protects the history).
   const uint64_t id = timestamp_++;
@@ -3411,13 +3410,15 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
     }
   }
 
-#ifdef MG_ENTERPRISE
-  oldest_active_start_timestamp = std::min(oldest_active_start_timestamp, OldestForkPin());
-#endif
-
   // Horizon for the unlink gate, chain trim and index/constraint sweeps. A txn that began inside the front
   // commit window reads at that commit's ts, so the horizon must not pass it. OFF: identical to master.
   uint64_t visibility_horizon = oldest_active_start_timestamp;
+#ifdef MG_ENTERPRISE
+  // A reader at a fork pin undoes every delta committed at or after it, so nothing may be unlinked past the oldest
+  // pin. Freeing already-unlinked buffers waits only for readers (oldest_active_start_timestamp), not for pins.
+  // Must be read after commit_log_->OldestActive() above: a pin registered in between is then still seen.
+  visibility_horizon = std::min(visibility_horizon, OldestForkPin());
+#endif
   if (config_.experimental_commit_lock_narrowing) {
     auto const engine_guard = std::scoped_lock{engine_lock_};
     while (!commit_windows_.empty() && commit_windows_.front().end_ts <= raw_oldest_active) {

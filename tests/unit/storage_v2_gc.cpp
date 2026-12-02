@@ -1998,23 +1998,60 @@ TEST_F(StorageV2GcMetricsTest, ForkPin_OldestActiveSkipsForkId) {
   EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
 }
 
-// A transaction committed while an older reader is open keeps its deltas (no fast-discard). Once the reader closes and
-// a fork is pinned, no transaction is active, so only the pin stops GC from taking the idle free-immediately path:
-// the unlinked deltas stay queued while pinned and are freed after release.
-TEST_F(StorageV2GcMetricsTest, ForkPin_GcIdleShortcutDoesNotFireWhilePinned) {
+// Only unlinking waits for the pin. Deltas committed below it are freed while it is live (no transaction is active);
+// a commit above it stays retained until release.
+TEST_F(StorageV2GcMetricsTest, ForkPin_GarbageBelowPinFreedWhilePinned) {
   auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
   auto older = storage->Access(memgraph::storage::READ);
-  {
+  const auto commit_vertex = [&] {
     auto acc = storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
+  };
+  commit_vertex();
   ASSERT_LT(0, handles().unreleased_delta_objects.Value()) << "the open reader must keep the committed deltas";
   older.reset();
   const uint64_t fork_ts = mem_storage->RegisterForkPin();
   RunGc(*storage);
-  EXPECT_LT(0, handles().unreleased_delta_objects.Value()) << "unlinked garbage was freed while the fork was pinned";
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value()) << "garbage below the pin must be freed while pinned";
+
+  commit_vertex();
+  RunGc(*storage);
+  EXPECT_LT(0, handles().unreleased_delta_objects.Value()) << "a commit above the pin must stay retained";
   mem_storage->ReleaseForkPin(fork_ts);
+  RunGc(*storage);
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+}
+
+// Releasing the older of two pins frees the history only it needed, while the newer pin is still live.
+TEST_F(StorageV2GcMetricsTest, ForkPin_ReleasingOlderPinFreesItsGarbage) {
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
+  const auto add_label = [&](memgraph::storage::Gid gid, const std::string &name) {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto v = acc->FindVertex(gid, memgraph::storage::View::OLD);
+    ASSERT_TRUE(v.has_value());
+    ASSERT_TRUE(v->AddLabel(acc->NameToLabel(name)).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  };
+  memgraph::storage::Gid v_gid;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    v_gid = acc->CreateVertex().Gid();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  const uint64_t ts_a = mem_storage->RegisterForkPin();
+  add_label(v_gid, "W1");
+  const uint64_t ts_b = mem_storage->RegisterForkPin();
+  add_label(v_gid, "W2");
+  RunGc(*storage);
+  ASSERT_EQ(2, handles().unreleased_delta_objects.Value());
+
+  mem_storage->ReleaseForkPin(ts_a);
+  RunGc(*storage);
+  EXPECT_EQ(1, handles().unreleased_delta_objects.Value()) << "W1 is below the live pin and no reader is open";
+
+  mem_storage->ReleaseForkPin(ts_b);
   RunGc(*storage);
   EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
 }
