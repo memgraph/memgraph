@@ -3612,8 +3612,11 @@ if [[ "$os" != "all" ]]; then
 fi
 
 build_container="mgbuild_${toolchain_version}_${os}"
+build_image="memgraph/mgbuild:${toolchain_version}_${os}"
 if [[ "$cugraph" == "true" ]]; then
   build_container="${build_container}-cugraph"
+  # RAPIDS version is in the tag so release branches keep their own image.
+  build_image="${build_image}-cugraph-rapids26.10"
 fi
 
 if [[ "$command" == "" ]]; then
@@ -3748,7 +3751,7 @@ case $command in
       else
         if [[ "$pull" == "true" ]]; then
           $docker_compose_cmd $compose_files pull $build_container
-        elif ! docker image inspect memgraph/mgbuild:${toolchain_version}_${os} > /dev/null 2>&1; then
+        elif ! docker image inspect "$build_image" > /dev/null 2>&1; then
           $docker_compose_cmd $compose_files pull --ignore-pull-failures $build_container
         fi
         $docker_compose_cmd $compose_files up -d $build_container
