@@ -6308,7 +6308,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   const auto maybe_property =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, key_ids_);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
-  if (!maybe_property) return true;                      // a null subject under a dynamic key
+  if (!maybe_property) return true;
   const auto property = *maybe_property;
 
   switch (lhs.type()) {
@@ -6379,12 +6379,6 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       // Skip setting properties on Null (can occur in optional match).
       break;
     case TypedValue::Type::Map:
-      if (std::holds_alternative<Expression *>(self_.property_)) {
-        throw QueryRuntimeException(
-            "Properties can only be set on edges and vertices. To set a key inside a map property of a node or "
-            "relationship, use n.a.b.");
-      }
-      [[fallthrough]];
     default:
       throw QueryRuntimeException("Properties can only be set on edges and vertices.");
   }
@@ -7090,12 +7084,6 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         throw QueryRuntimeException("Unexpected error when removing property.");
     }
   };
-  // A key no element has: write nothing, but storage raises a write's errors. Relies on InitProperties
-  // running SetProperty's pre-write checks (lock, PrepareForWrite, deleted, edge properties on).
-  auto check_writable = [&throw_remove_error](auto *record) {
-    std::map<storage::PropertyId, storage::PropertyValue> none;
-    if (auto res = record->InitProperties(none); !res) throw_remove_error(res.error());
-  };
   auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
     auto maybe_old_value = record->RemoveProperty(property);
     if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
@@ -7110,10 +7098,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
-      if (!maybe_property) {
-        check_writable(&lhs.ValueVertex());
-        break;
-      }
+      if (!maybe_property) break;  // a key no element has
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(
@@ -7133,10 +7118,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
       break;
     case TypedValue::Type::Edge:
-      if (!maybe_property) {
-        check_writable(&lhs.ValueEdge());
-        break;
-      }
+      if (!maybe_property) break;  // a key no element has
 #ifdef MG_ENTERPRISE
       if (fine_grained) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
@@ -7155,13 +7137,6 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
       break;
-    case TypedValue::Type::Map:
-      if (std::holds_alternative<Expression *>(self_.property_)) {
-        throw QueryRuntimeException(
-            "Properties can only be removed from vertices and edges. To remove a key inside a map property of a node "
-            "or relationship, use n.a.b.");
-      }
-      [[fallthrough]];
     default:
       throw QueryRuntimeException("Properties can only be removed from vertices and edges.");
   }

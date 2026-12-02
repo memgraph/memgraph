@@ -1470,45 +1470,6 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
   }
 }
 
-// With properties on edges off, a never-stored-key REMOVE on an edge raises what the static spelling raises.
-TYPED_TEST(QueryPlanTest, RemoveNeverStoredDynamicKeyWithEdgePropertiesOff) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Tested on in-memory storage.";
-  }
-  this->db.reset();
-  this->config.salient.items.properties_on_edges = false;
-  this->db = std::make_unique<TypeParam>(this->config);
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
-  memgraph::query::DbAccessor dba(storage_dba.get());
-  auto v1 = dba.InsertVertex();
-  auto v2 = dba.InsertVertex();
-  ASSERT_TRUE(dba.InsertEdge(&v1, &v2, dba.NameToEdgeType("R")).has_value());
-  dba.AdvanceCommand();
-
-  SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
-                        symbol_table,
-                        n.op_,
-                        n.sym_,
-                        "r",
-                        EdgeAtom::Direction::OUT,
-                        {},
-                        "m",
-                        false,
-                        memgraph::storage::View::OLD);
-  Expression *key = LITERAL("neverOffE");
-  auto remove = std::make_shared<plan::RemoveProperty>(r_m.op_, StorageProperty{key}, IDENT("r")->MapTo(r_m.edge_sym_));
-  auto context = MakeContext(this->storage, symbol_table, &dba);
-  try {
-    PullAll(*remove, &context);
-    FAIL() << "a never-stored-key REMOVE on an edge with properties off raised nothing";
-  } catch (const QueryRuntimeException &e) {
-    EXPECT_STREQ(e.what(), "Can't remove property because properties on edges are disabled.");
-  }
-  EXPECT_FALSE(dba.NameToPropertyIfExists("neverOffE").has_value());
-}
-
 // A rewrite that removes the root operator clones the plan: the clone keeps the dynamic key and its subject.
 TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetProperty) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
