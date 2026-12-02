@@ -2359,6 +2359,41 @@ TEST(AuthWithoutStorage, UserPropertyPermissionsWeakDeny) {
   EXPECT_EQ(user_other_rule.GetPropertyLabelPermissions("db2").Has(emp, "salary", read), PermissionLevel::GRANT);
 }
 
+// A user's weak deny meets each role in turn, never all roles merged first.
+TEST(AuthWithoutStorage, UserPropertyPermissionsFoldEachRoleIntoTheUser) {
+  memgraph::license::global_license_checker.EnableTesting();
+  auto const read = PropertyPermissionType::READ;
+  auto const role = [](std::string name) {
+    Role role{std::move(name)};
+    role.db_access().Grant("db1");
+    return role;
+  };
+
+  User weak_c{"weak_c"};
+  weak_c.property_access_handler().label_properties().Deny({"C"}, "name", read, MatchingMode::ANY, DenyStrength::WEAK);
+  auto grants_c = role("grants_c");
+  grants_c.property_access_handler().label_properties().Grant({"C"}, "name", read);
+  grants_c.property_access_handler().label_properties().Deny({"A"}, "*", read);
+  auto grants_a = role("grants_a");
+  grants_a.property_access_handler().label_properties().Grant({"A"}, "name", read);
+  weak_c.AddRole(grants_c);
+  weak_c.AddRole(grants_a);
+  EXPECT_EQ(weak_c.GetPropertyLabelPermissions("db1").Has(std::vector<std::string>{"A", "C"}, "name", read),
+            PermissionLevel::DENY);
+
+  User weak_b{"weak_b"};
+  weak_b.property_access_handler().label_properties().Deny({"B"}, "*", read, MatchingMode::ANY, DenyStrength::WEAK);
+  weak_b.property_access_handler().label_properties().Grant({"A"}, "name", read);
+  auto denies_a = role("denies_a");
+  denies_a.property_access_handler().label_properties().Deny({"A"}, "*", read);
+  auto grants_b = role("grants_b");
+  grants_b.property_access_handler().label_properties().Grant({"B"}, "*", read);
+  weak_b.AddRole(denies_a);
+  weak_b.AddRole(grants_b);
+  EXPECT_EQ(weak_b.GetPropertyLabelPermissions("db1").Has(std::vector<std::string>{"A", "B"}, "name", read),
+            PermissionLevel::GRANT);
+}
+
 TEST(AuthWithoutStorage, PropertyAccessPermissionsWeakDenyOverriddenOnOtherMatchingRule) {
   std::vector<std::string> const a = {"A"};
   std::vector<std::string> const ab = {"A", "B"};

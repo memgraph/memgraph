@@ -1617,7 +1617,17 @@ PropertyAccessPermissions User::GetPropertyLabelPermissions(std::optional<std::s
   if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
     return PropertyAccessPermissions{};
   }
-  return Merge(GetUserPropertyLabelPermissions(db_name), GetRolePropertyLabelPermissions(db_name));
+  if (db_name && !HasAccess(*db_name)) return PropertyAccessPermissions{};
+
+  // Each role merges into the result in turn: a weak deny's overrides are tracked per merge, so merging
+  // the roles first would change which grants override the user's weak denies.
+  auto result = property_access_handler_.label_properties();
+  for (auto const &role : roles_) {
+    if (!db_name || role.HasAccess(*db_name)) {
+      result = Merge(result, role.property_access_handler().label_properties());
+    }
+  }
+  return result;
 }
 
 PropertyAccessPermissions User::GetUserPropertyLabelPermissions(std::optional<std::string_view> db_name) const {
@@ -1632,7 +1642,15 @@ PropertyAccessPermissions User::GetPropertyEdgeTypePermissions(std::optional<std
   if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
     return PropertyAccessPermissions{};
   }
-  return Merge(GetUserPropertyEdgeTypePermissions(db_name), GetRolePropertyEdgeTypePermissions(db_name));
+  if (db_name && !HasAccess(*db_name)) return PropertyAccessPermissions{};
+
+  auto result = property_access_handler_.edge_type_properties();
+  for (auto const &role : roles_) {
+    if (!db_name || role.HasAccess(*db_name)) {
+      result = Merge(result, role.property_access_handler().edge_type_properties());
+    }
+  }
+  return result;
 }
 
 PropertyAccessPermissions User::GetUserPropertyEdgeTypePermissions(std::optional<std::string_view> db_name) const {
