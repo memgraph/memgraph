@@ -134,6 +134,7 @@ fi
 cd "$script_dir/jepsen"
 "${GIT_GH[@]}" fetch
 git checkout "$JEPSEN_COMMIT"
+sed -i 's#leiningen/stable/bin/lein#leiningen/2.12.0/bin/lein#' docker/control/Dockerfile
 cd "$script_dir"
 
 
