@@ -331,6 +331,13 @@ class SkipListGc final {
   uint64_t AliveAccessors() const { return alive_accessors_.load(std::memory_order_acquire); }
 #endif
 
+  // Id blocks currently held; tests use it to check that Run() frees them.
+  uint64_t BlockCount() {
+    std::unique_lock guard(lock_);
+    const Block *tail = tail_.load(std::memory_order_acquire);
+    return tail == nullptr ? 0 : (last_id_ - tail->first_id) / kIdsInBlock;
+  }
+
   uint64_t AllocateId() {
 #ifndef NDEBUG
     alive_accessors_.fetch_add(1, std::memory_order_acq_rel);
@@ -1310,6 +1317,8 @@ class SkipList final : detail::SkipListNode_base {
   }
 
   void run_gc() { gc_.Run(); }
+
+  uint64_t gc_block_count() { return gc_.BlockCount(); }
 
  private:
   template <GCPolicy policy = GCPolicy::Random, typename TKey>

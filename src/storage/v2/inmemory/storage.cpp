@@ -556,6 +556,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
       vertices_.run_gc();
       edges_.run_gc();
+      name_id_mapper_->RunGc();
       DrainLightEdgeGraveyard();
 
       // Auto-indexer also has a skiplist
