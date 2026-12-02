@@ -296,13 +296,13 @@ not in these numbers.
 |---|---|---|---|
 | RAM, disk | Branch: per changed object plus fixed per built branch. Main: retained history (above) | Branch change count, not graph size; disk with branch write history (§8) | RAM per change: 77–189 B at 90% changed, 101–507 B at 10% (new edges cost most; `5e0cfb888`). Disk not yet measured |
 | First use after `CREATE` or restart | Builds the branch's in-memory structures (§5.1) | Branch size | Not yet measured |
-| Point read via index | Untouched object: one hint-bit check, then main's object at the fork. Touched object: stub lookup by gid | Touched objects among those read | 200 seeks: ×1.04 / 1.06 / 1.03 / 1.03; zero changes, 20k seeks: ×1.07 |
-| Full scan, count, label scan + filter | Unchanged data streams from main; changed objects are merged from their stubs | Changed objects in the scanned set | `count(n)` ×1.00 at all levels; label scan + filter ×1.02–1.03 |
+| Point read via index | Untouched object: one hint-bit check, then main's object at the fork. Touched object: overlay lookup by gid | Touched objects among those read | 200 seeks: ×1.04 / 1.06 / 1.03 / 1.03; zero changes, 20k seeks: ×1.07 |
+| Full scan, count, label scan + filter | Unchanged data streams from main; changed objects are merged from their overlays | Changed objects in the scanned set | `count(n)` ×1.00 at all levels; label scan + filter ×1.02–1.03 |
 | Read every vertex's properties | As above, plus reading the branch's version of each changed object | Changed objects read | ×1.02 / 1.05 / 1.12 / 1.15 |
 | Scan of a label the branch added (no index) | Main's vertices at the fork checked against the branch's per-label membership | Vertices whose label set the branch changed | ×1.07 / 1.16 / 1.25 / 1.31. Branch removing the scanned label from main's vertices: not yet measured |
 | Index scan, `ORDER BY … LIMIT` | Main's index at the fork plus the branch's index. An index not visible at the fork is not used: full scan (§7) | Changed objects carrying the label | `ORDER BY n.id DESC LIMIT 10` over all `:User`: ×1.00–1.01 |
 | Expand / traversal | Adjacency of a touched vertex is main's at the fork merged with branch-added and branch-deleted edges | Touched vertices on the path, their edge changes | 1 hop ×1.03–1.06 at 0–10%, ×1.18–1.28 at 90%; 2 hops ×1.02–1.10; 20 BFS ×1.05 / 1.09 / 1.16 / 1.22 |
-| Writes (incl. commit, no branch WAL) | First write to a fork-era object creates its stub; that and later writes are ordinary MVCC deltas on the stub | Rows written; width of the object (wide objects not yet measured) | SET property ×0.90–0.94, add label ×1.11–1.23, remove label ×1.03–1.13, edge property ×0.51–0.55, create edge ×0.96–0.97, create vertex ×0.60–0.63, `DETACH DELETE` ×0.46–0.58 |
+| Writes (incl. commit, no branch WAL) | First write to a fork-era object creates its overlay; that and later writes are ordinary MVCC deltas on the overlay | Rows written; width of the object (wide objects not yet measured) | SET property ×0.90–0.94, add label ×1.11–1.23, remove label ×1.03–1.13, edge property ×0.51–0.55, create edge ×0.96–0.97, create vertex ×0.60–0.63, `DETACH DELETE` ×0.46–0.58 |
 | Commit path | Branch commits use the branch's own commit lock and clock, not main's; no constraint checks (§6); the branch WAL is written and flushed with main's WAL settings | Txn size; WAL sync policy | Not yet measured with the branch WAL |
 | Reading main@fork after main kept writing | An object main changed after the fork is read by walking main's undo chain back to the fork; main's post-fork index entries are skipped | Main's writes to the read objects since the fork (main write rate × branch age) | Not yet measured (all runs above had main idle) |
 | Planning | Estimates are main's current index sizes plus the branch's own; with no usable index, the branch's total. A plan can differ from main's for the same query. Results are unaffected | Gap between main's current data and main@fork plus the branch | Not yet measured |
@@ -433,16 +433,16 @@ they stay main-only (§6).
 |---|---|---|
 | Merge a branch into `main` | Not in v1 | A design for conflicts with main's concurrent writes, schema drift, triggers, replication and audit. `BRANCH` is non-reserved, so adding `MERGE BRANCH` is backward compatible. |
 | Diff / log / revert of a branch | Not in v1 | Implementation only |
-| Nested branches (fork a branch) | Not in v1 | A third visibility layer: a child's base is parent-engine@ts ⊕ parent-stubs@ts ⊕ main@fork, so it needs historical reads on the branch engine and its stubs, GC and WAL pins on the parent, ordered recovery and 3-layer scans |
+| Nested branches (fork a branch) | Not in v1 | A third visibility layer: a child's base is parent-storage@ts ⊕ parent-overlays@ts ⊕ main@fork, so it needs historical reads on the branch storage and its overlays, GC and WAL pins on the parent, ordered recovery and 3-layer scans |
 | Fork at a past point in time | Not in v1 | A retention window on `main`: today main keeps no history older than the oldest open transaction or fork pin |
 | Replication / HA, incl. branch reads routed to replicas | Not in v1 | §9 |
 | Analytical or on-disk storage | Not in v1 | A fork-point read source: analytical mode writes no undo history, and on-disk has no in-memory MVCC history |
 | Index or constraint created on a branch | Not in v1 | A branch-side index type: fork data lives in main's storage and indexes, and a branch-private index there would be maintained by main's write path and seen by main's planner. Workaround: create the index on `main` (allowed) |
-| `ANALYZE GRAPH` on a branch | Not in v1 | Verifying the branch planner's use of stats stored in the branch engine |
+| `ANALYZE GRAPH` on a branch | Not in v1 | Verifying the branch planner's use of stats stored in the branch storage |
 | Constraints on a branch | Not in v1 (required); a branch has none (§6) | Existence and type checks of the branch's writes, and a unique check against main@fork plus the branch's changes under concurrent branch sessions |
 | Text, vector search on a branch | Not in v1 (required) | Branch-aware versions of these indexes. They live outside the MVCC store and reflect only main's current state, so answering "as of the fork plus the branch's changes" needs a fork-point view of main's index plus a branch-side index over the branch's changes. Until then the query errors instead of returning a stale answer |
 | Point index on a branch | Not in v1 (full-scan fallback, correct results) | Implementation only |
-| Parallel execution on a branch | Not in v1 (`USING PARALLEL EXECUTION` errors when the plan could be parallelized; otherwise single-threaded, §6) | Making the branch scans (fork stream ⊕ stubs ⊕ branch-created objects) splittable into chunks |
+| Parallel execution on a branch | Not in v1 (`USING PARALLEL EXECUTION` errors when the plan could be parallelized; otherwise single-threaded, §6) | Making the branch scans (fork stream ⊕ overlays ⊕ branch-created objects) splittable into chunks |
 | Branch WAL compaction (branch snapshots) | Not in v1 | Implementation only |
 | Caps on branch count, size, age | Not in v1 (names are limited to 63 characters, §4.1) | Operating experience to pick bounds |
 | Per-branch memory/disk reporting | Not in v1 | Per-branch accounting: branch memory shares the database allocator |
@@ -497,23 +497,23 @@ takes only main's shared storage lock and always reads snapshot-isolated at `for
 
 **Branch core** (one per branch, shared by its sessions, built on first use):
 
-- *Diff engine:* a private `InMemoryStorage` (config copied from main, own GC, not snapshotted in v1)
-  sharing main's name-id mapper and allocator. It holds **branch-native** objects (gid ≥ the gid
+- *Branch storage:* a private `InMemoryStorage` (config copied from main, own GC, not snapshotted in v1)
+  sharing main's name-id mapper and allocator. It holds **branch-created** objects (gid ≥ the gid
   floor, i.e. main's counter value at the fork, recorded in the ledger; gids come from main's counters).
-- *Stubs:* changes to **fork-era** objects are stock MVCC deltas on per-object stub vertices and
-  edges owned by the stub index (`OverlayIndex`, `EdgeOverlayIndex`), found by gid and merged over the
-  fork object on read. They run on the diff engine's clock, so SI/RC/RU, rollback and
-  `SERIALIZATION_ERROR` between branch sessions behave as on main. Branch edges attach to stubs.
+- *Overlays:* changes to **fork-era** objects are stock MVCC deltas on per-object overlay vertices and
+  edges owned by the overlay index (`OverlayIndex`, `EdgeOverlayIndex`), found by gid and merged over the
+  base object on read. They run on the branch storage's clock, so SI/RC/RU, rollback and
+  `SERIALIZATION_ERROR` between branch sessions behave as on main. Branch edges attach to overlays.
 - *`branched()` hint bit* on main objects a branch touched: the only write to main's objects, so
-  untouched objects skip the stub lookup. Set under the object's lock before the branch's first
+  untouched objects skip the overlay lookup. Set under the object's lock before the branch's first
   write to it, read without a lock. One bit is shared by all branches, so it is never cleared, not
-  even by `DROP BRANCH`: an object any branch ever touched costs every branch the stub lookup
+  even by `DROP BRANCH`: an object any branch ever touched costs every branch the overlay lookup
   until restart. It lives only in memory; recovery sets it again by replaying each branch's WAL
   through the same write path.
-- *Visibility* = main@fork ⊕ stubs ⊕ native objects. Scans stream main@fork from main's index and
-  resolve only gids in the branch's touched sets (insert-only, conservative), then merge the diff
-  engine's index.
-- Lock order: main shared storage guard → diff engine. One transaction per session.
+- *Visibility* = main@fork ⊕ overlays ⊕ branch-created objects. Scans stream main@fork from main's index and
+  resolve only gids in the branch's touched sets (insert-only, conservative), then merge the branch
+  storage's index.
+- Lock order: main shared storage guard → branch storage. One transaction per session.
 
 **Durability.** The registry (ledger) is one key per database, `branches:<database uuid>`, in the
 instance's database-registry KVStore (`databases/.durability`), next to the database's own record.
@@ -521,7 +521,7 @@ The value is versioned JSON; each write is synced to the KVStore's WAL before it
 written registry is durable. The key follows the uuid, so renaming a database needs no change, and it
 is deleted with the database. It is
 written on create and drop; a failed write fails the query and changes nothing (a failed sync after a successful write: §8 known limitations). `<storage_dir>/branches/<id>/wal/` holds each branch's WAL as ordinary deltas;
-markers on stubs are encoded as the equivalent user operation. A
+markers on overlays are encoded as the equivalent user operation. A
 `VersionStore` per database publishes `oldest recorded fork_ts − 1` as main's snapshot/WAL
 retention floor.
 
