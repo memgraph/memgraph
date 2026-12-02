@@ -2932,8 +2932,9 @@ std::optional<memgraph::storage::EdgeTypeId> mgp_graph::NameToEdgeTypeIfExists(c
   // A name longer than 27 bytes, or one that comes when 16 are already remembered, is looked up every time. The cap
   // bounds the scan above.
   NamedEdgeType resolved{.name = {}, .id = *id};
-  if (auto const size = std::strlen(name) + 1; size <= resolved.name.size() && !edge_type_cache->is_full()) {
-    std::memcpy(resolved.name.data(), name, size);
+  if (auto const length = strnlen(name, resolved.name.size());
+      length < resolved.name.size() && !edge_type_cache->is_full()) {
+    std::memcpy(resolved.name.data(), name, length + 1);
     edge_type_cache->push_back(resolved);
   }
   return id;
