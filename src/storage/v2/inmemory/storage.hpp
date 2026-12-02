@@ -186,16 +186,20 @@ class InMemoryStorage final : public Storage {
    public:
     ForkPin() = default;
 
-    ForkPin(InMemoryStorage *storage, uint64_t fork_ts) : storage_(storage), fork_ts_(fork_ts) {}
+    ForkPin(InMemoryStorage *storage, uint64_t fork_ts, uint64_t reader_id)
+        : storage_(storage), fork_ts_(fork_ts), reader_id_(reader_id) {}
 
     ForkPin(ForkPin &&other) noexcept
-        : storage_(std::exchange(other.storage_, nullptr)), fork_ts_(std::exchange(other.fork_ts_, 0)) {}
+        : storage_(std::exchange(other.storage_, nullptr)),
+          fork_ts_(std::exchange(other.fork_ts_, 0)),
+          reader_id_(std::exchange(other.reader_id_, 0)) {}
 
     ForkPin &operator=(ForkPin &&other) noexcept {
       if (this != &other) {
         Release();
         storage_ = std::exchange(other.storage_, nullptr);
         fork_ts_ = std::exchange(other.fork_ts_, 0);
+        reader_id_ = std::exchange(other.reader_id_, 0);
       }
       return *this;
     }
@@ -214,6 +218,9 @@ class InMemoryStorage final : public Storage {
    private:
     InMemoryStorage *storage_{nullptr};
     uint64_t fork_ts_{0};
+    // Commit-log id minted with the self-pin and finished on Release: keeps OldestActive, hence GC's free bound, at or
+    // below this reader while it may still walk delta chains. Never fork_ts_, which narrowing can share with a reader.
+    uint64_t reader_id_{0};
   };
 #endif
 
@@ -971,7 +978,8 @@ class InMemoryStorage final : public Storage {
     StorageModeNotTransactional,
   };
 
-  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned); self-pins it until finalize.
+  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned); self-pins it until finalize and
+  // holds a commit-log id until then, so GC frees nothing the reader may still walk.
   // SNAPSHOT_ISOLATION only; writes throw WriteInHistoricalAccessorException. Label/edge/property indexes are used only
   // if committed by fork_ts; point/text/vector indexes are not used.
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
