@@ -200,11 +200,12 @@ if [ "$ARCH" = "arm64" ]; then
     echo "Using cached torch packages"
     pip_install --no-index --find-links=$WHEEL_CACHE_DIR torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter pyg-lib dgl
   else
-    # Attempt to install from S3 first, if that fails, fallback to pulling from PyG and building from source, if necessary
+    # S3 first, then PyG wheels. --only-binary stops pip trying sdists when the
+    # torch-2.15 index is missing (PyG publishes it later than torch does).
     {
       pip_install --no-cache-dir $TORCH_SPARSE $TORCH_CLUSTER $TORCH_SPLINE_CONV $TORCH_GEOMETRIC $TORCH_SCATTER $PYG_LIB
     } || {
-      pip_install --no-cache-dir torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cpu.html
+      pip_install --no-cache-dir --only-binary=:all: torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cpu.html
     }
     pip_install --no-cache-dir "$DGL"
   fi
@@ -213,14 +214,15 @@ else
       echo "Using cached torch packages"
       pip_install --no-index --find-links=$WHEEL_CACHE_DIR torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter pyg-lib dgl
   else
-    # Attempt to install from S3 first, if that fails, fallback to pulling from PyG and building from source, if necessary
+    # S3 first, then PyG wheels. --only-binary stops pip trying sdists when the
+    # torch-2.15 index is missing (PyG publishes it later than torch does).
     {
       pip_install --no-cache-dir $TORCH_SPARSE $TORCH_CLUSTER $TORCH_SPLINE_CONV $TORCH_GEOMETRIC $TORCH_SCATTER $PYG_LIB
     } || {
       if [[ "$CUDA" == true ]]; then
-        pip_install --no-cache-dir torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cu132.html
+        pip_install --no-cache-dir --only-binary=:all: torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cu132.html
       else
-        pip_install --no-cache-dir torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cpu.html
+        pip_install --no-cache-dir --only-binary=:all: torch-sparse torch-cluster torch-spline-conv torch-geometric torch-scatter -f https://data.pyg.org/whl/torch-2.15.0+cpu.html
       fi
     }
     pip_install --no-cache-dir "$DGL"
