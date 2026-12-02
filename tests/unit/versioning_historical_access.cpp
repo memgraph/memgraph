@@ -408,8 +408,159 @@ TEST_F(VersioningHistoricalAccessTest, ConcurrentMainWritersAndHistoricalReaders
   EXPECT_EQ(Mem()->OldestForkPin(), memgraph::storage::InMemoryStorage::kNoForkPin);
 }
 
-// Full GC under a live pin: every GC horizon is clamped to it, and the historical label+property scan returns exactly
-// the fork state in index order (ASC and DESC).
+// A historical reader open across an unlink defers freeing what it may still reach, though no older pin is live.
+TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeOfHistoryUnlinkedUnderIt) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+  auto reader = Mem()->HistoricalAccess(pin_b);  // its read walks the 3-delta and stops on the 2-delta
+  ASSERT_TRUE(reader.has_value());
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+  Gc(*storage);
+  ASSERT_EQ(2, Unreleased());
+
+  Mem()->ReleaseForkPin(pin_a);  // the 2-delta is now below the oldest pin: unlinked this cycle
+  Gc(*storage);
+  EXPECT_EQ(2, Unreleased()) << "freed under a historical reader opened before the unlink";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  reader->reset();
+  Gc(*storage);
+  EXPECT_EQ(1, Unreleased());
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// An open that fails (unpinned fork_ts, or the shared lock timing out after the id was minted) must not leave its
+// commit-log id active: GC then frees as if no reader had been opened.
+TEST_F(VersioningHistoricalAccessTest, FailedOpenLeaksNoReaderId) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+
+  EXPECT_FALSE(Mem()->HistoricalAccess(pin_b + 1000).has_value());
+  {
+    auto unique = storage->UniqueAccess();
+    EXPECT_THROW((void)Mem()->HistoricalAccess(pin_b, std::chrono::milliseconds{10}), ms::SharedAccessTimeout);
+  }
+
+  Mem()->ReleaseForkPin(pin_a);
+  Gc(*storage);
+  EXPECT_EQ(1, Unreleased()) << "the unlinked 2-delta must be freed: a failed open stalled the free horizon";
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// Commits made while a historical reader is open keep their deltas: the reader's self-pin forbids fast-discard.
+TEST_F(VersioningHistoricalAccessTest, CommitWhileHistoricalReaderOpenIsNotFastDiscarded) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t fork_ts = Mem()->RegisterForkPin();
+  auto reader = Mem()->HistoricalAccess(fork_ts);
+  ASSERT_TRUE(reader.has_value());
+  Mem()->ReleaseForkPin(fork_ts);  // only the reader's self-pin remains
+
+  CommitSetProp(*storage, gid, prop, 2);
+  EXPECT_GT(Unreleased(), 0) << "the commit's deltas were discarded under an open historical reader";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(1));
+
+  reader->reset();
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// The older of two pins is released mid-run, so the history only it needed is unlinked and freed while readers keep
+// opening and reading at the newer pin: every read must still return the state at that pin.
+TEST_F(VersioningHistoricalAccessTest, ConcurrentReadersWhileOlderPinReleasedSeeForkState) {
+  const auto prop = storage->NameToProperty("p");
+  constexpr int kVertices = 4;
+  constexpr int kWriters = 2;
+  constexpr int kReaders = 3;
+  constexpr int kWriterIterations = 1000;
+  constexpr int kReleaseAfterCommits = 20;
+
+  std::vector<ms::Gid> gids;
+  {
+    auto acc = storage->Access(ms::WRITE);
+    for (int i = 0; i < kVertices; ++i) {
+      auto v = acc->CreateVertex();
+      ASSERT_TRUE(v.SetProperty(prop, ms::PropertyValue(0)).has_value());
+      gids.push_back(v.Gid());
+    }
+    Commit(*acc);
+  }
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  {
+    auto acc = storage->Access(ms::WRITE);
+    for (auto gid : gids) {
+      auto v = acc->FindVertex(gid, ms::View::OLD);
+      ASSERT_TRUE(v.has_value());
+      ASSERT_TRUE(v->SetProperty(prop, ms::PropertyValue(1)).has_value());
+    }
+    Commit(*acc);
+  }
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> mismatches{0};
+  std::atomic<int> reads{0};
+  std::atomic<int> commits{0};
+  std::vector<std::jthread> threads;
+  for (int w = 0; w < kWriters; ++w) {
+    threads.emplace_back([&, w] {
+      for (int it = 0; it < kWriterIterations; ++it) {
+        auto acc = storage->Access(ms::WRITE);
+        for (int i = w; i < kVertices; i += kWriters) {
+          auto v = acc->FindVertex(gids[i], ms::View::OLD);
+          if (!v || !v->SetProperty(prop, ms::PropertyValue(1000 + it)).has_value()) ++mismatches;
+        }
+        if (!acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value()) ++mismatches;
+        ++commits;
+      }
+    });
+  }
+  for (int r = 0; r < kReaders; ++r) {
+    threads.emplace_back([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        auto historical = Mem()->HistoricalAccess(pin_b);
+        if (!historical) {
+          ++mismatches;
+          continue;
+        }
+        bool ok = true;
+        for (int i = 0; i < kVertices; ++i) ok = ok && ReadProp(**historical, gids[i], prop) == Val(1);
+        if (!ok) ++mismatches;
+        ++reads;
+      }
+    });
+  }
+  threads.emplace_back([&] {
+    while (!stop.load(std::memory_order_acquire)) storage->FreeMemory();
+  });
+
+  while (commits.load() < kReleaseAfterCommits) std::this_thread::yield();
+  Mem()->ReleaseForkPin(pin_a);
+  for (int w = 0; w < kWriters; ++w) threads[w].join();
+  stop.store(true, std::memory_order_release);
+  threads.clear();
+
+  EXPECT_EQ(mismatches.load(), 0);
+  EXPECT_GT(reads.load(), 0);
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// Full GC under a live pin: GC's unlink horizon is clamped to it, and the historical label+property scan returns
+// exactly the fork state in index order (ASC and DESC).
 TEST_F(VersioningHistoricalAccessTest, FullGcUnderForkPinKeepsForkStateVisibleAndIndexed) {
   const auto label = storage->NameToLabel("Person");
   const auto age_prop = storage->NameToProperty("age");
