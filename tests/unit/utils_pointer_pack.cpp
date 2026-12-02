@@ -259,8 +259,7 @@ TEST_F(PointerPackTest, AtomicRmwNeverLosesConcurrentBit) {
       while (!go.load(std::memory_order_acquire)) {
       }
       for (int i = 0; i < kIterations; ++i) {
-        pp.AtomicSetPtr((i & 1) != 0 ? &a : &b);
-        pp.AtomicClearBit<1>();
+        pp.AtomicClearPtr<1>();
         pp.AtomicSetBit<0>();
       }
     });

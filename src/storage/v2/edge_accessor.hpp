@@ -133,11 +133,6 @@ class EdgeAccessor final {
   /// does not change once the edge exists.
   [[gnu::pure]] Gid Gid() const noexcept;
 
-#ifdef MG_ENTERPRISE
-  // Whether any branch has ever touched this edge (monotonic); false without properties_on_edges.
-  bool MaybeBranchedHint() const;
-#endif
-
   /// Whether both ends of this edge are the one vertex, which the query layer calls a self-loop.
   /// Such an edge is in both of that vertex's edge lists, so a reader of the two has to decide
   /// what the second copy means to it.
