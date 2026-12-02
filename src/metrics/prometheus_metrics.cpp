@@ -41,6 +41,7 @@
 #include "utils/stat.hpp"
 #ifdef MG_ENTERPRISE
 #include "coordination/include/coordination/instance_status.hpp"
+#include "coordination/include/coordination/raft_status.hpp"
 #endif
 
 namespace r = std::ranges;
@@ -987,7 +988,21 @@ PrometheusMetrics::PrometheusMetrics()
       instance_last_response_seconds_family_{prometheus::BuildGauge()
                                                  .Name("memgraph_instance_last_response_seconds")
                                                  .Help("Seconds since the last successful response from the instance")
-                                                 .Register(registry_)}
+                                                 .Register(registry_)},
+      raft_term_family_{prometheus::BuildGauge()
+                            .Name("memgraph_raft_term")
+                            .Help("Current Raft term of this coordinator")
+                            .Register(registry_)},
+      raft_has_leader_family_{prometheus::BuildGauge()
+                                  .Name("memgraph_raft_has_leader")
+                                  .Help("1 if this coordinator knows of a Raft leader, 0 otherwise")
+                                  .Register(registry_)},
+      raft_follower_lag_entries_family_{prometheus::BuildGauge()
+                                            .Name("memgraph_raft_follower_lag_entries")
+                                            .Help("Raft log entries the follower is behind the leader; reported by "
+                                                  "the leader. A new leader reports stale values until each follower "
+                                                  "accepts an append")
+                                            .Register(registry_)}
 #endif
 {
   // Populate GlobalMetricHandles — only session, memory, and HA metrics
@@ -1107,6 +1122,10 @@ void PrometheusMetrics::SetStorageSnapshotResolver(StorageSnapshotResolver resol
 #ifdef MG_ENTERPRISE
 void PrometheusMetrics::SetInstanceStatusResolver(InstanceStatusResolver resolver) {
   instance_status_resolver_ = std::move(resolver);
+}
+
+void PrometheusMetrics::SetRaftStatusResolver(RaftStatusResolver resolver) {
+  raft_status_resolver_ = std::move(resolver);
 }
 #endif
 
@@ -1551,6 +1570,32 @@ void PrometheusMetrics::UpdateGauges() {
   }
 
 #ifdef MG_ENTERPRISE
+  // The resolver returns nullopt on a data instance, so Raft series exist only on coordinators.
+  auto const raft = raft_status_resolver_ ? raft_status_resolver_() : std::nullopt;
+  if (raft) {
+    raft_term_family_.Add({}).Set(static_cast<double>(raft->term));
+    raft_has_leader_family_.Add({}).Set(raft->has_leader ? 1.0 : 0.0);
+  }
+
+  {
+    // Followers change with elections and membership, so series of coordinators no longer reported are removed.
+    std::scoped_lock const lock{raft_followers_.mutex};
+    decltype(raft_followers_.gauges) current;
+    if (raft) {
+      for (auto const &follower : raft->followers) {
+        prometheus::Labels const labels{{"mg_instance", follower.name}};
+        auto &lag = raft_follower_lag_entries_family_.Add(labels);
+        lag.Set(static_cast<double>(follower.lag_entries));
+        current.emplace(follower.name, &lag);
+      }
+    }
+    for (auto const &[name, gauge] : raft_followers_.gauges) {
+      if (current.contains(name)) continue;
+      raft_follower_lag_entries_family_.Remove(gauge);
+    }
+    raft_followers_.gauges = std::move(current);
+  }
+
   std::vector<coordination::InstanceStatus> instances;
   if (instance_status_resolver_) instances = instance_status_resolver_();
 
