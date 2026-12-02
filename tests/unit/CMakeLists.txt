@@ -349,6 +349,12 @@ add_unit_test(query_procedure_mgp_module
     INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/include
 )
 
+add_unit_test(query_procedure_mgp_value
+    SOURCES query_procedure_mgp_value.cpp
+    LINK_TARGETS mg-query
+    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/include
+)
+
 
 if (MG_PYTHON_SUPPORT)
 add_unit_test(query_procedure_py_module
