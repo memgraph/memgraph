@@ -3336,23 +3336,26 @@ TEST_F(AuthWithStorage, UserImpersonationWRole) {
   auto admin = auth->GetRole("admin");
   ASSERT_TRUE(admin);
   admin->permissions().Grant(Permission::IMPERSONATE_USER);
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_FALSE(admin->CanImpersonate(*another_user));
+  auto const role_can_impersonate = [&admin](User const &target) {
+    return Roles{std::unordered_set<Role>{*admin}}.CanImpersonate(target);
+  };
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_FALSE(role_can_impersonate(*another_user));
 
   // allow impersonation of only "another_user"
   admin->GrantUserImp({*another_user});
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // allow admin to impersonate anyone
   admin->GrantUserImp();
-  ASSERT_TRUE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_TRUE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // deny impersonation of only "user"
   admin->DenyUserImp({*user});
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // user should have the same provoledges as its role
   user->ClearAllRoles();

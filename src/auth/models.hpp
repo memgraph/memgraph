@@ -700,15 +700,6 @@ class Role {
 #endif
 
 #ifdef MG_ENTERPRISE
-  bool CanImpersonate(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
-    // Check if we have access to the database if specified
-    if (db_name && !HasAccess(*db_name)) {
-      return false;
-    }
-    return user_impersonation_ && permissions_.Has(Permission::IMPERSONATE_USER) == PermissionLevel::GRANT &&
-           user_impersonation_->CanImpersonate(user);
-  }
-
   bool UserImpIsGranted(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
     if (db_name && !HasAccess(*db_name)) {
       return false;
