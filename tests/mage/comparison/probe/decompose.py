@@ -44,6 +44,7 @@ STEPS = [
     ("probe: scan all nodes", "CALL probe.scan_vertices() YIELD value RETURN count(*) AS n"),
     ("probe: scan all nodes and edges", "CALL probe.scan_edges() YIELD value RETURN count(*) AS n"),
     ("probe: build mg_graph view", "CALL probe.build_view() YIELD nodes RETURN count(*) AS n"),
+    ("probe: build the same view as CSR", "CALL probe.build_view_csr() YIELD nodes RETURN count(*) AS n"),
     ("probe: view plus degree kernel", "CALL probe.view_degrees() YIELD value RETURN count(*) AS n"),
     ("probe: emit one int per node", "CALL probe.emit_ints() YIELD value RETURN count(*) AS n"),
     ("probe: emit one node per node (C++ API)", "CALL probe.emit_nodes() YIELD node RETURN count(*) AS n"),

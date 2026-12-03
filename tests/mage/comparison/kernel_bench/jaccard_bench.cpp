@@ -95,13 +95,23 @@ struct PairHashShipped {
   }
 };
 
-/// A mixing combine, to separate the cost of the degenerate hash from the cost
-/// of keeping the set at all.
+/// A combine built from a 64-bit avalanche, to separate the cost of the
+/// degenerate hash from the cost of keeping the set at all.
+///
+/// The obvious alternative, the widely copied `seed ^= h + 0x9e3779b9 + (seed
+/// << 6) + (seed >> 2)`, is not good enough here and the spread check rejects
+/// it: with both ids small, the shifted terms stay in the low bits and pairs
+/// still collide in bulk.
 struct PairHashMixed {
+  static std::uint64_t Avalanche(std::uint64_t value) {
+    value += 0x9e3779b97f4a7c15ULL;
+    value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31U);
+  }
+
   std::size_t operator()(const Pair &pair) const {
-    std::size_t seed = std::hash<std::uint64_t>{}(pair.first);
-    seed ^= std::hash<std::uint64_t>{}(pair.second) + 0x9e3779b97f4a7c15ULL + (seed << 6U) + (seed >> 2U);
-    return seed;
+    return static_cast<std::size_t>(Avalanche(pair.first) ^ (Avalanche(pair.second) * 0x9ddfea08eb382d69ULL));
   }
 };
 
@@ -288,7 +298,49 @@ Measurement Measure(const std::string &name, Fn &&fn) {
 
 }  // namespace
 
+/// Fails if a pair hash cannot spread the pairs it will be asked to hold. A
+/// chained hash table can use no more buckets than the hash has distinct
+/// values, so a hash that collapses n² pairs onto O(n) values turns every
+/// lookup into a walk down a chain that grows with the graph, and an all-pairs
+/// pass that should be quadratic becomes cubic.
+///
+/// Run with `--check` to use as a guard: it returns non-zero on a hash that
+/// cannot spread, and says which.
+template <typename Hash>
+bool HashSpreads(const char *name, std::size_t node_count, double required_ratio) {
+  const Hash hash;
+  std::unordered_set<std::size_t> values;
+  std::size_t pairs = 0;
+  for (std::uint64_t a = 0; a < node_count; ++a) {
+    for (std::uint64_t b = a + 1; b < node_count; ++b) {
+      values.insert(hash(Pair(a, b)));
+      ++pairs;
+    }
+  }
+  const double ratio = static_cast<double>(values.size()) / static_cast<double>(pairs);
+  const bool ok = ratio >= required_ratio;
+  std::printf("  %-16s %10zu distinct over %zu pairs (ratio %.4f, need %.2f)  %s\n",
+              name,
+              values.size(),
+              pairs,
+              ratio,
+              required_ratio,
+              ok ? "ok" : "FAILS");
+  return ok;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "--check") {
+    std::printf("pair hash spread over all pairs of a 1000 node graph:\n");
+    const bool shipped_ok = HashSpreads<PairHashShipped>("shipped", 1000, 0.5);
+    const bool mixed_ok = HashSpreads<PairHashMixed>("mixed", 1000, 0.5);
+    if (!shipped_ok || !mixed_ok) {
+      std::printf("\na pair hash in use cannot spread; all-pairs similarity degrades to cubic\n");
+      return 1;
+    }
+    return 0;
+  }
+
   const std::size_t left = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 1800;
   const std::size_t right = argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 200;
   const std::size_t per_left = argc > 3 ? std::strtoul(argv[3], nullptr, 10) : 10;
