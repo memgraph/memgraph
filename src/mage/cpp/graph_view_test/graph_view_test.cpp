@@ -104,6 +104,26 @@ TEST(GraphView, IdsMapBothWaysForNonContiguousMemgraphIds) {
   EXPECT_EQ(inner_ids, (std::vector<std::uint64_t>{0, 1, 2})) << "inner ids must be a permutation of [0, n)";
 }
 
+TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
+  // Edge ids come from storage too, and the view numbers its own edges from
+  // zero, so the same round trip has to work for edges as for nodes.
+  mg_graph::Graph<> graph;
+  graph.CreateNode(10);
+  graph.CreateNode(20);
+  graph.CreateNode(30);
+  graph.CreateEdge(10, 20, mg_graph::GraphType::kUndirectedGraph, 700);
+  graph.CreateEdge(20, 30, mg_graph::GraphType::kUndirectedGraph, 900);
+  graph.Build();
+
+  ASSERT_EQ(graph.Edges().size(), 2U);
+  for (const auto memgraph_edge_id : {700U, 900U}) {
+    const auto inner = graph.GetInnerEdgeId(memgraph_edge_id);
+    EXPECT_LT(inner, 2U);
+    EXPECT_EQ(graph.GetMemgraphEdgeId(inner), memgraph_edge_id);
+  }
+  EXPECT_NE(graph.GetInnerEdgeId(700), graph.GetInnerEdgeId(900));
+}
+
 TEST(GraphView, WeightsStayWithTheirEdges) {
   const auto graph = mg_generate::BuildWeightedGraph(
       3, {{{0, 1}, 0.5}, {{1, 2}, 2.5}, {{0, 2}, 7.0}}, mg_graph::GraphType::kUndirectedGraph);

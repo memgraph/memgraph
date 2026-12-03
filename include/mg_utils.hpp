@@ -131,6 +131,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
                                                      double default_weight = 1.0) {
   auto graph = std::make_unique<mg_graph::Graph<TSize>>();
   graph->SetIsTransactional(mgp::graph_is_transactional(memgraph_graph));
+  graph->Reserve(mgp::graph_approximate_vertex_count(memgraph_graph),
+                 mgp::graph_approximate_edge_count(memgraph_graph));
 
   ///
   /// Mapping Memgraph in-memory vertices into the graph view
