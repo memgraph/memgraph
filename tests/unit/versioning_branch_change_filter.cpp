@@ -20,7 +20,7 @@
 
 #include <gtest/gtest.h>
 
-#include "storage/v2/vertex_row_filter.hpp"
+#include "storage/v2/lazy_gid_filter.hpp"
 #include "versioning/branch_change_filter.hpp"
 
 namespace ms = memgraph::storage;
@@ -36,12 +36,8 @@ ms::PropertyId P(uint64_t pid) { return ms::PropertyId::FromUint(pid); }
 std::vector<bool> Probe(const BranchChangeFilters &f, ms::Gid gid, ms::PropertyId pid) {
   return {f.MayHavePropertyChange(gid),
           f.MayHaveLabelChange(gid),
-          f.MayHaveEdgeChange(gid, ms::EdgeDirection::OUT),
           f.MayHaveVertexDeleted(gid),
-          f.MayHavePropertyFieldChange(gid, pid),
-          f.MayHaveBaseEdgePropertyChange(gid),
-          f.MayHaveBaseEdgePropertyFieldChange(gid, pid),
-          f.MayHaveBaseEdgeDeleted(gid)};
+          f.MayHavePropertyFieldChange(gid, pid)};
 }
 
 }  // namespace
@@ -49,67 +45,22 @@ std::vector<bool> Probe(const BranchChangeFilters &f, ms::Gid gid, ms::PropertyI
 TEST(VersioningBranchChangeFilter, EachRecordHitsOnlyItsOwnKind) {
   using Record = void (*)(BranchChangeFilters &, ms::Gid, ms::PropertyId);
   const std::vector<std::pair<Record, std::vector<bool>>> cases = {
-      {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, {1, 0, 0, 0, 0, 0, 0, 0}},
-      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, {0, 1, 0, 0, 0, 0, 0, 0}},
-      {[](auto &f, auto g, auto) { f.RecordEdgeChange(g, ms::EdgeDirection::OUT); }, {0, 0, 1, 0, 0, 0, 0, 0}},
-      {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, {0, 0, 0, 1, 0, 0, 0, 0}},
-      {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, {0, 0, 0, 0, 1, 0, 0, 0}},
-      {[](auto &f, auto g, auto p) { f.RecordBaseEdgeProperty(g, p); }, {0, 0, 0, 0, 0, 1, 1, 0}},
-      {[](auto &f, auto g, auto) { f.RecordBaseEdgeDeleted(g); }, {0, 0, 0, 0, 0, 0, 0, 1}},
+      {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, {1, 0, 0, 0}},
+      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, {0, 1, 0, 0}},
+      {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, {0, 0, 1, 0}},
+      {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, {0, 0, 0, 1}},
   };
   for (size_t i = 0; i < cases.size(); ++i) {
-    BranchChangeFilters filters;
-    EXPECT_EQ(Probe(filters, G(1), P(7)), std::vector<bool>(8, false)) << i;
+    BranchChangeFilters filters{0};
+    EXPECT_EQ(Probe(filters, G(1), P(7)), std::vector<bool>(4, false)) << i;
     cases[i].first(filters, G(1), P(7));
     EXPECT_EQ(Probe(filters, G(1), P(7)), cases[i].second) << i;
-    EXPECT_EQ(Probe(filters, G(1'000'000), P(8)), std::vector<bool>(8, false)) << "unrecorded gid and pid, case " << i;
+    EXPECT_EQ(Probe(filters, G(1'000'000), P(8)), std::vector<bool>(4, false)) << "unrecorded gid and pid, case " << i;
   }
-}
-
-// The per-vertex probes a scan tests inline stand in for the kind filters: the change probe is fed by every record that
-// can make a scan lose or move a vertex, the dropped probe only by those that can make a label scan lose it.
-TEST(VersioningBranchChangeFilter, VertexProbesAreFedByTheRecordsTheyStandFor) {
-  using Record = void (*)(BranchChangeFilters &, ms::Gid, ms::PropertyId);
-
-  struct Case {
-    Record record;
-    bool change;
-    bool dropped;
-  };
-
-  const std::vector<Case> cases = {
-      {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, true, true},
-      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, true, true},
-      {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, true, false},
-      {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, false, false},
-      {[](auto &f, auto g, auto) { f.RecordEdgeChange(g, ms::EdgeDirection::OUT); }, false, false},
-      {[](auto &f, auto g, auto) { f.RecordBaseEdgeDeleted(g); }, false, false},
-  };
-  for (size_t i = 0; i < cases.size(); ++i) {
-    BranchChangeFilters filters;
-    EXPECT_FALSE(filters.MayHaveVertexChange(G(1))) << i;
-    EXPECT_FALSE(filters.MayHaveVertexDropped(G(1))) << i;
-    cases[i].record(filters, G(1), P(7));
-    EXPECT_EQ(filters.MayHaveVertexChange(G(1)), cases[i].change) << i;
-    EXPECT_EQ(filters.MayHaveVertexDropped(G(1)), cases[i].dropped) << i;
-    EXPECT_EQ(filters.VertexChangeProbe().MayContain(G(1)), cases[i].change) << "the inline view agrees, case " << i;
-    EXPECT_EQ(filters.VertexDroppedProbe().MayContain(G(1)), cases[i].dropped) << i;
-    EXPECT_FALSE(filters.MayHaveVertexChange(G(1'000'000))) << "an unrecorded gid, case " << i;
-  }
-}
-
-TEST(VersioningBranchChangeFilter, EdgeChangeIsPerDirection) {
-  BranchChangeFilters filters;
-  filters.RecordEdgeChange(G(1), ms::EdgeDirection::OUT);
-  filters.RecordEdgeChange(G(2), ms::EdgeDirection::IN);
-  EXPECT_TRUE(filters.MayHaveEdgeChange(G(1), ms::EdgeDirection::OUT));
-  EXPECT_FALSE(filters.MayHaveEdgeChange(G(1), ms::EdgeDirection::IN));
-  EXPECT_TRUE(filters.MayHaveEdgeChange(G(2), ms::EdgeDirection::IN));
-  EXPECT_FALSE(filters.MayHaveEdgeChange(G(2), ms::EdgeDirection::OUT));
 }
 
 TEST(VersioningBranchChangeFilter, LabelGateNeverMissesARecordedLabel) {
-  BranchChangeFilters filters;
+  BranchChangeFilters filters{0};
   const auto l = [](uint64_t id) { return ms::LabelId::FromUint(id); };
   EXPECT_FALSE(filters.MayHaveLabelTouched(l(3)));
   filters.RecordLabelTouched(l(3));
@@ -118,24 +69,21 @@ TEST(VersioningBranchChangeFilter, LabelGateNeverMissesARecordedLabel) {
 }
 
 TEST(VersioningBranchChangeFilter, PidGateNeverHitsForAnUnwrittenPid) {
-  BranchChangeFilters filters;
+  BranchChangeFilters filters{0};
   for (uint64_t gid = 0; gid < 100'000; ++gid) {
     filters.RecordPropertyField(G(gid), P(7));
-    filters.RecordBaseEdgeProperty(G(gid), P(7));
   }
   EXPECT_TRUE(filters.MayHavePropertyTouched(P(7)));
   EXPECT_FALSE(filters.MayHavePropertyTouched(P(8)));
   for (uint64_t gid = 0; gid < 10'000; ++gid) {
     ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(gid), P(7)));
-    ASSERT_TRUE(filters.MayHaveBaseEdgePropertyFieldChange(G(gid), P(7)));
     ASSERT_FALSE(filters.MayHavePropertyFieldChange(G(gid), P(8)));
-    ASSERT_FALSE(filters.MayHaveBaseEdgePropertyFieldChange(G(gid), P(8)));
   }
 }
 
 // Gids that agree modulo the filter size must not all share one word and bit pair.
 TEST(VersioningBranchChangeFilter, MultiplesOfTheFilterSizeDoNotAllCollide) {
-  BranchChangeFilters filters;
+  BranchChangeFilters filters{0};
   constexpr uint64_t kStride = BranchChangeFilters::kFilterWords;
   for (uint64_t i = 1; i <= 64; ++i) filters.RecordLabelChange(G(i * kStride));
   int hits = 0;
@@ -146,7 +94,7 @@ TEST(VersioningBranchChangeFilter, MultiplesOfTheFilterSizeDoNotAllCollide) {
 TEST(VersioningBranchChangeFilter, ConcurrentRecordsAreNeverMissedByReaders) {
   constexpr int kWriters = 4;
   constexpr uint64_t kPerWriter = 20'000;  // loads the filters heavily: false positives allowed, negatives not
-  BranchChangeFilters filters;
+  BranchChangeFilters filters{0};
   std::vector<std::atomic<uint64_t>> published(kWriters);
   std::atomic<bool> done{false};
   std::atomic<int> missed{0};
@@ -180,10 +128,7 @@ TEST(VersioningBranchChangeFilter, ConcurrentRecordsAreNeverMissedByReaders) {
         filters.RecordPropertyChange(gid);
         filters.RecordLabelChange(gid);
         filters.RecordPropertyField(gid, pid);
-        filters.RecordEdgeChange(gid, ms::EdgeDirection::OUT);
         filters.RecordVertexDeleted(gid);
-        filters.RecordBaseEdgeProperty(gid, pid);
-        filters.RecordBaseEdgeDeleted(gid);
         published[w].store(i + 1, std::memory_order_release);
       }
     });
@@ -263,32 +208,13 @@ TEST(VersioningBranchChangeFilter, LazyPropertyFieldConcurrentFirstRecord) {
   }
 }
 
-// A filter nothing was recorded into holds no words; a probe taken then must still see what is recorded later, since a
-// scan may start before the branch's first write.
-TEST(VersioningBranchChangeFilter, ProbeTakenBeforeTheFirstRecordSeesLaterRecords) {
-  BranchChangeFilters filters;
-  auto const change = filters.VertexChangeProbe();
-  auto const dropped = filters.VertexDroppedProbe();
-  EXPECT_FALSE(change.MayContain(G(1)));
-  EXPECT_FALSE(dropped.MayContain(G(1)));
-  filters.RecordPropertyField(G(1), P(7));
-  EXPECT_TRUE(change.MayContain(G(1)));
-  EXPECT_FALSE(dropped.MayContain(G(1)));
-  filters.RecordLabelChange(G(2));
-  EXPECT_TRUE(change.MayContain(G(2)));
-  EXPECT_TRUE(dropped.MayContain(G(2)));
-  EXPECT_FALSE(change.MayContain(G(1'000'000)));
-}
-
 TEST(VersioningBranchChangeFilter, LazyFilterReadsAbsentBeforeAllocationAndNeverMissesAfter) {
   ms::LazyGidFilter filter(BranchChangeFilters::kFilterWords);
   for (uint64_t g = 0; g < 1'000; ++g) ASSERT_FALSE(filter.MayContain(G(g))) << g;
-  EXPECT_EQ(filter.Probe().words, nullptr) << "nothing is allocated before the first insert";
   for (uint64_t g = 0; g < 1'000; ++g) {
     filter.Insert(G(g));
     for (uint64_t seen = 0; seen <= g; ++seen) ASSERT_TRUE(filter.MayContain(G(seen))) << g << " " << seen;
   }
-  EXPECT_NE(filter.Probe().words, nullptr);
 }
 
 // Every kind allocates on its own first record; threads race on each kind's first insert, one allocation wins and no
@@ -296,7 +222,7 @@ TEST(VersioningBranchChangeFilter, LazyFilterReadsAbsentBeforeAllocationAndNever
 TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisible) {
   constexpr int kWriters = 8;
   constexpr uint64_t kPerWriter = 2'000;
-  BranchChangeFilters filters;
+  BranchChangeFilters filters{0};
   std::atomic<int> ready{0};
   std::atomic<bool> go{false};
   std::vector<std::thread> writers;
@@ -308,10 +234,7 @@ TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisibl
         auto const g = G(w * kPerWriter + i);
         filters.RecordPropertyChange(g);
         filters.RecordLabelChange(g);
-        filters.RecordEdgeChange(g, ms::EdgeDirection::IN);
         filters.RecordPropertyField(g, P(3));
-        filters.RecordBaseEdgeProperty(g, P(3));
-        filters.RecordBaseEdgeDeleted(g);
         if (i % 2 == 0) filters.RecordVertexDeleted(g);
       }
     });
@@ -322,21 +245,9 @@ TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisibl
   for (uint64_t g = 0; g < kWriters * kPerWriter; ++g) {
     ASSERT_TRUE(filters.MayHavePropertyChange(G(g))) << g;
     ASSERT_TRUE(filters.MayHaveLabelChange(G(g))) << g;
-    ASSERT_TRUE(filters.MayHaveEdgeChange(G(g), ms::EdgeDirection::IN)) << g;
     ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(3))) << g;
-    ASSERT_TRUE(filters.MayHaveBaseEdgePropertyChange(G(g))) << g;
-    ASSERT_TRUE(filters.MayHaveBaseEdgeDeleted(G(g))) << g;
-    ASSERT_TRUE(filters.MayHaveVertexChange(G(g))) << g;
-    ASSERT_TRUE(filters.MayHaveVertexDropped(G(g))) << g;
     if (g % kPerWriter % 2 == 0) ASSERT_TRUE(filters.MayHaveVertexDeleted(G(g))) << g;
   }
-}
-
-TEST(VersioningBranchChangeFilter, ZeroVertexFilterMatchesDefault) {
-  BranchChangeFilters filters(0);
-  EXPECT_FALSE(filters.MayHavePropertyFieldChange(G(1), P(1)));
-  for (uint64_t g = 0; g < 2'000; ++g) filters.RecordPropertyField(G(g), P(g % 3));
-  for (uint64_t g = 0; g < 2'000; ++g) ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(g % 3))) << g;
 }
 
 namespace {
@@ -381,18 +292,6 @@ TEST(VersioningBranchChangeFilter, BloomBitPositionsAreIndependentOfTheWordIndex
     size_t const words = size_t{1} << log2_words;
     CheckBitsIndependentOfWord(words, [](uint64_t i) { return i; });
     CheckBitsIndependentOfWord(words, [](uint64_t i) { return SplitMix(i); });
-  }
-}
-
-TEST(VersioningBranchChangeFilter, BloomLayoutAtDefaultSizeIsUnchanged) {
-  constexpr size_t kWords = 4096;
-  unsigned const shift = ms::GidBloomProbe::IndexShift(kWords);
-  ASSERT_EQ(shift, 52U);
-  for (uint64_t gid : {0ULL, 1ULL, 2ULL, 12345ULL, 0xFFFFFFFFULL, 0xDEADBEEFCAFEF00DULL}) {
-    uint64_t const h = gid * 0x9E3779B97F4A7C15ULL;
-    auto const slot = ms::GidBloomProbe::Locate(gid, shift);
-    EXPECT_EQ(slot.idx, h >> 52U);
-    EXPECT_EQ(slot.bits, (1ULL << ((h >> 46U) & 63U)) | (1ULL << ((h >> 40U) & 63U)));
   }
 }
 

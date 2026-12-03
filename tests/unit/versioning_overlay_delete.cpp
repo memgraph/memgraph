@@ -10,9 +10,8 @@
 // licenses/APL.txt.
 
 // Stock DeleteVertex on an overlay, the stock delete of a claimed edge overlay between two vertex overlays
-// (its entries put into both adjacencies, then DetachDelete) and the collection pass that keeps a deleted overlay alive
-// (the ctor's RetainedGidFloors). Overlays are heap objects outside vertices_/edges_ with no delta, as a branch creates
-// them.
+// (ClaimBaseEdge, then DetachDelete) and the collection pass that keeps a deleted overlay alive (the ctor's
+// RetainedGidFloors). Overlays are heap objects outside vertices_/edges_ with no delta, as a branch creates them.
 
 #include <algorithm>
 #include <functional>
@@ -31,9 +30,11 @@
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "versioning/edge_overlay_index.hpp"
 #include "versioning/overlay_state.hpp"
 
 namespace ms = memgraph::storage;
+namespace mv = memgraph::versioning;
 
 namespace {
 
@@ -75,18 +76,17 @@ class OverlayDeleteTest : public testing::Test {
   void SetUp() override {
     storage = MakeStorage(true);
     type = storage->NameToEdgeType("T");
-    vertex = std::make_unique<ms::Vertex>(ms::Gid::FromUint(7), nullptr);
-    other = std::make_unique<ms::Vertex>(ms::Gid::FromUint(8), nullptr);
-    third = std::make_unique<ms::Vertex>(ms::Gid::FromUint(10), nullptr);
+    vertex = std::make_unique<mv::BaseVertexOverlay>(ms::Gid::FromUint(7), nullptr);
+    other = std::make_unique<mv::BaseVertexOverlay>(ms::Gid::FromUint(8), nullptr);
+    third = std::make_unique<mv::BaseVertexOverlay>(ms::Gid::FromUint(10), nullptr);
     edge = MakeEdge(9, other.get());
     sibling = MakeEdge(11, third.get());
   }
 
-  // An edge overlay from `vertex` to `to`, with its entries in both adjacencies as a branch's delete leaves them.
-  std::unique_ptr<ms::Edge> MakeEdge(uint64_t gid, ms::Vertex *to) {
-    auto made = std::make_unique<ms::Edge>(ms::Gid::FromUint(gid), nullptr);
-    vertex->out_edges.emplace_back(type, to, ms::EdgeRef{made.get()});
-    to->in_edges.emplace_back(type, vertex.get(), ms::EdgeRef{made.get()});
+  // An edge overlay from `vertex` to `to`, claimed into both adjacencies as a branch's delete does.
+  std::unique_ptr<mv::BaseEdgeOverlay> MakeEdge(uint64_t gid, mv::BaseVertexOverlay *to) {
+    auto made = std::make_unique<mv::BaseEdgeOverlay>(ms::Gid::FromUint(gid), ms::EdgeRef{ms::Gid::FromUint(gid)});
+    mv::ClaimBaseEdge(vertex.get(), to, made.get(), type);
     return made;
   }
 
@@ -114,7 +114,7 @@ class OverlayDeleteTest : public testing::Test {
   }
 
   // Stock delete of a claimed edge overlay: whether it deleted one.
-  ms::Result<bool> DeleteEdge(Acc &acc, ms::Edge *victim, ms::Vertex *to) {
+  ms::Result<bool> DeleteEdge(Acc &acc, mv::BaseEdgeOverlay *victim, ms::Vertex *to) {
     auto edge_accessor =
         ms::EdgeAccessor{ms::EdgeRef{victim}, type, vertex.get(), to, storage.get(), acc.GetTransaction()};
     auto deleted = acc.DetachDelete({}, {&edge_accessor}, false);
@@ -160,8 +160,8 @@ class OverlayDeleteTest : public testing::Test {
 
   std::unique_ptr<ms::InMemoryStorage> storage;
   ms::EdgeTypeId type;
-  std::unique_ptr<ms::Vertex> vertex, other, third;
-  std::unique_ptr<ms::Edge> edge, sibling;
+  std::unique_ptr<mv::BaseVertexOverlay> vertex, other, third;
+  std::unique_ptr<mv::BaseEdgeOverlay> edge, sibling;
 };
 
 class OverlayDeleteLifecycle : public OverlayDeleteTest, public testing::WithParamInterface<bool> {};
