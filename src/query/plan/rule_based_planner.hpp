@@ -74,7 +74,9 @@ inline bool HasVariableLengthExpansion(const Matching &matching) {
 
 /// The view rule for a correlated-subquery branch, shared by every splice point. A clause sees the effects of the
 /// clauses before it, and within one command no AdvanceCommand folds a write into View::OLD, so a branch planned
-/// after a write reads View::NEW - except where ExpandVariable cannot service it.
+/// after a write reads View::NEW - except where ExpandVariable cannot service it. There the clause owes the branch an
+/// AdvanceCommand instead, which is what puts the write into View::OLD. A branch written as a nested body reaches
+/// View::OLD through its own planning rather than through here, so what decides that is the planned branch.
 inline storage::View SubqueryView(const Matching &matching, bool write_occurred) {
   if (HasVariableLengthExpansion(matching)) return storage::View::OLD;
   return write_occurred ? storage::View::NEW : storage::View::OLD;

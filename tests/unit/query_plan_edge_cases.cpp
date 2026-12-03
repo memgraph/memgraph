@@ -80,6 +80,23 @@ TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAFixedLengthExpansion) {
   CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[:E]->(y:L) } AS e");
 }
 
+/// A variable-length expansion reads records as of the clause before it, which it can only do when
+/// the command has moved on from the write. These ask for that of every spelling of such a read,
+/// against a path the clause before them created.
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAVariableExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[*1..2]->(y:L) } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughABreadthFirstExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[*BFS 1..2]->(y:L) } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAWeightedShortestExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ(
+      "CREATE (:L)-[:E {w: 1}]->(:L) "
+      "RETURN EXISTS { MATCH (x:L)-[*WSHORTEST 2 (e, n | e.w)]->(y:L) } AS e");
+}
+
 /// The same two rules when an index serves the read. An index is a second copy of what a record
 /// holds, written by the same command, so a scan reading it answers as the scan of a record does.
 ///

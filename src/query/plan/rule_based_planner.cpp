@@ -1035,6 +1035,46 @@ std::unique_ptr<LogicalOperator> PlanProjectionAndOrdering(std::unique_ptr<Logic
   return last_op;
 }
 
+namespace {
+
+/// Whether a plan reaches a variable-length expansion, which reads at View::OLD wherever it is planned.
+bool ReadsAVariableLengthExpansion(LogicalOperator &op) {
+  class Finder final : public HierarchicalLogicalOperatorVisitor {
+   public:
+    using HierarchicalLogicalOperatorVisitor::PostVisit;
+    using HierarchicalLogicalOperatorVisitor::PreVisit;
+    using HierarchicalLogicalOperatorVisitor::Visit;
+
+    bool Visit(Once & /*unused*/) override { return true; }
+
+    bool PreVisit(ExpandVariable & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool found = false;
+  };
+
+  auto finder = Finder{};
+  op.Accept(finder);
+  return finder.found;
+}
+
+/// Whether a branch of this body reads at View::OLD because of an expansion it holds. Asked of the planned branches,
+/// because a branch written as a nested body settles its own views while it is planned.
+bool ABranchReadsAPinnedExpansion(const ReturnBodyContext &body) {
+  using BodyPosition = ReturnBodyContext::BodyPosition;
+  auto const reads_one = [](auto const &branch) { return branch.op && ReadsAVariableLengthExpansion(*branch.op); };
+  for (auto const position : {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere}) {
+    auto const &at = body.branches_at(position);
+    if (std::ranges::any_of(at.subqueries, reads_one)) return true;
+    if (std::ranges::any_of(at.comprehensions, reads_one)) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 std::unique_ptr<LogicalOperator> GenReturnBody(std::unique_ptr<LogicalOperator> input_op, bool advance_command,
                                                const ReturnBodyContext &body, bool accumulate,
                                                Expression *commit_frequency) {
@@ -1294,8 +1334,11 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
   // final result of 'k' increments.
   bool const has_periodic_commit = commit_frequency != nullptr;
   bool const accumulate = is_write && !has_periodic_commit;
-  bool advance_command = false;
+  // Returning needs no later clause to see this one's writes, so the accumulation normally leaves the command where
+  // it is. A branch of this body that is held at the older view is the exception: it reads the state the clauses
+  // before it left, and only the command moving on puts that write there.
   const ReturnBodyContext body(ret.body_, symbol_table, bound_symbols, storage, &subquery_ctx);
+  bool const advance_command = is_write && ABranchReadsAPinnedExpansion(body);
   return GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 }
 
