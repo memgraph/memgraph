@@ -433,13 +433,14 @@ TEST_F(VersioningHistoryReplayTest, ReplayMatchesUnboundedRecovery) {
     auto const info = r.storage.repl_storage_state_.commit_ts_info_.load();
     EXPECT_EQ(info.ldt_, unbounded_ldt);
     EXPECT_EQ(info.num_committed_txns_, unbounded_committed);
-    Gc(r.storage);
-    EXPECT_GT(r.UnreleasedDeltas(), 0) << "the pins must keep the replayed history";
-    for (size_t i = 0; i < forks.size(); ++i) EXPECT_EQ(DumpAt(r.storage, (*pins)[i]), *expected_at[i]) << "fork " << i;
-
+    // Before the historical reads: each one takes a timestamp.
     CommitVertex(r.storage);
     EXPECT_EQ(Ldt(r.storage), unbounded_next) << "the next commit lands where it would after an unbounded recovery";
     EXPECT_EQ(WalFiles(kDirB).back().second, Ldt(r.storage)) << "appends resume after replay";
+
+    Gc(r.storage);
+    EXPECT_GT(r.UnreleasedDeltas(), 0) << "the pins must keep the replayed history";
+    for (size_t i = 0; i < forks.size(); ++i) EXPECT_EQ(DumpAt(r.storage, (*pins)[i]), *expected_at[i]) << "fork " << i;
     for (auto const pin : *pins) r.storage.ReleaseForkPin(pin);
     Gc(r.storage);
     EXPECT_EQ(r.UnreleasedDeltas(), 0) << "history is reclaimable without the pins";
