@@ -248,6 +248,17 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
                                            const std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                            SubqueryContext &subquery_ctx, Expression *commit_frequency);
 
+/// Whether a projection read anything out of a record, rather than passing symbols through.
+///
+/// Only such a projection can be contradicted by a later write: one that projects `n AS a` holds
+/// the record itself, which no write to it changes, while one that projects `n.p` holds a value a
+/// write to `p` would have changed had it run first.
+inline bool ProjectionReadsARecord(const query::With &with) {
+  return std::ranges::any_of(with.body_.named_expressions, [](query::NamedExpression *named) {
+    return named != nullptr && utils::Downcast<query::Identifier>(named->expression_) == nullptr;
+  });
+}
+
 std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOperator> input_op,
                                          SymbolTable &symbol_table, bool is_write,
                                          std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
@@ -365,6 +376,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
+      bool projected_since_with = false;
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -516,6 +528,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                 wrote_before_merge);
           } else if (auto *with = utils::Downcast<query::With>(clause)) {
             CheckSubqueryBodyInvariants(context, wrote_since_with, /*commit_frequency=*/nullptr);
+            // A projection evaluates its expressions against the record as this command has left
+            // it, so a write after it must not have run yet when it reads. Noted here and paid for
+            // at the next write clause, and only where the projection read a record at all.
+            projected_since_with = projected_since_with || impl::ProjectionReadsARecord(*with);
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
                                      *context.symbol_table,
@@ -529,6 +545,17 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
           } else if (IsWriteClause(clause)) {
+            // A projection earlier in this command reads a record this clause is about to write.
+            // Rows stream, so without draining them first this write lands before a later row
+            // reaches that projection, and the projection answers with what the write left rather
+            // than with what the clause before it saw. Draining is what orders the two.
+            if (projected_since_with) {
+              auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
+              input_op = std::make_unique<Accumulate>(std::move(input_op),
+                                                      carried,
+                                                      /*advance_command=*/false);
+              projected_since_with = false;
+            }
             wrote_since_with = true;
             write_occurred = true;
             plan_and_apply_comprehensions(impl::OriginatingIn(clause, pending_comprehensions));
