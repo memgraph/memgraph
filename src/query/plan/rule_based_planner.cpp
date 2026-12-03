@@ -11,6 +11,8 @@
 
 #include "query/plan/rule_based_planner.hpp"
 
+#include "query/plan/read_write_type_checker.hpp"
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -1349,13 +1351,32 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
   return last_op;
 }
 
+namespace {
+
+/// Whether a plan may write, which is what decides if the branch after it has anything to be shown.
+bool MayWrite(LogicalOperator &op) {
+  auto checker = ReadWriteTypeChecker{};
+  checker.InferRWType(op);
+  return checker.type == ReadWriteTypeChecker::RWType::W || checker.type == ReadWriteTypeChecker::RWType::RW;
+}
+
+}  // namespace
+
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table) {
-  return std::make_unique<Union>(left_op,
-                                 right_op,
-                                 cypher_union.union_symbols_,
-                                 left_op->OutputSymbols(symbol_table),
-                                 right_op->OutputSymbols(symbol_table));
+  auto const left_symbols = left_op->OutputSymbols(symbol_table);
+  auto const right_symbols = right_op->OutputSymbols(symbol_table);
+
+  // The branches of a union are ordered: the second sees what the first wrote, and the first sees
+  // nothing of the second. Nothing folds a write into the older view within one command, so a
+  // writing first branch has to finish and leave its writes behind before the second reads, which
+  // is what accumulating and moving to the next command does. A branch that writes nothing has
+  // nothing to show the one after it, and pays neither.
+  if (MayWrite(*left_op)) {
+    left_op = std::make_shared<Accumulate>(left_op, left_symbols, /*advance_command=*/true);
+  }
+
+  return std::make_unique<Union>(left_op, right_op, cypher_union.union_symbols_, left_symbols, right_symbols);
 }
 
 Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
