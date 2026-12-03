@@ -867,7 +867,8 @@ storage::ExpandedEdges BranchContext::NativeEdges(storage::Vertex *overlay, stor
   auto edges = ExpandResolved(OverlayAccessor(overlay), direction, view);
   // The expansion replays the overlay's deltas, so an entry a stock delete popped is back in it too: the claim's
   // entries are told apart by their gid, which is a base one.
-  return edges.Filtered([&](const storage::EdgeAccessor &edge) { return !IsBaseEdgeGid(edge.Gid()); });
+  edges.Retain([&](storage::EdgeTriple const &triple) { return !IsBaseEdgeGid(std::get<2>(triple).ptr->gid); });
+  return edges;
 }
 
 // Exact because a native edge is appended to the overlay's in/out edges under the overlay's lock before its transaction
@@ -932,8 +933,7 @@ storage::ExpandedEdges BranchContext::ResolveEdges(storage::Gid vertex_gid, stor
   if (found.overlay != nullptr) {
     auto const deleted = MakeBaseEdgeFilter(vertex_gid, view);
     if (!deleted.empty()) {
-      base_edges =
-          base_edges.Filtered([&](const storage::EdgeAccessor &edge) { return !deleted.Contains(edge.edge_); });
+      base_edges.Retain([&](storage::EdgeTriple const &triple) { return !deleted.Contains(std::get<2>(triple)); });
     }
   }
   if (natives.empty()) return base_edges;

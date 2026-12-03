@@ -534,6 +534,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // next to the native ones. Every read of an overlay's adjacency goes through here.
   storage::ExpandedEdges NativeEdges(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
 
+  // Whether a base edge of `vertex_gid`'s adjacency is deleted at `view`: inactive when the vertex has no overlay. A
+  // fresh lookup each call, never kept across statements.
+  BaseEdgeFilter MakeBaseEdgeFilter(storage::Gid vertex_gid, storage::View view) const;
+
   // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to the overlay of
   // the base vertex or edge, in one overlay::WriteProperties. Returns the overlay's old entries.
   template <typename Writes>
@@ -588,10 +592,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
   // so without a lookup).
   storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
-
-  // Whether a base edge of `vertex_gid`'s adjacency is deleted at `view`: inactive when the vertex has no overlay. A
-  // fresh lookup each call, never kept across statements.
-  BaseEdgeFilter MakeBaseEdgeFilter(storage::Gid vertex_gid, storage::View view) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.
