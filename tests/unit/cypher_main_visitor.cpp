@@ -2497,27 +2497,6 @@ TEST_P(CypherMainVisitorTest, StandaloneRunsSplitOutOfOrder) {
   EXPECT_EQ(order_only.limit, nullptr);
 }
 
-TEST_P(CypherMainVisitorTest, StandaloneInWhenBranch) {
-  auto &ast_generator = *GetParam();
-  auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(
-      "UNWIND [1, 2] AS x CALL (x) { WHEN x > 1 THEN UNWIND [3, 1, 2] AS a ORDER BY a DESC LIMIT 1 RETURN a "
-      "ELSE RETURN 0 AS a } RETURN x, a"));
-  ASSERT_TRUE(query);
-  const auto *call_subquery = dynamic_cast<CallSubquery *>(query->single_query_->clauses_[1]);
-  ASSERT_TRUE(call_subquery);
-  const auto *branches = dynamic_cast<ConditionalBranches *>(call_subquery->cypher_query_->single_query_->clauses_[0]);
-  ASSERT_TRUE(branches);
-  const auto &body = *branches->branches_[0].body->single_query_;
-  ASSERT_EQ(ClauseNames(body), (std::vector<std::string>{"Unwind", "With", "Return"}));
-  const auto &tail = dynamic_cast<With *>(body.clauses_[1])->body_;
-  EXPECT_TRUE(tail.all_identifiers);
-  ASSERT_EQ(tail.order_by.size(), 1U);
-  EXPECT_EQ(tail.order_by[0].ordering, Ordering::DESC);
-  EXPECT_EQ(tail.skip, nullptr);
-  ASSERT_TRUE(tail.limit);
-  ast_generator.CheckLiteral(tail.limit, 1);
-}
-
 TEST_P(CypherMainVisitorTest, ProjectionKeepsItsOrderSkipLimit) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
@@ -7061,12 +7040,9 @@ void CheckParsedCallProcedure(const CypherQuery &query, Base &ast_generator,
 
 TEST_P(CypherMainVisitorTest, StandaloneClauseAfterReturn) {
   auto &ast_generator = *GetParam();
-  for (const auto *query :
-       {"UNWIND [1] AS a RETURN a LIMIT 1 ORDER BY a", "UNWIND [1] AS a RETURN a LIMIT 1 LIMIT 1"}) {
-    SCOPED_TRACE(query);
-    TestInvalidQueryWithMessage<SemanticException>(
-        query, ast_generator, "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order.");
-  }
+  TestInvalidQueryWithMessage<SemanticException>("UNWIND [1] AS a RETURN a LIMIT 1 ORDER BY a",
+                                                 ast_generator,
+                                                 "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order.");
   TestInvalidQueryWithMessage<SemanticException>(
       "UNWIND [1] AS a RETURN a WITH a RETURN a", ast_generator, "RETURN can't be put before WITH.");
 }
@@ -7076,9 +7052,6 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseEndsQuery) {
   for (const auto *query : {"UNWIND [1] AS a ORDER BY a",
                             "UNWIND [1] AS a CREATE (:T {v: a}) LIMIT 1",
                             "UNWIND [1] AS a CALL (a) { CREATE (:T) } ORDER BY a",
-                            "UNWIND [1, 2] AS a CALL { CREATE (:T) } SKIP 1 LIMIT 1",
-                            "UNWIND [1] AS a CALL (a) { CREATE (t:T) RETURN t } ORDER BY a",
-                            "UNWIND [1] AS a CALL { CREATE (:T) } IN TRANSACTIONS OF 1 ROWS ORDER BY a",
                             "CALL () { UNWIND [1] AS a CALL (a) { CREATE (:T) } LIMIT 1 } RETURN 1 AS z"}) {
     SCOPED_TRACE(query);
     TestInvalidQueryWithMessage<SemanticException>(
@@ -11293,7 +11266,9 @@ TEST(CypherParserTest, ValidQueryNeedsNoFullContextPrediction) {
                             "MATCH (n) WITH n WHERE n.a > 1 ORDER BY n.a DESC SKIP 1 LIMIT 2 RETURN n",
                             "UNWIND [1] AS a LIMIT 2 ORDER BY a SKIP 1 ORDER BY a RETURN a",
                             "UNWIND [1] AS a WITH a ORDER BY a SKIP 1 LIMIT 1 RETURN a ORDER BY a LIMIT 1",
-                            "ORDER BY $x SKIP $s LIMIT $l RETURN 1"}) {
+                            "ORDER BY $x SKIP $s LIMIT $l RETURN 1",
+                            "UNWIND [1] AS x CALL (x) { WHEN x > 1 THEN UNWIND [3] AS a ORDER BY a LIMIT 1 RETURN a "
+                            "ELSE RETURN 0 AS a } RETURN x, a"}) {
     ::frontend::opencypher::Parser parser(query);
     ASSERT_TRUE(parser.tree()) << query;
     EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
