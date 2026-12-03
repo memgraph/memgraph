@@ -32,6 +32,8 @@ class VertexCountCache {
 
   auto NameToLabel(const std::string &name) { return db_->NameToLabel(name); }
 
+  bool IsSnapshotStable() const { return db_ != nullptr && db_->IsSnapshotStable(); }
+
   auto NameToProperty(const std::string &name) { return db_->NameToProperty(name); }
 
   auto NameToEdgeType(const std::string &name) { return db_->NameToEdgeType(name); }
