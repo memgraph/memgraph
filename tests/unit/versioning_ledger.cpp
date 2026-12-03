@@ -83,7 +83,7 @@ std::string Payload(json branches, uint64_t next_branch_id = 3, uint32_t version
 
 std::string OneBranch(const json &branch) { return Payload(json::array({branch})); }
 
-std::string KeyOf(const memgraph::utils::UUID &uuid) { return std::string{kBranchLedgerKeyPrefix} + std::string{uuid}; }
+std::string KeyOf(const fs::path &rel_dir) { return std::string{kBranchLedgerKeyPrefix} + rel_dir.generic_string(); }
 }  // namespace
 
 class BranchLedgerTest : public ::testing::Test {
@@ -99,13 +99,15 @@ class BranchLedgerTest : public ::testing::Test {
     fs::remove_all(dir_, ec);
   }
 
-  void Put(const std::string &value) { ASSERT_TRUE(store_->Put(KeyOf(uuid_), value)); }
+  void Put(const std::string &value) { ASSERT_TRUE(store_->Put(KeyOf(rel_dir_), value)); }
 
-  std::expected<std::optional<LedgerContents>, std::string> Read() const { return BranchLedger{*store_, uuid_}.Read(); }
+  std::expected<std::optional<LedgerContents>, std::string> Read() const {
+    return BranchLedger{*store_, rel_dir_}.Read();
+  }
 
   fs::path dir_;
   std::unique_ptr<memgraph::kvstore::KVStore> store_;
-  memgraph::utils::UUID uuid_;
+  fs::path rel_dir_{fs::path{"databases"} / memgraph::utils::GenerateUUID()};
 };
 
 TEST_F(BranchLedgerTest, MissingKeyReadsAsNullopt) {
@@ -117,7 +119,7 @@ TEST_F(BranchLedgerTest, MissingKeyReadsAsNullopt) {
 TEST_F(BranchLedgerTest, RoundTrip) {
   const LedgerContents in{.next_branch_id = 5, .branches = {{"a", InfoOf(2, 10)}, {"b", InfoOf(4, 20)}}};
 
-  BranchLedger ledger{*store_, uuid_};
+  BranchLedger ledger{*store_, rel_dir_};
   ASSERT_TRUE(ledger.Write(in).has_value());
   auto res = ledger.Read();
   ASSERT_TRUE(res.has_value() && res->has_value());
@@ -133,7 +135,7 @@ TEST_F(BranchLedgerTest, RoundTrip) {
 }
 
 TEST_F(BranchLedgerTest, EmptyLedgerKeepsNextBranchId) {
-  BranchLedger ledger{*store_, uuid_};
+  BranchLedger ledger{*store_, rel_dir_};
   ASSERT_TRUE(ledger.Write({.next_branch_id = 7, .branches = {}}).has_value());
   const auto res = ledger.Read();
   ASSERT_TRUE(res.has_value() && res->has_value());
@@ -242,7 +244,7 @@ TEST_F(BranchLedgerTest, RejectsAnInvalidRegistry) {
 }
 
 TEST_F(BranchLedgerTest, WriteRefusesWhatReadWouldReject) {
-  BranchLedger ledger{*store_, uuid_};
+  BranchLedger ledger{*store_, rel_dir_};
   ASSERT_TRUE(ledger.Write({.next_branch_id = 3, .branches = {{"a", InfoOf(2, 1)}}}).has_value());
 
   for (const auto &[name, branch_id] :
@@ -264,13 +266,13 @@ TEST_F(BranchLedgerTest, WriteRefusesWhatReadWouldReject) {
 }
 
 TEST_F(BranchLedgerTest, DatabasesInOneStoreAreIndependent) {
-  const memgraph::utils::UUID other;
+  const fs::path other{fs::path{"databases"} / memgraph::utils::GenerateUUID()};
   ASSERT_TRUE(
-      (BranchLedger{*store_, uuid_}.Write({.next_branch_id = 3, .branches = {{"a", InfoOf(2, 1)}}}).has_value()));
+      (BranchLedger{*store_, rel_dir_}.Write({.next_branch_id = 3, .branches = {{"a", InfoOf(2, 1)}}}).has_value()));
   ASSERT_TRUE(
       (BranchLedger{*store_, other}.Write({.next_branch_id = 4, .branches = {{"b", InfoOf(3, 2)}}}).has_value()));
 
-  ASSERT_TRUE(store_->Put(KeyOf(uuid_), "garbage"));
+  ASSERT_TRUE(store_->Put(KeyOf(rel_dir_), "garbage"));
   EXPECT_FALSE(Read().has_value());
   const auto res = BranchLedger{*store_, other}.Read();
   ASSERT_TRUE(res.has_value() && res->has_value()) << (res ? "" : res.error());
