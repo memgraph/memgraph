@@ -76,6 +76,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Clean up Docker
         if: always()
         continue-on-error: true
@@ -201,8 +207,8 @@ jobs:
             --ignore-run-stdout-logs \
             --ignore-run-stderr-logs \
             --nodes-no $NODES_NO \
-            --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-            --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+            --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+            --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
             --intra-cluster-tls ${{ inputs.intra-cluster-tls }}
 
       - name: Process Jepsen results
