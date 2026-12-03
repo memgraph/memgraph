@@ -129,6 +129,7 @@ function(mage_add_query_module target_name version src)
 endfunction()
 
 # Available query modules.
+add_subdirectory(graph_view_test)
 add_subdirectory(betweenness_centrality_module)
 add_subdirectory(biconnected_components_module)
 add_subdirectory(bipartite_matching_module)
