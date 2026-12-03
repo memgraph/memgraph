@@ -964,18 +964,14 @@ EdgesIterable FallbackEdgeScan(versioning::BranchContext &ctx, storage::View vie
   return EdgesIterable(std::make_shared<EdgeScan>(std::move(result), std::move(still_matches)));
 }
 
-// A base edge is deleted by its own overlay's deleted flag (deleting a vertex deletes its edges first), so the
-// edge filters alone decide; `written` has no hint-bit term, as main's edges carry the bit only with
-// properties_on_edges.
+// A base edge is deleted by its own overlay's deleted flag (deleting a vertex deletes its edges first), so having an
+// overlay decides; `written` has no hint-bit term, as main's edges carry the bit only with properties_on_edges.
 EdgeIndexStream::Spec EdgeStreamSpec(versioning::BranchContext &ctx, storage::View view,
                                      std::optional<storage::PropertyId> property,
                                      std::function<std::optional<BranchKey>(EdgeAccessor &)> branch_key,
                                      std::function<std::optional<BranchKey>(storage::EdgeAccessor const &)> base_key) {
   auto *const core = std::addressof(*ctx.core());
-  auto may_have_changed = [core, property](storage::EdgeAccessor const &raw) {
-    auto const gid = raw.Gid();
-    return core->MayHaveBaseEdgeDeleted(gid) || (property && core->MayHaveBaseEdgePropertyFieldChange(gid, *property));
-  };
+  auto may_have_changed = [core](storage::EdgeAccessor const &raw) { return core->HasEdgeOverlay(raw.Gid()); };
   return {.view = view,
           .keyed = property.has_value(),
           .order = storage::IndexOrder::ASC,
