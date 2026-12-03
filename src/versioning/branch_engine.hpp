@@ -324,7 +324,7 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<storage::EdgeAccessor> CreateEdge(storage::VertexAccessor *from, storage::VertexAccessor *to,
                                                     storage::EdgeTypeId edge_type) override;
 
-  // CreateEdge at the gid a WAL record names (recovery), between branch-storage vertices (StorageVertex).
+  // CreateEdge at the gid a WAL record names (recovery), between branch-storage vertices (VertexForWrite).
   storage::Result<storage::EdgeAccessor> CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
                                                       storage::VertexAccessor &to, storage::EdgeTypeId edge_type);
 

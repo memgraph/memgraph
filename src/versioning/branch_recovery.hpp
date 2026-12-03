@@ -21,21 +21,14 @@ namespace memgraph::versioning {
 
 class BranchCore;
 
-// One past the highest native gid the replay created, 0 where it created none. The caller raises main's id counters to
-// at least these before the database serves, so main never hands out a gid the branch uses.
-struct NativeGidEnds {
-  uint64_t vertex{0};
-  uint64_t edge{0};
-};
-
 // Replays the branch WAL in `wal_dir` into `core` (just built from the branch's ForkPoint, no session yet) once main is
 // recovered to the fork point. Base-object records go through the BranchContext write resolver as the live write did;
-// a base object main no longer has is an error. Native objects keep their recorded gids. Afterwards the branch-storage
-// clock is past every replayed commit and WAL numbering continues. An unfinalized file with no readable header or whole
-// transaction is skipped, one with some is replayed to its last whole transaction; a seq-num gap or repeat, an
-// unreadable finalized file, a CRC failure or an inapplicable record is an error. No file is renamed, deleted or
-// written. Never throws.
-[[nodiscard]] std::expected<NativeGidEnds, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
-                                                                        const std::filesystem::path &wal_dir);
+// a base object main no longer has is an error. Native objects keep their recorded gids, and the branch storage's id
+// counters end past them. Afterwards the branch-storage clock is past every replayed commit and WAL numbering
+// continues. Files are chosen and chained as main's recovery does: an unreadable file or one with no whole transaction
+// is skipped with a warning, an unfinalized one with some is replayed to its last whole transaction, and a seq-num gap,
+// a CRC failure or an inapplicable record is an error. No file is renamed, deleted or written. Never throws.
+[[nodiscard]] std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
+                                                               const std::filesystem::path &wal_dir);
 
 }  // namespace memgraph::versioning

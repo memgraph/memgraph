@@ -24,8 +24,8 @@
 #include <spdlog/spdlog.h>
 
 #include "memory/db_arena_fwd.hpp"
+#include "storage/v2/durability/exceptions.hpp"
 #include "storage/v2/durability/serialization.hpp"
-#include "storage/v2/durability/version.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/transaction_constants.hpp"
@@ -53,17 +53,18 @@ uint64_t LastDurableTimestamp(storage::InMemoryStorage const &storage) {
 bool ReplayWalFile(storage::InMemoryStorage &storage, std::filesystem::path const &wal_path,
                    storage::durability::WalInfo const &wal_info, std::function<void(uint64_t)> on_txn_begin) {
   storage::durability::Decoder decoder;
-  const auto version = decoder.Initialize(wal_path, storage::durability::kWalMagic);
-  if (!version || !storage::durability::IsVersionSupported(*version)) {
-    spdlog::error("WAL file {} has no valid magic and version", wal_path);
+  uint64_t version{};
+  try {
+    version = storage::durability::OpenWalAtDeltas(decoder, wal_path, wal_info);
+  } catch (const storage::durability::RecoveryFailure &e) {
+    spdlog::error("WAL file {} cannot be opened at its deltas: {}", wal_path, e.what());
     return false;
   }
-  decoder.SetPosition(wal_info.offset_deltas);
   const storage::WalApplyOptions options{
       .mode = storage::WalApplyMode::kWalFile, .on_txn_begin = std::move(on_txn_begin), .persist_wal = false};
   uint64_t delta_idx{0};
   while (delta_idx < wal_info.num_deltas) {
-    const auto res = storage.ApplyWalTransaction(&decoder, *version, options);
+    const auto res = storage.ApplyWalTransaction(&decoder, version, options);
     if (!res) return false;
     delta_idx += res->current_delta_idx;
   }

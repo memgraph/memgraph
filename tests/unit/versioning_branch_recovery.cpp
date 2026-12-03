@@ -180,7 +180,7 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseVertexAfterWritesReplays) {
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v3), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=1"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexReplaysItsDeletedEdgesAndCounts) {
@@ -188,7 +188,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexReplaysItsDeletedE
       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); }); });
   EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
   EXPECT_TRUE(r.replayed.At(r.base.v3).out.empty()) << "e2 is deleted with its endpoint";
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=2"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DeletingABaseEdgeReplays) {
@@ -205,8 +205,8 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseEdgeReplays) {
         },
         {.properties_on_edges = properties_on_edges});
     EXPECT_TRUE(r.replayed.At(r.base.v1).out.empty());
-    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0 e=1"));
-    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " deleted=1"));
+    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\n"));
+    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " overlay=1"));
   }
 }
 
@@ -221,9 +221,9 @@ TEST_F(VersioningBranchRecoveryTest, ABaseEdgeDeletedThenItsEndpointInOneTransac
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=2")) << "e1 counted once, e2 with the vertex";
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " deleted=1"))
-      << "the edge's own marker must exist, not only the vertex's";
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n")) << "e1 counted once, e2 with the vertex";
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " overlay=1"))
+      << "the edge's own overlay must exist, not only the vertex's";
 }
 
 TEST_F(VersioningBranchRecoveryTest, ABaseEdgeDeletedThenItsEndpointInALaterTransactionReplays) {
@@ -234,7 +234,7 @@ TEST_F(VersioningBranchRecoveryTest, ABaseEdgeDeletedThenItsEndpointInALaterTran
     });
     e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); });
   });
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=2"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, ANativeEdgeCreatedThenDetachDeletedWithItsBaseEndpointReplays) {
@@ -269,7 +269,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithACommittedNati
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v2), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=1")) << "e1 goes with v2";
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n")) << "e1 goes with v2";
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithNativeEdgesToNativeAndBaseVerticesReplays) {
@@ -332,14 +332,14 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseSelfLoopReplays) {
     });
   });
   EXPECT_TRUE(r.replayed.At(r.base.v4).out.empty());
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0 e=1"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\n"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithASelfLoopReplays) {
   auto const r = RunRoundTrip(
       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); });
   EXPECT_EQ(r.replayed.Find(r.base.v4), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1 e=1"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
 }
 
 // A removed base property stays removed, not the base's value again, after native writes around it.
@@ -715,7 +715,7 @@ TEST_F(VersioningBranchRecoveryTest, ACreateRecordBelowTheRecordedFloorIsRefused
 // A record the branch already holds does not apply again: replaying a log over its own result is refused.
 TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
   const std::vector<RefusalCase> cases{
-      {"Base edge",
+      {"Edge 0 is not in the branch",
        [](Env &e) {
          e.Txn([&](mv::BranchContext &c) {
            auto edge = e.BaseEdge(e.base.e1, e.base.v1);
@@ -723,7 +723,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
          });
        }},
       // The log's vertex delete follows the delete of its self-loop, which is what the second replay refuses first.
-      {"Base edge 2 is already deleted",
+      {"Edge 2 is not in the branch",
        [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); }},
       {"already exists in the branch", [](Env &e) { e.Txn([&](mv::BranchContext &c) { c.CreateVertex(); }); }},
       // The log's only create record is the edge's, between two base vertices' overlays.
@@ -778,80 +778,27 @@ std::filesystem::path WriteOneFinalizedFile() {
 }
 }  // namespace
 
-// FinalizeWal renames a file only after its summary is synced, so a summary that does not verify in a file named as
-// finalized is damage, and skipping the file would drop committed transactions. A file still named as being written
-// may have been torn while it was finalized, and is skipped as main skips it.
-TEST_F(VersioningBranchRecoveryTest, ADamagedSummaryFailsTheReplayOfAFileNamedFinalized) {
-  const auto file = WriteOneFinalizedFile();
-  ASSERT_FALSE(file.empty());
-  constexpr uint64_t kSummaryBytes = 4 * (sizeof(memgraph::storage::durability::Marker) + sizeof(uint64_t));
-  const auto offset = memgraph::storage::durability::ReadWalHeader(file).offset_deltas - kSummaryBytes + 1;
-  OverwriteByte(file, offset, static_cast<char>(OverwriteByte(file, offset, 0) ^ 0xFF));
-  {
+// As main's GetWalFiles does, an unreadable file, finalized or not, is warned about and skipped: the branch starts as
+// forked.
+TEST_F(VersioningBranchRecoveryTest, AnUnreadableWalFileIsSkipped) {
+  for (const bool finalized : {true, false}) {
+    SCOPED_TRACE(finalized);
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    auto file = WriteOneFinalizedFile();
+    ASSERT_FALSE(file.empty());
+    if (!finalized) {
+      const auto name = file.filename().string();
+      auto current = file.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
+      std::filesystem::rename(file, current);
+      file = std::move(current);
+    }
+    std::filesystem::resize_file(file, 0);
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
     const auto recovered = Recover(db, "b");
-    ASSERT_FALSE(recovered.has_value());
-    EXPECT_THAT(recovered.error(), HasSubstr("summary"));
+    EXPECT_TRUE(recovered.has_value()) << recovered.error();
   }
-
-  const auto name = file.filename().string();
-  ASSERT_NE(name.find("_from_"), std::string::npos);
-  std::filesystem::rename(file, file.parent_path() / (name.substr(0, name.find("_from_")) + "_current"));
-  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  EXPECT_TRUE(recovered.has_value()) << recovered.error();
-}
-
-// Any read failure of a file named as finalized is damage, not just a summary one: the file always held a transaction,
-// so skipping it would silently drop committed work. A file still named as being written keeps main's rule.
-TEST_F(VersioningBranchRecoveryTest, AFinalizedFileThatCannotBeReadFailsTheReplay) {
-  const std::vector<std::pair<std::string, std::function<void(const std::filesystem::path &)>>> damages{
-      {"magic", [](const auto &file) { OverwriteByte(file, 0, static_cast<char>(OverwriteByte(file, 0, 0) ^ 0xFF)); }},
-      {"zero length", [](const auto &file) { std::filesystem::resize_file(file, 0); }},
-      {"truncated deltas",
-       [](const auto &file) { std::filesystem::resize_file(file, std::filesystem::file_size(file) - 4); }},
-  };
-  for (const auto &[what, damage] : damages) {
-    SCOPED_TRACE(what);
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
-    const auto file = WriteOneFinalizedFile();
-    ASSERT_FALSE(file.empty());
-    damage(file);
-    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    EXPECT_FALSE(Recover(db, "b").has_value());
-  }
-}
-
-TEST_F(VersioningBranchRecoveryTest, AnUnreadableFileStillNamedAsBeingWrittenIsSkipped) {
-  const auto file = WriteOneFinalizedFile();
-  ASSERT_FALSE(file.empty());
-  const auto name = file.filename().string();
-  const auto current = file.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
-  std::filesystem::rename(file, current);
-  std::filesystem::resize_file(current, 0);
-  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  EXPECT_TRUE(recovered.has_value()) << recovered.error();
-}
-
-// A copy of a WAL file repeats its sequence number; replaying both would apply its transactions twice.
-TEST_F(VersioningBranchRecoveryTest, TwoWalFilesWithOneSequenceNumberFailTheReplay) {
-  const auto file = WriteOneFinalizedFile();
-  ASSERT_FALSE(file.empty());
-  {
-    std::ifstream in{file, std::ios::binary};
-    std::ofstream{file.string() + "_copy", std::ios::binary} << in.rdbuf();
-  }
-  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  ASSERT_FALSE(recovered.has_value());
-  EXPECT_THAT(recovered.error(), HasSubstr("sequence numbers 0 and 0"));
 }
 
 // Main verifies every transaction's CRC, an uncommitted one's too: a commit flag damaged to "not committed" would
