@@ -1,3 +1,4 @@
+import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
@@ -31,6 +32,20 @@ from mage.link_prediction import (
 )
 from numpy import int32
 from sklearn.metrics import average_precision_score, precision_score, recall_score
+
+
+def _parse_feature_vector(features: str) -> List[float]:
+    """Parse a node feature property that was stored as a string.
+
+    The value is attacker-controlled graph data, so it must never reach eval():
+    literal_eval accepts only Python literals, and the result is constrained to
+    a flat numeric vector before it is handed to tensor construction.
+    """
+    value = ast.literal_eval(features)
+    if not isinstance(value, (list, tuple)) or not all(isinstance(x, (int, float)) for x in value):
+        raise ValueError("Node feature property must be a list of numbers. ")
+    return list(value)
+
 
 ##############################
 # classes and data structures
@@ -671,7 +686,7 @@ def _process_help_function(
         reindex[Reindex.MEMGRAPH][type_][old_index] = ind  # save old_to_new relationship
         # Check if list is given as a string
         if isinstance(features, str):
-            index_dgl_to_features[type_][ind] = eval(features)  # Save new to features relationship.
+            index_dgl_to_features[type_][ind] = _parse_feature_vector(features)  # Save new to features relationship.
         else:
             index_dgl_to_features[type_][ind] = features
 
@@ -900,7 +915,7 @@ def _conversion_to_dgl_test(
 
             # Get features, check if they are given as string
             if type(vertex.properties.get(node_features_property)) == str:
-                old_features = eval(vertex.properties.get(node_features_property))
+                old_features = _parse_feature_vector(vertex.properties.get(node_features_property))
             else:
                 old_features = vertex.properties.get(node_features_property)
 
