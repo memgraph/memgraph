@@ -17,8 +17,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -279,6 +281,43 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Deleted on the branch (a vertex delete deletes its edges first). False for a native edge.
   bool IsBaseEdgeDeleted(const storage::EdgeAccessor &base_edge, storage::View view);
 
+  // ---- Writes of a vertex accessor
+  //
+  // A native vertex takes the stock mutator; a base vertex is written through its overlay (created on first touch,
+  // holding the base's labels). Labels are stock calls on the overlay; property writes are one
+  // overlay::WriteProperties each (a removal stores an explicit null), all or nothing as stock's. As stock, a
+  // conflicting writer is a SERIALIZATION_ERROR and a deleted vertex DELETED_OBJECT.
+  storage::Result<bool> AddLabel(storage::VertexAccessor &vertex, storage::LabelId label);
+  storage::Result<bool> RemoveLabel(storage::VertexAccessor &vertex, storage::LabelId label);
+  storage::Result<storage::PropertyValue> SetProperty(storage::VertexAccessor &vertex, storage::PropertyId key,
+                                                      const storage::PropertyValue &value);
+  storage::Result<bool> InitProperties(storage::VertexAccessor &vertex,
+                                       std::map<storage::PropertyId, storage::PropertyValue> &properties);
+  // As storage's: the changes are (key, old, new), and the untouched old properties are merged into `properties`.
+  storage::Result<std::vector<std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>>>
+  UpdateProperties(const storage::VertexAccessor &vertex,
+                   std::map<storage::PropertyId, storage::PropertyValue> &properties);
+  storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> ClearProperties(
+      storage::VertexAccessor &vertex);
+
+  // Marks base vertex `gid` deleted on the branch: false if already, NONEXISTENT_OBJECT if the base state has no such
+  // vertex. Without `detach`, as stock DeleteVertex: VERTEX_HAS_EDGES if a visible base edge (before anything is
+  // written) or a native edge (stock's refusal on the overlay) is attached. With `detach`, each visible base edge is
+  // deleted first (DeleteBaseEdge), then the overlay by stock DetachDelete with its native edges.
+  // SERIALIZATION_ERROR (poisoning the transaction) if the vertex or an edge is held by a transaction this one cannot
+  // write over, as stock, before the already-deleted check.
+  storage::Result<bool> DeleteBaseVertex(storage::Gid gid, bool detach);
+
+  // The branch storage's object for `gid`: a native vertex, or the overlay of a base vertex (created on first touch,
+  // branched bit set) to attach a native edge to; for callers that hold only the gid (WAL replay). Hand an overlay only
+  // to branch writers. DELETED_OBJECT if the branch deleted a native vertex (a deleted base vertex's overlay is
+  // returned and the edge write on it reports the delete), NONEXISTENT_OBJECT if the base state lacks it.
+  storage::Result<storage::VertexAccessor> FindStorageVertex(storage::Gid gid);
+
+  // Creates a branch-native vertex in the branch storage at a gid taken from main's counter; the branch storage's own
+  // counter is raised past it.
+  storage::VertexAccessor CreateVertex() override;
+
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
   std::optional<storage::VertexAccessor> ResolveVertex(storage::Gid gid, storage::View view);
 
@@ -391,6 +430,60 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Main's `base_vertex` (an overlay's, pinned for the branch's life and visible at the fork) as a base accessor on
   // this transaction's historical accessor; not probed for visibility.
   storage::VertexAccessor BaseVertexAccessor(storage::Vertex *base_vertex);
+
+  // Marks main's base vertex branched and returns its overlay as a branch-transaction accessor, creating it on first
+  // touch with the base's labels at fork_ts (read through the historical accessor, never from main's live vertex). A
+  // delete is not checked: the write on the overlay reports it, as stock. @throw OutOfMemoryException with the overlay
+  // already published (a retry finds it).
+  storage::VertexAccessor GetOrCreateOverlay(const storage::VertexAccessor &base_vertex);
+
+  // The branch-storage vertex an edge of `vertex` attaches to: `vertex` itself, or its overlay.
+  storage::VertexAccessor StorageVertex(const storage::VertexAccessor &vertex);
+
+  // Deletes base edge `base_edge` on the branch by marking its edge overlay deleted (created on first touch, listed at
+  // both endpoints first); a no-op if already deleted. No endpoint overlay is created or written and no labels are
+  // read. Filters and branched bits are set before the writes. SERIALIZATION_ERROR (poisoning the transaction) if the
+  // edge is held by, or was deleted by, a transaction this one cannot write over.
+  storage::Result<void> DeleteBaseEdge(const storage::EdgeAccessor &base_edge);
+
+  // The base edges a delete of `base_vertex` deletes: its base-state edges minus those whose edge overlay is marked
+  // deleted, a self-loop once. SERIALIZATION_ERROR for a delete mark this transaction cannot build on (another
+  // transaction's uncommitted one, or one committed after this one began), where stock's write of the endpoint
+  // conflicts.
+  storage::Result<std::vector<storage::EdgeAccessor>> VisibleBaseEdges(const storage::VertexAccessor &base_vertex);
+
+  // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to a base vertex's
+  // overlay in one overlay::WriteProperties. Returns the overlay's old entries.
+  template <typename Writes>
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &base_vertex,
+                                                       const storage::VertexAccessor &overlay, const Writes &writes);
+
+  // The merged value `key` had before a write: the overlay's old entry, else the base's.
+  template <typename Object>
+  storage::Result<storage::PropertyValue> OldValue(const Object &base, storage::PropertyId key,
+                                                   std::optional<storage::PropertyValue> entry);
+
+  // What a write of `keys` feeds the change filters, recorded before the overlay is written: the vertex-wide filter and
+  // the per-key ones.
+  template <typename Keys>
+  void RecordPropertyWrites(const storage::VertexAccessor &vertex, const Keys &keys) {
+    if (std::ranges::empty(keys)) return;
+    core_->RecordPropertyChange(vertex.Gid());
+    for (auto const key : keys) core_->RecordPropertyField(vertex.Gid(), key);
+  }
+
+  // Property writes behind the public overloads; `Object` is a base or native accessor.
+  template <typename Object>
+  storage::Result<storage::PropertyValue> SetPropertyAt(Object &object, storage::PropertyId key,
+                                                        const storage::PropertyValue &value);
+  template <typename Object>
+  storage::Result<bool> InitPropertiesAt(Object &object,
+                                         std::map<storage::PropertyId, storage::PropertyValue> &properties);
+  template <typename Object>
+  storage::Result<std::vector<std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>>>
+  UpdatePropertiesAt(Object &object, std::map<storage::PropertyId, storage::PropertyValue> &properties);
+  template <typename Object>
+  storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> ClearPropertiesAt(Object &object);
 
   std::optional<storage::VertexAccessor> ReadOverlay(storage::Gid gid);
 
