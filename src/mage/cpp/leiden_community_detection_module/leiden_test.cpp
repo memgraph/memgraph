@@ -71,8 +71,8 @@ constexpr std::uint64_t kPlantedPerGroup = 100;
 /// Recovering this needs more than one pass: the groups are far too large for
 /// a single round of local moving to assemble, so the algorithm has to
 /// aggregate and work on the aggregated graph.
-std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight) {
-  std::mt19937 rng(7);
+std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight, double chance_together = 0.16, unsigned seed = 7) {
+  std::mt19937 rng(seed);
   std::uniform_real_distribution<double> coin(0.0, 1.0);
   const auto nodes = kPlantedGroups * kPlantedPerGroup;
 
@@ -80,7 +80,7 @@ std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight) {
   for (std::uint64_t u = 0; u < nodes; ++u) {
     for (std::uint64_t v = u + 1; v < nodes; ++v) {
       const bool together = u / kPlantedPerGroup == v / kPlantedPerGroup;
-      if (coin(rng) < (together ? 0.16 : 0.008)) edges.push_back({{u, v}, weight});
+      if (coin(rng) < (together ? chance_together : chance_together / 20.0)) edges.push_back({{u, v}, weight});
     }
   }
   return mg_generate::BuildWeightedGraph(nodes, edges, mg_graph::GraphType::kUndirectedGraph);
@@ -104,6 +104,68 @@ bool SameGrouping(const std::vector<std::uint64_t> &left, const std::vector<std:
     if (l->second != right[i] || r->second != left[i]) return false;
   }
   return true;
+}
+
+/// Newman modularity of a partition, which is how well the partition explains
+/// where the edges are: the share of edges falling inside communities, less the
+/// share a graph with the same degrees would put there by chance.
+double Modularity(const mg_graph::GraphView<> &graph, const std::vector<std::uint64_t> &community) {
+  const auto edge_count = static_cast<double>(graph.Edges().size());
+  if (edge_count == 0.0) return 0.0;
+
+  std::map<std::uint64_t, double> inside;
+  std::map<std::uint64_t, double> degree;
+  for (const auto &node : graph.Nodes()) {
+    degree[community[node.id]] += static_cast<double>(graph.Neighbours(node.id).size());
+  }
+  for (const auto &edge : graph.Edges()) {
+    if (community[edge.from] == community[edge.to]) inside[community[edge.from]] += 1.0;
+  }
+
+  double quality = 0.0;
+  for (const auto &[group, total_degree] : degree) {
+    const auto share = total_degree / (2.0 * edge_count);
+    quality += (inside.contains(group) ? inside.at(group) : 0.0) / edge_count - share * share;
+  }
+  return quality;
+}
+
+TEST(Leiden, APlantedPartitionIsExplainedAsWellAsTheGroupingThatBuiltIt) {
+  // Modularity says how much of the edge placement a partition accounts for, so
+  // the grouping the graph was built from sets the standard: an implementation
+  // that reaches it has found structure as good as what is there. Falling well
+  // short of it means communities were split apart or run together, which the
+  // count of communities alone would not reveal.
+  const auto graph = PlantedPartition(1.0);
+  const auto truth = PlantedTruth();
+
+  const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+  const auto found = Modularity(*graph, FinalCommunities(hierarchy));
+  const auto planted = Modularity(*graph, truth);
+  EXPECT_GE(found, planted - 0.02) << "the partition explains the edges far worse than the planting does: " << found
+                                   << " against " << planted;
+}
+
+TEST(Leiden, GroupsStillStandOutWhenTheyAreOnlyThinlyJoinedInside) {
+  // Groups sparse enough that the quality function has to weigh a community by
+  // what its nodes stand for. Recovering them is no longer automatic, so the
+  // standard is explaining the edges nearly as well as the planting does
+  // rather than reproducing it, and a partition that falls much further short
+  // than this has collapsed groups together or broken them up.
+  constexpr double kThinlyJoined = 0.08;
+  constexpr double kShortfallAllowed = 0.10;
+
+  for (const unsigned seed : {7U, 11U, 17U}) {
+    const auto graph = PlantedPartition(1.0, kThinlyJoined, seed);
+    const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+    const auto found = Modularity(*graph, FinalCommunities(hierarchy));
+    const auto planted = Modularity(*graph, PlantedTruth());
+    EXPECT_GE(found, planted - kShortfallAllowed)
+        << "on the graph grown from seed " << seed << " the partition explains the edges far worse than the "
+        << "planting does: " << found << " against " << planted;
+  }
 }
 
 TEST(Leiden, GroupsJoinedDenselyInsideAreRecoveredExactly) {
