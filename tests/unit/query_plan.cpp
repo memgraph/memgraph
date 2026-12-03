@@ -21,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <typeinfo>
 #include <unordered_map>
@@ -6489,7 +6490,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupCheaperThanTheSeekTakesTheUnion) {
   DeleteListContent(&right);
 }
 
-// The seek ties the label scan (3196) and beats the union (22462 + 172). Red if a tie drops the seek (`<` for `<=`).
+// The seek ties the label scan (1000) and beats the union (5000 + 100). Red if a tie drops a seek that narrows.
 TYPED_TEST(TestPlanner, ORLabelGroupDearerThanTheSeekKeepsTheSeek) {
   for (bool const label3_index : {true, false}) {
     SCOPED_TRACE(label3_index ? "with a Label3 label index" : "without a Label3 label index");
@@ -6498,12 +6499,12 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerThanTheSeekKeepsTheSeek) {
     auto label2_id = dba.Label("Label2");
     auto label3_id = dba.Label("Label3");
     auto property = PROPERTY_PAIR(dba, "prop");
-    if (label3_index) dba.SetIndexCount(label3_id, 3196);
-    dba.SetIndexCount(label1_id, 22462);
-    dba.SetIndexCount(label2_id, 172);
-    dba.SetIndexCount(label3_id, property.second, 3196);
-    dba.SetIndexCount(label1_id, property.second, 22462);
-    dba.SetIndexCount(label2_id, property.second, 172);
+    if (label3_index) dba.SetIndexCount(label3_id, 1000);
+    dba.SetIndexCount(label1_id, 5000);
+    dba.SetIndexCount(label2_id, 100);
+    dba.SetIndexCount(label3_id, property.second, 1000);
+    dba.SetIndexCount(label1_id, property.second, 5000);
+    dba.SetIndexCount(label2_id, property.second, 100);
 
     auto lit_1 = LITERAL(1);
     auto *query = OR_GROUP_BESIDE_SEEK_QUERY(dba, property.second, lit_1);
@@ -6521,7 +6522,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerThanTheSeekKeepsTheSeek) {
 }
 
 // A hint on an OR-group label outranks the cheaper seek; a hint on the seek's own index outranks the cheaper union.
-// Red if hints are not ranked first, or if the hinted seek's INT64_MAX vertex_count is compared.
+// Red if hints are not ranked first.
 TYPED_TEST(TestPlanner, ORLabelGroupIndexHints) {
   for (auto const *hinted : {"Label1", "Label3"}) {
     SCOPED_TRACE(hinted);
@@ -6665,6 +6666,187 @@ TYPED_TEST(TestPlanner, ORLabelGroupCheaperVertexPropertyIndexBeatsConjunctiveSe
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByVertexPropertyValue(q_pair), ExpectFilter(), ExpectProduce());
 }
 
+// With both sides hinted the counts decide: the seek's real 1 against the union's 5 + 1.
+// Red if the hinted seek's INT64_MAX vertex_count is compared instead of its real count.
+TYPED_TEST(TestPlanner, ORLabelGroupBothHintedComparesTheSeekRealCount) {
+  FakeDbAccessor dba;
+  auto label1_id = dba.Label("Label1");
+  auto label2_id = dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, property.second, 1);
+  dba.SetIndexCount(label1_id, property.second, 5);
+  dba.SetIndexCount(label2_id, 1);
+
+  std::vector<memgraph::query::IndexHint> hints;
+  for (auto const *hinted : {"Label1", "Label3"}) {
+    hints.push_back(memgraph::query::IndexHint{
+        .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
+        .label_ix_ = this->storage.GetLabelIx(hinted),
+        .property_ixs_ = {memgraph::query::PropertyIxPath{this->storage.GetPropertyIx("prop")}}});
+  }
+  auto lit_1 = LITERAL(1);
+  auto *query = OR_GROUP_BESIDE_SEEK_QUERY(dba, property.second, lit_1);
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, hints);
+
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAllByLabelProperties(
+                label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)}),
+            ExpectFilter(),
+            ExpectProduce());
+}
+
+// IS NOT NULL reads the whole index: a tie with the label scan keeps the label scan, a smaller index seeks.
+// Red if a tie seeks without narrowing the index, or if IS NOT NULL never seeks.
+TYPED_TEST(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) {
+  for (int64_t const seek_count : {1000, 900}) {
+    SCOPED_TRACE(seek_count);
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    dba.SetIndexCount(dba.Label("Label1"), 5000);
+    dba.SetIndexCount(dba.Label("Label2"), 100);
+    dba.SetIndexCount(label3_id, 1000);
+    dba.SetIndexCount(label3_id, property.second, seek_count);
+
+    auto node_identifier = IDENT("n");
+    auto *query =
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                           WHERE(AND(OR(LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
+                                        LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label2")})),
+                                     NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", property.second))))),
+                           RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    if (seek_count == 1000) {
+      CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label3_id), ExpectFilter(), ExpectProduce());
+    } else {
+      CheckPlan(
+          planner.plan(),
+          symbol_table,
+          ExpectScanAllByLabelProperties(
+              label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::IsNotNull()}),
+          ExpectFilter(),
+          ExpectProduce());
+    }
+  }
+}
+
+// Counts for the expansion tests: seek 5 (fits the expand-to-existing maximum), Label3 scan 100, union 50 + 50.
+#define OR_GROUP_EXPANSION_COUNTS(dba, property)             \
+  do {                                                       \
+    (dba).SetIndexCount((dba).Label("Label1"), 50);          \
+    (dba).SetIndexCount((dba).Label("Label2"), 50);          \
+    (dba).SetIndexCount((dba).Label("Label3"), 100);         \
+    (dba).SetIndexCount((dba).Label("Label3"), property, 5); \
+  } while (false)
+
+// (m:Label3) WHERE (m:Label1 OR m:Label2) AND m.prop = 1.
+#define OR_GROUP_M_FILTER(dba, property)                                            \
+  AND(OR(LABELS_TEST(IDENT("m"), std::vector{this->storage.GetLabelIx("Label1")}),  \
+         LABELS_TEST(IDENT("m"), std::vector{this->storage.GetLabelIx("Label2")})), \
+      EQ(PROPERTY_LOOKUP(dba, "m", property), LITERAL(1)))
+
+// MATCH (m:Label3)<-[r]-(x) or <-[r*]-(x): a start the cost planner may have picked for the seek's low count.
+// Red if `ExpansionMeetsNode` misses the Expand or the ExpandVariable branch, or is not called.
+TYPED_TEST(TestPlanner, ORLabelSeekAtAnExpansionStartTakesTheLabelScan) {
+  for (bool const variable : {false, true}) {
+    SCOPED_TRACE(variable ? "variable length" : "fixed length");
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    OR_GROUP_EXPANSION_COUNTS(dba, property.second);
+    auto *edge = variable ? EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::IN) : EDGE("r", Direction::IN);
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3"), edge, NODE("x"))),
+                                     WHERE(OR_GROUP_M_FILTER(dba, property.second)),
+                                     RETURN("m")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    if (variable) {
+      CheckPlan(planner.plan(),
+                symbol_table,
+                ExpectScanAllByLabel(label3_id),
+                ExpectFilter(),
+                ExpectExpandVariable(),
+                ExpectProduce());
+    } else {
+      CheckPlan(planner.plan(),
+                symbol_table,
+                ExpectScanAllByLabel(label3_id),
+                ExpectFilter(),
+                ExpectExpand(),
+                ExpectProduce());
+    }
+  }
+}
+
+// MATCH (m:Label3)<-[r:Type]-(x) with an edge-type index: the edge scan is another start, though x is free.
+// Red if a fresh, unfiltered far end exempts the seek.
+TYPED_TEST(TestPlanner, ORLabelSeekBesideAnEdgeTypeIndexTakesTheLabelScan) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  OR_GROUP_EXPANSION_COUNTS(dba, property.second);
+  dba.SetIndexCount(dba.EdgeType("Type"), 50);
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3"), EDGE("r", Direction::IN, {"Type"}), NODE("x"))),
+                                   WHERE(OR_GROUP_M_FILTER(dba, property.second)),
+                                   RETURN("m")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(
+      planner.plan(), symbol_table, ExpectScanAllByLabel(label3_id), ExpectFilter(), ExpectExpand(), ExpectProduce());
+}
+
+// MATCH (s)-[*]->(m:Label3): a destination seek turns the expansion into one expansion per seek row.
+// Red if :465 does not pass `expansion_end`.
+TYPED_TEST(TestPlanner, ORLabelSeekNeverRewritesAnExpandToExistingDestination) {
+  FakeDbAccessor dba;
+  auto property = PROPERTY_PAIR(dba, "prop");
+  OR_GROUP_EXPANSION_COUNTS(dba, property.second);
+  auto *query = QUERY(SINGLE_QUERY(
+      MATCH(PATTERN(NODE("s"), EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::OUT), NODE("m", "Label3"))),
+      WHERE(OR_GROUP_M_FILTER(dba, property.second)),
+      RETURN("m")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpandVariable(), ExpectFilter(), ExpectProduce());
+}
+
+// MATCH (m:Label3) ... WITH m MATCH (m)<-[]-(x:Label4): a later query part cannot move this part's start.
+// Red if the ancestor walk does not stop at the WITH's Produce.
+TYPED_TEST(TestPlanner, ORLabelSeekIgnoresExpansionsOfALaterQueryPart) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  OR_GROUP_EXPANSION_COUNTS(dba, property.second);
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3"))),
+                                   WHERE(OR_GROUP_M_FILTER(dba, property.second)),
+                                   WITH("m"),
+                                   MATCH(PATTERN(NODE("m"), EDGE("r", Direction::IN), NODE("x", "Label4"))),
+                                   RETURN("x")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(
+      planner.plan(),
+      symbol_table,
+      ExpectScanAllByLabelProperties(
+          label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(LITERAL(1))}),
+      ExpectFilter(),
+      ExpectProduce(),
+      ExpectExpand(),
+      ExpectFilter(),
+      ExpectProduce());
+}
+
+#undef OR_GROUP_M_FILTER
+#undef OR_GROUP_EXPANSION_COUNTS
 #undef OR_GROUP_BESIDE_SEEK_QUERY
 
 TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
