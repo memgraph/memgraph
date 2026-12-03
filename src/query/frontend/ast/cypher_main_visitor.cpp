@@ -3133,21 +3133,21 @@ antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyConte
 }
 
 antlrcpp::Any CypherMainVisitor::visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) {
-  ReturnBody tail;
+  ReturnBody body;
   if (ctx->order()) {
-    tail.order_by = std::any_cast<std::vector<SortItem>>(ctx->order()->accept(this));
+    body.order_by = std::any_cast<std::vector<SortItem>>(ctx->order()->accept(this));
   }
   if (ctx->skip()) {
-    tail.skip = std::any_cast<Expression *>(ctx->skip()->accept(this));
+    body.skip = std::any_cast<Expression *>(ctx->skip()->accept(this));
   }
   if (ctx->limit()) {
     if (ctx->limit()->expression()) {
-      tail.limit = std::any_cast<Expression *>(ctx->limit()->accept(this));
+      body.limit = std::any_cast<Expression *>(ctx->limit()->accept(this));
     } else {
-      tail.limit = std::any_cast<ParameterLookup *>(ctx->limit()->accept(this));
+      body.limit = std::any_cast<ParameterLookup *>(ctx->limit()->accept(this));
     }
   }
-  return tail;
+  return body;
 }
 
 antlrcpp::Any CypherMainVisitor::visitReturnItems(MemgraphCypher::ReturnItemsContext *ctx) {
