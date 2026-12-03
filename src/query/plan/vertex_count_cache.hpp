@@ -28,7 +28,7 @@ namespace memgraph::query::plan {
 /// `VerticesCount`.
 class VertexCountCache {
  public:
-  explicit VertexCountCache(DbAccessor *db, bool snapshot_stable_runs = false)
+  explicit VertexCountCache(DbAccessor *db, bool snapshot_stable_runs)
       : db_(db), snapshot_stable_runs_(snapshot_stable_runs) {}
 
   auto NameToLabel(const std::string &name) { return db_->NameToLabel(name); }

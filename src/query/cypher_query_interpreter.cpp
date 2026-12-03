@@ -319,8 +319,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   // plan and reusing it for different values would be parameter sniffing / plan
   // poisoning. Do not enable v2 plan caching without first removing that fold.
   const bool use_plan_cache = plan_cache && !flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2);
-  // A cached plan runs only in transactions that share its key, so the key carries every planning input
-  // the stripped query does not: here, whether the transaction is snapshot-stable.
+  // The key carries what the stripped query does not: whether the transactions running the plan are snapshot-stable.
   // A query planned without storage never seeks, so it keeps the plain key.
   bool const snapshot_stable = db_accessor != nullptr && db_accessor->IsSnapshotStable();
   std::optional<frontend::HashedString> not_snapshot_key;
