@@ -6639,8 +6639,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
     }
   };
 
-  // Which properties are named is the whole question here, and both ways of reading a record name
-  // the same ones, so the reads below leave an embedding unbuilt.
+  // Every read in this function wants property ids alone, so the values it gets back go unread.
   switch (rhs.type()) {
     case TypedValue::Type::Map:
       check_map_keys(rhs.ValueMap());
