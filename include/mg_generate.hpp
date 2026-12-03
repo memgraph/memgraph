@@ -52,12 +52,12 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
 inline std::unique_ptr<mg_graph::Graph<>> BuildWeightedGraph(
     std::size_t num_nodes, const std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, double>> &edges,
     const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph) {
-  auto G = std::make_unique<mg_graph::Graph<>>(graph_type);
+  auto G = std::make_unique<mg_graph::Graph<>>(graph_type, mg_graph::Weighted::kYes);
   for (std::size_t i = 0; i < num_nodes; ++i) G->CreateNode(i);
   for (const auto &[endpoints, weight] : edges) {
     auto from = endpoints.first;
     auto to = endpoints.second;
-    G->CreateEdge(from, to, std::nullopt, true, weight);
+    G->CreateEdge(from, to, std::nullopt, weight);
   }
 
   G->Build();
