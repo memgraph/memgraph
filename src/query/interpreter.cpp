@@ -4167,6 +4167,11 @@ void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpre
   }
 }
 
+// Set on a thread while it runs AFTER COMMIT triggers, which hold after_commit_triggers_mutex_. A trigger can run a
+// query of its own on the same thread (a procedure calling mgp_execute_query), and that query's batches must not run
+// the triggers inline, since that would wait for the mutex this thread already holds.
+thread_local bool running_after_commit_triggers = false;
+
 // Commits one batch of a periodic commit with the triggers seeing only that batch's changes, so their memory
 // follows the batch size rather than the query size. BEFORE COMMIT triggers run inside the batch. AFTER COMMIT
 // triggers run once it is committed and before the next batch starts, while what it deleted is still readable.
@@ -4175,6 +4180,10 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
                                                                    std::atomic<TransactionStatus> *transaction_status,
                                                                    std::shared_ptr<QueryUserOrRole> const &user_or_role,
                                                                    storage::CommitArgs commit_args) {
+  if (running_after_commit_triggers) {
+    // The batch's changes stay in the collector, for the query's own commit to run the triggers over.
+    return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args));
+  }
   auto *db = current_db.db_acc_->get();
   auto &collector = current_db.trigger_context_collector_;
   auto trigger_context = std::move(*collector).TransformToTriggerContext();
@@ -11751,6 +11760,8 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
   // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
   // waiting for it cannot close a cycle with a pending UNIQUE.
   std::lock_guard const one_run_at_a_time{db_acc->after_commit_triggers_mutex()};
+  running_after_commit_triggers = true;
+  utils::OnScopeExit const leave_trigger_run{[] { running_after_commit_triggers = false; }};
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
     if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
