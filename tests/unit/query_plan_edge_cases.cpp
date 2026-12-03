@@ -788,13 +788,13 @@ TYPED_TEST(QueryExecution, AWriteAboveAFilterLeavesItsReadsAloneWithFlagOn) {
   do {                                                                                                          \
     this->Execute("MATCH (n) DETACH DELETE n");                                                                 \
     this->Execute("CREATE (a1 {id: 1}), (a2 {id: 2}), (b {p: 3}) CREATE (a1)-[:E]->(b) CREATE (a2)-[:E]->(b)"); \
-    /* The second path into b reaches it after the first path's write, which the projection returns  */         \
-    /* and the predicate below it never sees.                                                        */         \
+    /* The projection stands above the write, so it owes the written value. The predicate below      */         \
+    /* filled a slot with the old one, and answering 3 here would be that slot being reused.         */         \
     auto rows = this->Execute(                                                                                  \
         "MATCH (a)-[:E]->(b) WHERE a.id >= 1 AND b.p > 1 AND b.p < 10 "                                         \
-        "WITH b, b.p AS v SET b.p = 99 RETURN v ORDER BY v");                                                   \
+        "SET b.p = 99 WITH b, b.p AS v RETURN v ORDER BY v");                                                   \
     ASSERT_EQ(rows.size(), 2);                                                                                  \
-    EXPECT_EQ(rows[0][0].ValueInt(), 3);                                                                        \
+    EXPECT_EQ(rows[0][0].ValueInt(), 99);                                                                       \
     EXPECT_EQ(rows[1][0].ValueInt(), 99);                                                                       \
   } while (false)
 

@@ -9677,10 +9677,12 @@ TYPED_TEST(TestPlanner, CachePropertiesAProjectionTakesASlotWhenAWriteNamesAnoth
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-  // The projection that reads the property is the one the write stands above.
+  // The projection that reads the property is the one the write stands above. Searched for rather
+  // than required to be the write's own input, because a clause boundary stands between them when
+  // the projection read out of a record the write goes on to change.
   auto *write = FindOpOfType<SetProperty>(&planner.plan());
   ASSERT_NE(write, nullptr) << "expected the write";
-  auto *projection = dynamic_cast<Produce *>(write->input_.get());
+  auto *projection = FindOpOfType<Produce>(write->input_.get());
   ASSERT_NE(projection, nullptr) << "expected the projection below the write";
 
   auto const projected =
