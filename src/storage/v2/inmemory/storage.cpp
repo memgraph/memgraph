@@ -45,6 +45,7 @@
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
@@ -3145,8 +3146,7 @@ uint64_t InMemoryStorage::RegisterForkPinImpl(bool lower_retention_floor) {
     if (lower_retention_floor) {
       // CAS-min in the mint's engine_lock_ hold: a snapshot whose transaction starts after this fork reads the lowered
       // floor and keeps an older base; one that started before it has durable ts <= fork_ts - 1, a valid base itself.
-      auto const floor = fork_ts == 0 ? 0 : fork_ts - 1;
-      atomic_fetch_min_explicit(&retention_floor_, floor);
+      atomic_fetch_min_explicit(&retention_floor_, durability::RecoverableBelow(fork_ts));
     }
   }
   // No one else knows fork_ts yet, so taking the reference needs only the pin lock.

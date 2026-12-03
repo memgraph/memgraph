@@ -22,6 +22,7 @@
 #include <spdlog/spdlog.h>
 
 #include "metrics/prometheus_metrics.hpp"
+#include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/retention_floor.hpp"
 #include "utils/logging.hpp"
 
@@ -45,8 +46,10 @@ std::expected<void, std::string> ResetBranchDirectory(const std::filesystem::pat
   std::error_code ec;
   std::filesystem::remove_all(directory, ec);
   if (ec) return std::unexpected(fmt::format("Cannot clear '{}': {}", directory.string(), ec.message()));
-  std::filesystem::create_directories(directory / "wal", ec);
-  if (ec) return std::unexpected(fmt::format("Cannot create '{}': {}", (directory / "wal").string(), ec.message()));
+  std::filesystem::create_directories(directory / storage::durability::kWalDirectory, ec);
+  if (ec)
+    return std::unexpected(
+        fmt::format("Cannot create '{}': {}", (directory / storage::durability::kWalDirectory).string(), ec.message()));
   return {};
 }
 }  // namespace
@@ -61,7 +64,6 @@ Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::filesys
 
 Branch::~Branch() {
   try {
-    core_.reset();
     release_pin_(fork_ts_);
     if (dropped() && !directory_.empty()) {
       std::error_code ec;
@@ -77,26 +79,25 @@ Branch::~Branch() {
   }
 }
 
-CoreResult Branch::GetOrBuildCore(const CoreBuilder &build) {
-  const std::scoped_lock guard{build_mutex_};
-  if (!core_) {
-    auto built = build();
-    if (!built) return built;
-    core_ = std::move(*built);
-  }
-  return core_;
-}
-
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                            std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
-                           std::filesystem::path branches_root)
+                           std::filesystem::path branches_root, uint64_t next_branch_id,
+                           std::span<const RestoredBranch> restored)
     : acquire_pin_{std::move(acquire_pin)},
       release_pin_{std::move(release_pin)},
       set_retention_floor_{std::move(set_retention_floor)},
       ledger_{std::move(ledger)},
-      branches_root_{std::move(branches_root)} {
+      branches_root_{std::move(branches_root)},
+      next_branch_id_{next_branch_id} {
   DMG_ASSERT(acquire_pin_ && release_pin_ && set_retention_floor_, "VersionStore callbacks are required");
   DMG_ASSERT(!branches_root_.empty(), "VersionStore needs a branches directory");
+  DMG_ASSERT(next_branch_id_ >= 2, "branch id 1 is main; the first branch is 2");
+  for (const auto &[ledger_branch, runtime_pin] : restored) {
+    const auto &[name, info] = ledger_branch;
+    branches_.try_emplace(name, name, info, runtime_pin, branches_root_ / std::to_string(info.id), release_pin_);
+  }
+  memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches_.size()));
+  PublishRetentionFloor_();
 }
 
 void BranchCheckout::reset() {
@@ -112,9 +113,11 @@ VersionStore::~VersionStore() {
   memgraph::metrics::Metrics().global.versioning_active_branches->Decrement(static_cast<double>(branches_.size()));
 }
 
-void VersionStore::PublishRetentionFloorLocked() const {
+void VersionStore::PublishRetentionFloor_() const {
   uint64_t floor = storage::durability::kNoRetentionFloor;
-  for (const auto &[_, branch] : branches_) floor = std::min(floor, RecoverableBelow(branch.info()));
+  for (const auto &[_, branch] : branches_) {
+    floor = std::min(floor, storage::durability::RecoverableBelow(branch.info().fork.durable_fork_ts));
+  }
   set_retention_floor_(floor);
 }
 
@@ -138,17 +141,6 @@ std::expected<void, std::string> VersionStore::PersistLedger_() {
     return std::unexpected(fmt::format("Cannot persist the branch registry: {}", e.what()));
   }
   return {};
-}
-
-void VersionStore::Restore(uint64_t next_branch_id, std::span<const RestoredBranch> branches) {
-  const std::unique_lock guard{mutex_};
-  next_branch_id_ = next_branch_id;
-  for (const auto &[ledger_branch, runtime_pin] : branches) {
-    const auto &[name, info] = ledger_branch;
-    branches_.try_emplace(name, name, info, runtime_pin, branches_root_ / std::to_string(info.id), release_pin_);
-  }
-  memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches.size()));
-  PublishRetentionFloorLocked();
 }
 
 void VersionStore::MarkUnavailable(uint64_t id, std::string reason) {
@@ -184,7 +176,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
     // No Branch owns the pin yet. Mirror ~Branch: a throw here must not replace the one in flight.
     try {
       release_pin_(fork.durable_fork_ts);
-      PublishRetentionFloorLocked();
+      PublishRetentionFloor_();
     } catch (...) {
       spdlog::error("Graph Versioning: releasing the pin of branch '{}' failed", name);
     }
@@ -193,7 +185,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   if (auto written = PersistLedger_(); !written) {
     failed = branches_.extract(it);
     --next_branch_id_;
-    PublishRetentionFloorLocked();
+    PublishRetentionFloor_();
     return std::unexpected(std::move(written.error()));
   }
 
@@ -225,11 +217,11 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
   auto &global = memgraph::metrics::Metrics().global;
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();
-  PublishRetentionFloorLocked();
+  PublishRetentionFloor_();
   return DropResult::kDropped;
 }
 
-VersionStore::Listing VersionStore::DescribeLocked(const std::string &name, const Branch &branch) {
+VersionStore::Listing VersionStore::Describe_(const std::string &name, const Branch &branch) {
   return {.name = name,
           .info = branch.info(),
           .fork_ts = branch.fork_ts(),
@@ -241,7 +233,7 @@ std::optional<VersionStore::Listing> VersionStore::Get(std::string_view name) co
   const std::shared_lock guard{mutex_};
   const auto it = branches_.find(name);
   if (it == branches_.end()) return std::nullopt;
-  return DescribeLocked(it->first, it->second);
+  return Describe_(it->first, it->second);
 }
 
 std::vector<VersionStore::Listing> VersionStore::List() const {
@@ -249,7 +241,7 @@ std::vector<VersionStore::Listing> VersionStore::List() const {
   {
     const std::shared_lock guard{mutex_};
     result.reserve(branches_.size());
-    for (const auto &[name, branch] : branches_) result.push_back(DescribeLocked(name, branch));
+    for (const auto &[name, branch] : branches_) result.push_back(Describe_(name, branch));
   }
   std::ranges::sort(result, std::less{}, [](const auto &l) { return l.info.id; });
   return result;
@@ -271,7 +263,7 @@ std::expected<BranchCheckout, std::string> VersionStore::Checkout(std::string_vi
   if (it == branches_.end()) return std::unexpected(fmt::format("Branch '{}' does not exist.", name));
   Branch &branch = it->second;
   if (const auto &reason = branch.unavailable_reason()) {
-    return std::unexpected(DescribeUnavailableBranch(name, *reason, branches_root_ / std::to_string(branch.info().id)));
+    return std::unexpected(DescribeUnavailableBranch(name, *reason, branch.directory_));
   }
   // Relaxed: the shared lock orders this against DropBranch's exclusive-lock check of the count.
   branch.sessions_.fetch_add(1, std::memory_order_relaxed);

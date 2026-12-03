@@ -18,8 +18,6 @@
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -33,14 +31,9 @@
 
 namespace memgraph::versioning {
 
-class BranchCore;
-
-using CoreResult = std::expected<std::shared_ptr<BranchCore>, std::string>;
-using CoreBuilder = std::function<CoreResult()>;
-
 enum class DropResult : uint8_t { kDropped, kNotFound, kInUse };
 
-// A registered branch: its metadata, fork pin and lazily built core. Owned by the VersionStore; sessions reach it
+// A registered branch: its metadata and fork pin. Owned by the VersionStore; sessions reach it
 // through a BranchCheckout. Destroying it releases the pin and, if the branch was dropped, removes its directory.
 class Branch {
  public:
@@ -67,26 +60,22 @@ class Branch {
 
   bool dropped() const { return dropped_.load(std::memory_order_acquire); }
 
-  // Returns the core, building it on first use. Concurrent first callers share one build; a failed build is not cached.
-  CoreResult GetOrBuildCore(const CoreBuilder &build);
+ private:
+  friend class VersionStore;
 
   // Startup only, before the branch is shared.
   void SetUnavailable(std::string reason) { unavailable_reason_ = std::move(reason); }
-
- private:
-  friend class VersionStore;
 
   std::string name_;
   BranchInfo info_;
   uint64_t fork_ts_;
   std::optional<std::string> unavailable_reason_;
   std::filesystem::path directory_;
+  // Copy of the store's callback, so ~Branch releases the pin without reaching the store.
   std::function<void(uint64_t)> release_pin_;
   std::atomic<bool> dropped_{false};
   // Checkouts held. Changed under VersionStore::mutex_ (shared); compared against zero under it exclusively.
   std::atomic<size_t> sessions_{0};
-  std::mutex build_mutex_;
-  std::shared_ptr<BranchCore> core_;
 };
 
 class VersionStore;
@@ -151,13 +140,12 @@ class VersionStore {
     uint64_t runtime_pin;
   };
 
-  // All arguments are required. The callbacks must stay bound to the owning storage for this VersionStore's lifetime.
-  // `set_retention_floor` receives the durable timestamp branches still need recoverable (kNoRetentionFloor when no
-  // branch exists) after Restore, a failed CREATE and a DROP. It runs under the store's mutex: no callback may call
-  // back in. `branches_root` holds one directory per branch id.
+  // The callbacks must stay bound to the owning storage for the store's lifetime. `set_retention_floor`
+  // (kNoRetentionFloor when no branch exists) runs under the store's mutex, so no callback may call back in.
+  // `restored` are installed without a ledger write and the store owns each `runtime_pin`. `next_branch_id` is >= 2.
   VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
-               std::filesystem::path branches_root);
+               std::filesystem::path branches_root, uint64_t next_branch_id, std::span<const RestoredBranch> restored);
 
   VersionStore(const VersionStore &) = delete;
   VersionStore &operator=(const VersionStore &) = delete;
@@ -166,12 +154,8 @@ class VersionStore {
   // Withdraws this store's branches from the process-wide active gauge. All checkouts must be released.
   ~VersionStore();
 
-  // Startup only, before any other call. Installs the branches without writing the ledger. The store owns each
-  // `runtime_pin` from here (released when the branch is gone).
-  void Restore(uint64_t next_branch_id, std::span<const RestoredBranch> branches);
-
-  // Startup only, after Restore. Sets the branch `id` aside: it stays registered (pin, retention, ledger entry) but
-  // cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`: no-op.
+  // Startup only, after construction. Sets the branch `id` aside: it stays registered (pin, retention, ledger entry)
+  // but cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`: no-op.
   void MarkUnavailable(uint64_t id, std::string reason);
 
   // Creates `name` forked from main. `name` must be new. Replaces any directory left under the new id with one holding
@@ -209,8 +193,8 @@ class VersionStore {
   // can revert its map change.
   std::expected<void, std::string> PersistLedger_();
   LedgerContents CreateSnapshot_() const;
-  void PublishRetentionFloorLocked() const;
-  static Listing DescribeLocked(const std::string &name, const Branch &branch);
+  void PublishRetentionFloor_() const;
+  static Listing Describe_(const std::string &name, const Branch &branch);
   // BranchCheckout's release. A dropped branch is destroyed here once its last checkout is gone.
   void Release(Branch *branch);
 
