@@ -113,7 +113,6 @@ enum class RegisterInstanceCoordinatorStatus : uint8_t {
   NO_SUCH_REGION,
   INVALID_REGION_NAME,
   REGION_REQUIRED,
-  REPLICATION_MODE_FORBIDDEN,
 };
 
 enum class UnregisterInstanceCoordinatorStatus : uint8_t {
