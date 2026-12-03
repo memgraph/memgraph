@@ -128,6 +128,32 @@ TYPED_TEST(QueryExecution, ALaterWriteDoesNotReachAnEarlierProjection) {
   }
 }
 
+/// The same rule for a write that is not a clause of its own. A write inside a subquery or a
+/// FOREACH body is still a write of the clause that holds it, so a projection before it must not
+/// answer with what it left.
+#define CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION(tail)                                  \
+  do {                                                                                                 \
+    this->Execute("MATCH (n) DETACH DELETE n");                                                        \
+    this->Execute("CREATE ({p: 1}), ({p: 2})");                                                        \
+    auto rows = this->Execute("MATCH (a),(b) WITH a, b.p AS seen " tail " RETURN seen ORDER BY seen"); \
+    ASSERT_EQ(rows.size(), 4U);                                                                        \
+    for (auto const &row : rows) {                                                                     \
+      EXPECT_NE(row[0].ValueInt(), 99) << "a nested write reached an earlier projection";              \
+    }                                                                                                  \
+  } while (false)
+
+TYPED_TEST(QueryExecution, AWriteInASubqueryStaysOutOfAnEarlierProjection) {
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("CALL (a) { SET a.p = 99 }");
+}
+
+TYPED_TEST(QueryExecution, AWriteInAForeachStaysOutOfAnEarlierProjection) {
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("FOREACH (x IN [1] | SET a.p = 99)");
+}
+
+TYPED_TEST(QueryExecution, AWriteInABatchedSubqueryStaysOutOfAnEarlierProjection) {
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("CALL (a) { SET a.p = 99 } IN TRANSACTIONS OF 1 ROWS");
+}
+
 TYPED_TEST(QueryExecution, MissingOptionalIntoExpand) {
   // validating bug where expanding from Null (due to a preceeding optional
   // match) exhausts the expansion cursor, even if it's input is still not
