@@ -4552,7 +4552,7 @@ SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expr
   auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
   if (subscript == nullptr) {
     throw SyntaxException(
-        "SET and REMOVE take a property as 'n.key', '(expression).key' or 'expression[key]', or labels as 'n:Label'.");
+        "SET and REMOVE items are 'n.key', '(expression).key', 'expression[key]' or 'variable:Label'.");
   }
   // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
   if (!ctx->memberAccess().empty()) {
