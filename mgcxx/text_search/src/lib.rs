@@ -23,7 +23,7 @@ use tantivy::directory::MmapDirectory;
 use tantivy::query::{BooleanQuery, FuzzyTermQuery, Occur, Query, QueryParser};
 use tantivy::schema::Value as _;
 use tantivy::schema::*;
-use tantivy::tokenizer::{TextAnalyzer, TokenStream};
+use tantivy::tokenizer::{TextAnalyzer, TokenStream, RAW_TOKENIZER_NAME};
 use tantivy::{DocSet, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, TERMINATED};
 use tantivy_fst::Regex;
 
@@ -389,7 +389,7 @@ mod tests {
         };
         let canonical = |pattern: &str| {
             let query = RegexQuery::from_pattern(pattern, all_field).unwrap();
-            let hits = searcher.searcher.search(&query, &TopDocs::with_limit(1000)).unwrap();
+            let hits = searcher.searcher.search(&query, &TopDocs::with_limit(1000).order_by_score()).unwrap();
             for (score, _) in &hits {
                 assert_eq!(*score, 1.0, "RegexQuery is no longer constant-scored");
             }
@@ -624,7 +624,7 @@ fn create_index_schema(
                             options = options.set_stored();
                         }
                         if is_fast {
-                            options = options.set_fast(None);
+                            options = options.set_fast(RAW_TOKENIZER_NAME);
                         }
                         if is_text {
                             options = options | TEXT
@@ -637,7 +637,7 @@ fn create_index_schema(
                             options = options.set_stored();
                         }
                         if is_fast {
-                            options = options.set_fast(None);
+                            options = options.set_fast(RAW_TOKENIZER_NAME);
                         }
                         if is_text {
                             options = options | TEXT
@@ -1079,7 +1079,7 @@ fn search_gids_pinned(
 
     let top_docs = searcher_ctx
         .searcher
-        .search(&query, &TopDocs::with_limit(input.effective_limit()))
+        .search(&query, &TopDocs::with_limit(input.effective_limit()).order_by_score())
         .map_err(|e| {
             Error::new(
                 ErrorKind::Other,
@@ -1221,7 +1221,7 @@ fn search_edge_gids_pinned(
 
     let top_docs = searcher_ctx
         .searcher
-        .search(&query, &TopDocs::with_limit(input.effective_limit()))
+        .search(&query, &TopDocs::with_limit(input.effective_limit()).order_by_score())
         .map_err(|e| {
             Error::new(
                 ErrorKind::Other,
@@ -1320,7 +1320,7 @@ fn fuzzy_phrase_matched_docs(
         let page_limit = page.min(FUZZY_PHRASE_MAX_CANDIDATES - scanned);
         let top_docs = searcher_ctx
             .searcher
-            .search(&query, &TopDocs::with_limit(page_limit).and_offset(scanned))
+            .search(&query, &TopDocs::with_limit(page_limit).and_offset(scanned).order_by_score())
             .map_err(|e| {
                 Error::new(ErrorKind::Other, format!("Unable to perform fuzzy phrase search under {:?} -> {}", index_path, e))
             })?;
