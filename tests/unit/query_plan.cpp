@@ -6399,6 +6399,63 @@ TYPED_TEST(TestPlanner, ORLabelGroupKeepsConjunctiveLabelPropertyIndex) {
             ExpectProduce());
 }
 
+TYPED_TEST(TestPlanner, ORLabelGroupBesideAWriteKeepsTheLabelScan) {
+  // Test MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop = 1 SET n.prop = 2
+  FakeDbAccessor dba;
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
+  auto label1_id = dba.Label("Label1");
+  auto label2_id = dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+
+  dba.SetIndexCount(label1_id, 1);
+  dba.SetIndexCount(label2_id, 1);
+  dba.SetIndexCount(label3_id, 100);
+  dba.SetIndexCount(label3_id, property.second, 1);
+
+  // A write can move a vertex in the property index while the seek is open; the label index does not move.
+  auto node_identifier = IDENT("n");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                         WHERE(AND(OR(LABELS_TEST(node_identifier, label1_ix), LABELS_TEST(node_identifier, label2_ix)),
+                                   EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
+                         SET(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(2))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(
+      planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectSetProperty(), ExpectEmptyResult());
+}
+
+TYPED_TEST(TestPlanner, ORLabelGroupOutsideSnapshotIsolationKeepsTheLabelScan) {
+  // Test MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop = 1 RETURN n, in a transaction that sees commits
+  FakeDbAccessor dba;
+  dba.SetSnapshotStable(false);
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
+  auto label1_id = dba.Label("Label1");
+  auto label2_id = dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+
+  dba.SetIndexCount(label1_id, 1);
+  dba.SetIndexCount(label2_id, 1);
+  dba.SetIndexCount(label3_id, 100);
+  dba.SetIndexCount(label3_id, property.second, 1);
+
+  auto node_identifier = IDENT("n");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                         WHERE(AND(OR(LABELS_TEST(node_identifier, label1_ix), LABELS_TEST(node_identifier, label2_ix)),
+                                   EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
+                         RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
