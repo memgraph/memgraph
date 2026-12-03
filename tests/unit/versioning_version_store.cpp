@@ -97,7 +97,7 @@ class VersionStoreTest : public ::testing::Test {
         root_);
   }
 
-  memgraph::versioning::BranchLedger Ledger() const { return memgraph::versioning::BranchLedger{*kv_, uuid_}; }
+  memgraph::versioning::BranchLedger Ledger() const { return memgraph::versioning::BranchLedger{*kv_, rel_dir_}; }
 
   // The ledger refuses every write while next_branch_id is below 2, standing in for a failing KVStore.
   static void BreakLedger(VersionStore &store) { store.Restore(1, {}); }
@@ -109,7 +109,7 @@ class VersionStoreTest : public ::testing::Test {
   std::filesystem::path dir_;
   std::filesystem::path root_;
   std::unique_ptr<memgraph::kvstore::KVStore> kv_;
-  memgraph::utils::UUID uuid_;
+  std::filesystem::path rel_dir_{std::filesystem::path{"databases"} / memgraph::utils::GenerateUUID()};
   uint64_t next_ts_{100};
   std::mutex live_mutex_;
   std::vector<uint64_t> live_;

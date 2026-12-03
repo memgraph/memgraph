@@ -114,7 +114,9 @@ VersionStore::~VersionStore() {
 
 void VersionStore::PublishRetentionFloorLocked() const {
   uint64_t floor = storage::durability::kNoRetentionFloor;
-  for (const auto &[_, branch] : branches_) floor = std::min(floor, RecoverableBelow(branch.info()));
+  for (const auto &[_, branch] : branches_) {
+    floor = std::min(floor, RecoverableBelow(branch.info().fork.durable_fork_ts));
+  }
   set_retention_floor_(floor);
 }
 
