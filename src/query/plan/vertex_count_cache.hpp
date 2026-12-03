@@ -28,11 +28,13 @@ namespace memgraph::query::plan {
 /// `VerticesCount`.
 class VertexCountCache {
  public:
-  explicit VertexCountCache(DbAccessor *db) : db_(db) {}
+  explicit VertexCountCache(DbAccessor *db, bool snapshot_stable_runs = false)
+      : db_(db), snapshot_stable_runs_(snapshot_stable_runs) {}
 
   auto NameToLabel(const std::string &name) { return db_->NameToLabel(name); }
 
-  bool IsSnapshotStable() const { return db_ != nullptr && db_->IsSnapshotStable(); }
+  // Whether every transaction that runs the plan is snapshot-stable, not just the one planning it.
+  bool IsSnapshotStable() const { return snapshot_stable_runs_; }
 
   auto NameToProperty(const std::string &name) { return db_->NameToProperty(name); }
 
@@ -280,6 +282,7 @@ class VertexCountCache {
   };
 
   DbAccessor *db_;
+  bool snapshot_stable_runs_;
   std::optional<int64_t> vertices_count_;
   std::unordered_map<storage::LabelId, int64_t> label_vertex_count_;
   std::unordered_map<storage::EdgeTypeId, int64_t> edge_type_edge_count_;

@@ -1533,6 +1533,38 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return best_group;
   }
 
+  // Beside a label disjunction, seek only if the scan built without the seek (label scan, else OR-group union, either
+  // replaced by a cheaper vertex-property scan) costs no less. More hints win first, as in FindBestIndexGroup.
+  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const Symbol &symbol,
+                              const std::unordered_set<Symbol> &bound_symbols,
+                              const std::unordered_set<LabelIx> &labels,
+                              const std::vector<std::vector<LabelIx>> &or_labels,
+                              const std::optional<int64_t> &max_vertex_count,
+                              std::optional<int64_t> vertex_prop_count) {
+    auto const seek_label = GetLabel(seek.label);
+    int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
+    // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
+    int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
+    auto const seek_wins = [&](int64_t hints, int64_t count) {
+      if (vertex_prop_count && *vertex_prop_count < count) count = *vertex_prop_count;
+      return seek_hints != hints ? seek_hints > hints : seek_count <= count;
+    };
+    if (!labels.empty()) {
+      if (auto const label = FindBestLabelIndex(labels)) {
+        auto const label_id = GetLabel(*label);
+        auto const label_count = db_->VerticesCount(label_id);
+        if (!max_vertex_count || label_count <= *max_vertex_count) {
+          return seek_wins(index_hints_.HasLabelIndex(db_, label_id) ? 1 : 0, label_count);
+        }
+      }
+    }
+    auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels);
+    if (!group.indices.empty() && (!max_vertex_count || group.vertex_count <= *max_vertex_count)) {
+      return seek_wins(group.num_of_index_hints, group.vertex_count);
+    }
+    return !vertex_prop_count || seek_wins(0, *vertex_prop_count);
+  }
+
   // Checks if the input operator uses an index (indicating we know the source cardinality).
   bool HasIndexedSource(std::shared_ptr<LogicalOperator> input_op) {
     if (!input_op) {
@@ -2003,11 +2035,27 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       if (hinted) return std::move(*hinted);
     }
 
+    // Try global vertex-property index as fallback — may beat label-only scan. Beside a label disjunction it can
+    // also replace the scan the seek competes with, so it is costed first there.
+    auto vertex_prop_result =
+        or_labels.empty()
+            ? std::nullopt
+            : FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
+
     std::optional<LabelPropertyIndex> found_index = FindBestLabelPropertiesIndex(node_symbol, bound_symbols);
     if (found_index &&
         // Use label+property index if we satisfy max_vertex_count.
         (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
-        (or_labels.empty() || allow_or_label_property_seek_)) {
+        (or_labels.empty() ||
+         (allow_or_label_property_seek_ &&
+          SeekBeatsScanWithoutIt(
+              *found_index,
+              node_symbol,
+              bound_symbols,
+              labels,
+              or_labels,
+              max_vertex_count,
+              vertex_prop_result ? std::optional{vertex_prop_result->estimated_count} : std::nullopt)))) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
@@ -2065,9 +2113,10 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       op->index_order_ = found_index->order;
       return ScanByIndexResult{std::move(op), std::move(metadata), has_in};
     }
-    // Try global vertex-property index as fallback — may beat label-only scan
-    auto vertex_prop_result =
-        FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
+    if (or_labels.empty()) {
+      vertex_prop_result =
+          FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
+    }
 
     if (!labels.empty()) {
       auto maybe_label = FindBestLabelIndex(labels);
