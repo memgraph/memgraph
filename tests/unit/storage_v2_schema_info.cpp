@@ -2341,6 +2341,134 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, BigCommit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
+namespace {
+
+using namespace std::chrono_literals;
+
+// A pair of vertices joined by one edge: the fixture both stress tests below churn from several
+// threads at once. The edge is recreated during the run, so its id is the one that moves.
+struct EdgePair {
+  Gid from;
+  Gid to;
+  Gid edge;
+};
+
+// Adds the label where the vertex carries none and removes it where it carries one, reporting
+// whether the write went through. A writer racing another for the same vertex loses sometimes.
+bool ToggleLabel(VertexAccessor &vertex, LabelId label) {
+  const auto labels = vertex.Labels(View::NEW);
+  if (!labels) return false;
+  return labels->empty() ? vertex.AddLabel(label).has_value() : vertex.RemoveLabel(label).has_value();
+}
+
+// Every schema the churn can settle into: either vertex may carry its label, and the edge may hold
+// no property or one of the three types the writers set. Vertices with equal label sets share an
+// entry, which is why an unlabelled pair is counted once as two.
+std::vector<nlohmann::json> SettledSchemas() {
+  const auto node = [](const nlohmann::json &labels, int count) {
+    auto entry = nlohmann::json::object();
+    entry["count"] = count;
+    entry["labels"] = labels;
+    entry["properties"] = nlohmann::json::array();
+    return entry;
+  };
+
+  const auto sole_property_of_type = [](std::string_view type) {
+    auto instances = nlohmann::json::object();
+    instances["count"] = 1;
+    instances["type"] = type;
+    auto property = nlohmann::json::object();
+    property["count"] = 1;
+    property["filling_factor"] = 100.0;
+    property["key"] = "p1";
+    property["types"] = nlohmann::json::array({instances});
+    return nlohmann::json::array({property});
+  };
+
+  std::vector<nlohmann::json> schemas;
+  for (const bool from_labelled : {false, true}) {
+    for (const bool to_labelled : {false, true}) {
+      const auto from_labels = from_labelled ? nlohmann::json::array({"L1"}) : nlohmann::json::array();
+      const auto to_labels = to_labelled ? nlohmann::json::array({"L2"}) : nlohmann::json::array();
+
+      auto nodes = nlohmann::json::array();
+      if (!from_labelled && !to_labelled) {
+        nodes.push_back(node(nlohmann::json::array(), 2));
+      } else {
+        nodes.push_back(node(from_labels, 1));
+        nodes.push_back(node(to_labels, 1));
+      }
+
+      auto properties = std::vector<nlohmann::json>{nlohmann::json::array()};
+      for (const auto *type : {"String", "Integer", "Boolean"}) {
+        properties.push_back(sole_property_of_type(type));
+      }
+
+      for (const auto &edge_properties : properties) {
+        auto edge = nlohmann::json::object();
+        edge["count"] = 1;
+        edge["type"] = "E1";
+        edge["start_node_labels"] = from_labels;
+        edge["end_node_labels"] = to_labels;
+        edge["properties"] = edge_properties;
+
+        auto schema = nlohmann::json::object();
+        schema["nodes"] = nodes;
+        schema["edges"] = nlohmann::json::array({edge});
+        schemas.push_back(std::move(schema));
+      }
+    }
+  }
+  return schemas;
+}
+
+// A reader can catch the moment the edge is gone, and the node counts still have to agree.
+bool MatchesASettledSchema(const nlohmann::json &schema, const std::vector<nlohmann::json> &settled) {
+  return std::ranges::any_of(settled, [&schema](const nlohmann::json &candidate) {
+    if (schema.at("edges").empty()) return ConfrontJSON(schema.at("nodes"), candidate.at("nodes"));
+    return ConfrontJSON(schema, candidate);
+  });
+}
+
+// Empty when every property is held by no more objects than its group counts and each instance of
+// it carries one type; otherwise what did not add up.
+std::string CountsThatDoNotAddUp(const nlohmann::json &schema) {
+  for (const auto *group : {"nodes", "edges"}) {
+    for (const auto &entry : schema.at(group)) {
+      const auto count = entry.at("count").get<int64_t>();
+      for (const auto &property : entry.at("properties")) {
+        const auto property_count = property.at("count").get<int64_t>();
+        const auto key = property.at("key").get<std::string>();
+        if (property_count > count) {
+          return fmt::format("{} hold property '{}' but only {} exist", property_count, key, count);
+        }
+        int64_t typed = 0;
+        for (const auto &instances : property.at("types")) typed += instances.at("count").get<int64_t>();
+        if (typed != property_count) {
+          return fmt::format(
+              "property '{}' is held {} times but {} instances carry a type", key, property_count, typed);
+        }
+      }
+    }
+  }
+  return {};
+}
+
+EdgePair CreateEdgePair(InMemoryStorage &storage, EdgeTypeId edge_type) {
+  auto acc = storage.Access(memgraph::storage::WRITE);
+  auto from = acc->CreateVertex();
+  auto to = acc->CreateVertex();
+  auto edge = acc->CreateEdge(&from, &to, edge_type);
+  MG_ASSERT(edge.has_value(), "Could not create the edge the churn runs against");
+  const EdgePair pair{.from = from.Gid(), .to = to.Gid(), .edge = edge->Gid()};
+  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value(),
+            "Could not commit the edge the churn runs against");
+  return pair;
+}
+
+}  // namespace
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto *in_memory = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
   auto &schema_info = in_memory->schema_info_;
@@ -2350,37 +2478,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto p1 = in_memory->NameToProperty("p1");
   auto e1 = in_memory->NameToEdgeType("E1");
 
-  // Empty
   {
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_TRUE(json["nodes"].empty());
     ASSERT_TRUE(json["edges"].empty());
   }
 
-  // setup CREATE ()-[:E]->();
-  // Running 2 write threads 1 read thread
-  // t1 modify from and/or to labels
-  // t2 modify edge property
-  // t3 read schema
-
-  Gid from_gid;
-  Gid to_gid;
-  std::atomic<Gid> edge_gid;
-
-  // SETUP
-  {
-    auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->CreateVertex();
-    auto v2 = acc->CreateVertex();
-    auto edge = acc->CreateEdge(&v1, &v2, e1);
-    ASSERT_TRUE(edge.has_value());
-    from_gid = v1.Gid();
-    to_gid = v2.Gid();
-    edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
+  const auto pair = CreateEdgePair(*in_memory, e1);
+  std::atomic<Gid> edge_gid = pair.edge;
   std::atomic_bool running = true;
+
+  // Each writer paces itself, so the schema spends most of the run settled rather than in flight.
+  static constexpr auto kWriteCadence = 1ms;
 
   auto modify_labels = [&]() {
     uint8_t i = 0;
@@ -2389,28 +2498,17 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
       auto acc = in_memory->Access(memgraph::storage::WRITE);
       bool can_commit = true;
       if (i % 2 == 0) {
-        auto v = acc->FindVertex(from_gid, View::NEW);
-        ASSERT_TRUE(v);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        if (labels->empty()) {
-          can_commit &= v->AddLabel(l1).has_value();
-        } else {
-          can_commit &= v->RemoveLabel(l1).has_value();
-        }
+        auto from = acc->FindVertex(pair.from, View::NEW);
+        ASSERT_TRUE(from);
+        can_commit &= ToggleLabel(*from, l1);
       }
       if (i % 3 == 0) {
-        auto v = acc->FindVertex(to_gid, View::NEW);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        if (labels->empty()) {
-          can_commit &= v->AddLabel(l2).has_value();
-        } else {
-          can_commit &= v->RemoveLabel(l2).has_value();
-        }
+        auto to = acc->FindVertex(pair.to, View::NEW);
+        ASSERT_TRUE(to);
+        can_commit &= ToggleLabel(*to, l2);
       }
       if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
@@ -2424,15 +2522,11 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
         if (!edge) continue;  // Other thread could delete the edge
         const auto props = edge->Properties(View::NEW);
         if (!props) continue;
-        bool can_commit = true;
-        if (props->empty()) {
-          can_commit = edge->SetProperty(p1, PropertyValue{""}).has_value();
-        } else {
-          can_commit = edge->ClearProperties().has_value();
-        }
+        const bool can_commit =
+            props->empty() ? edge->SetProperty(p1, PropertyValue{""}).has_value() : edge->ClearProperties().has_value();
         if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
@@ -2453,121 +2547,36 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
             can_commit &= edge->SetProperty(p1, PropertyValue{true}).has_value();
           }
           if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-        } else if (in_memory->storage_mode_ ==
-                   memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {  // Analytical doesn't support mt
-                                                                               // deletion/modification
-          // Delete/Create edge
+        } else if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
+          // Analytical doesn't support multi-threaded deletion/modification
           auto acc = in_memory->Access(memgraph::storage::WRITE);
           auto edge = acc->FindEdge(edge_gid, View::NEW);
           bool can_commit = true;
-          if (edge) {  // Edge exists, delete it
+          if (edge) {
             can_commit = acc->DeleteEdge(&*edge).has_value();
-          } else {  // Edge doesn't exist, create it
-            auto v1 = acc->FindVertex(from_gid, View::NEW);
-            ASSERT_TRUE(v1);
-            auto v2 = acc->FindVertex(to_gid, View::NEW);
-            ASSERT_TRUE(v2);
-            auto edge = acc->CreateEdge(&*v1, &*v2, e1);
-            if (!edge) continue;
-            edge_gid = edge->Gid();
+          } else {
+            auto from = acc->FindVertex(pair.from, View::NEW);
+            ASSERT_TRUE(from);
+            auto to = acc->FindVertex(pair.to, View::NEW);
+            ASSERT_TRUE(to);
+            auto recreated = acc->CreateEdge(&*from, &*to, e1);
+            if (!recreated) continue;
+            edge_gid = recreated->Gid();
           }
           if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
         }
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
   auto read_schema = [&]() {
     auto stop = memgraph::utils::OnScopeExit{[&]() { running = false; }};
-    uint16_t i = 0;
-    while (i++ < 15000) {
-      const auto json = in_memory->schema_info_.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
-      // Possible schemas:
-      static const auto no_labels_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto from_label_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto to_label_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto no_labels_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto no_labels_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto no_labels_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto from_label_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto from_label_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto from_label_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto to_label_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto to_label_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto to_label_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-
-      static const std::array<nlohmann::json, 16> possible_schemas = {no_labels_no_prop,
-                                                                      from_label_no_prop,
-                                                                      to_label_no_prop,
-                                                                      both_labels_no_prop,
-                                                                      no_labels_w_prop,
-                                                                      from_label_w_prop,
-                                                                      to_label_w_prop,
-                                                                      both_labels_w_prop,
-                                                                      no_labels_w_prop2,
-                                                                      from_label_w_prop2,
-                                                                      to_label_w_prop2,
-                                                                      both_labels_w_prop2,
-                                                                      no_labels_w_prop3,
-                                                                      from_label_w_prop3,
-                                                                      to_label_w_prop3,
-                                                                      both_labels_w_prop3};
-
-      auto itr = std::find_if(possible_schemas.begin(), possible_schemas.end(), [&json](auto &in) {
-        // Support no edges as well
-        if (json["edges"].empty()) {
-          return ConfrontJSON(json["nodes"], in["nodes"]);
-        }
-        return ConfrontJSON(json, in);
-      });
-
-      ASSERT_NE(itr, possible_schemas.end()) << json;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto settled = SettledSchemas();
+    for (uint16_t i = 0; i < 15000; ++i) {
+      const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
+      ASSERT_TRUE(MatchesASettledSchema(json, settled)) << json;
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
@@ -2589,25 +2598,21 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
   auto p1 = in_memory->NameToProperty("p1");
   auto e1 = in_memory->NameToEdgeType("E1");
 
-  Gid from_gid;
-  Gid to_gid;
-  std::atomic<Gid> edge_gid;
-
-  {
-    auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->CreateVertex();
-    auto v2 = acc->CreateVertex();
-    auto edge = acc->CreateEdge(&v1, &v2, e1);
-    ASSERT_TRUE(edge.has_value());
-    from_gid = v1.Gid();
-    to_gid = v2.Gid();
-    edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
+  const auto pair = CreateEdgePair(*in_memory, e1);
+  std::atomic<Gid> edge_gid = pair.edge;
   std::atomic_bool running = true;
+
+  // Bounded by the clock rather than by a read count, so the cost holds across build types while
+  // the writers get as many interleavings as the build allows.
+  static constexpr auto kBudget = 5s;
+  static constexpr auto kReadCadence = 1ms;
+
   // A race this test cannot provoke would pass without exercising anything, so the work done is
-  // asserted at the end alongside the schema itself.
+  // asserted at the end alongside the schema itself. The floors sit far below what the slowest
+  // build manages: they catch a run that did nothing, rather than pinning a rate.
+  static constexpr uint64_t kLeastCommits = 500;
+  static constexpr uint64_t kLeastSweeps = 50;
+  static constexpr uint64_t kLeastReads = 100;
   std::atomic_uint64_t commits = 0;
   std::atomic_uint64_t sweeps = 0;
   std::atomic_uint64_t reads = 0;
@@ -2625,18 +2630,14 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
       auto acc = in_memory->Access(memgraph::storage::WRITE);
       bool can_commit = true;
       if (i % 2 == 0) {
-        auto v = acc->FindVertex(from_gid, View::NEW);
-        ASSERT_TRUE(v);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        can_commit &= labels->empty() ? v->AddLabel(l1).has_value() : v->RemoveLabel(l1).has_value();
+        auto from = acc->FindVertex(pair.from, View::NEW);
+        ASSERT_TRUE(from);
+        can_commit &= ToggleLabel(*from, l1);
       }
       if (i % 3 == 0) {
-        auto v = acc->FindVertex(to_gid, View::NEW);
-        ASSERT_TRUE(v);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        can_commit &= labels->empty() ? v->AddLabel(l2).has_value() : v->RemoveLabel(l2).has_value();
+        auto to = acc->FindVertex(pair.to, View::NEW);
+        ASSERT_TRUE(to);
+        can_commit &= ToggleLabel(*to, l2);
       }
       if (can_commit) commit(acc);
     }
@@ -2675,13 +2676,13 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
       if (edge) {
         if (!acc->DeleteEdge(&*edge).has_value()) continue;
       } else {
-        auto v1 = acc->FindVertex(from_gid, View::NEW);
-        auto v2 = acc->FindVertex(to_gid, View::NEW);
-        ASSERT_TRUE(v1);
-        ASSERT_TRUE(v2);
-        auto created = acc->CreateEdge(&*v1, &*v2, e1);
-        if (!created) continue;
-        edge_gid = created->Gid();
+        auto from = acc->FindVertex(pair.from, View::NEW);
+        auto to = acc->FindVertex(pair.to, View::NEW);
+        ASSERT_TRUE(from);
+        ASSERT_TRUE(to);
+        auto recreated = acc->CreateEdge(&*from, &*to, e1);
+        if (!recreated) continue;
+        edge_gid = recreated->Gid();
       }
       commit(acc);
     }
@@ -2696,45 +2697,15 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
     }
   };
 
-  // A property is held by at most the objects counted in its group, and every instance of it has
-  // exactly one type.
-  auto counts_that_do_not_add_up = [](const nlohmann::json &json) -> std::string {
-    for (const auto *group : {"nodes", "edges"}) {
-      for (const auto &entry : json[group]) {
-        const auto count = entry["count"].template get<int64_t>();
-        for (const auto &property : entry["properties"]) {
-          const auto property_count = property["count"].template get<int64_t>();
-          if (property_count > count) {
-            return fmt::format("{} hold property '{}' but only {} exist",
-                               property_count,
-                               property["key"].template get<std::string>(),
-                               count);
-          }
-          int64_t typed = 0;
-          for (const auto &type : property["types"]) typed += type["count"].template get<int64_t>();
-          if (typed != property_count) {
-            return fmt::format("property '{}' is held {} times but {} instances carry a type",
-                               property["key"].template get<std::string>(),
-                               property_count,
-                               typed);
-          }
-        }
-      }
-    }
-    return {};
-  };
-
   auto read_schema = [&]() {
     auto stop = memgraph::utils::OnScopeExit{[&]() { running = false; }};
-    // Bounded by the clock rather than by a read count, so the cost holds across build types while
-    // the writers get as many interleavings as the build allows.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + kBudget;
     while (std::chrono::steady_clock::now() < deadline) {
       const auto json = in_memory->schema_info_.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
-      const auto complaint = counts_that_do_not_add_up(json);
+      const auto complaint = CountsThatDoNotAddUp(json);
       ASSERT_TRUE(complaint.empty()) << complaint << "\n" << json;
       ++reads;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kReadCadence);
     }
   };
 
@@ -2749,11 +2720,9 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
     auto t7 = std::jthread(read_schema);
   }
 
-  // Floors far below what the slowest build manages, so they catch a run that committed nothing,
-  // collected nothing or read nothing rather than pinning a rate.
-  EXPECT_GT(commits, 500U) << "writers never got a transaction through, so nothing was tracked";
-  EXPECT_GT(sweeps, 50U) << "the collector never ran, so no chain was ever trimmed";
-  EXPECT_GT(reads, 100U) << "the schema was never read";
+  EXPECT_GT(commits, kLeastCommits) << "writers never got a transaction through, so nothing was tracked";
+  EXPECT_GT(sweeps, kLeastSweeps) << "the collector never ran, so no chain was ever trimmed";
+  EXPECT_GT(reads, kLeastReads) << "the schema was never read";
 }
 
 TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
