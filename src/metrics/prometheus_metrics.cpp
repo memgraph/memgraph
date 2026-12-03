@@ -2745,9 +2745,14 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfo() const {
                  "Counter",
                  static_cast<int64_t>(global.remove_coord_instance->Value())});
   auto const recoveries = ReplicaRecoveries();
-  out.push_back({"ReplicaRecoverySuccess", "HighAvailability", "Counter", recoveries.success});
-  out.push_back({"ReplicaRecoveryFail", "HighAvailability", "Counter", recoveries.fail});
-  out.push_back({"ReplicaRecoverySkip", "HighAvailability", "Counter", recoveries.skip});
+  out.push_back({.name = "ReplicaRecoverySuccess",
+                 .type = "HighAvailability",
+                 .metric_type = "Counter",
+                 .value = recoveries.success});
+  out.push_back(
+      {.name = "ReplicaRecoveryFail", .type = "HighAvailability", .metric_type = "Counter", .value = recoveries.fail});
+  out.push_back(
+      {.name = "ReplicaRecoverySkip", .type = "HighAvailability", .metric_type = "Counter", .value = recoveries.skip});
   out.push_back({"StateCheckRpcSuccess",
                  "HighAvailability",
                  "Counter",
