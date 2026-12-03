@@ -222,10 +222,6 @@ class Graph : public GraphView<TSize> {
                                   double weight = 0.0) {
     std::uint64_t edge_id = (!memgraph_edge_id) ? edges_.size() : *memgraph_edge_id;
 
-    if (memgraph_to_inner_edge_id_.find(edge_id) != memgraph_to_inner_edge_id_.end()) {
-      return std::nullopt;
-    }
-
     auto fromOpt = GetInnerNodeIdOpt(memgraph_id_from);
     auto toOpt = GetInnerNodeIdOpt(memgraph_id_to);
     if (!fromOpt || !toOpt) {
@@ -237,7 +233,6 @@ class Graph : public GraphView<TSize> {
 
     auto id = edges_.size();
     inner_to_memgraph_edge_id_.push_back(edge_id);
-    memgraph_to_inner_edge_id_.emplace(edge_id, id);
 
     const bool was_built = built_;
     edges_.push_back({id, from, to});
@@ -360,10 +355,15 @@ class Graph : public GraphView<TSize> {
   /// @param memgraph_id Memgraphs's inner edge ID
   ///
   TSize GetInnerEdgeId(std::uint64_t memgraph_id) const override {
-    if (memgraph_to_inner_edge_id_.find(memgraph_id) == memgraph_to_inner_edge_id_.end()) {
+    RequireSealed();
+    const auto it = std::lower_bound(edges_by_memgraph_id_.begin(),
+                                     edges_by_memgraph_id_.end(),
+                                     memgraph_id,
+                                     [](const auto &entry, std::uint64_t id) { return entry.first < id; });
+    if (it == edges_by_memgraph_id_.end() || it->first != memgraph_id) {
       throw mg_exception::InvalidIDException();
     }
-    return memgraph_to_inner_edge_id_.at(memgraph_id);
+    return it->second;
   }
 
   ///
@@ -398,6 +398,7 @@ class Graph : public GraphView<TSize> {
     weights_.clear();
     memgraph_to_inner_id_.clear();
     inner_to_memgraph_id_.clear();
+    edges_by_memgraph_id_.clear();
     built_ = false;
   }
 
@@ -414,7 +415,6 @@ class Graph : public GraphView<TSize> {
     edges_.reserve(edge_count);
     undirected_.reserve(edge_count);
     inner_to_memgraph_edge_id_.reserve(edge_count);
-    memgraph_to_inner_edge_id_.reserve(edge_count);
   }
 
   /// Puts the view in the form its readers expect, which every builder must do
@@ -471,6 +471,25 @@ class Graph : public GraphView<TSize> {
       } else {
         in_neighbours_[in_cursor[edge.to]++] = TNeighbour(edge.from, id);
       }
+    }
+
+    // An index from storage edge id to the view's own, sorted so it can be
+    // searched, and so two edges claiming one storage id sit next to each
+    // other. A builder reaches each stored edge once, so that means the
+    // builder is wrong, and saying so here costs nothing per edge.
+    edges_by_memgraph_id_.clear();
+    edges_by_memgraph_id_.reserve(inner_to_memgraph_edge_id_.size());
+    for (TSize id = 0; id < inner_to_memgraph_edge_id_.size(); ++id) {
+      edges_by_memgraph_id_.emplace_back(inner_to_memgraph_edge_id_[id], id);
+    }
+    std::sort(edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+      return left.first < right.first;
+    });
+    if (std::adjacent_find(
+            edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+              return left.first == right.first;
+            }) != edges_by_memgraph_id_.end()) {
+      throw mg_exception::LogicException();
     }
 
     // Each slice is ordered so an algorithm can intersect or search two of
@@ -544,7 +563,9 @@ class Graph : public GraphView<TSize> {
   std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_id_;
 
   std::vector<std::uint64_t> inner_to_memgraph_edge_id_;
-  std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_edge_id_;
+  // Storage edge id to the view's own, sorted, produced when the view is
+  // sealed. A map kept per insertion costs an allocation for every edge.
+  std::vector<std::pair<std::uint64_t, TSize>> edges_by_memgraph_id_;
 
   bool built_ = false;
   bool is_transactional_;
