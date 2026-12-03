@@ -24,6 +24,8 @@
 
 #include "data_structures/graph_view.hpp"
 #include "leiden.hpp"
+
+#include <random>
 #include "leiden_utils/leiden_utils.hpp"
 
 namespace leiden_alg {
@@ -49,7 +51,8 @@ const double MAX_DOUBLE = std::numeric_limits<double>::max();
 /// @note The function modifies the `partitions` structure directly, updating the community assignments of nodes
 /// and maintaining the integrity of the partitioning process.
 ///
-std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double resolution_parameter) {
+std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double resolution_parameter,
+                            std::mt19937 &rng) {
   std::deque<std::uint64_t> nodes;
   std::unordered_set<std::uint64_t> nodes_set;
   std::vector<double> edge_weights_per_community(partitions.communities.size(), 0);
@@ -62,8 +65,7 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
     nodes.push_back(i);
     nodes_set.insert(i);
   }
-  static std::mt19937 gen(std::random_device{}());
-  std::shuffle(nodes.begin(), nodes.end(), gen);
+  std::shuffle(nodes.begin(), nodes.end(), rng);
 
   while (!nodes.empty()) {
     auto node_id = nodes.front();
@@ -182,7 +184,7 @@ bool IsInSingletonCommunity(const Partitions &partitions, std::uint64_t node_id)
 ///
 void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const Partitions &original_partitions,
                       std::uint64_t subset, double gamma, double theta, double resolution_parameter,
-                      std::uint64_t &number_of_empty_communities) {
+                      std::uint64_t &number_of_empty_communities, std::mt19937 &rng) {
   // TODO (DavIvek): Consider making some kind of mappings from subset to original partitions -> this vectors could be
   // smaller external_edge_weight[i] - tracks the external edge weight between nodes in cluster i and the other clusters
   // in the same subset
@@ -265,9 +267,8 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
         visited[neighbor_community] = 0;
       }
       if (total_cum_sum < MAX_DOUBLE) {
-        static std::minstd_rand gen(std::random_device{}());
         std::uniform_real_distribution<double> dis(0, total_cum_sum);
-        const auto random_number = dis(gen);
+        const auto random_number = dis(rng);
 
         // find the best community based on the random number
         const auto last = probability_of_merging.begin() + static_cast<std::int64_t>(number_of_neighbor_communities);
@@ -317,7 +318,8 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
 /// @note Communities with only one node are ignored during refinement.
 ///
 std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_partitions, const Graph &graph,
-                                                     double gamma, double theta, double resolution_parameter) {
+                                                     double gamma, double theta, double resolution_parameter,
+                                                     std::mt19937 &rng) {
   auto refined_partitions = CreateSingletonPartition(graph);
   std::uint64_t number_of_empty_communities = 0;
   for (std::uint64_t i = 0; i < original_partitions.communities.size(); i++) {
@@ -329,7 +331,8 @@ std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_
                        gamma,
                        theta,
                        resolution_parameter,
-                       number_of_empty_communities);
+                       number_of_empty_communities,
+                       rng);
     }
   }
   return {refined_partitions, number_of_empty_communities};
@@ -481,7 +484,7 @@ bool AllSingletonCommunities(const Partitions &partitions) {
 /// nodes.
 ///
 Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, double theta, double resolution_parameter,
-                  std::uint64_t max_iterations) {
+                  std::uint64_t max_iterations, std::mt19937 &rng) {
   if (memgraph_graph.Nodes().empty() || memgraph_graph.Edges().empty()) {
     return {};
   }
@@ -528,11 +531,11 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   std::uint64_t number_of_iterations = 0;
   while (!done) {
     number_of_iterations++;
-    const auto empty_communities = MoveNodesFast(partitions, graph, gamma, resolution_parameter);
+    const auto empty_communities = MoveNodesFast(partitions, graph, gamma, resolution_parameter, rng);
     done = AllSingletonCommunities(partitions);
     if (!done) {
       auto [refined_partitions, refined_empty_communities] =
-          RefinePartition(partitions, graph, gamma, theta, resolution_parameter);
+          RefinePartition(partitions, graph, gamma, theta, resolution_parameter, rng);
       // if there are no isolated nodes and we have only one non-empty community, we can stop -> otherwise, we will end
       // up with all nodes in the same community which doesn't make sense
       if (refined_empty_communities == (refined_partitions.communities.size() - 1) && !any_isolated_nodes) {
@@ -564,10 +567,12 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
 }  // namespace
 
 std::vector<std::vector<std::uint64_t>> GetCommunities(const mg_graph::GraphView<> &graph, double gamma, double theta,
-                                                       double resolution_parameter, std::uint64_t max_iterations) {
+                                                       double resolution_parameter, std::uint64_t max_iterations,
+                                                       std::uint64_t random_seed) {
   std::vector<std::vector<std::uint64_t>> node_and_community_hierarchy;  // node_id -> list of community_ids
   node_and_community_hierarchy.reserve(graph.Nodes().size());
-  const auto communities_hierarchy = Leiden(graph, gamma, theta, resolution_parameter, max_iterations);
+  std::mt19937 rng(static_cast<std::mt19937::result_type>(random_seed));
+  const auto communities_hierarchy = Leiden(graph, gamma, theta, resolution_parameter, max_iterations, rng);
   if (!communities_hierarchy.empty()) {
     for (const auto &node : communities_hierarchy[0]) {
       std::vector<std::uint64_t> community_ids;
