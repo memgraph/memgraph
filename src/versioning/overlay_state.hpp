@@ -69,6 +69,12 @@ inline void CopyBaseLabels(storage::Vertex *overlay, std::span<const storage::La
   for (auto const label : base_labels) overlay->labels.push_back(label);
 }
 
+// Whether `transaction` may write the vertex overlay: the stock conflict check, without writing.
+inline bool CanWrite(storage::Transaction *transaction, storage::Vertex *overlay) {
+  auto const guard = std::unique_lock{overlay->lock};
+  return storage::PrepareForWrite(transaction, overlay);
+}
+
 inline bool IsDeleted(const storage::Transaction *transaction, const storage::Vertex *overlay, storage::View view) {
   return !storage::VertexAccessor::IsVisible(overlay, transaction, view);
 }
