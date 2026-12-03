@@ -366,6 +366,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<storage::EdgeAccessor> CreateEdge(storage::VertexAccessor *from, storage::VertexAccessor *to,
                                                     storage::EdgeTypeId edge_type) override;
 
+  // CreateEdge at the gid a WAL record names (recovery), between branch-storage vertices (StorageVertex).
+  storage::Result<storage::EdgeAccessor> CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
+                                                      storage::VertexAccessor &to, storage::EdgeTypeId edge_type);
+
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
   std::optional<storage::VertexAccessor> ResolveVertex(storage::Gid gid, storage::View view);
 
