@@ -331,7 +331,7 @@ std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InM
     if (!branch) return std::unexpected(std::move(branch.error()));
     const auto &info = (*branch)->info();
     const auto core = (*branch)->GetOrBuildCore([&]() -> CoreResult {
-      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, name);
       if (!built) return std::unexpected(std::move(built.error().message));
       auto replayed = ReplayBranchWal(*built, wal_dir);
       if (!replayed) return std::unexpected(std::move(replayed.error()));
