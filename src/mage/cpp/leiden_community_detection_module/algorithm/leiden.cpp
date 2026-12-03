@@ -253,34 +253,36 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
       // neighbor_communities.size() elements of probability_of_merging
       for (auto j = 0; j < number_of_neighbor_communities; j++) {
         const auto neighbor_community = neighbor_communities[j];
-        if (refined_partitions.GetCommunityWeight(neighbor_community) == 0) continue;  // skip empty communities
-
-        // check if the community is a well connected community
-        // C - current community, S - subset
-        // gamma * |C| * (|S| - |C|) -> right term in the equation
-        double neighbor_community_weight = 0.0;
-        for (const auto member : refined_partitions.communities[neighbor_community]) {
-          neighbor_community_weight += graph.GetNodeWeight(member);
-        }
-        const auto right_term = gamma * neighbor_community_weight * (subset_weight - neighbor_community_weight);
-        if (external_edge_weight[neighbor_community] >= right_term) {
-          const auto delta = edge_weights[neighbor_community] - gamma * node_weight * neighbor_community_weight;
-
-          if (delta > 0.0) {
-            total_cum_sum += std::exp(delta / theta);
+        if (!refined_partitions.communities[neighbor_community].empty()) {
+          // check if the community is a well connected community
+          // C - current community, S - subset
+          // gamma * |C| * (|S| - |C|) -> right term in the equation
+          double neighbor_community_weight = 0.0;
+          for (const auto member : refined_partitions.communities[neighbor_community]) {
+            neighbor_community_weight += graph.GetNodeWeight(member);
           }
+          const auto right_term = gamma * neighbor_community_weight * (subset_weight - neighbor_community_weight);
+          if (external_edge_weight[neighbor_community] >= right_term) {
+            const auto delta = edge_weights[neighbor_community] - gamma * node_weight * neighbor_community_weight;
 
-          if (delta > max_delta) {
-            max_delta = delta;
-            best_community = neighbor_community;
+            if (delta > 0.0) {
+              total_cum_sum += std::exp(delta / theta);
+            }
+
+            if (delta > max_delta) {
+              max_delta = delta;
+              best_community = neighbor_community;
+            }
           }
         }
-        // reset edge weight for the community and mark it as not visited -> important for the next iteration
+        // Every slot carries the running total, including the communities that
+        // were passed over, so that a draw against it cannot land on a stale
+        // one left by an earlier node.
         probability_of_merging[j] = total_cum_sum;
         edge_weights[neighbor_community] = 0.0;
         visited[neighbor_community] = 0;
       }
-      if (total_cum_sum < MAX_DOUBLE) {
+      if (total_cum_sum > 0.0 && total_cum_sum < MAX_DOUBLE) {
         std::uniform_real_distribution<double> dis(0, total_cum_sum);
         const auto random_number = dis(rng);
 
@@ -290,6 +292,11 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
             std::lower_bound(probability_of_merging.begin(), last, random_number) - probability_of_merging.begin();
         best_community = neighbor_communities[best_community_index];
       }
+
+      // A node that no merge improves keeps the singleton community it is in.
+      // Moving it anyway would empty that community while still naming it as
+      // the node's own, leaving the node in a community that does not hold it.
+      if (best_community == current_community) continue;
 
       refined_partitions.communities[best_community].push_back(node_id);
       refined_partitions.community_id[node_id] = best_community;
