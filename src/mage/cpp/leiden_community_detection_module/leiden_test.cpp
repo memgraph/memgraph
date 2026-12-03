@@ -200,14 +200,37 @@ TEST(Leiden, TheUnitEdgeWeightIsMeasuredInDoesNotChangeTheCommunities) {
   // different unit, so it cannot change which nodes belong together. The
   // quality function compares an edge weight against a penalty, and both sides
   // have to scale with the weights for that comparison to mean the same thing.
+  // Scaling down matters as much as scaling up: it is what exposes a quantity
+  // the algorithm compares against a fixed amount rather than against the
+  // weights it was given.
   const auto in_grams = PlantedPartition(1.0);
-  const auto in_kilograms = PlantedPartition(1000.0);
+  const auto expected =
+      FinalCommunities(leiden_alg::GetCommunities(*in_grams, kGamma, kTheta, kResolution, kUnlimitedIterations));
 
-  const auto from_grams = leiden_alg::GetCommunities(*in_grams, kGamma, kTheta, kResolution, kUnlimitedIterations);
-  const auto from_kilograms =
-      leiden_alg::GetCommunities(*in_kilograms, kGamma, kTheta, kResolution, kUnlimitedIterations);
+  for (const double unit : {1000.0, 0.001}) {
+    const auto rescaled = PlantedPartition(unit);
+    const auto found = leiden_alg::GetCommunities(*rescaled, kGamma, kTheta, kResolution, kUnlimitedIterations);
+    EXPECT_EQ(expected, FinalCommunities(found)) << "measuring every edge " << unit << " times heavier "
+                                                 << "changed which nodes belong together";
+  }
+}
 
-  EXPECT_EQ(FinalCommunities(from_grams), FinalCommunities(from_kilograms));
+TEST(Leiden, TheResolutionParameterHasNoBearingOnTheAnswer) {
+  // The algorithm is tuned by the resolution gamma and the randomness theta,
+  // and this third argument reaches nothing that decides a partition. It is
+  // asserted rather than left implicit because a reader passing it is entitled
+  // to know it does nothing, and because giving it back a meaning has to be a
+  // decision rather than an accident: the only one it ever had was a fixed
+  // amount an improvement had to beat, which depends on the unit edge weights
+  // are measured in.
+  const auto graph = PlantedPartition(1.0);
+  const auto expected =
+      FinalCommunities(leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations));
+
+  for (const double resolution : {0.0, 1.0, 1e6}) {
+    const auto found = leiden_alg::GetCommunities(*graph, kGamma, kTheta, resolution, kUnlimitedIterations);
+    EXPECT_EQ(expected, FinalCommunities(found)) << "a resolution_parameter of " << resolution << " changed the answer";
+  }
 }
 
 TEST(Leiden, TheSameGraphGivesTheSameAnswerTwice) {
