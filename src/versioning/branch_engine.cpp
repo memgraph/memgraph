@@ -147,7 +147,8 @@ BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, ui
       delta_gauge_(std::move(delta_gauge)),
       branch_storage_(std::move(branch_storage)),
       change_filters_(fork.counts.vertices),
-      overlay_index_(fork.vertex_gid_floor) {
+      overlay_index_(fork.vertex_gid_floor),
+      edge_overlay_index_(fork.edge_gid_floor) {
   // Overlays keep base gids and the branch storage's index scans skip entries at or above its own counters, so the
   // counters start at the floors; native gids come from main's counters and raise these again by fetch_max.
   atomic_fetch_max_explicit(&branch_storage_->vertex_id_, fork_.vertex_gid_floor, std::memory_order_acq_rel);
