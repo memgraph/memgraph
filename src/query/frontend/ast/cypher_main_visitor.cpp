@@ -2156,7 +2156,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       DLOG_FATAL("Can't happen");
     }
   }
-  // Apart from the write flags: a tail resets `has_update`, and a writing CALL {} sets `subquery_has_update` for good.
+  // Not left to the check below: it accepts `CALL { CREATE (:T) } ORDER BY a`, since the CALL counts as an update.
   if (ctx->clause().back()->orderSkipLimit() && !parsing_subquery_body_) {
     throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
