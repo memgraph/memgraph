@@ -86,6 +86,39 @@ inline storage::View SubqueryView(const Matching &matching, bool write_occurred)
   return write_occurred ? storage::View::NEW : storage::View::OLD;
 }
 
+/// Whether a clause changes the graph, counting the ones that change it through a body of their own.
+///
+/// A correlated subquery counts as one without looking inside it. Its body is preprocessed
+/// elsewhere, and counting a read-only one as a write costs a command nothing needed, while missing
+/// a writing one would leave a later read naming a command from before that write.
+inline bool WritesTheGraph(Clause *clause) {
+  return utils::Downcast<Create>(clause) || utils::Downcast<query::Delete>(clause) ||
+         utils::Downcast<query::SetProperty>(clause) || utils::Downcast<query::SetProperties>(clause) ||
+         utils::Downcast<query::SetLabels>(clause) || utils::Downcast<query::RemoveProperty>(clause) ||
+         utils::Downcast<query::RemoveLabels>(clause) || utils::Downcast<query::Merge>(clause) ||
+         utils::Downcast<query::Foreach>(clause) || utils::Downcast<query::CallSubquery>(clause);
+}
+
+/// The command each clause reads at, counted from this query part's first.
+///
+/// A read owes an answer about every write of the clauses before it, so the count moves on at a
+/// clause that writes and nowhere else: a run of clauses that only read shares one command, because
+/// nothing between them changes what a read of the graph answers. A write itself reads at the
+/// command before it, since its own values are expressions over the state it was handed.
+///
+/// Sharing is what makes a command worth naming rather than a clause: whatever a read caches under
+/// one is still good for every clause that shares it.
+inline std::vector<uint64_t> CommandOfEachClause(const std::vector<Clause *> &clauses) {
+  std::vector<uint64_t> commands;
+  commands.reserve(clauses.size());
+  uint64_t command = 0;
+  for (auto *clause : clauses) {
+    commands.push_back(command);
+    if (WritesTheGraph(clause)) ++command;
+  }
+  return commands;
+}
+
 /// Context for on-demand planning of correlated subqueries in RETURN/WITH bodies.
 struct SubqueryContext {
   std::unordered_map<Symbol, PatternComprehensionMatching> &pending_comprehensions;

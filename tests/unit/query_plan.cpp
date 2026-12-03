@@ -9663,6 +9663,45 @@ TYPED_TEST(TestPlanner, CachePropertiesAProjectionPassesOverWhatASlotAlreadyHold
 // A write names one property, so a slot holding another still holds what a read above the write
 // would have found, whichever view each reads at. Nothing in the plan's shape shows it, so what the
 // projection reads is the assertion.
+/// The command each clause reads at. A read has to see every write of the clauses before it, so the
+/// count moves on at a clause that writes and nowhere else: a run of clauses that only read shares
+/// one command, because nothing between them changes what a read of the graph answers.
+TYPED_TEST(TestPlanner, CommandOfEachClauseMovesOnOnlyAtAWrite) {
+  FakeDbAccessor dba;
+  auto prop = PROPERTY_PAIR(dba, "p");
+
+  auto const commands_of = [&](memgraph::query::CypherQuery *query) {
+    auto *single = query->single_query_;
+    return CommandOfEachClause(single->clauses_);
+  };
+
+  // Nothing writes, so every clause reads the same graph.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("n")))), ::testing::ElementsAre(0U, 0U));
+
+  // A run of reads still shares one, however long it is.
+  EXPECT_THAT(commands_of(QUERY(
+                  SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH("n", AS("n")), MATCH(PATTERN(NODE("m"))), RETURN("m")))),
+              ::testing::ElementsAre(0U, 0U, 0U, 0U));
+
+  // The write reads what was there before it; the clause after it reads what the write left.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CREATE(PATTERN(NODE("c"))), RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U));
+
+  // Each write moves it on once more.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                             SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1)),
+                                             SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(2)),
+                                             RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U, 2U));
+
+  // A clause that writes through a body of its own is a write of this command too.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(
+                  MATCH(PATTERN(NODE("n"))),
+                  FOREACH(NEXPR("x", LIST(LITERAL(1))), {SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1))}),
+                  RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U));
+}
+
 TYPED_TEST(TestPlanner, CachePropertiesAProjectionTakesASlotWhenAWriteNamesAnotherProperty) {
   CachePropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
