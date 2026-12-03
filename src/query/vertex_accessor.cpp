@@ -22,6 +22,8 @@
 #include <tuple>
 #include <vector>
 
+#include "storage/v2/indices/active_indices.hpp"
+#include "storage/v2/indices/vector_index.hpp"
 #include "versioning/branch_engine.hpp"
 #endif
 
@@ -105,6 +107,12 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> VertexAcc
 bool VertexAccessor::BranchIsDeleted() const {
   if (branch_ctx()->InBranchStorage(impl_)) return impl_.vertex_->deleted();
   return branch_ctx()->IsBaseVertexDeleted(impl_, storage::View::NEW);
+}
+
+std::vector<storage::PropertyId> VertexAccessor::BranchVectorIndexedProperties(
+    std::span<storage::LabelId const> labels) const {
+  if (!branch_ctx()->InBranchStorage(impl_)) return impl_.VectorIndexedProperties(labels);
+  return branch_ctx()->historical().GetTransaction()->active_indices_->vector_->IndexedProperties(labels);
 }
 
 // The union of the fork and branch-storage edges, not a cheaper count.
