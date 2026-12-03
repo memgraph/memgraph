@@ -171,7 +171,7 @@ auto RegisterMetrics(storage::Config const &config) -> metrics::PrometheusMetric
 }
 
 // Branches are rebuilt only for an in-memory transactional main.
-bool RecoversBranches(const storage::Config &config) {
+bool RecoversBranches([[maybe_unused]] const storage::Config &config) {
 #ifdef MG_ENTERPRISE
   return config.experimental_versioning && config.salient.storage_mode == storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
 #else
