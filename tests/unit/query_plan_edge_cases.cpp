@@ -76,6 +76,43 @@ TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheDegreeFunction) {
   CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE degree(m) = 0 } AS e");
 }
 
+/// The same two rules when an index serves the read. An index is a second copy of what a record
+/// holds, written by the same command, so a scan reading it answers as the scan of a record does.
+///
+/// Each of these asserts the plan reaches the index first. A read planned as a scan of every
+/// record answers correctly for reasons that have nothing to do with an index, so without that
+/// assertion the test could pass while covering nothing it was written for.
+#define CHECK_THE_PLAN_READS_AN_INDEX(query)                                                                     \
+  do {                                                                                                           \
+    auto plan = this->Execute("EXPLAIN " query);                                                                 \
+    auto reads_an_index = std::ranges::any_of(                                                                   \
+        plan, [](auto const &row) { return row[0].ValueString().find("ByLabelPropert") != std::string::npos; }); \
+    ASSERT_TRUE(reads_an_index) << "the read this covers was not planned against the index";                     \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAnIndex) {
+  this->Execute("CREATE INDEX ON :L(a)");
+  CHECK_THE_PLAN_READS_AN_INDEX("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m:L) WHERE m.a = 1 } AS e");
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m:L) WHERE m.a = 1 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ALaterWriteDoesNotReachAnEarlierProjectionThroughAnIndex) {
+  this->Execute("CREATE INDEX ON :L(p)");
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE (:L {p: 1}), (:L {p: 2})");
+
+  CHECK_THE_PLAN_READS_AN_INDEX(
+      "MATCH (a:L), (b:L) WHERE a.p > 0 AND b.p > 0 WITH a, b.p AS seen SET a.p = 99 "
+      "RETURN seen ORDER BY seen");
+  auto rows = this->Execute(
+      "MATCH (a:L), (b:L) WHERE a.p > 0 AND b.p > 0 WITH a, b.p AS seen SET a.p = 99 "
+      "RETURN seen ORDER BY seen");
+  ASSERT_EQ(rows.size(), 4U);
+  for (auto const &row : rows) {
+    EXPECT_NE(row[0].ValueInt(), 99) << "a write in a later clause reached an earlier indexed read";
+  }
+}
+
 /// A clause is given the writes of the clauses before it and none of the writes of those after,
 /// which decides both how many rows a write-then-read query produces and what a later branch of a
 /// union can see. The two shapes below are the worked examples of that rule, with the counts it
