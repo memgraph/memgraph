@@ -1138,7 +1138,8 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
   auto const ordered = ms::OrderedPropertyPaths::FromPropertyIds(std::array{a, b, c, absent});
   auto const expect_branch_state = [&](auto const &accessor) {
     std::array<ms::PropertyValue, 4> out;
-    ASSERT_TRUE(accessor.ReadPropertyValues(ordered, out, ms::View::NEW).has_value());
+    ASSERT_TRUE(
+        accessor.template ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW).has_value());
     for (std::size_t slot = 0; slot != out.size(); ++slot) {
       auto const key = ordered.paths()[slot][0];
       auto const expected = key == a ? ms::PropertyValue{100} : key == c ? ms::PropertyValue{3} : ms::PropertyValue{};
@@ -1154,7 +1155,8 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
     expect_branch_state(mq::EdgeAccessor{*base_edge, &ctx});
 
     std::array<ms::PropertyValue, 4> out;
-    ASSERT_TRUE(BranchVertex(v).impl_.ReadPropertyValues(ordered, out, ms::View::NEW).has_value());
+    ASSERT_TRUE(
+        BranchVertex(v).impl_.ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW).has_value());
     EXPECT_EQ(out[std::ranges::find(ordered.paths(), ms::PropertyPath{a}) - ordered.paths().begin()],
               ms::PropertyValue{1})
         << "an accessor off a branch reads the object as is";
@@ -1162,7 +1164,7 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
 
   auto const read_a = [&](auto const &accessor, ms::View view) {
     std::array<ms::PropertyValue, 4> out;
-    EXPECT_TRUE(accessor.ReadPropertyValues(ordered, out, view).has_value());
+    EXPECT_TRUE(accessor.template ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, view).has_value());
     return out[std::ranges::find(ordered.paths(), ms::PropertyPath{a}) - ordered.paths().begin()];
   };
   InBranchTxn(
@@ -1185,12 +1187,14 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
       [&](mv::BranchContext &ctx) {
         ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(v), true));
         std::array<ms::PropertyValue, 4> out;
-        auto const vertex_read = BranchVertex(v).ReadPropertyValues(ordered, out, ms::View::NEW);
+        auto const vertex_read =
+            BranchVertex(v).ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW);
         ASSERT_FALSE(vertex_read.has_value());
         EXPECT_EQ(vertex_read.error(), ms::Error::DELETED_OBJECT);
         auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(e), ms::Gid::FromInt(v));
         ASSERT_TRUE(base_edge.has_value());
-        auto const edge_read = mq::EdgeAccessor{*base_edge, &ctx}.ReadPropertyValues(ordered, out, ms::View::NEW);
+        auto const edge_read = mq::EdgeAccessor{*base_edge, &ctx}.ReadPropertyValues<ms::EmbeddingRead::Value>(
+            ordered, out, ms::View::NEW);
         ASSERT_FALSE(edge_read.has_value());
         EXPECT_EQ(edge_read.error(), ms::Error::DELETED_OBJECT);
       },
