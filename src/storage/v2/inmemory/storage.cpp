@@ -44,6 +44,7 @@
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
@@ -3229,8 +3230,7 @@ uint64_t InMemoryStorage::RegisterForkPinImpl(bool lower_retention_floor) {
   if (lower_retention_floor) {
     // CAS-min, still under engine_lock_: a snapshot whose transaction predates this fork sees the lowered floor, and
     // one that starts later has its own durable ts <= fork_ts - 1 as a valid base.
-    auto const floor = fork_ts == 0 ? 0 : fork_ts - 1;
-    atomic_fetch_min_explicit(&retention_floor_, floor);
+    atomic_fetch_min_explicit(&retention_floor_, durability::RecoverableBelow(fork_ts));
   }
   return fork_ts;
 }
