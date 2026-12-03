@@ -895,7 +895,10 @@ BranchContext::DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::v
       if (!incident) return std::unexpected{incident.error()};
       for (auto const &edge : *incident) {
         if (!seen_edges.insert(edge.Gid()).second) continue;
-        if (!detach) return std::unexpected{storage::Error::VERTEX_HAS_EDGES};
+        if (!detach) {
+          if (!CanWriteBaseVertex(node->Gid())) return std::unexpected{storage::Error::SERIALIZATION_ERROR};
+          return std::unexpected{storage::Error::VERTEX_HAS_EDGES};
+        }
         (InBranchStorage(edge) ? stock_edges : base_node.base_edges).push_back(edge);
       }
     }

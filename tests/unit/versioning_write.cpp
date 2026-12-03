@@ -285,7 +285,9 @@ TEST_F(VersioningWriteTest, BranchDeleteThenRollbackRestoresEverything) {
 
   EXPECT_EQ(IntRows(faker, "MATCH (n:K) RETURN count(n)"), (Rows{{3}}));
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN count(r)"), (Rows{{2}}));
-  EXPECT_EQ(core->BaseDeletes(), (mv::ObjectCounts{0, 0})) << "a rolled-back delete is never counted";
+  EXPECT_EQ(core->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 0U)
+      << "a rolled-back delete is never counted";
+  EXPECT_EQ(core->ApproximateCounts().edges, 2U) << "the rollback restores the edge count";
 }
 
 TEST_F(VersioningWriteTest, BranchScanSeesSameQueryDeleteLikeMain) {
@@ -528,15 +530,17 @@ TEST_F(VersioningWriteTest, BranchDetachDeleteCountsEachDeletedObjectOnce) {
   auto stats = stream.GetSummary().at("stats").ValueMap();
   EXPECT_EQ(stats["nodes-deleted"].ValueInt(), 2);
   EXPECT_EQ(stats["relationships-deleted"].ValueInt(), 2);
-  EXPECT_EQ(core->BaseDeletes(), (mv::ObjectCounts{2, 2}));
+  EXPECT_EQ(core->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 2U);
+  EXPECT_EQ(core->ApproximateCounts().edges, 2U);
   EXPECT_EQ(IntRows(faker, "MATCH (n) RETURN count(n)"), (Rows{{5}}));
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r]->() RETURN count(r)"), (Rows{{2}}));
 
   faker.Interpret("MATCH ()-[r:T]->() DELETE r");
-  EXPECT_EQ(core->BaseDeletes(), (mv::ObjectCounts{2, 3}));
+  EXPECT_EQ(core->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 2U);
+  EXPECT_EQ(core->ApproximateCounts().edges, 1U);
 
   faker.Interpret("USING PERIODIC COMMIT 1 MATCH ()-[r:U]->() DELETE r");
-  EXPECT_EQ(core->BaseDeletes(), (mv::ObjectCounts{2, 4})) << "a periodic batch's deletes are counted too";
+  EXPECT_EQ(core->ApproximateCounts().edges, 0U) << "a periodic batch's deletes are counted too";
 
   UseMain();
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r]->() RETURN count(r)"), (Rows{{4}}));
@@ -611,7 +615,8 @@ TEST_F(VersioningWriteTest, BranchDetachDeleteOfABaseVertexWithNativeEdgesAndEar
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r]->() RETURN count(r)"), (Rows{{0}}));
   EXPECT_EQ(IntRows(faker, "MATCH (n:B) RETURN count(n)"), (Rows{{3}}));
   EXPECT_EQ(IntRows(faker, "MATCH (:B)<-[r]-() RETURN count(r)"), (Rows{{0}})) << "the neighbours lost their edges";
-  EXPECT_EQ(core.BaseDeletes(), (mv::ObjectCounts{1, 3})) << "the earlier delete, then the two it hid";
+  EXPECT_EQ(core.Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
+  EXPECT_EQ(core.ApproximateCounts().edges, 0U) << "the earlier delete, then the two it hid";
 }
 
 // Sessions on one branch share its branch storage; A = faker, B = faker2, interleaved on one thread.
