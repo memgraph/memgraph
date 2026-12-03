@@ -169,7 +169,12 @@ Storage::Accessor::Accessor(Accessor &&other) noexcept
 
 auto Accessor::BorrowHold(std::optional<IsolationLevel> override_isolation_level) -> BorrowedAccessor {
   DMG_ASSERT(guard_.owns_lock(), "only a held guard can be borrowed");
-  auto borrower = storage_->AccessOnHold(LentHold{guard_}, override_isolation_level);
+  auto borrower = [&] {
+    // Creating the transaction takes a start timestamp before it allocates, and a throw after that leaves the
+    // timestamp unfinished, which keeps garbage collection from passing it.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    return storage_->AccessOnHold(LentHold{guard_}, override_isolation_level);
+  }();
   return BorrowedAccessor{borrower.release(), ReturnHold{this}};
 }
 
