@@ -443,7 +443,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         return false;
       }
 
-      auto destination_result = FindBestScanByIndex(dst_scan);
+      auto destination_result = FindBestScanByIndex(dst_scan, std::nullopt, /*expansion_end=*/true);
       // If it has an index check that its not a point index
       bool destination_has_index =
           destination_result.has_value() ? HasIndexedSource(destination_result->operator_) : false;
@@ -462,7 +462,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         }
       }
     } else {
-      auto [indexed_scan, _] = GenScanByIndex(dst_scan, FLAGS_query_vertex_count_to_expand_existing);
+      auto [indexed_scan, _] =
+          GenScanByIndex(dst_scan, FLAGS_query_vertex_count_to_expand_existing, /*expansion_end=*/true);
       if (indexed_scan) {
         expand.set_input(std::move(indexed_scan));
         expand.common_.existing_node = true;
@@ -1539,30 +1540,45 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
                               const std::unordered_set<Symbol> &bound_symbols,
                               const std::unordered_set<LabelIx> &labels,
                               const std::vector<std::vector<LabelIx>> &or_labels,
-                              const std::optional<int64_t> &max_vertex_count,
-                              std::optional<int64_t> vertex_prop_count) {
+                              std::optional<int64_t> vertex_prop_count, bool at_expansion) {
     auto const seek_label = GetLabel(seek.label);
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
+    // Expansion cost ignores degree, so a seek at an expansion's end could steer the plan into a dense traversal.
+    if (at_expansion && seek_hints == 0) return false;
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
     int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
+    // IS NOT NULL reads the whole index: on a tie it reads as many rows as the scan, each one dearer.
+    bool const narrows = !std::ranges::all_of(seek.filters, [](FilterInfo const &filter) {
+      return filter.property_filter->type_ == PropertyFilter::Type::IS_NOT_NULL;
+    });
     auto const seek_wins = [&](int64_t hints, int64_t count) {
       if (vertex_prop_count && *vertex_prop_count < count) count = *vertex_prop_count;
-      return seek_hints != hints ? seek_hints > hints : seek_count <= count;
+      if (seek_hints != hints) return seek_hints > hints;
+      return seek_count < count || (narrows && seek_count == count);
     };
     if (!labels.empty()) {
       if (auto const label = FindBestLabelIndex(labels)) {
         auto const label_id = GetLabel(*label);
-        auto const label_count = db_->VerticesCount(label_id);
-        if (!max_vertex_count || label_count <= *max_vertex_count) {
-          return seek_wins(index_hints_.HasLabelIndex(db_, label_id) ? 1 : 0, label_count);
-        }
+        return seek_wins(index_hints_.HasLabelIndex(db_, label_id) ? 1 : 0, db_->VerticesCount(label_id));
       }
     }
     auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels);
-    if (!group.indices.empty() && (!max_vertex_count || group.vertex_count <= *max_vertex_count)) {
-      return seek_wins(group.num_of_index_hints, group.vertex_count);
-    }
+    if (!group.indices.empty()) return seek_wins(group.num_of_index_hints, group.vertex_count);
     return !vertex_prop_count || seek_wins(0, *vertex_prop_count);
+  }
+
+  // Whether an expansion of this query part starts or ends at the node: the variable-start planner may have
+  // picked that plan for the seek's low count. A later part (above a Produce) cannot move this part's start.
+  bool ExpansionMeetsNode(const Symbol &node) const {
+    for (auto const *op : prev_ops_ | std::views::reverse) {
+      if (op->GetTypeInfo() == Produce::kType) return false;
+      if (auto const *expand = dynamic_cast<Expand const *>(op)) {
+        if (expand->input_symbol_ == node || expand->common_.node_symbol == node) return true;
+      } else if (auto const *expand = dynamic_cast<ExpandVariable const *>(op)) {
+        if (expand->input_symbol_ == node || expand->common_.node_symbol == node) return true;
+      }
+    }
+    return false;
   }
 
   // Checks if the input operator uses an index (indicating we know the source cardinality).
@@ -1869,7 +1885,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Returns the operator and metadata about what needs to be erased.
   // This works because all filters are stored globally during the Previsit(Filter)
   std::optional<ScanByIndexResult> FindBestScanByIndex(const ScanAll &scan,
-                                                       const std::optional<int64_t> &max_vertex_count = std::nullopt) {
+                                                       const std::optional<int64_t> &max_vertex_count = std::nullopt,
+                                                       bool expansion_end = false) {
     auto input = scan.input();
     const auto &node_symbol = scan.output_symbol_;
     const auto &view = scan.view_;
@@ -2048,14 +2065,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
         (or_labels.empty() ||
          (allow_or_label_property_seek_ &&
-          SeekBeatsScanWithoutIt(
-              *found_index,
-              node_symbol,
-              bound_symbols,
-              labels,
-              or_labels,
-              max_vertex_count,
-              vertex_prop_result ? std::optional{vertex_prop_result->estimated_count} : std::nullopt)))) {
+          SeekBeatsScanWithoutIt(*found_index,
+                                 node_symbol,
+                                 bound_symbols,
+                                 labels,
+                                 or_labels,
+                                 vertex_prop_result ? std::optional{vertex_prop_result->estimated_count} : std::nullopt,
+                                 expansion_end || ExpansionMeetsNode(node_symbol))))) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
@@ -2240,8 +2256,9 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     bool has_in_filter = false;
   };
 
-  GenScanResult GenScanByIndex(const ScanAll &scan, const std::optional<int64_t> &max_vertex_count = std::nullopt) {
-    auto result = FindBestScanByIndex(scan, max_vertex_count);
+  GenScanResult GenScanByIndex(const ScanAll &scan, const std::optional<int64_t> &max_vertex_count = std::nullopt,
+                               bool expansion_end = false) {
+    auto result = FindBestScanByIndex(scan, max_vertex_count, expansion_end);
     if (!result) {
       return {};
     }
