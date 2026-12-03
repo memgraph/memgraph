@@ -112,6 +112,22 @@ TYPED_TEST(QueryExecution, ALaterUnionBranchSeesWhatAnEarlierOneWrote) {
   EXPECT_EQ(labelled[0][0].ValueInt(), 1);
 }
 
+/// A projection reads a record as the clauses before it left it, so a write in a later clause
+/// cannot change what it already projected, not even for a row that reaches the projection after
+/// that write has run for an earlier row.
+TYPED_TEST(QueryExecution, ALaterWriteDoesNotReachAnEarlierProjection) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE ({p: 1}), ({p: 2})");
+
+  // Both symbols range over both records, so the second row's projection reads a record the first
+  // row's write has already changed.
+  auto rows = this->Execute("MATCH (a),(b) WITH a, b.p AS seen SET a.p = 99 RETURN seen ORDER BY seen");
+  ASSERT_EQ(rows.size(), 4U);
+  for (auto const &row : rows) {
+    EXPECT_NE(row[0].ValueInt(), 99) << "a write in a later clause reached an earlier projection";
+  }
+}
+
 TYPED_TEST(QueryExecution, MissingOptionalIntoExpand) {
   // validating bug where expanding from Null (due to a preceeding optional
   // match) exhausts the expansion cursor, even if it's input is still not
