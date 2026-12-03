@@ -4130,9 +4130,11 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 }
 
 namespace {
-void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
-                            storage::Storage::Accessor &user_transaction, StoppingContext const &stopping);
+[[nodiscard]] AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                                 TriggerContext original_trigger_context,
+                                                 std::shared_ptr<QueryUserOrRole> triggering_user,
+                                                 storage::Storage::Accessor &user_transaction,
+                                                 StoppingContext const &stopping);
 
 void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
                              std::atomic<TransactionStatus> *transaction_status,
@@ -4193,15 +4195,16 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
 
   // Runs between the batch's commit and the start of the next batch, where storage forbids a throw: the batch is
   // already committed, so a failing trigger must not fail the query, and nothing may leave this callback.
+  auto stopped = AbortReason::NO_ABORT;
   auto const run_after_commit_triggers = [&] {
     if (db->trigger_store()->AfterCommitTriggers().size() == 0) return;
     try {
-      RunTriggersAfterCommit(*current_db.db_acc_,
-                             interpreter_context,
-                             std::move(trigger_context),
-                             user_or_role ? user_or_role->clone() : nullptr,
-                             *current_db.db_transactional_accessor_,
-                             stopping);
+      stopped = RunTriggersAfterCommit(*current_db.db_acc_,
+                                       interpreter_context,
+                                       std::move(trigger_context),
+                                       user_or_role ? user_or_role->clone() : nullptr,
+                                       *current_db.db_transactional_accessor_,
+                                       stopping);
     } catch (const std::exception &e) {
       // The failure is often the memory limit, which logging it must not hit again.
       utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
@@ -4211,7 +4214,11 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
       spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit with an unknown error");
     }
   };
-  return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
+  auto result = current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
+  // The next batch has started, so the query can fail now. Left to the query's next abort check instead, a stop
+  // during the last batch's triggers would go unreported.
+  if (stopped != AbortReason::NO_ABORT) throw HintedAbortError(stopped);
+  return result;
 }
 
 #ifdef MG_ENTERPRISE
@@ -11757,19 +11764,21 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
 // runs in a transaction of its own on the user transaction's hold of the storage lock, borrowed rather than
 // taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
 // `stopping` is what the run stops on: the query's own status, deadline and shutdown for a batch of a periodic
-// commit, or the database's after-commit status for a run on the trigger pool.
-void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
-                            storage::Storage::Accessor &user_transaction, StoppingContext const &stopping) {
+// commit, or the database's after-commit status for a run on the trigger pool. Returns why the run stopped short,
+// for the caller to fail with: it cannot throw that itself, since it runs where a throw is forbidden.
+AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                   TriggerContext original_trigger_context,
+                                   std::shared_ptr<QueryUserOrRole> triggering_user,
+                                   storage::Storage::Accessor &user_transaction, StoppingContext const &stopping) {
   // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
   // waiting for it cannot close a cycle with a pending UNIQUE. Waiting can take as long as another run, so it
   // gives up once this run is asked to stop.
   constexpr auto kStopCheckInterval = std::chrono::milliseconds{10};
   std::unique_lock one_run_at_a_time{db_acc->after_commit_triggers_mutex(), std::defer_lock};
   while (!one_run_at_a_time.try_lock_for(kStopCheckInterval)) {
-    if (stopping.MustAbort() != AbortReason::NO_ABORT) {
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
       spdlog::warn("AFTER COMMIT triggers on database '{}' were stopped while waiting for another run", db_acc->name());
-      return;
+      return reason;
     }
   }
   running_after_commit_triggers = true;
@@ -11777,10 +11786,10 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
     if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
-    if (stopping.MustAbort() != AbortReason::NO_ABORT) {
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
       spdlog::warn(
           "AFTER COMMIT triggers on database '{}' were stopped before trigger '{}'", db_acc->name(), trigger.Name());
-      return;
+      return reason;
     }
     QueryAllocator execution_memory{db_acc->DbQueryMemoryTracker()};
 
@@ -11884,6 +11893,8 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
           error);
     }
   }
+  // A stop during the last trigger only aborted that trigger, so it is reported here.
+  return stopping.MustAbort();
 }
 }  // namespace
 
@@ -12258,7 +12269,8 @@ void Interpreter::Commit() {
                    user_transaction = std::move(current_db_.db_transactional_accessor_),
                    stopping = StoppingContext{.transaction_status = db->after_commit_trigger_status(),
                                               .is_shutting_down = &interpreter_context_->is_shutting_down}]() {
-        RunTriggersAfterCommit(
+        // Nothing waits on a run on the pool for it to report that it stopped.
+        std::ignore = RunTriggersAfterCommit(
             db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction, stopping);
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)

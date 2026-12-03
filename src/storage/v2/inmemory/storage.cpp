@@ -664,6 +664,8 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
+// What may throw here is what aborting a transaction could always throw from this destructor.
+// NOLINTNEXTLINE(bugprone-exception-escape)
 InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() { InMemoryAccessor::EndTransaction(); }
 
 void InMemoryStorage::InMemoryAccessor::EndTransaction() {
