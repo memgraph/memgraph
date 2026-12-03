@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstdint>
@@ -112,6 +113,20 @@ void EraseEntriesAtKey(Acc &acc, IndexOrderedValuesVector const &values, Vertex 
   }
 }
 
+// The indexed values as `transaction` sees them, in `Extract` order. One more walk of the chain,
+// so it runs only to fill the cache after a long walk that rejected an entry.
+auto VisibleValues(Vertex const &vertex, PropertiesPermutationHelper const &helper, Transaction const *transaction,
+                   View view) -> std::vector<PropertyValue> {
+  auto guard = std::shared_lock{vertex.lock};
+  auto values = helper.Extract(vertex.properties);
+  auto const *delta = vertex.delta();
+  if (!vertex.has_uncommitted_non_sequential_deltas()) guard.unlock();
+  ApplyDeltasForRead(transaction, delta, view, [&](Delta const &delta) {
+    DeltaDispatch(delta, utils::ChainedOverloaded{PropertyValuesUpdate_ActionMethod(helper, values)});
+  });
+  return values;
+}
+
 // Helper function for iterating through label-property index. Returns true if
 // this transaction can see the given vertex, and the visible version has the
 // given label and properties.
@@ -146,7 +161,8 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
       auto const &cache = transaction->manyDeltasCache;
       if (auto resError = HasError(view, cache, &vertex, false); resError) return false;
       auto resLabel = cache.GetHasLabel(view, &vertex, label);
-      if (resLabel && *resLabel) {
+      if (resLabel && !*resLabel) return false;
+      if (resLabel) {
         bool all_matched = true;
         bool all_exist = true;
 
@@ -192,12 +208,21 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
       cache.StoreDeleted(view, &vertex, deleted);
       cache.StoreHasLabel(view, &vertex, label, has_label);
 
+      // A rejected entry caches the reader's own values, not the entry's: every other entry of this
+      // vertex, whatever its values, is then answered here instead of by another walk.
+      auto const rejected =
+          exists && !deleted && has_label && !std::ranges::all_of(current_values_equal_to_value, std::identity{});
+      auto const visible = rejected ? VisibleValues(vertex, helper, transaction, view) : std::vector<PropertyValue>{};
+
       // Caching does not work with nested property indices, because at
       // this point we've discarded the map except for the bottom-most
       // value. We cannot cache the map `a` if all we have is the value
       // `a.b.c`.
       for (auto &&[pos, property_path, value] : helper.WithPropertyId(values)) {
-        if (property_path.get().size() == 1 && current_values_equal_to_value[pos]) {
+        if (property_path.get().size() != 1) continue;
+        if (!visible.empty()) {
+          cache.StoreProperty(view, &vertex, property_path.get()[0], visible[pos]);
+        } else if (current_values_equal_to_value[pos]) {
           cache.StoreProperty(view, &vertex, property_path.get()[0], value.get());
         }
       }
@@ -273,8 +298,15 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
                            const auto &upper_bound, auto &permutation_helper, memgraph::storage::Gid max_gid,
                            std::vector<bool> &match_scratch, auto const &predicates, bool use_cache = true,
                            bool reverse_iteration = false) {
+  // The entries of one (values, vertex) run differ only in timestamp, so one that fails the
+  // visibility checks below fails them all: the checks after it in the run are skipped.
+  decltype(index_iterator.operator->()) rejected_run = nullptr;
   for (; index_iterator != end; ++index_iterator) {
     if (index_iterator->vertex == current_vertex) {
+      continue;
+    }
+    if (rejected_run && index_iterator->vertex == rejected_run->vertex &&
+        std::ranges::equal(index_iterator->values, rejected_run->values)) {
       continue;
     }
 
@@ -372,6 +404,7 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
     // Visibility filters run after the value-bounds check: bounds depend only on the
     // entry value, so checking them first lets the scan stop at the bound instead of
     // walking past entries invisible to this transaction.
+    rejected_run = index_iterator.operator->();
     if (index_iterator->vertex->gid >= max_gid) {
       continue;
     }
