@@ -59,6 +59,16 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
   std::vector<char> visited(partitions.communities.size(), false);
   std::vector<std::uint64_t> neighbor_communities(partitions.communities.size(), 0);
   std::uint64_t number_of_empty_communities = 0;
+
+  // The quality function penalises a community by its total node weight, so a
+  // count of its members will not do: once the graph has been aggregated a
+  // node stands for however many nodes were merged into it.
+  std::vector<double> community_weight(partitions.communities.size(), 0.0);
+  for (std::uint64_t community = 0; community < partitions.communities.size(); ++community) {
+    for (const auto member : partitions.communities[community]) {
+      community_weight[community] += graph.GetNodeWeight(member);
+    }
+  }
   nodes_set.reserve(graph.Size());
 
   for (std::uint64_t i = 0; i < graph.Size(); i++) {
@@ -86,9 +96,11 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
       edge_weights_per_community[community_id_of_neighbor] += weight;
     }
 
-    // delta - current modularity gain, (-1 because don't count the node itself as a part of the community)
+    // What staying put is worth, measured against the community the node would
+    // leave behind, which does not include the node itself.
+    const auto node_weight = graph.GetNodeWeight(node_id);
     const auto current_delta = static_cast<double>(edge_weights_per_community[best_community]) -
-                               (((static_cast<double>(partitions.GetCommunityWeight(best_community)) - 1)) * gamma);
+                               gamma * node_weight * (community_weight[best_community] - node_weight);
     auto best_delta = current_delta;
     for (std::uint64_t i = 0; i < number_of_neighbor_communities; i++) {
       const auto community_id_of_neighbor = neighbor_communities[i];
@@ -96,8 +108,8 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
       // look only at the neighbors that are not in the same community
       if (community_id_of_neighbor != best_community) {
         const auto delta = edge_weights_per_community[community_id_of_neighbor] -
-                           ((static_cast<double>(partitions.GetCommunityWeight(community_id_of_neighbor))) * gamma);
-        if (delta > best_delta + resolution_parameter) {
+                           gamma * node_weight * community_weight[community_id_of_neighbor];
+        if (delta > best_delta) {
           best_delta = delta;
           best_community = community_id_of_neighbor;
         }
@@ -119,6 +131,8 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
         number_of_empty_communities++;
       }
 
+      community_weight[current_community] -= node_weight;
+      community_weight[best_community] += node_weight;
       partitions.communities[best_community].push_back(node_id);
       partitions.community_id[node_id] = best_community;
 
@@ -244,19 +258,19 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
         // check if the community is a well connected community
         // C - current community, S - subset
         // gamma * |C| * (|S| - |C|) -> right term in the equation
-        const auto right_term =
-            gamma * static_cast<double>(refined_partitions.GetCommunityWeight(neighbor_community)) *
-            static_cast<double>((subset_community.size() - refined_partitions.GetCommunityWeight(neighbor_community)));
+        double neighbor_community_weight = 0.0;
+        for (const auto member : refined_partitions.communities[neighbor_community]) {
+          neighbor_community_weight += graph.GetNodeWeight(member);
+        }
+        const auto right_term = gamma * neighbor_community_weight * (subset_weight - neighbor_community_weight);
         if (external_edge_weight[neighbor_community] >= right_term) {
-          // delta - current modularity gain
-          const auto delta = edge_weights[neighbor_community] -
-                             ((static_cast<double>(refined_partitions.GetCommunityWeight(neighbor_community))) * gamma);
+          const auto delta = edge_weights[neighbor_community] - gamma * node_weight * neighbor_community_weight;
 
-          if (delta > resolution_parameter) {
+          if (delta > 0.0) {
             total_cum_sum += std::exp(delta / theta);
           }
 
-          if (delta > max_delta + resolution_parameter) {
+          if (delta > max_delta) {
             max_delta = delta;
             best_community = neighbor_community;
           }
@@ -385,8 +399,9 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
                            std::ref(remapped_communities),
                            current_level);
 
-  std::unordered_map<std::uint64_t, std::unordered_set<std::uint64_t>>
-      edge_exists;  // keep track of already added edges
+  // An aggregated edge stands for every edge running between the two
+  // communities, so it carries their total weight.
+  std::unordered_map<std::uint64_t, std::unordered_map<std::uint64_t, double>> weight_between;
 
   // now we now that max size of the new adjacency list is new_community_id because communities become nodes
   aggregated_graph.adjacency_list.resize(new_community_id);
@@ -400,20 +415,17 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
       const auto neighbor_community_id = refined_partitions.GetCommunityForNode(neighbor_id);
       const auto new_neighbor_community_id = old_community_to_new_community[neighbor_community_id];
 
-      if (new_community_id == new_neighbor_community_id)
-        continue;  // if the nodes are in the same community, we don't need to add the edge
-      // first check if the edge already exists
-      auto edge_exists_iter = edge_exists.find(new_community_id);
-      if (edge_exists_iter != edge_exists.end() && edge_exists_iter->second.contains(new_neighbor_community_id))
-        continue;  // edge already exists
-
-      // add edge to the adjacency list, update node weights and add the edge to the edge_exists
-      edge_exists[new_community_id].insert(new_neighbor_community_id);
-      edge_exists[new_neighbor_community_id].insert(new_community_id);
-      aggregated_graph.AddEdge(new_community_id, new_neighbor_community_id, weight);
-      aggregated_graph.AddEdge(new_neighbor_community_id, new_community_id, weight);
+      // A node's weight is its total incident edge weight, so an edge inside a
+      // community still counts towards the weight of the node it becomes.
       aggregated_graph.UpdateNodeWeight(new_community_id, weight);
-      aggregated_graph.UpdateNodeWeight(new_neighbor_community_id, weight);
+      if (new_community_id == new_neighbor_community_id) continue;
+      weight_between[new_community_id][new_neighbor_community_id] += weight;
+    }
+  }
+
+  for (const auto &[from, targets] : weight_between) {
+    for (const auto &[to, total_weight] : targets) {
+      aggregated_graph.AddEdge(from, to, total_weight);
     }
   }
 
@@ -526,7 +538,9 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
         IntermediaryCommunityId{.community_id = i, .level = 0, .parent = nullptr}));
   }
 
-  gamma /= sum_of_weights;
+  // A node's weight is its degree, so the null model the resolution is measured
+  // against is twice the total edge weight rather than the edge count.
+  gamma /= (2.0 * sum_of_weights);
   bool done = false;
   std::uint64_t number_of_iterations = 0;
   while (!done) {
