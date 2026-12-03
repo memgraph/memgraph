@@ -167,6 +167,14 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        # Only the test and smoke-test steps use the license.
+        if: ${{ inputs.run_tests || inputs.run_smoke_tests }}
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: "Checkout infra repository"
         # SBOM generation uses the scripts from the memgraph/infra repo.
         if: ${{ inputs.generate_sbom }}
@@ -843,8 +851,8 @@ jobs:
             -p $MEMGRAPH_PORT:$MEMGRAPH_PORT \
             -p 7444:7444 \
             -p 9091:9091 \
-            -e MEMGRAPH_ENTERPRISE_LICENSE=$MEMGRAPH_ENTERPRISE_LICENSE \
-            -e MEMGRAPH_ORGANIZATION_NAME=$MEMGRAPH_ORGANIZATION_NAME \
+            -e MEMGRAPH_ENTERPRISE_LICENSE="$MEMGRAPH_ENTERPRISE_LICENSE" \
+            -e MEMGRAPH_ORGANIZATION_NAME="$MEMGRAPH_ORGANIZATION_NAME" \
             -e OPENAI_API_KEY=$OPENAI_API_KEY \
             ${DOCKER_REPOSITORY_NAME}:$DEBUG_IMAGE_TAG \
             --telemetry-enabled=False \
@@ -953,8 +961,8 @@ jobs:
             -p $MEMGRAPH_PORT:$MEMGRAPH_PORT \
             -p 7444:7444 \
             -p 9091:9091 \
-            -e MEMGRAPH_ENTERPRISE_LICENSE=$MEMGRAPH_ENTERPRISE_LICENSE \
-            -e MEMGRAPH_ORGANIZATION_NAME=$MEMGRAPH_ORGANIZATION_NAME \
+            -e MEMGRAPH_ENTERPRISE_LICENSE="$MEMGRAPH_ENTERPRISE_LICENSE" \
+            -e MEMGRAPH_ORGANIZATION_NAME="$MEMGRAPH_ORGANIZATION_NAME" \
             -e OPENAI_API_KEY=$OPENAI_API_KEY \
             ${DOCKER_REPOSITORY_NAME}:$PROD_IMAGE_TAG \
             --telemetry-enabled=False \
