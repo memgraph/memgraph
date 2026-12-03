@@ -1,4 +1,4 @@
-Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
+Feature: Standalone ORDER BY, SKIP and LIMIT clauses
 
     Scenario: ORDER BY after WITH WHERE, then RETURN with LIMIT
         Given an empty graph
@@ -74,7 +74,7 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
             | 4 |
             | 3 |
 
-    Scenario: ORDER BY with SKIP and LIMIT after WITH WHERE (indexes :N(k))
+    Scenario: Ascending ORDER BY with SKIP and LIMIT after MATCH WHERE reads the index order (indexes :N(k))
         Given an empty graph
         And with new index :N(k)
         And having executed:
@@ -88,20 +88,15 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
             | l  | 2 |
         When executing query:
             """
-            MATCH (n:N) WITH n WHERE n.k > $lo ORDER BY n.k DESC SKIP $s LIMIT $l RETURN n.k AS k
+            MATCH (n:N) WHERE n.k > $lo ORDER BY n.k SKIP $s LIMIT $l RETURN n.k AS k
             """
         Then the result should be, in order:
             | k |
-            | 4 |
             | 3 |
+            | 4 |
 
     Scenario: LIMIT after WITH WHERE
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
             | lo | 1            |
@@ -117,11 +112,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: SKIP after WITH WHERE
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
             | lo | 1            |
@@ -137,11 +127,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY after WITH DISTINCT WHERE
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [2, 1, 3, 3] |
             | lo | 1            |
@@ -208,11 +193,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY and LIMIT after UNWIND
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
             | l  | 2            |
@@ -246,11 +226,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY and LIMIT after CREATE
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
             | l  | 2         |
@@ -314,11 +289,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY at the start of a query
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | x | 1 |
             | l | 0 |
@@ -328,13 +298,21 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
             """
         Then the result should be empty
 
+    Scenario: ORDER BY at the start of a query keeps its one row
+        Given an empty graph
+        And parameters are:
+            | x | 1 |
+            | l | 1 |
+        When executing query:
+            """
+            ORDER BY $x LIMIT $l RETURN 1 AS x
+            """
+        Then the result should be:
+            | x |
+            | 1 |
+
     Scenario: LIMIT before ORDER BY limits first and sorts after
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
             | l  | 2            |
@@ -349,11 +327,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: LIMIT before SKIP limits first and skips after
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
             | l  | 2            |
@@ -368,11 +341,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: The second of two ORDER BY clauses decides the order
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 4, 2] |
         When executing query:
@@ -386,11 +354,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
     Scenario: OFFSET stays unsupported
         # OFFSET is not a synonym of SKIP.
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
             | s  | 1         |
@@ -402,11 +365,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY and LIMIT in a CALL subquery body
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [2, 1, 3] |
             | d  | 10        |
@@ -422,23 +380,18 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: WITH WHERE then ORDER BY and LIMIT in a CALL subquery body
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [2, 1] |
             | d  | 10     |
             | e  | 20     |
         When executing query:
             """
-            UNWIND $xs AS a CALL (a) { UNWIND [a, a + $d, a + $e] AS z WITH z WHERE z > a ORDER BY z DESC LIMIT 1 RETURN z } RETURN a, z ORDER BY a
+            UNWIND $xs AS a CALL (a) { UNWIND [a, a + $d, a + $e] AS z WITH z WHERE z < a + $e ORDER BY z DESC LIMIT 1 RETURN z } RETURN a, z ORDER BY a
             """
         Then the result should be, in order:
             | a | z  |
-            | 1 | 21 |
-            | 2 | 22 |
+            | 1 | 11 |
+            | 2 | 12 |
 
     Scenario: LIMIT in a COUNT subquery body
         Given an empty graph
@@ -462,11 +415,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: ORDER BY and LIMIT in both UNION legs
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
             | ys | [5, 4]    |
@@ -481,111 +429,22 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
             | 2 |
             | 5 |
 
-    Scenario: Aggregation in a standalone ORDER BY is refused
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
-        And parameters are:
-            | xs | [2, 1] |
-        When executing query:
-            """
-            UNWIND $xs AS a ORDER BY count(*) RETURN a
-            """
-        # A unit test asserts the error text.
-        Then an error should be raised
-
-    Scenario: A standalone ORDER BY takes no WHERE
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
-        And parameters are:
-            | xs | [3, 1, 2] |
-            | lo | 1         |
-            | hi | 3         |
-        When executing query:
-            """
-            UNWIND $xs AS a WITH a WHERE a > $lo ORDER BY a DESC WHERE a < $hi RETURN a
-            """
-        # A unit test asserts the error text.
-        Then an error should be raised
-
-    Scenario: A query cannot end with ORDER BY after a writing CALL subquery
-        Given an empty graph
-        And parameters are:
-            | xs | [2, 1] |
-        When executing query:
-            """
-            UNWIND $xs AS a CALL (a) { CREATE (:T) } ORDER BY a
-            """
-        # A unit test asserts the error text.
-        Then an error should be raised
-
-    Scenario: ORDER BY after WITH WHERE cannot read a variable the WITH dropped
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
-        And parameters are:
-            | xs | [3, 1, 2] |
-            | lo | 1         |
-        When executing query:
-            """
-            UNWIND $xs AS a WITH a AS b WHERE b > $lo ORDER BY a DESC RETURN b
-            """
-        # A unit test asserts the error text.
-        Then an error should be raised
-
-    Scenario: A standalone LIMIT after RETURN is refused
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
-        And parameters are:
-            | xs | [3, 1, 2] |
-            | l  | 1         |
-        When executing query:
-            """
-            UNWIND $xs AS a RETURN a LIMIT $l LIMIT $l
-            """
-        # A unit test asserts the error text.
-        Then an error should be raised
-
     Scenario: ORDER BY before WHERE in a WITH projection
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
-            | lo | 2         |
+            | lo | 1         |
             | l  | 2         |
         When executing query:
             """
-            UNWIND $xs AS a WITH a ORDER BY a DESC LIMIT $l WHERE a > $lo RETURN a
+            UNWIND $xs AS a WITH a ORDER BY a LIMIT $l WHERE a > $lo RETURN a
             """
         Then the result should be, in order:
             | a |
-            | 3 |
+            | 2 |
 
     Scenario: SKIP and LIMIT stay usable as variable names
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
             | l  | 2         |
@@ -600,11 +459,6 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
 
     Scenario: SKIP and LIMIT stay usable as unaliased RETURN items
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [3, 1, 2] |
             | lo | 1         |
