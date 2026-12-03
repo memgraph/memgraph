@@ -423,6 +423,7 @@ TEST_F(TextIndexTest, PhrasePrefixAndSlopApplyToANamedProperty) {
   EXPECT_EQ(search(R"(data.title:"big bad wo"*)"), 2);
   EXPECT_EQ(search(R"(data.title:"big wolf")"), 0);
   EXPECT_EQ(search(R"(data.title:"big wolf"~1)"), 2);
+  EXPECT_THROW(search(R"(data.title:"wo"*)"), memgraph::storage::TextSearchException);
 }
 
 TEST_F(TextIndexTest, FuzzySearchAllProperties) {
