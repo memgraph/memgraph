@@ -1045,10 +1045,8 @@ namespace {
 /// answer about the state every row of the clauses before it left; a projection of the row's own symbols does not.
 bool ABodyHoldsABranch(const ReturnBodyContext &body) {
   using BodyPosition = ReturnBodyContext::BodyPosition;
-  for (auto const position : {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere}) {
-    if (!body.branches_at(position).empty()) return true;
-  }
-  return false;
+  auto const positions = {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere};
+  return std::ranges::any_of(positions, [&](auto const position) { return !body.branches_at(position).empty(); });
 }
 
 }  // namespace
