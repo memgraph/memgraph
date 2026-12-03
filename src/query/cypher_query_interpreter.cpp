@@ -11,6 +11,9 @@
 
 #include "query/cypher_query_interpreter.hpp"
 
+#include <optional>
+#include <string>
+
 #include <nlohmann/json.hpp>
 
 #include "flags/experimental.hpp"
@@ -311,9 +314,16 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   // plan and reusing it for different values would be parameter sniffing / plan
   // poisoning. Do not enable v2 plan caching without first removing that fold.
   const bool use_plan_cache = plan_cache && !flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2);
+  // In memory, the index rewriter plans differently when the transaction can see concurrent commits, so
+  // such a transaction keeps its plans under a key of its own; on disk it plans the same way for all.
+  std::optional<frontend::HashedString> not_snapshot_key;
+  if (db_accessor != nullptr && db_accessor->GetStorageMode() != storage::StorageMode::ON_DISK_TRANSACTIONAL &&
+      !db_accessor->IsSnapshotStable()) {
+    not_snapshot_key.emplace(stripped_query.stripped_query().str() + "\n-- not snapshot stable");
+  }
+  auto const &cache_key = not_snapshot_key ? *not_snapshot_key : stripped_query.stripped_query();
   if (use_plan_cache) {
-    auto existing_plan =
-        plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(stripped_query.stripped_query()); });
+    auto existing_plan = plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(cache_key); });
     if (existing_plan) {
       // validate the index usage
       auto &ptr = existing_plan.value();
@@ -325,7 +335,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
       if (all_satisfied && IsFresh(ptr->ast_storage(), ptr->module_generation(), module_generation)) {
         return ptr;
       } else {
-        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(stripped_query.stripped_query()); });
+        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(cache_key); });
       }
     }
   }
@@ -335,7 +345,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   auto plan = std::make_shared<PlanWrapper>(std::move(logical_plan), module_generation);
 
   if (use_plan_cache && is_cacheable_plan) {
-    plan_cache->WithLock([&](auto &cache) { cache.put(stripped_query.stripped_query(), plan); });
+    plan_cache->WithLock([&](auto &cache) { cache.put(cache_key, plan); });
   }
 
   return plan;
