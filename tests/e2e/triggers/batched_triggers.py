@@ -11,6 +11,7 @@
 
 import sys
 
+import mgclient
 import pytest
 from common import connect, execute_and_fetch_all
 
@@ -75,9 +76,20 @@ def test_before_commit_trigger_writes_land_in_their_batch(connect):
         "WITH DISTINCT event.vertex AS node SET node.stamped = true",
     )
 
-    execute_and_fetch_all(cursor, BATCHED_UPDATES[0])
+    # The last batch (the node with the highest id) divides by zero. The batches before it are committed, each
+    # with what its own trigger run stamped; a single run at the end of the query would stamp nothing.
+    with pytest.raises(mgclient.DatabaseError):
+        execute_and_fetch_all(
+            cursor,
+            "MATCH (n:Person) WITH n ORDER BY n.id "
+            f"CALL {{ WITH n SET n.updated = 1 / ({NODE_COUNT} - n.id) }} IN TRANSACTIONS OF {BATCH_SIZE} ROWS",
+        )
 
-    assert execute_and_fetch_all(cursor, "MATCH (n:Person) WHERE n.stamped RETURN count(n)")[0][0] == NODE_COUNT
+    updated, stamped = execute_and_fetch_all(
+        cursor, "MATCH (n:Person) RETURN count(n.updated), count(CASE WHEN n.stamped THEN 1 END)"
+    )[0]
+    assert updated == NODE_COUNT - 1
+    assert stamped == updated
 
 
 if __name__ == "__main__":
