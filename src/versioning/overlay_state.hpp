@@ -47,9 +47,8 @@
 // base object, so the branch storage's own MVCC versions, aborts and collects it. Creation is delta-less and shared by
 // all branch transactions.
 //
-// STOCK: labels (CopyBaseLabels copies the full base label set, so AddLabel/RemoveLabel apply), vertex delete
-// (non-detach DeleteVertex is valid because an overlay's adjacency holds only native edges; never DetachDelete an
-// overlay) and edge delete (stock MarkEdgeAsDeleted minus the edge_count_ decrement, see MarkEdgeDeleted).
+// STOCK: labels (CopyBaseLabels copies the full base label set, so AddLabel/RemoveLabel apply), vertex delete and edge
+// delete: the stock delete of the edge overlay once its entries sit in both endpoints' adjacency.
 //
 // OVERLAY-SPECIFIC: only WriteProperties, because a key is absent (the base's value stands), an explicit null (the
 // base's value is removed) or a value. Stock erases a null and its abort restores a plain Null, so WriteProperties sets
