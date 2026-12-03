@@ -21,6 +21,7 @@
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -33,6 +34,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "metrics/metric_handles.hpp"
+#include "metrics/replication_health.hpp"
 #include "utils/uuid.hpp"
 
 #ifdef MG_ENTERPRISE
@@ -94,6 +96,10 @@ using WorkerPoolResolver = std::function<WorkerPoolStats()>;
 
 /// Age in seconds of the oldest open transaction per database, keyed by database uuid.
 using TransactionAgeResolver = std::function<std::map<utils::UUID, double>()>;
+
+/// Retrieves this instance's `ReplicationHealth`, or `std::nullopt` if a lock it
+/// tries is busy. A `std::nullopt` snapshot leaves the replication gauges at their previous values.
+using ReplicationHealthResolver = std::function<std::optional<ReplicationHealth>()>;
 
 #ifdef MG_ENTERPRISE
 using InstanceStatusResolver = std::function<std::vector<coordination::InstanceStatus>()>;
@@ -269,6 +275,7 @@ class PrometheusMetrics {
   /// Exports the worker pool gauges; without a resolver they are absent.
   void SetWorkerPoolResolver(WorkerPoolResolver resolver);
   void SetTransactionAgeResolver(TransactionAgeResolver resolver);
+  void SetReplicationHealthResolver(ReplicationHealthResolver resolver);
 #ifdef MG_ENTERPRISE
   void SetInstanceStatusResolver(InstanceStatusResolver resolver);
   void SetRaftStatusResolver(RaftStatusResolver resolver);
@@ -331,6 +338,7 @@ class PrometheusMetrics {
   DatabaseMetricHandles AddDatabaseUnsafe(utils::UUID const &uuid, std::string_view name);
 
   StorageSnapshot ResolveStorageSnapshot(utils::UUID const &uuid) const;
+  void UpdateReplicationGauges(ReplicationHealth const &health);
 
   prometheus::Registry registry_;
 
@@ -348,6 +356,7 @@ class PrometheusMetrics {
   prometheus::Gauge *workers_busy_{nullptr};
   prometheus::Gauge *worker_queue_length_{nullptr};
   prometheus::Gauge *process_start_time_{nullptr};
+  ReplicationHealthResolver replication_health_resolver_;
   std::optional<utils::UUID> default_db_uuid_;
 #ifdef MG_ENTERPRISE
   InstanceStatusResolver instance_status_resolver_;
@@ -583,6 +592,28 @@ class PrometheusMetrics {
   prometheus::Family<prometheus::Gauge> &license_expiry_family_;
   prometheus::Gauge &memory_limit_bytes_;
   prometheus::Gauge &memory_tracked_bytes_;
+  // Global metric families — replication health, refreshed from ReplicationHealthResolver
+  prometheus::Family<prometheus::Gauge> &replication_role_family_;
+  prometheus::Family<prometheus::Gauge> &accepts_writes_family_;
+  prometheus::Family<prometheus::Gauge> &registered_replicas_family_;
+  prometheus::Family<prometheus::Gauge> &replica_state_family_;
+  prometheus::Family<prometheus::Gauge> &replica_txns_behind_family_;
+  prometheus::Gauge &main_role_;
+  prometheus::Gauge &replica_role_;
+  prometheus::Gauge &accepts_writes_;
+  prometheus::Gauge &registered_replicas_;
+
+  struct ReplicaGauges {
+    // Parallel to ReplicaHealth::states.
+    std::vector<prometheus::Gauge *> states;
+    prometheus::Gauge *txns_behind;
+  };
+
+  struct {
+    std::mutex mutex;
+    // Keyed by (replica, database, mode).
+    std::map<std::tuple<std::string, std::string, std::string>, ReplicaGauges> entries;
+  } replica_gauges_;
 
   DurabilityThroughput snapshot_throughput_;
   DurabilityThroughput wal_throughput_;
