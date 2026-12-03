@@ -187,6 +187,22 @@ TYPED_TEST(QueryExecution, AReadAfterAWriteSeesItForEveryRow) {
   EXPECT_EQ(total[0][0].ValueInt(), 12);
 }
 
+TYPED_TEST(QueryExecution, ALaterUnionBranchSeesWhatAnEarlierOneWrote) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // The branches of a union are ordered, so the second one's match reaches the record the first
+  // one created and goes on to create a second record of its own.
+  this->Execute("CREATE (a:X) RETURN a AS column UNION MATCH (x:X) CREATE () RETURN x AS column");
+
+  auto total = this->Execute("MATCH (n) RETURN count(n) AS total");
+  ASSERT_EQ(total.size(), 1U);
+  EXPECT_EQ(total[0][0].ValueInt(), 2) << "the second branch did not see the first branch's record";
+
+  auto labelled = this->Execute("MATCH (n:X) RETURN count(n) AS x");
+  ASSERT_EQ(labelled.size(), 1U);
+  EXPECT_EQ(labelled[0][0].ValueInt(), 1);
+}
+
 TYPED_TEST(QueryExecution, MissingOptionalIntoExpand) {
   // validating bug where expanding from Null (due to a preceeding optional
   // match) exhausts the expansion cursor, even if it's input is still not
