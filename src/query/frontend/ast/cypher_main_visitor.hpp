@@ -889,7 +889,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   antlrcpp::Any visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) override;
 
   /**
-   * @return ReturnBody holding only the ORDER BY, SKIP and LIMIT tail: of a WITH or RETURN projection, or of a
+   * @return ReturnBody holding only ORDER BY, SKIP and LIMIT: those of a WITH or RETURN projection, or of a
    * standalone clause, which `visitClause` makes a `WITH *`.
    */
   antlrcpp::Any visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) override;
