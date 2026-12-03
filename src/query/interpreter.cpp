@@ -6991,8 +6991,9 @@ PreparedQuery PrepareCreateSnapshotQuery(ParsedQuery parsed_query, bool in_expli
         case storage::InMemoryStorage::CreateSnapshotError::AbortSnapshot:
           throw RetryBasicException("Failed to create snapshot. {}.",
                                     storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
-        // NoSpaceLeft: a full disk persists until an operator frees space, so retrying cannot succeed.
+        // NoSpaceLeft and RenameFailed persist until an operator fixes the cause, so retrying cannot succeed.
         case storage::InMemoryStorage::CreateSnapshotError::NoSpaceLeft:
+        case storage::InMemoryStorage::CreateSnapshotError::RenameFailed:
           throw utils::BasicException("Failed to create snapshot. {}.",
                                       storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
         case storage::InMemoryStorage::CreateSnapshotError::AlreadyRunning:

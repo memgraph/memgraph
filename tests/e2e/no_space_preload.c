@@ -12,7 +12,9 @@
 // LD_PRELOAD shim that simulates a full disk for snapshot files: while the file named by
 // MG_TEST_NO_SPACE_TRIGGER exists, write, sendfile, fsync and sync_file_range on any file under a
 // `snapshots/` directory fail with ENOSPC. MG_TEST_NO_SPACE_CALLS, a comma-separated list of those
-// names, limits the failure to the calls it lists. Everything else is passed through untouched.
+// names, limits the failure to the calls it lists. While the file named by MG_TEST_STALL_TRIGGER exists, fsync on a
+// snapshot file blocks instead, so a test can kill the process with a snapshot written but not yet complete.
+// Everything else is passed through untouched.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -25,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sendfile.h>
+#include <time.h>
 #include <unistd.h>
 
 // Whether `call` is one of the names listed in MG_TEST_NO_SPACE_CALLS; every call is when it is unset.
@@ -40,11 +43,7 @@ static int fails(const char *call) {
   return 0;
 }
 
-static int is_out_of_space(const char *call, int fd) {
-  if (!fails(call)) return 0;
-  const char *trigger = getenv("MG_TEST_NO_SPACE_TRIGGER");
-  if (trigger == NULL || access(trigger, F_OK) != 0) return 0;
-
+static int is_snapshot_file(int fd) {
   char link[64];
   char path[PATH_MAX];
   snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
@@ -52,6 +51,20 @@ static int is_out_of_space(const char *call, int fd) {
   if (length < 0) return 0;
   path[length] = '\0';
   return strstr(path, "/snapshots/") != NULL;
+}
+
+static int is_out_of_space(const char *call, int fd) {
+  if (!fails(call)) return 0;
+  const char *trigger = getenv("MG_TEST_NO_SPACE_TRIGGER");
+  if (trigger == NULL || access(trigger, F_OK) != 0) return 0;
+  return is_snapshot_file(fd);
+}
+
+static void stall_while_triggered(int fd) {
+  const char *trigger = getenv("MG_TEST_STALL_TRIGGER");
+  if (trigger == NULL || access(trigger, F_OK) != 0 || !is_snapshot_file(fd)) return;
+  struct timespec const delay = {.tv_sec = 0, .tv_nsec = 50 * 1000 * 1000};
+  while (access(trigger, F_OK) == 0) nanosleep(&delay, NULL);
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
@@ -77,6 +90,7 @@ ssize_t sendfile(int out_fd, int in_fd, off_t *offset, size_t count) {
 int fsync(int fd) {
   static int (*real_fsync)(int) = NULL;
   if (real_fsync == NULL) real_fsync = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
+  stall_while_triggered(fd);
   if (is_out_of_space("fsync", fd)) {
     errno = ENOSPC;
     return -1;

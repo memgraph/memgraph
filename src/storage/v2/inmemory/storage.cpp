@@ -3201,8 +3201,8 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
         constexpr std::string_view kMsg =
             "Failed to create the snapshot required to leave IN_MEMORY_ANALYTICAL. The database is still in "
             "analytical mode and its data is unchanged; check the logs for the cause and retry.";
-        // A full disk persists until space is freed, so only the abort/IO case is retryable.
-        if (snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft) {
+        // A full disk or a failed rename persists until the cause is fixed, so only the abort/IO case is retryable.
+        if (snapshot_path.error() != durability::SnapshotCreationError::kAborted) {
           throw utils::BasicException(kMsg);
         }
         throw utils::RetryableException(kMsg);
@@ -4768,10 +4768,15 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                                         trigger);
   if (!snapshot_path) {
     RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
-    if (snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft) {
-      return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+    switch (snapshot_path.error()) {
+      case durability::SnapshotCreationError::kAborted:
+        return std::unexpected{CreateSnapshotError::AbortSnapshot};
+      case durability::SnapshotCreationError::kNoSpaceLeft:
+        return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+      case durability::SnapshotCreationError::kRenameFailed:
+        return std::unexpected{CreateSnapshotError::RenameFailed};
     }
-    return std::unexpected{CreateSnapshotError::AbortSnapshot};
+    std::unreachable();
   }
 
   // Update digest only after the file has been created. Only in transaction because digests are used only in
@@ -5181,6 +5186,7 @@ void InMemoryStorage::CreateSnapshotHandler(
           spdlog::warn("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
           break;
         case CreateSnapshotError::NoSpaceLeft:
+        case CreateSnapshotError::RenameFailed:
           spdlog::error("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
           break;
         case CreateSnapshotError::AlreadyRunning:
