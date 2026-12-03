@@ -19,7 +19,11 @@
 /// with a per-row lookup of the node by id, and the C++ RecordFactory with node
 /// handles carried from iteration.
 
+#include <cstddef>
 #include <cstdint>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <mg_procedure.h>
 #include <mg_graph.hpp>
@@ -71,6 +75,66 @@ void BuildView(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *resul
   mg_utility::InsertIntValueResult(record, kFieldEdges, static_cast<int>(graph->Edges().size()), memory);
 }
 
+/// The same information as the directed `mg_graph` view, in compressed sparse
+/// row form: an id map, an edge array, and out and in offset arrays, all
+/// reserved up front from the engine's approximate counts. Carries both
+/// directions, so it is comparable with what `GetGraphView` produces, and
+/// prices the representation against the one in use.
+void BuildViewCsr(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
+  const auto approximate_nodes = static_cast<std::size_t>(mgp::graph_approximate_vertex_count(memgraph_graph));
+  const auto approximate_edges = static_cast<std::size_t>(mgp::graph_approximate_edge_count(memgraph_graph));
+
+  std::unordered_map<std::uint64_t, std::uint32_t> inner_id;
+  inner_id.reserve(approximate_nodes);
+  std::vector<std::uint64_t> memgraph_id;
+  memgraph_id.reserve(approximate_nodes);
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+  edges.reserve(approximate_edges);
+
+  const auto intern = [&](std::uint64_t id) {
+    auto [it, inserted] = inner_id.try_emplace(id, static_cast<std::uint32_t>(memgraph_id.size()));
+    if (inserted) memgraph_id.push_back(id);
+    return it->second;
+  };
+
+  auto *vertices_it = mgp::graph_iter_vertices(memgraph_graph, memory);
+  const mg_utility::OnScopeExit drop_vertices([&vertices_it] { mgp::vertices_iterator_destroy(vertices_it); });
+  for (auto *source = mgp::vertices_iterator_get(vertices_it); source;
+       source = mgp::vertices_iterator_next(vertices_it)) {
+    const auto from = intern(mgp::vertex_get_id(source).as_int);
+    auto *edges_it = mgp::vertex_iter_out_edges(source, memory);
+    const mg_utility::OnScopeExit drop_edges([&edges_it] { mgp::edges_iterator_destroy(edges_it); });
+    for (auto *edge = mgp::edges_iterator_get(edges_it); edge; edge = mgp::edges_iterator_next(edges_it)) {
+      const auto to = intern(mgp::vertex_get_id(mgp::edge_get_to(edge)).as_int);
+      edges.emplace_back(from, to);
+    }
+  }
+
+  const auto node_count = memgraph_id.size();
+  std::vector<std::uint32_t> out_offsets(node_count + 1, 0);
+  std::vector<std::uint32_t> in_offsets(node_count + 1, 0);
+  for (const auto &[from, to] : edges) {
+    ++out_offsets[from + 1];
+    ++in_offsets[to + 1];
+  }
+  for (std::size_t i = 0; i < node_count; ++i) {
+    out_offsets[i + 1] += out_offsets[i];
+    in_offsets[i + 1] += in_offsets[i];
+  }
+  std::vector<std::uint32_t> out_targets(edges.size());
+  std::vector<std::uint32_t> in_targets(edges.size());
+  auto out_cursor = out_offsets;
+  auto in_cursor = in_offsets;
+  for (const auto &[from, to] : edges) {
+    out_targets[out_cursor[from]++] = to;
+    in_targets[in_cursor[to]++] = from;
+  }
+
+  auto *record = mgp::result_new_record(result);
+  mg_utility::InsertIntValueResult(record, kFieldNodes, static_cast<int>(node_count), memory);
+  mg_utility::InsertIntValueResult(record, kFieldEdges, static_cast<int>(out_targets.size()), memory);
+}
+
 /// The view plus a kernel cheap enough to be free: summing each node's degree.
 /// Against `build_view` this says what the kernel of a linear algorithm costs.
 void ViewDegrees(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
@@ -79,6 +143,48 @@ void ViewDegrees(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *res
   for (const auto &node : graph->Nodes()) {
     total += static_cast<std::int64_t>(graph->Neighbours(node.id).size());
   }
+  auto *record = mgp::result_new_record(result);
+  mg_utility::InsertIntValueResult(record, kFieldValue, static_cast<int>(total), memory);
+}
+
+/// Walks every node's neighbour list through the concrete type, where the
+/// accessor inlines.
+std::int64_t WalkConcrete(const mg_graph::Graph<> &graph) {
+  std::int64_t total = 0;
+  for (const auto &node : graph.Nodes()) {
+    for (const auto &neighbour : graph.Neighbours(node.id)) {
+      total += static_cast<std::int64_t>(neighbour.node_id);
+    }
+  }
+  return total;
+}
+
+/// The same walk through the abstract view, which is how the module algorithms
+/// receive the graph. Every accessor becomes an indirect call that cannot
+/// inline. Kept in a separate translation-unit-visible function so the compiler
+/// cannot see through the reference.
+std::int64_t WalkAbstract(const mg_graph::GraphView<> &graph) {
+  std::int64_t total = 0;
+  for (const auto &node : graph.Nodes()) {
+    for (const auto &neighbour : graph.Neighbours(node.id)) {
+      total += static_cast<std::int64_t>(neighbour.node_id);
+    }
+  }
+  return total;
+}
+
+/// Pair with `walk_abstract` to price the virtual dispatch the algorithms pay
+/// on a per-node and per-edge path.
+void WalkViaConcrete(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
+  auto graph = mg_utility::GetGraphView(memgraph_graph, result, memory, mg_graph::GraphType::kDirectedGraph);
+  const auto total = WalkConcrete(*graph);
+  auto *record = mgp::result_new_record(result);
+  mg_utility::InsertIntValueResult(record, kFieldValue, static_cast<int>(total), memory);
+}
+
+void WalkViaAbstract(mgp_list * /*args*/, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
+  auto graph = mg_utility::GetGraphView(memgraph_graph, result, memory, mg_graph::GraphType::kDirectedGraph);
+  const auto total = WalkAbstract(*graph);
   auto *record = mgp::result_new_record(result);
   mg_utility::InsertIntValueResult(record, kFieldValue, static_cast<int>(total), memory);
 }
@@ -127,9 +233,18 @@ extern "C" int mgp_init_module(struct mgp_module *module, struct mgp_memory *mem
     mgp::AddProcedure(ScanEdges, "scan_edges", mgp::ProcedureType::Read, {}, int_return, module, memory);
     mgp::AddProcedure(ViewDegrees, "view_degrees", mgp::ProcedureType::Read, {}, int_return, module, memory);
     mgp::AddProcedure(EmitInts, "emit_ints", mgp::ProcedureType::Read, {}, int_return, module, memory);
+    mgp::AddProcedure(WalkViaConcrete, "walk_concrete", mgp::ProcedureType::Read, {}, int_return, module, memory);
+    mgp::AddProcedure(WalkViaAbstract, "walk_abstract", mgp::ProcedureType::Read, {}, int_return, module, memory);
 
     mgp::AddProcedure(BuildView,
                       "build_view",
+                      mgp::ProcedureType::Read,
+                      {},
+                      {mgp::Return(kFieldNodes, mgp::Type::Int), mgp::Return(kFieldEdges, mgp::Type::Int)},
+                      module,
+                      memory);
+    mgp::AddProcedure(BuildViewCsr,
+                      "build_view_csr",
                       mgp::ProcedureType::Read,
                       {},
                       {mgp::Return(kFieldNodes, mgp::Type::Int), mgp::Return(kFieldEdges, mgp::Type::Int)},
