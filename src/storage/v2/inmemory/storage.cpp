@@ -2027,7 +2027,7 @@ void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts,
   if (to_process.empty()) return;
 
   auto const release_bound = utils::OnScopeExit{[this]() {
-    std::lock_guard<std::mutex> const lock{schema_queue_mutex_};
+    std::scoped_lock const lock{schema_queue_mutex_};
     applying_schema_bound_.reset();
   }};
 
