@@ -36,9 +36,8 @@ class QueryExecution : public QueryExecutionFixture<StorageType> {
 
 TYPED_TEST_SUITE(QueryExecution, StorageTypes);
 
-/// A clause sees what the clauses before it did, so a pattern a subquery matches reaches a record
-/// an earlier clause created, however the read is spelled. The planner already decides that a
-/// branch after a write reads the newer view; these ask whether every read in the branch does.
+/// A clause sees what the clauses before it did, so a pattern a subquery matches reaches a record an earlier
+/// clause created, however the read is spelled.
 #define CHECK_A_CREATED_RECORD_IS_READ(query)   \
   do {                                          \
     this->Execute("MATCH (n) DETACH DELETE n"); \
@@ -80,9 +79,8 @@ TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAFixedLengthExpansion) {
   CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[:E]->(y:L) } AS e");
 }
 
-/// A variable-length expansion reads records as of the clause before it, which it can only do when
-/// the command has moved on from the write. These ask for that of every spelling of such a read,
-/// against a path the clause before them created.
+/// A variable-length expansion reads records as of the clause before it, which it can do only once the command
+/// has moved on from the write.
 TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAVariableExpansion) {
   CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[*1..2]->(y:L) } AS e");
 }
@@ -97,9 +95,8 @@ TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAWeightedShortestExpansion) 
       "RETURN EXISTS { MATCH (x:L)-[*WSHORTEST 2 (e, n | e.w)]->(y:L) } AS e");
 }
 
-/// A comprehension in a returning body reads the records the clauses before it left, including a
-/// node one of those clauses created. Its pattern can only be read at the older view, so the
-/// clause owes it the boundary that puts those writes there.
+/// A comprehension's pattern can be read only at the older view, so the clause holding one owes it the boundary
+/// that puts the writes before it into that view.
 TYPED_TEST(QueryExecution, AComprehensionReadsARecordTheWriteBeforeItCreated) {
   this->Execute("MATCH (n) DETACH DELETE n");
 
@@ -123,15 +120,13 @@ TYPED_TEST(QueryExecution, AComprehensionReadsACreatedRecordAcrossASubquery) {
 TYPED_TEST(QueryExecution, AComprehensionReadsWhatAMergeBeforeItCreated) {
   this->Execute("MATCH (n) DETACH DELETE n");
 
-  // A MERGE writes, so it binds its pattern the same way a CREATE does, and a comprehension after
-  // it is owed the same boundary.
+  // A MERGE binds its pattern as a write does, so a comprehension after it is owed the same boundary.
   auto rows = this->Execute("MERGE (b:L) ON CREATE SET b.p = 1 RETURN size([(b)-[*1..2]->(m:L) | 1]) AS c");
   ASSERT_EQ(rows.size(), 1U);
   EXPECT_EQ(rows[0][0].ValueInt(), 0);
 }
 
-/// Committing in batches bounds how much uncommitted writing a query holds. It does not change
-/// which state a later clause reads: a clause still consumes every row before the next one starts,
+/// Committing in batches bounds how much uncommitted writing a query holds, not which state a later clause reads,
 /// so a branch of a returning body still sees what every row of the clauses before it wrote.
 #define CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE(directive)                        \
   do {                                                                         \
@@ -163,12 +158,11 @@ TYPED_TEST(QueryExecution, ABranchSeesEveryRowsWriteUnderAPeriodicCommit) {
   CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE("USING PERIODIC COMMIT 1");
 }
 
-/// The same two rules when an index serves the read. An index is a second copy of what a record
-/// holds, written by the same command, so a scan reading it answers as the scan of a record does.
+/// The same two rules when an index serves the read, an index being a second copy of what a record holds, written
+/// by the same command.
 ///
-/// Each of these asserts the plan reaches the index first. A read planned as a scan of every
-/// record answers correctly for reasons that have nothing to do with an index, so without that
-/// assertion the test could pass while covering nothing it was written for.
+/// Each asserts the plan reaches the index. A read planned as a scan of every record answers correctly for reasons
+/// that have nothing to do with an index, so without that the test could pass while covering nothing.
 #define CHECK_THE_PLAN_READS_AN_INDEX(query)                                                                     \
   do {                                                                                                           \
     auto plan = this->Execute("EXPLAIN " query);                                                                 \

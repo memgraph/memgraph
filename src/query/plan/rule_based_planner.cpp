@@ -1041,10 +1041,8 @@ std::unique_ptr<LogicalOperator> PlanProjectionAndOrdering(std::unique_ptr<Logic
 
 namespace {
 
-/// Whether this body evaluates a branch at all. A branch scans rather than following its own row,
-/// so what it owes an answer about is the state every row of the clauses before it left, and that
-/// state exists only once those rows have all been through. A projection of the row's own symbols
-/// needs no such thing.
+/// Whether this body evaluates a branch at all. A branch scans rather than following its own row, so it owes an
+/// answer about the state every row of the clauses before it left; a projection of the row's own symbols does not.
 bool ABodyHoldsABranch(const ReturnBodyContext &body) {
   using BodyPosition = ReturnBodyContext::BodyPosition;
   for (auto const position : {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere}) {
@@ -1217,9 +1215,8 @@ storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, s
                                        const std::unordered_set<Symbol> &write_bound_symbols,
                                        bool a_boundary_can_be_given) {
   if (!OnlyServesTheOlderView(pc)) return preferred;
-  // Only the older view serves this pattern, and it holds a node a write clause of this part bound only once the
-  // command has moved on from that write. A chain that can close with a boundary is given one; a branch chain cannot
-  // be, and there the query is refused rather than answered from a state the write never reached.
+  // Only the older view serves this pattern, and it holds a node this part's write bound only once the command has
+  // moved on. A chain that can close with a boundary is given one; a branch chain cannot, so there it is refused.
   if (!a_boundary_can_be_given) {
     auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
       return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
@@ -1327,14 +1324,12 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
   // times, we want to return 'k' results where the property value is the same,
   // final result of 'k' increments.
   bool const has_periodic_commit = commit_frequency != nullptr;
-  // A clause boundary means two things together: every row has cleared the clauses below it, and their writes are
-  // in range of a read taken there. Closing a part with WITH has always meant both, and returning now means the
-  // same, because a branch of this body reading at the older view is owed exactly that second half.
+  // Returning closes the part as WITH does: the rows below are through, and their writes are in range of a read
+  // taken here, which a branch of this body reading at the older view needs.
   bool const advance_command = is_write;
   const ReturnBodyContext body(ret.body_, symbol_table, bound_symbols, storage, &subquery_ctx);
-  // Committing in batches bounds how much uncommitted writing one transaction holds, which is what dropping the
-  // gathering buys. It is not licence to change what a later clause reads, so a body holding a branch keeps the
-  // gathering and pays for it. A closing WITH has never dropped it at all.
+  // Batching bounds how much uncommitted writing one transaction holds, which is what dropping the gathering
+  // buys. A body holding a branch keeps it anyway: the branch reads what every row before it wrote.
   bool const accumulate = is_write && (!has_periodic_commit || ABodyHoldsABranch(body));
   return GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 }
@@ -1393,7 +1388,7 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
 
 namespace {
 
-/// Whether a plan may write, which is what decides if the branch after it has anything to be shown.
+/// Whether a plan may write, so whether the branch after it has anything to be shown.
 bool MayWrite(LogicalOperator &op) {
   auto checker = ReadWriteTypeChecker{};
   checker.InferRWType(op);
@@ -1407,11 +1402,8 @@ std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::
   auto const left_symbols = left_op->OutputSymbols(symbol_table);
   auto const right_symbols = right_op->OutputSymbols(symbol_table);
 
-  // The branches of a union are ordered: the second sees what the first wrote, and the first sees
-  // nothing of the second. Nothing folds a write into the older view within one command, so a
-  // writing first branch has to finish and leave its writes behind before the second reads, which
-  // is what accumulating and moving to the next command does. A branch that writes nothing has
-  // nothing to show the one after it, and pays neither.
+  // The branches of a union are ordered: the second sees what the first wrote and the first sees nothing of the
+  // second, so a writing first branch has to finish and leave its writes behind before the second reads.
   if (MayWrite(*left_op)) {
     left_op = std::make_shared<Accumulate>(left_op, left_symbols, /*advance_command=*/true);
   }
