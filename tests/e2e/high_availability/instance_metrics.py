@@ -12,6 +12,7 @@
 import os
 import re
 import sys
+import time
 import urllib.request
 from functools import partial
 
@@ -180,6 +181,12 @@ def gauge_value(instance, name):
     return float(match.group(1)) if match else None
 
 
+def state_check_count(instance):
+    pattern = rf'^memgraph_state_check_rpc_seconds_count\{{mg_instance="{instance}"\}} (\S+)$'
+    match = re.search(pattern, scrape_metrics(), re.MULTILINE)
+    return float(match.group(1)) if match else 0.0
+
+
 def test_instance_metrics_present(test_name):
     cursor = setup_test(test_name)
 
@@ -190,8 +197,24 @@ def test_instance_metrics_present(test_name):
         assert f'memgraph_instance_up{{mg_instance="{instance}"}}' in metrics
         assert f'memgraph_instance_is_main{{mg_instance="{instance}"}}' in metrics
         assert f'memgraph_instance_last_response_seconds{{mg_instance="{instance}"}}' in metrics
+        mg_sleep_and_assert_eval_function(lambda c: c > 0, partial(state_check_count, instance))
 
     assert 'memgraph_instance_is_leader{mg_instance="coordinator_1"}' in metrics
+
+
+def test_state_check_series_survive_a_cluster_reset(test_name):
+    cursor = setup_test(test_name)
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+    for instance in INSTANCES:
+        mg_sleep_and_assert_eval_function(lambda c: c > 0, partial(state_check_count, instance))
+    before = {instance: state_check_count(instance) for instance in INSTANCES}
+
+    execute_and_fetch_all(cursor, "FORCE RESET CLUSTER STATE;")
+
+    for _ in range(15):
+        for instance in INSTANCES:
+            assert state_check_count(instance) >= before[instance], f"{instance}'s state-check series was reset"
+        time.sleep(0.2)
 
 
 def test_show_instances_counter_counts_only_queries(test_name):

@@ -217,6 +217,34 @@ TEST(PrometheusMetrics, MultipleDatabasesAreIsolated) {
   EXPECT_EQ(FindSample(families, "memgraph_vertex_count", "db2"), 20.0);
 }
 
+TEST(PrometheusMetrics, AReleasedReplicaKeepsItsLatencyInTheTotals) {
+  memgraph::metrics::PrometheusMetrics pm;
+  auto const p99 = [&pm](std::string_view name) {
+    auto const info = pm.GetGlobalMetricsInfo();
+    auto const it = std::ranges::find(info, name, &memgraph::metrics::MetricInfo::name);
+    return it == info.end() ? std::nullopt : std::optional{std::get<double>(it->value)};
+  };
+  {
+    auto const replica = pm.AddReplica("replica_1");
+    auto const instance = pm.AddInstance("instance_1");
+    replica.handles().snapshot_rpc_seconds.Observe(0.005);
+    instance.handles().state_check_rpc_seconds.Observe(0.005);
+  }
+  auto const unobserved = pm.AddReplica("replica_2");
+
+  EXPECT_GT(p99("SnapshotRpc_us_99p").value_or(0.0), 0.0);
+  EXPECT_GT(p99("StateCheckRpc_us_99p").value_or(0.0), 0.0);
+  EXPECT_FALSE(pm.CollectForScrape().empty());
+  for (auto const &family : pm.CollectForScrape()) {
+    for (auto const &metric : family.metric) {
+      for (auto const &label : metric.label) {
+        EXPECT_NE(label.value, "replica_1") << family.name << " keeps a released replica's series";
+        EXPECT_NE(label.value, "instance_1") << family.name << " keeps a released instance's series";
+      }
+    }
+  }
+}
+
 TEST(PrometheusMetrics, PercentileAboveTheTopBucketReportsTheTopBound) {
   memgraph::metrics::PrometheusMetrics pm;
   auto const uuid = memgraph::utils::UUID{};
