@@ -292,7 +292,13 @@ class Storage {
           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
           std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory = nullptr,
           // Non-null: shared instead of constructing this storage's own.
-          std::shared_ptr<NameIdMapper> shared_name_id_mapper = nullptr);
+          std::shared_ptr<NameIdMapper> shared_name_id_mapper = nullptr
+#ifdef MG_ENTERPRISE
+          ,
+          // Non-null: name() reports this storage's live name, so its later renames show here.
+          const Storage *name_source = nullptr
+#endif
+  );
 
   Storage(const Storage &) = delete;
   Storage(Storage &&) = delete;
@@ -307,9 +313,6 @@ class Storage {
   utils::SafeString::ConstSafeWrapper name_view() const {
     return name_source_ ? name_source_->name_view() : config_.salient.name.str_view();
   }
-
-  // Reports `parent`'s name, so a later rename of `parent` is visible here. `parent` must outlive this storage.
-  void ReportNameOf(const Storage &parent) noexcept { name_source_ = &parent; }
 #else
   std::string name() const { return config_.salient.name.str(); }
 
@@ -490,7 +493,8 @@ class Storage {
   std::shared_ptr<NameIdMapper> name_id_mapper_;
   Config config_;
 #ifdef MG_ENTERPRISE
-  const Storage *name_source_{nullptr};
+  // Fixed at construction; not owned, the pointee (a branch storage's main) outlives this storage.
+  const Storage *const name_source_;
 #endif
 
   // Transaction engine

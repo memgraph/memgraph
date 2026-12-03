@@ -89,6 +89,7 @@ Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::functio
 
 Branch::~Branch() {
   try {
+    core_.reset();
     release_pin_(fork_ts_);
   } catch (const std::exception &e) {
     spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", fork_ts_, e.what());
@@ -106,6 +107,16 @@ Branch::~Branch() {
       spdlog::error("Graph Versioning: removing the directory of branch '{}' failed", name_);
     }
   }
+}
+
+CoreResult Branch::GetOrBuildCore(const CoreBuilder &build) {
+  const std::scoped_lock guard{build_mutex_};
+  if (!core_) {
+    auto built = build();
+    if (!built) return built;
+    core_ = std::move(*built);
+  }
+  return core_;
 }
 
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,

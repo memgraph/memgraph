@@ -18,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -31,10 +32,16 @@
 
 namespace memgraph::versioning {
 
+class BranchCore;
+
+using CoreResult = std::expected<std::shared_ptr<BranchCore>, std::string>;
+using CoreBuilder = std::function<CoreResult()>;
+
 enum class DropResult : uint8_t { kDropped, kNotFound };
 
-// A registered branch and the resources it owns: fork pin and directory. Shared by the VersionStore and every holder
-// (Checkout); the last owner destroys it, releasing the pin and, if the branch was dropped, removing its directory.
+// A registered branch and the resources it owns: fork pin, directory and lazily built core. Shared by the VersionStore
+// and every holder (Checkout); the last owner destroys it, releasing the pin and, if the branch was dropped, removing
+// its directory.
 class Branch {
  public:
   // `fork_ts` is the runtime MVCC pin, released through `release_pin` on destruction.
@@ -59,6 +66,9 @@ class Branch {
   // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
+  // Returns the core, building it on first use. Concurrent first callers share one build; a failed build is not cached.
+  CoreResult GetOrBuildCore(const CoreBuilder &build);
+
  private:
   friend class VersionStore;
 
@@ -73,6 +83,9 @@ class Branch {
   uint64_t fork_ts_;
   // Set by DropBranch under the store's exclusive lock; read only by the destructor, after the last owner let go.
   bool dropped_{false};
+  std::mutex build_mutex_;
+  // Guarded by build_mutex_.
+  std::shared_ptr<BranchCore> core_;
 };
 
 // Per-Database registry of branches, persisted to a BranchLedger. Fork pins and the retention floor are injected

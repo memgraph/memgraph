@@ -178,7 +178,7 @@ class InMemoryStorage final : public Storage {
                            durability::HistoryFloor history_floor = {}
 #ifdef MG_ENTERPRISE
                            ,
-                           RetainedGidFloors retained_gid_floors = {}
+                           RetainedGidFloors retained_gid_floors = {}, const Storage *name_source = nullptr
 #endif
   );
 
@@ -903,9 +903,7 @@ class InMemoryStorage final : public Storage {
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
 
-  RetainedGidFloors retained_gid_floors() const {
-    return {.vertex = retained_vertex_floor_, .edge = retained_edge_floor_};
-  }
+  const RetainedGidFloors &retained_gid_floors() const { return retained_gid_floors_; }
 
   enum class HistoricalAccessError : uint8_t {
     // `fork_ts` is not a live pin: never registered, or already released.

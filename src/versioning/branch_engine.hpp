@@ -19,7 +19,6 @@
 #include <string>
 
 #include "memory/db_arena_fwd.hpp"
-#include "metrics/metric_handles.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "versioning/branch_change_filter.hpp"
@@ -47,8 +46,8 @@ class BranchCore {
   };
 
   // Builds an empty, non-durable branch storage whose gid floors are `fork`'s, and mirrors main's enum definitions. The
-  // engine has properties_on_edges and heavy edges whatever main's config says, so code that interprets an EdgeRef read
-  // from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
+  // branch storage has properties_on_edges and heavy edges whatever main's config says, so code that interprets an
+  // EdgeRef read from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
   // (Branch::fork_ts()).
   static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
                                                                       const ForkPoint &fork, uint64_t fork_ts);
@@ -62,11 +61,6 @@ class BranchCore {
   storage::InMemoryStorage &branch_storage() { return *branch_storage_; }
 
   storage::InMemoryStorage &main() { return *main_; }
-
-  // Deltas the branch storage holds that no GC has freed yet: the branch's own, never counted in main's gauge.
-  uint64_t UnreleasedDeltas() const noexcept {
-    return static_cast<uint64_t>(metrics::GaugeHandle{delta_gauge_.get()}.Value());
-  }
 
   uint64_t fork_ts() const { return fork_ts_; }
 
@@ -90,13 +84,7 @@ class BranchCore {
 
   void RecordPropertyChange(storage::Gid gid) { change_filters_.RecordPropertyChange(gid); }
 
-  void RecordEdgeChange(storage::Gid endpoint_gid, storage::EdgeDirection direction) {
-    change_filters_.RecordEdgeChange(endpoint_gid, direction);
-  }
-
   bool MayHaveVertexDeleted(storage::Gid gid) const noexcept { return change_filters_.MayHaveVertexDeleted(gid); }
-
-  bool MayHaveAnyVertexDeleted() const noexcept { return change_filters_.MayHaveAnyVertexDeleted(); }
 
   // Clear: the branch never added or removed the label on a base vertex.
   void RecordLabelTouched(storage::LabelId label) noexcept { change_filters_.RecordLabelTouched(label); }
@@ -116,22 +104,8 @@ class BranchCore {
 
   bool MayHavePropertyChange(storage::Gid gid) const noexcept { return change_filters_.MayHavePropertyChange(gid); }
 
-  bool MayHaveEdgeChange(storage::Gid gid, storage::EdgeDirection direction) const noexcept {
-    return change_filters_.MayHaveEdgeChange(gid, direction);
-  }
-
-  // Base-edge filters, keyed by edge gid.
-  bool MayHaveBaseEdgePropertyChange(storage::Gid edge_gid) const noexcept {
-    return change_filters_.MayHaveBaseEdgePropertyChange(edge_gid);
-  }
-
-  bool MayHaveBaseEdgePropertyFieldChange(storage::Gid edge_gid, storage::PropertyId pid) const noexcept {
-    return change_filters_.MayHaveBaseEdgePropertyFieldChange(edge_gid, pid);
-  }
-
-  bool MayHaveBaseEdgeDeleted(storage::Gid edge_gid) const noexcept {
-    return change_filters_.MayHaveBaseEdgeDeleted(edge_gid);
-  }
+  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
+  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
@@ -139,7 +113,7 @@ class BranchCore {
 
  private:
   BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
-             std::unique_ptr<prometheus::Gauge> delta_gauge, std::unique_ptr<storage::InMemoryStorage> branch_storage);
+             std::unique_ptr<storage::InMemoryStorage> branch_storage);
 
   // Emplaced by ~BranchCore and destroyed last: the overlays go back to main's arenas whichever thread drops the last
   // reference.
@@ -147,14 +121,12 @@ class BranchCore {
   storage::InMemoryStorage *main_;  // Not owned.
   ForkPoint fork_;
   uint64_t fork_ts_;
-  // The branch storage's unreleased-delta gauge, unregistered; declared before the engine so it outlives it.
-  std::unique_ptr<prometheus::Gauge> delta_gauge_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
 
   BranchChangeFilters change_filters_;
 
   // Own the overlays the branch storage's deltas and indexes point at. Declared after branch_storage_ and
-  // teardown_scope_, so they are destroyed before the scope and after the engine, which ~BranchCore resets first.
+  // teardown_scope_, so destroyed before the scope and after the branch storage, which ~BranchCore resets first.
   OverlayIndex overlay_index_;
   EdgeOverlayIndex edge_overlay_index_;
 };
