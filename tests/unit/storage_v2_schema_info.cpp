@@ -2577,6 +2577,183 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto t4 = std::jthread(read_schema);
 }
 
+// Property counts are maintained by applying each transaction's schema diff, which walks version
+// chains the collector is free to trim. Every snapshot must still account for each property against
+// the objects that hold it, which is why a sweep runs throughout.
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
+  auto *in_memory = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
+
+  auto l1 = in_memory->NameToLabel("L1");
+  auto l2 = in_memory->NameToLabel("L2");
+  auto p1 = in_memory->NameToProperty("p1");
+  auto e1 = in_memory->NameToEdgeType("E1");
+
+  Gid from_gid;
+  Gid to_gid;
+  std::atomic<Gid> edge_gid;
+
+  {
+    auto acc = in_memory->Access(memgraph::storage::WRITE);
+    auto v1 = acc->CreateVertex();
+    auto v2 = acc->CreateVertex();
+    auto edge = acc->CreateEdge(&v1, &v2, e1);
+    ASSERT_TRUE(edge.has_value());
+    from_gid = v1.Gid();
+    to_gid = v2.Gid();
+    edge_gid = edge->Gid();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  std::atomic_bool running = true;
+  // A race this test cannot provoke would pass without exercising anything, so the work done is
+  // asserted at the end alongside the schema itself.
+  std::atomic_uint64_t commits = 0;
+  std::atomic_uint64_t sweeps = 0;
+  std::atomic_uint64_t reads = 0;
+
+  auto commit = [&](auto &acc) {
+    if (acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value()) ++commits;
+  };
+
+  // Writers race each other for the same three objects, so a conflicting operation is expected and
+  // its transaction is simply dropped.
+  auto modify_labels = [&]() {
+    uint8_t i = 0;
+    while (running) {
+      ++i;
+      auto acc = in_memory->Access(memgraph::storage::WRITE);
+      bool can_commit = true;
+      if (i % 2 == 0) {
+        auto v = acc->FindVertex(from_gid, View::NEW);
+        if (!v) continue;
+        const auto labels = v->Labels(View::NEW);
+        if (!labels) continue;
+        can_commit &= labels->empty() ? v->AddLabel(l1).has_value() : v->RemoveLabel(l1).has_value();
+      }
+      if (i % 3 == 0) {
+        auto v = acc->FindVertex(to_gid, View::NEW);
+        if (!v) continue;
+        const auto labels = v->Labels(View::NEW);
+        if (!labels) continue;
+        can_commit &= labels->empty() ? v->AddLabel(l2).has_value() : v->RemoveLabel(l2).has_value();
+      }
+      if (can_commit) commit(acc);
+    }
+  };
+
+  auto add_and_remove_property = [&]() {
+    while (running) {
+      auto acc = in_memory->Access(memgraph::storage::WRITE);
+      auto edge = acc->FindEdge(edge_gid, View::NEW);
+      if (!edge) continue;
+      const auto props = edge->Properties(View::NEW);
+      if (!props) continue;
+      const bool can_commit =
+          props->empty() ? edge->SetProperty(p1, PropertyValue{""}).has_value() : edge->ClearProperties().has_value();
+      if (can_commit) commit(acc);
+    }
+  };
+
+  auto retype_property = [&]() {
+    while (running) {
+      auto acc = in_memory->Access(memgraph::storage::WRITE);
+      auto edge = acc->FindEdge(edge_gid, View::NEW);
+      if (!edge) continue;
+      bool can_commit = edge->SetProperty(p1, PropertyValue{123}).has_value();
+      if (can_commit) can_commit = edge->SetProperty(p1, PropertyValue{true}).has_value();
+      if (can_commit) commit(acc);
+    }
+  };
+
+  auto recreate_edge = [&]() {
+    // Analytical does not support multi-threaded deletion.
+    if (in_memory->storage_mode_ != memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) return;
+    while (running) {
+      auto acc = in_memory->Access(memgraph::storage::WRITE);
+      auto edge = acc->FindEdge(edge_gid, View::NEW);
+      if (edge) {
+        if (!acc->DeleteEdge(&*edge).has_value()) continue;
+      } else {
+        auto v1 = acc->FindVertex(from_gid, View::NEW);
+        auto v2 = acc->FindVertex(to_gid, View::NEW);
+        if (!v1 || !v2) continue;
+        auto created = acc->CreateEdge(&*v1, &*v2, e1);
+        if (!created) continue;
+        edge_gid = created->Gid();
+      }
+      commit(acc);
+    }
+  };
+
+  // The shared hold the periodic collector takes, so transactions keep running alongside it.
+  auto collect_garbage = [&]() {
+    while (running) {
+      in_memory->FreeMemory({}, false);
+      ++sweeps;
+    }
+  };
+
+  // A property is held by at most the objects counted in its group, and every instance of it has
+  // exactly one type.
+  auto counts_that_do_not_add_up = [](const nlohmann::json &json) -> std::string {
+    for (const auto *group : {"nodes", "edges"}) {
+      for (const auto &entry : json[group]) {
+        const auto count = entry["count"].template get<int64_t>();
+        for (const auto &property : entry["properties"]) {
+          const auto property_count = property["count"].template get<int64_t>();
+          if (property_count > count) {
+            return fmt::format("{} hold property '{}' but only {} exist",
+                               property_count,
+                               property["key"].template get<std::string>(),
+                               count);
+          }
+          int64_t typed = 0;
+          for (const auto &type : property["types"]) typed += type["count"].template get<int64_t>();
+          if (typed != property_count) {
+            return fmt::format("property '{}' is held {} times but {} instances carry a type",
+                               property["key"].template get<std::string>(),
+                               property_count,
+                               typed);
+          }
+        }
+      }
+    }
+    return {};
+  };
+
+  auto read_schema = [&]() {
+    auto stop = memgraph::utils::OnScopeExit{[&]() { running = false; }};
+    // Bounded by the clock rather than by a read count, so the cost holds across build types while
+    // the writers get as many interleavings as the build allows.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto json = in_memory->schema_info_.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
+      const auto complaint = counts_that_do_not_add_up(json);
+      ASSERT_TRUE(complaint.empty()) << complaint << "\n" << json;
+      ++reads;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+
+  {
+    auto t1 = std::jthread(modify_labels);
+    auto t2 = std::jthread(add_and_remove_property);
+    auto t3 = std::jthread(retype_property);
+    auto t4 = std::jthread(recreate_edge);
+    // Two collectors, so a sweep is nearly always in flight against a commit applying its update.
+    auto t5 = std::jthread(collect_garbage);
+    auto t6 = std::jthread(collect_garbage);
+    auto t7 = std::jthread(read_schema);
+  }
+
+  // Floors far below what the slowest build manages, so they catch a run that committed nothing,
+  // collected nothing or read nothing rather than pinning a rate.
+  EXPECT_GT(commits, 500U) << "writers never got a transaction through, so nothing was tracked";
+  EXPECT_GT(sweeps, 50U) << "the collector never ran, so no chain was ever trimmed";
+  EXPECT_GT(reads, 100U) << "the schema was never read";
+}
+
 TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
   auto *in_memory = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
   auto &schema_info = in_memory->schema_info_;

@@ -1240,6 +1240,11 @@ class InMemoryStorage final : public Storage {
       pending_schema_updates_;
   std::mutex schema_queue_mutex_;
   uint64_t last_processed_commit_ts_{0};
+  // The reconstruction boundary of the update being applied, held for as long as that takes.
+  // Taking an update off the queue does not release the collector: the walk still needs every delta
+  // at or above this boundary, so the safety horizon has to keep covering it. One boundary is
+  // enough because the drain runs under `engine_lock_`, so only one commit applies at a time.
+  std::optional<uint64_t> applying_schema_bound_;
 
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 };
