@@ -9,6 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
+#include <chrono>
+#include <concepts>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest-typed-test.h>
 #include <gtest/gtest.h>
@@ -25,6 +29,7 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/property_value_utils.hpp"
 #include "storage/v2/temporal.hpp"
+#include "storage/v2/vertex_info_cache.hpp"
 #include "storage_test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/ddl_abort_helpers.hpp"
@@ -1369,6 +1374,331 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
             View::NEW),
         UnorderedElementsAre(0, 1, 2, 3, 4));
   }
+}
+
+// A reader that rejects a stale entry after a long walk caches its own values for the vertex, so
+// the vertex's other entries, whatever their values, are answered without walking the chain again.
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TYPED_TEST(IndexTest, LabelPropertyIndexRejectedEntryCachesTheReadersValues) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "DiskStorage keeps no delta-chain cache";
+  }
+
+  // Own storage without GC: a GC cycle would drop the stale entries this test reads.
+  auto config = this->config_;
+  config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
+  auto storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+
+  LabelId label;
+  PropertyId fixed;
+  PropertyId moving;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    label = acc->NameToLabel("L");
+    fixed = acc->NameToProperty("fixed");
+    moving = acc->NameToProperty("moving");
+  }
+  // `moving` is named second but leads the composite index, so its index order differs from id order.
+  auto const single = std::array{PropertyPath{moving}};
+  auto const composite = std::array{PropertyPath{moving}, PropertyPath{fixed}};
+  for (auto const &paths :
+       {PropertiesPaths{PropertyPath{moving}}, PropertiesPaths{PropertyPath{moving}, PropertyPath{fixed}}}) {
+    auto acc = storage->ReadOnlyAccess();
+    ASSERT_NO_ERROR(acc->CreateIndex(label, paths));
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+
+  auto const set_moving = [&](Gid gid, int64_t value) {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto vertex = acc->FindVertex(gid, View::OLD);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_NO_ERROR(vertex->SetProperty(moving, PropertyValue(value)));
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  };
+
+  Gid gid;
+  Vertex *vertex = nullptr;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto created = acc->CreateVertex();
+    ASSERT_NO_ERROR(created.AddLabel(label));
+    ASSERT_NO_ERROR(created.SetProperty(fixed, PropertyValue(7)));
+    ASSERT_NO_ERROR(created.SetProperty(moving, PropertyValue(1)));
+    gid = created.Gid();
+    vertex = created.vertex_;
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  // Two stale entries, moving = 1 and 2, below the value 3 the readers see.
+  set_moving(gid, 2);
+  set_moving(gid, 3);
+
+  auto single_reader = storage->Access(memgraph::storage::READ);
+  auto composite_reader = storage->Access(memgraph::storage::READ);
+  single_reader->GetTransaction()->EnableDeltaChainCache();
+  composite_reader->GetTransaction()->EnableDeltaChainCache();
+
+  // Enough commits after the readers start for their walks to reach the cache threshold.
+  for (auto i = uint64_t{0}; i != FLAGS_delta_chain_cache_threshold; ++i) {
+    set_moving(gid, static_cast<int64_t>(100 + i));
+  }
+
+  auto const count = [](auto &&iterable) {
+    auto n = 0;
+    for (auto it = iterable.begin(); it != iterable.end(); ++it) ++n;
+    return n;
+  };
+  auto const stale = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(1)),
+                                                 memgraph::utils::MakeBoundInclusive(PropertyValue(2)));
+  auto const seen = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(3)),
+                                                memgraph::utils::MakeBoundInclusive(PropertyValue(3)));
+
+  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
+  auto const &single_cache = single_reader->GetTransaction()->manyDeltasCache;
+  auto const single_cached = single_cache.GetProperty(View::OLD, vertex, moving);
+  ASSERT_TRUE(single_cached.has_value());
+  EXPECT_EQ(single_cached->get(), PropertyValue(3));
+  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{seen}, View::OLD)), 1);
+  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
+
+  auto const any = PropertyValueRange::IsNotNull();
+  EXPECT_EQ(count(composite_reader->Vertices(label, composite, std::array{stale, any}, View::OLD)), 0);
+  auto const &composite_cache = composite_reader->GetTransaction()->manyDeltasCache;
+  auto const moving_cached = composite_cache.GetProperty(View::OLD, vertex, moving);
+  auto const fixed_cached = composite_cache.GetProperty(View::OLD, vertex, fixed);
+  ASSERT_TRUE(moving_cached.has_value());
+  ASSERT_TRUE(fixed_cached.has_value());
+  EXPECT_EQ(moving_cached->get(), PropertyValue(3));
+  EXPECT_EQ(fixed_cached->get(), PropertyValue(7));
+  EXPECT_EQ(count(composite_reader->Vertices(label, composite, std::array{seen, any}, View::OLD)), 1);
+}
+
+namespace {
+// An index keeps one entry per write of a key, so a vertex that left a value many times has a run
+// of entries there that differ only in timestamp. kRunLength sizes that run.
+constexpr int kRunLength = 2000;
+// Commits after the reader started; the reader undoes each one to see its version.
+constexpr int kChainLength = 4000;
+
+template <typename TIterable>
+int64_t CountRows(TIterable iterable) {
+  int64_t rows = 0;
+  for ([[maybe_unused]] auto const &row : iterable) ++rows;
+  return rows;
+}
+
+std::unique_ptr<Storage> StorageWithoutGc() {
+  Config config;
+  config.gc.type = Config::Gc::Type::NONE;
+  config.salient.items.properties_on_edges = true;
+  return std::make_unique<InMemoryStorage>(config);
+}
+
+template <typename TCreate>
+void MakeIndex(Storage &storage, TCreate const &create) {
+  auto acc = storage.ReadOnlyAccess();
+  ASSERT_TRUE(create(*acc).has_value());
+  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+}
+
+// Creates `count` vertices with `label` and `prop` = 0, in one commit.
+std::vector<Gid> CreateLabelledVertices(Storage &storage, LabelId label, PropertyId prop, int count) {
+  std::vector<Gid> gids;
+  auto acc = storage.Access(memgraph::storage::WRITE);
+  for (int i = 0; i < count; ++i) {
+    auto vertex = acc->CreateVertex();
+    EXPECT_TRUE(vertex.AddLabel(label).has_value());
+    EXPECT_TRUE(vertex.SetProperty(prop, PropertyValue(0)).has_value());
+    gids.push_back(vertex.Gid());
+  }
+  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  return gids;
+}
+
+void SetVertexProperty(Storage &storage, Gid gid, PropertyId prop, PropertyValue value) {
+  auto acc = storage.Access(memgraph::storage::WRITE);
+  auto vertex = acc->FindVertex(gid, View::OLD);
+  ASSERT_TRUE(vertex);
+  ASSERT_NO_ERROR(vertex->SetProperty(prop, std::move(value)));
+  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+}
+
+// `hot` leaves value 1 kRunLength times and `cold` leaves value 2 once, both before the reader
+// starts; then each gets kChainLength deltas the reader must undo. Both read as 0.
+template <typename TSet, typename TId>
+std::unique_ptr<Storage::Accessor> RunsThenChains(Storage &storage, TSet const &set, TId hot, TId cold) {
+  for (int i = 0; i < kRunLength; ++i) {
+    set(hot, 1);
+    set(hot, 0);
+  }
+  set(cold, 2);
+  set(cold, 0);
+  auto reader = storage.Access(memgraph::storage::WRITE);
+  for (int i = 0; i < kChainLength / 2; ++i) {
+    for (auto id : {hot, cold}) {
+      set(id, 3);
+      set(id, 0);
+    }
+  }
+  return reader;
+}
+
+void KeepBest(std::chrono::nanoseconds &best, std::invocable auto const &scan) {
+  auto const start = std::chrono::steady_clock::now();
+  EXPECT_EQ(scan(), 0);
+  best = std::min(best, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start));
+}
+
+// `seek(value)` counts the rows an index returns for `value`. The hot run must cost about one
+// chain walk, as the cold entry does; walking it once per entry costs about kRunLength of them.
+template <typename TSeek>
+void ExpectARejectedRunCostsOneWalk(TSeek const &seek) {
+  auto hot = std::chrono::nanoseconds::max();
+  auto cold = std::chrono::nanoseconds::max();
+  for (int i = 0; i < 5; ++i) {
+    KeepBest(hot, [&] { return seek(1); });
+    KeepBest(cold, [&] { return seek(2); });
+  }
+  EXPECT_LT(hot.count(), 10 * cold.count());
+}
+
+auto LabelPropertyRange(Storage::Accessor &reader, LabelId label, PropertyId prop, PropertyValue lower,
+                        PropertyValue upper, View view = View::OLD) {
+  return CountRows(reader.Vertices(label,
+                                   std::array{PropertyPath{prop}},
+                                   std::array{pvr::Range(memgraph::utils::MakeBoundInclusive(std::move(lower)),
+                                                         memgraph::utils::MakeBoundInclusive(std::move(upper)))},
+                                   view));
+}
+}  // namespace
+
+// A reader checks a run of entries that differ only in timestamp once, not once per entry:
+// a seek over a value a vertex left kRunLength times costs about as much as one it left once.
+TEST(LabelPropertyIndexRejectedRun, ASeekWalksTheChainOncePerRejectedRun) {
+  auto storage = StorageWithoutGc();
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  auto const label = acc->NameToLabel("label");
+  auto const prop = acc->NameToProperty("prop");
+  acc.reset();
+  auto const gids = CreateLabelledVertices(*storage, label, prop, 2);
+  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  auto const set = [&](Gid gid, int64_t value) { SetVertexProperty(*storage, gid, prop, PropertyValue(value)); };
+  auto reader = RunsThenChains(*storage, set, gids[0], gids[1]);
+
+  ExpectARejectedRunCostsOneWalk([&](int64_t value) {
+    return CountRows(reader->Vertices(
+        label, std::array{PropertyPath{prop}}, std::array{pvr::Equal(PropertyValue(value))}, View::OLD));
+  });
+  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, PropertyValue(0), PropertyValue(0)), 2);
+}
+
+// With the delta-chain cache on, a rejecting walk caches the reader's own values, or a missing label,
+// so a vertex costs one walk however many distinct values it left.
+TEST(LabelPropertyIndexRejectedRun, ACachingReaderWalksAVertexOnceAcrossDistinctValues) {
+  constexpr int kDistinctValues = 3000;
+  constexpr int kReaders = 5;
+  ASSERT_GE(static_cast<uint64_t>(kChainLength), FLAGS_delta_chain_cache_threshold);
+  auto storage = StorageWithoutGc();
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  auto const label = acc->NameToLabel("label");
+  auto const prop = acc->NameToProperty("prop");
+  acc.reset();
+  auto const gids = CreateLabelledVertices(*storage, label, prop, 3);
+  Gid const hot = gids[0];
+  Gid const unlabelled = gids[1];
+  Gid const cold = gids[2];
+  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  for (int i = 0; i < kDistinctValues; ++i) {
+    SetVertexProperty(*storage, hot, prop, PropertyValue(1000 + i));
+    SetVertexProperty(*storage, unlabelled, prop, PropertyValue(2000 + i));
+  }
+  SetVertexProperty(*storage, hot, prop, PropertyValue(0));
+  SetVertexProperty(*storage, cold, prop, PropertyValue(2));
+  SetVertexProperty(*storage, cold, prop, PropertyValue(0));
+  {
+    auto remove = storage->Access(memgraph::storage::WRITE);
+    auto vertex = remove->FindVertex(unlabelled, View::OLD);
+    ASSERT_TRUE(vertex);
+    ASSERT_NO_ERROR(vertex->RemoveLabel(label));
+    ASSERT_NO_ERROR(remove->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  // One reader per timed round: the first round fills a reader's cache for the vertices it scans.
+  std::vector<std::unique_ptr<Storage::Accessor>> readers;
+  for (int i = 0; i < kReaders; ++i) {
+    readers.push_back(storage->Access(memgraph::storage::WRITE));
+    readers.back()->GetTransaction()->EnableDeltaChainCache();
+  }
+  for (int i = 0; i < kChainLength / 2; ++i) {
+    for (auto gid : {hot, unlabelled, cold}) {
+      SetVertexProperty(*storage, gid, prop, PropertyValue(3));
+      SetVertexProperty(*storage, gid, prop, PropertyValue(0));
+    }
+  }
+
+  auto hot_time = std::chrono::nanoseconds::max();
+  auto unlabelled_time = std::chrono::nanoseconds::max();
+  auto cold_time = std::chrono::nanoseconds::max();
+  for (auto &reader : readers) {
+    auto const range = [&](int64_t lower, int64_t upper) {
+      return LabelPropertyRange(*reader, label, prop, PropertyValue(lower), PropertyValue(upper));
+    };
+    KeepBest(hot_time, [&] { return range(1000, 1000 + kDistinctValues - 1); });
+    KeepBest(unlabelled_time, [&] { return range(2000, 2000 + kDistinctValues - 1); });
+    KeepBest(cold_time, [&] { return range(2, 2); });
+  }
+  // Walking the chain once per entry made both about kDistinctValues times the cold seek.
+  EXPECT_LT(hot_time.count(), 10 * cold_time.count());
+  EXPECT_LT(unlabelled_time.count(), 10 * cold_time.count());
+}
+
+// A rejected entry ends its run at its own values: the vertex's next entry, at another value, is
+// checked again and returned once.
+TEST(LabelPropertyIndexRejectedRun, ARangeChecksAVertexAgainAtItsNextValue) {
+  auto storage = StorageWithoutGc();
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  auto const label = acc->NameToLabel("label");
+  auto const prop = acc->NameToProperty("prop");
+  acc.reset();
+  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  auto const gid = CreateLabelledVertices(*storage, label, prop, 1)[0];
+  SetVertexProperty(*storage, gid, prop, PropertyValue(1));
+  SetVertexProperty(*storage, gid, prop, PropertyValue(2));
+  auto reader = storage->Access(memgraph::storage::WRITE);
+  for (auto view : {View::OLD, View::NEW}) {
+    EXPECT_EQ(LabelPropertyRange(*reader, label, prop, PropertyValue(1), PropertyValue(2), view), 1);
+  }
+}
+
+// Index order and equality agree on zoned datetimes: two zones at one instant and offset are two
+// runs, so a vertex rejected at one zone is still checked at the other.
+TEST(LabelPropertyIndexRejectedRun, ZonesAtOneInstantAndOffsetAreSeparateRuns) {
+  using memgraph::utils::Timezone;
+  // 2024-01-15T12:00:00Z, at +01:00 in both zones.
+  auto const instant = std::chrono::sys_time<std::chrono::microseconds>{std::chrono::seconds{1705320000}};
+  auto const at = [&](Timezone zone) {
+    return PropertyValue{ZonedTemporalData{ZonedTemporalType::ZonedDateTime, instant, zone}};
+  };
+  auto const berlin = at(Timezone("Europe/Berlin"));
+  auto const paris = at(Timezone("Europe/Paris"));
+  auto const fixed = at(Timezone(std::chrono::minutes{60}));
+  EXPECT_TRUE(std::is_eq(berlin <=> at(Timezone("Europe/Berlin"))));
+  for (auto const &[lhs, rhs] : {std::pair{berlin, paris}, std::pair{berlin, fixed}, std::pair{paris, fixed}}) {
+    EXPECT_FALSE(std::is_eq(lhs <=> rhs));
+    EXPECT_NE(lhs, rhs);
+  }
+
+  auto storage = StorageWithoutGc();
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  auto const label = acc->NameToLabel("label");
+  auto const prop = acc->NameToProperty("prop");
+  acc.reset();
+  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  auto const gid = CreateLabelledVertices(*storage, label, prop, 1)[0];
+  SetVertexProperty(*storage, gid, prop, berlin);
+  SetVertexProperty(*storage, gid, prop, paris);
+  auto reader = storage->Access(memgraph::storage::WRITE);
+  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, paris, paris), 1);
+  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, berlin, berlin), 0);
+  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, berlin, paris), 1);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
