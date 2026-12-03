@@ -1163,7 +1163,8 @@ class InMemoryStorage final : public Storage {
   void BumpClockPastDurable(uint64_t min_next = 0);
 
   /// Continues the WAL file numbering at `seq_num`, as main's recovery does after the last file it read. Only for a
-  /// storage that replays existing WAL files itself (versioning branch recovery) before anything commits.
+  /// storage that replays existing WAL files itself (versioning branch recovery) before anything commits or reads it,
+  /// so it takes no lock.
   void SetNextWalSeqNum(uint64_t seq_num);
 #endif
 
