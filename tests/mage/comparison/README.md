@@ -77,6 +77,70 @@ python report.py results-main.json results-similarity.json --out report.md
 Nothing else should be running: these are wall-clock measurements on a shared
 machine, and the two engines are deliberately not run concurrently.
 
+## Attributing a cost, once the harness says something is slow
+
+The harness says which procedure is slow. Two instruments say why.
+
+`probe/` is a query module whose procedures each do one part of what a real
+procedure does and nothing else: the call itself, reading the graph through the
+module API, building the `mg_graph` adjacency copy, and emitting rows in each of
+the two styles the MAGE tree uses. Differencing them attributes a procedure's
+runtime to a phase. `probe_py.py` repeats the same procedures in Python, which
+prices the Python API against the C++ one on identical work.
+
+```bash
+cd probe
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release && cmake --build build
+docker cp build/probe.so harness-memgraph:/usr/lib/memgraph/query_modules/probe.so
+docker cp probe_py.py   harness-memgraph:/usr/lib/memgraph/query_modules/probe_py.py
+# then, with mg.load_all() called:
+python decompose.py --dataset sf_100k
+```
+
+The probe links nothing: `mgp_*` is resolved from the process that loads it, so
+the same build drops into any 3.x instance including the published image. Check
+it against an unfamiliar binary before trusting it:
+
+```bash
+nm -D --undefined-only build/probe.so | awk '{print $2}' | grep '^mgp_' | sort -u
+```
+
+Everything that prints must appear in that binary's exported symbols.
+
+`kernel_bench/` runs a kernel outside Memgraph, with global `operator new` and
+`delete` replaced so allocations are counted, and with one variant per candidate
+change. It answers whether a cost is the algorithm rather than the database, and
+it measures a fix before anyone edits the module. Variants that are supposed to
+agree assert that they do.
+
+```bash
+cd kernel_bench
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release && cmake --build build
+./build/jaccard_bench 1800 200 10
+```
+
+## Profiling the engine under a procedure
+
+The published image runs Memgraph as uid 101 and most hosts set
+`ptrace_scope=1`, so `perf` cannot attach from the host. Run it inside the
+container instead, where symbols also resolve without a symfs:
+
+```bash
+docker run -d --name harness-memgraph -p 7731:7687 \
+  --cap-add=PERFMON --cap-add=SYS_PTRACE --cap-add=SYS_ADMIN \
+  memgraph/memgraph-mage:3.14.0 --telemetry-enabled=false --log-level=WARNING
+docker exec -u 0 harness-memgraph bash -lc \
+  'apt-get update -qq && apt-get install -y -qq linux-tools-generic'
+docker exec -u 0 -d harness-memgraph bash -lc \
+  '/usr/lib/linux-tools-*/perf record -F 997 -g -p 1 -o /tmp/p.data -- sleep 20'
+```
+
+Use the versioned binary under `/usr/lib/linux-tools-*/`: the `perf` wrapper
+insists on a build matching the host kernel exactly and refuses to run
+otherwise. The images carry frame pointers but no DWARF, so call graphs work
+with `-g` and attribution stops at symbol granularity. Anything the compiler
+inlined needs `kernel_bench` to be broken down further.
+
 ## Adding an algorithm
 
 Add a `Spec` to `specs.py`. It needs a query per engine returning `id` and
@@ -105,3 +169,7 @@ independently.
 | `oracle.py` | NetworkX reference values and modularity |
 | `run.py` | the sweep, writes results JSON |
 | `report.py` | renders markdown from results JSON |
+| `probe/probe_module.cpp` | one procedure per phase of a procedure's work |
+| `probe/probe_py.py` | the same procedures in Python, to price the Python API |
+| `probe/decompose.py` | runs the probe against Cypher and real procedures |
+| `kernel_bench/jaccard_bench.cpp` | all-pairs Jaccard variants with counted allocations |
