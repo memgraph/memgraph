@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "memory/db_arena.hpp"
+#include "metrics/metric_handles.hpp"
 #include "utils/atomic_utils.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
@@ -69,7 +70,7 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   // main_config keeps the mode main started in; SET STORAGE MODE changes only the live one, and a stale analytical
   // mode would build a branch storage without MVCC deltas.
   config.salient.storage_mode = live_mode;
-  // Fresh UUID so no registry aliases main; the NAME stays main's, read live via ReportNameOf, because main can be
+  // Fresh UUID so no registry aliases main; the NAME stays main's, read live via name_source, because main can be
   // renamed.
   config.salient.uuid = utils::UUID{};
   // The branch storage's indexes mirror main's at the fork; an auto-created one would be built under read-only access
@@ -114,40 +115,34 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
   const storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
-  // The branch counts its own deltas, apart from main's gauge.
-  auto delta_gauge = std::make_unique<prometheus::Gauge>();
-  metrics::DatabaseMetricHandles metric_handles{};
-  metric_handles.unreleased_delta_objects = {delta_gauge.get()};
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
       config,
       std::nullopt,
       std::make_unique<storage::PlanInvalidatorDefault>(),
-      metric_handles,
+      metrics::DatabaseMetricHandles{},
       nullptr,
       main.DbArenaPool(),
       nullptr,
       main.GetSharedNameIdMapper(),
-      storage::durability::HistoryBounds{},
-      storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor});
-  branch_storage->ReportNameOf(main);
+      storage::durability::HistoryFloor{},
+      storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor},
+      &main);
 
   // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
-  return std::shared_ptr<BranchCore>(
-      new BranchCore(&main, fork, fork_ts, std::move(delta_gauge), std::move(branch_storage)));
+  return std::shared_ptr<BranchCore>(new BranchCore(&main, fork, fork_ts, std::move(branch_storage)));
 }
 
 BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
-                       std::unique_ptr<prometheus::Gauge> delta_gauge,
                        std::unique_ptr<storage::InMemoryStorage> branch_storage)
     : main_(main),
       fork_(fork),
       fork_ts_(fork_ts),
-      delta_gauge_(std::move(delta_gauge)),
       branch_storage_(std::move(branch_storage)),
       change_filters_(fork.counts.vertices),
-      overlay_index_(fork.vertex_gid_floor) {
+      overlay_index_(fork.vertex_gid_floor),
+      edge_overlay_index_(fork.edge_gid_floor) {
   // Overlays keep base gids and the branch storage's index scans skip entries at or above its own counters, so the
   // counters start at the floors; native gids come from main's counters and raise these again by fetch_max.
   atomic_fetch_max_explicit(&branch_storage_->vertex_id_, fork_.vertex_gid_floor, std::memory_order_acq_rel);

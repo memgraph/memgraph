@@ -235,33 +235,14 @@ TEST(VersioningBranchStorageConfig, OverridesOnlyDurabilityAutoCreationAndPerCom
   EXPECT_TRUE(cfg.salient.items.enable_schema_metadata) << "inherited from main, not forced off";
 }
 
-// What only a live engine shows: the arena, the gauge, and settings that take effect at construction.
+// What only a live branch storage shows: the arena, the gauge, and settings that take effect at construction.
 TEST_F(VersioningBranchCoreConfigTest, BranchStorageSharesMainsArenaButNotItsGaugeAndDefaultsEverythingElseOff) {
   EXPECT_EQ(BranchStorage().DbArenaPool(), pool_.get());
-  EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, nullptr);
   EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, &delta_gauge_);
   EXPECT_TRUE(storage_->config_.salient.items.storage_light_edge);
   EXPECT_FALSE(BranchStorage().config_.salient.items.storage_light_edge) << "heavy while main is light";
   EXPECT_FALSE(BranchStorage().Access(ms::WRITE)->GetTransaction()->commit_lock_narrowing);
   EXPECT_FALSE(static_cast<ms::Storage &>(BranchStorage()).GetInfo().durability_snapshot_enabled);
-}
-
-// Main's gauge counts main's deltas and the core's counts the branch storage's (overlays and native objects), never
-// each other's. The writes stay open so that no release can change a count.
-TEST_F(VersioningBranchCoreTest, MainAndTheBranchCountTheirOwnUnreleasedDeltas) {
-  const double main_before = delta_gauge_.Value();
-  ASSERT_EQ(core_->UnreleasedDeltas(), 0U);
-
-  auto branch_write = BranchStorage().Access(ms::WRITE);
-  branch_write->CreateVertex();
-  const auto branch_after_branch_write = core_->UnreleasedDeltas();
-  EXPECT_GT(branch_after_branch_write, 0U);
-  EXPECT_EQ(delta_gauge_.Value(), main_before) << "a branch write is not main's";
-
-  auto main_write = storage_->Access(ms::WRITE);
-  main_write->CreateVertex();
-  EXPECT_GT(delta_gauge_.Value(), main_before);
-  EXPECT_EQ(core_->UnreleasedDeltas(), branch_after_branch_write) << "a main write is not the branch's";
 }
 
 TEST_F(VersioningBranchCoreTest, BranchStorageSharesMainsNameIdMapperAndReportsMainsName) {
@@ -352,8 +333,8 @@ TEST_F(VersioningBranchCoreTest, BuildMirrorsMainsEnumsWithTheSameIds) {
   }
 }
 
-// An overlay keeps its base gid, and the branch storage's index scans skip entries at or above the engine's own
-// counter, so the counters start at the fork's floors, which also bound what the engine's GC never retires.
+// An overlay keeps its base gid, and the branch storage's index scans skip entries at or above its own counter, so
+// the counters start at the fork's floors, which also bound what the branch storage's GC never retires.
 TEST_F(VersioningBranchCoreTest, GidFloorsComeFromTheForkPointAndSeedTheBranchStorage) {
   EXPECT_EQ(core_->fork_ts(), fork_ts_);
   EXPECT_EQ(&core_->main(), storage_.get());
@@ -403,18 +384,14 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
   EXPECT_FALSE(core_->MayHavePropertyTouched(pid));
   EXPECT_FALSE(core_->MayHavePropertyFieldChange(gid, pid));
   EXPECT_FALSE(core_->MayHaveVertexDeleted(gid));
-  EXPECT_FALSE(core_->MayHaveAnyVertexDeleted());
-  EXPECT_FALSE(core_->MayHaveBaseEdgePropertyChange(gid));
-  EXPECT_FALSE(core_->MayHaveBaseEdgePropertyFieldChange(gid, pid));
-  EXPECT_FALSE(core_->MayHaveBaseEdgeDeleted(gid));
+  EXPECT_FALSE(core_->HasEdgeOverlay(gid));
 
   core_->RecordLabelChange(gid);
   core_->RecordPropertyChange(gid);
-  core_->RecordEdgeChange(gid, ms::EdgeDirection::OUT);
+  core_->edge_overlay_index().GetOrCreate(gid, ms::EdgeRef{gid});
   EXPECT_TRUE(core_->MayHaveLabelChange(gid));
   EXPECT_TRUE(core_->MayHavePropertyChange(gid));
-  EXPECT_TRUE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::OUT));
-  EXPECT_FALSE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::IN)) << "an OUT record is no IN record";
+  EXPECT_TRUE(core_->HasEdgeOverlay(gid));
 }
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
