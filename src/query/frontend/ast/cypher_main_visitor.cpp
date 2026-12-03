@@ -2147,8 +2147,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
     } else if (utils::IsSubtype(clause_type, With::kType)) {
       bool const standalone_tail = std::ranges::contains(standalone_tails, clause);
       if (has_return) {
-        throw SemanticException(standalone_tail ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order: "
-                                                  "RETURN … ORDER BY … SKIP … LIMIT …."
+        throw SemanticException(standalone_tail ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
                                                 : "RETURN can't be put before WITH.");
       }
       check_write_procedure(standalone_tail ? "ORDER BY, SKIP and LIMIT" : "WITH");

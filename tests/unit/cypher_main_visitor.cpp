@@ -7070,9 +7070,7 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseAfterReturn) {
        {"UNWIND [1] AS a RETURN a LIMIT 1 ORDER BY a", "UNWIND [1] AS a RETURN a LIMIT 1 LIMIT 1"}) {
     SCOPED_TRACE(query);
     TestInvalidQueryWithMessage<SemanticException>(
-        query,
-        ast_generator,
-        "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order: RETURN … ORDER BY … SKIP … LIMIT ….");
+        query, ast_generator, "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order.");
   }
   TestInvalidQueryWithMessage<SemanticException>(
       "UNWIND [1] AS a RETURN a WITH a RETURN a", ast_generator, "RETURN can't be put before WITH.");
