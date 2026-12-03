@@ -377,6 +377,19 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
       bool projected_since_with = false;
+      // A projection earlier in this command reads a record a write is about to change. Rows
+      // stream, so without draining them first that write lands before a later row reaches the
+      // projection, and the projection answers with what the write left rather than with what the
+      // clause before it saw. Draining is what orders the two.
+      //
+      // Asked at every clause that writes, including the ones that write through a body of their
+      // own: a subquery or a FOREACH is as much a write of this command as a SET is.
+      auto drain_before_a_write = [&]() {
+        if (!projected_since_with) return;
+        auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
+        input_op = std::make_unique<Accumulate>(std::move(input_op), carried, /*advance_command=*/false);
+        projected_since_with = false;
+      };
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -545,17 +558,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
           } else if (IsWriteClause(clause)) {
-            // A projection earlier in this command reads a record this clause is about to write.
-            // Rows stream, so without draining them first this write lands before a later row
-            // reaches that projection, and the projection answers with what the write left rather
-            // than with what the clause before it saw. Draining is what orders the two.
-            if (projected_since_with) {
-              auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
-              input_op = std::make_unique<Accumulate>(std::move(input_op),
-                                                      carried,
-                                                      /*advance_command=*/false);
-              projected_since_with = false;
-            }
+            drain_before_a_write();
             wrote_since_with = true;
             write_occurred = true;
             plan_and_apply_comprehensions(impl::OriginatingIn(clause, pending_comprehensions));
@@ -636,6 +639,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             input_op = std::make_unique<plan::LoadJsonl>(
                 std::move(input_op), load_jsonl->file_, load_jsonl->configs_, row_sym);
           } else if (auto *foreach = utils::Downcast<query::Foreach>(clause)) {
+            drain_before_a_write();
             wrote_since_with = true;
             write_occurred = true;
             // One set gates both chains, whichever binds the symbols first. Forced: `ForeachCursor::Pull` evaluates
@@ -675,6 +679,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                      std::ranges::to<std::unordered_set<Symbol>>();
             });
             auto const &subquery = single_query_part.subqueries[subquery_id++];
+            if (subquery->writes) drain_before_a_write();
             input_op = HandleSubquery(std::move(input_op),
                                       subquery,
                                       *context.symbol_table,
