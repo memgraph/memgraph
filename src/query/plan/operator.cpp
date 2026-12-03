@@ -6060,20 +6060,11 @@ bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionC
         PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
 
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      auto const read_at = [&](storage::View view) {
-        return of_the_record([&](auto const &record) {
-          return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
-        });
-      };
-
-      auto read = read_at(self_.view_);
-      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
-        // A record this command created is absent at the older view, and the lookups this stands in
-        // for answer such a record by reading it again at the newer one. Answering the same way
-        // keeps the pass from refusing a query that would otherwise return a row. A reference is
-        // still made at the view the lookup would have made it at, below.
-        read = read_at(storage::View::NEW);
-      }
+      // At the view the operator this stands in for reads at, which is the view that operator would
+      // have read the record at. A record absent there is absent to the read being replaced too.
+      auto read = of_the_record([&](auto const &record) {
+        return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, self_.view_);
+      });
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
