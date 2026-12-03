@@ -97,6 +97,39 @@ TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAWeightedShortestExpansion) 
       "RETURN EXISTS { MATCH (x:L)-[*WSHORTEST 2 (e, n | e.w)]->(y:L) } AS e");
 }
 
+/// A comprehension in a returning body reads the records the clauses before it left, including a
+/// node one of those clauses created. Its pattern can only be read at the older view, so the
+/// clause owes it the boundary that puts those writes there.
+TYPED_TEST(QueryExecution, AComprehensionReadsARecordTheWriteBeforeItCreated) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  auto rows = this->Execute("CREATE (a:L)-[:E]->(:L) RETURN size([(a)-[*1..2]->(m:L) | 1]) AS c");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 1);
+}
+
+TYPED_TEST(QueryExecution, AComprehensionReadsACreatedRecordAcrossASubquery) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // The subquery between the write and the comprehension must not lose track of which symbols the
+  // write bound, since that is what decides the comprehension is owed a boundary.
+  auto rows = this->Execute(
+      "CREATE (a:L)-[:E]->(:L) CALL () { MATCH (z) RETURN count(z) AS z } "
+      "RETURN size([(a)-[*1..2]->(m:L) | 1]) AS c, z");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 1);
+}
+
+TYPED_TEST(QueryExecution, AComprehensionReadsWhatAMergeBeforeItCreated) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // A MERGE writes, so it binds its pattern the same way a CREATE does, and a comprehension after
+  // it is owed the same boundary.
+  auto rows = this->Execute("MERGE (b:L) ON CREATE SET b.p = 1 RETURN size([(b)-[*1..2]->(m:L) | 1]) AS c");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 0);
+}
+
 /// The same two rules when an index serves the read. An index is a second copy of what a record
 /// holds, written by the same command, so a scan reading it answers as the scan of a record does.
 ///
