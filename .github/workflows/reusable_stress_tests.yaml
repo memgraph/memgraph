@@ -34,8 +34,6 @@ on:
         default: ''
 
 env:
-  MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-  MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
   INPUT_IMAGE: ${{ inputs.memgraph_image }}
   WORKLOAD_PATH: ${{ inputs.workload }}
   REPLICATION_MODE: ${{ inputs.replication_mode }}
