@@ -15,3 +15,16 @@ add_executable(jaccard_bench jaccard_bench.cpp)
 # Matches how the shipped modules are built: optimised, with frame pointers so
 # the profile is readable.
 target_compile_options(jaccard_bench PRIVATE -O2 -fno-omit-frame-pointer -Wall)
+
+# Builds one large view, as a target for perf and heaptrack. Point
+# MAGE_OLD_INCLUDE at the headers from another revision to compile the same
+# build both ways and compare.
+add_executable(view_build_bench view_build_bench.cpp)
+target_include_directories(view_build_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include)
+target_compile_options(view_build_bench PRIVATE -O2 -g -fno-omit-frame-pointer -Wall)
+
+if(MAGE_OLD_INCLUDE)
+    add_executable(view_build_bench_old view_build_bench.cpp)
+    target_include_directories(view_build_bench_old PRIVATE ${MAGE_OLD_INCLUDE})
+    target_compile_options(view_build_bench_old PRIVATE -O2 -g -fno-omit-frame-pointer)
+endif()
