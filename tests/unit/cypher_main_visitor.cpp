@@ -7080,13 +7080,21 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseAfterReturn) {
 
 TEST_P(CypherMainVisitorTest, StandaloneClauseEndsQuery) {
   auto &ast_generator = *GetParam();
-  for (const auto *query : {"UNWIND [1] AS a ORDER BY a", "UNWIND [1] AS a CREATE (:T {v: a}) LIMIT 1"}) {
+  for (const auto *query : {"UNWIND [1] AS a ORDER BY a",
+                            "UNWIND [1] AS a CREATE (:T {v: a}) LIMIT 1",
+                            "UNWIND [1] AS a CALL (a) { CREATE (:T) } ORDER BY a",
+                            "UNWIND [1, 2] AS a CALL { CREATE (:T) } SKIP 1 LIMIT 1",
+                            "UNWIND [1] AS a CALL (a) { CREATE (t:T) RETURN t } ORDER BY a",
+                            "UNWIND [1] AS a CALL { CREATE (:T) } IN TRANSACTIONS OF 1 ROWS ORDER BY a",
+                            "CALL () { UNWIND [1] AS a CALL (a) { CREATE (:T) } LIMIT 1 } RETURN 1 AS z"}) {
     SCOPED_TRACE(query);
     TestInvalidQueryWithMessage<SemanticException>(
         query, ast_generator, "A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
   TestInvalidQueryWithMessage<SemanticException>(
       "UNWIND [1] AS a WITH a", ast_generator, "Query should either create or update something, or return results!");
+  // A trailing WITH after a writing CALL keeps master's behaviour.
+  EXPECT_NO_THROW(ast_generator.ParseQuery("UNWIND [1] AS a CALL (a) { CREATE (:T) } WITH a"));
 }
 
 TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {

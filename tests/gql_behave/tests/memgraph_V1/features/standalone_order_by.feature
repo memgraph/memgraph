@@ -515,18 +515,13 @@ Feature: Standalone ORDER BY, SKIP, OFFSET and LIMIT clauses
         # A unit test asserts the error text.
         Then an error should be raised
 
-    Scenario: A query cannot end with ORDER BY
+    Scenario: A query cannot end with ORDER BY after a writing CALL subquery
         Given an empty graph
-        And having executed:
-            """
-            CREATE (a:N {k: 1, g: 'a'}), (b:N {k: 2, g: 'b'}), (c:N {k: 3, g: 'a'}), (d:N {k: 4, g: 'b'}), (e:N {k: 5, g: 'a'}),
-                   (:M {k: 9}), (e)-[:R]->(:M {k: 50}), (a)-[:R]->(:M {k: 10})
-            """
         And parameters are:
             | xs | [2, 1] |
         When executing query:
             """
-            UNWIND $xs AS a ORDER BY a
+            UNWIND $xs AS a CALL (a) { CREATE (:T) } ORDER BY a
             """
         # A unit test asserts the error text.
         Then an error should be raised
