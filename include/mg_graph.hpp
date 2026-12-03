@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -65,15 +64,31 @@ class Graph : public GraphView<TSize> {
   /// @param[in] second node id
   ///
   /// @return     Iterator range
+  ///
+  /// Answered from the ordered adjacency of `first`, which is why the view
+  /// orders it: a separate index over node pairs costs an allocation per edge
+  /// in every view, to serve the two algorithms that ask this question.
+  ///
+  /// The query names two nodes rather than a direction, so a directed view
+  /// looks in both of `first`'s adjacency lists. An undirected self loop
+  /// appears twice in one list, so the result is deduplicated.
   std::vector<TSize> GetEdgesBetweenNodes(TSize first, TSize second) const override {
     std::vector<TSize> edge_ids;
-    const auto [range_start, range_end] = nodes_to_edge_.equal_range(std::minmax(first, second));
-    edge_ids.reserve(std::distance(range_start, range_end));
-    for (auto it = range_start; it != range_end; ++it) {
-      if (IsEdgeValid(it->second)) {
-        edge_ids.push_back(it->second);
+    if (first >= nodes_.size() || second >= nodes_.size()) return edge_ids;
+
+    const auto collect = [this, second, &edge_ids](const std::vector<TNeighbour> &adjacency) {
+      auto it = std::lower_bound(adjacency.begin(), adjacency.end(), second, [](const TNeighbour &neighbour, TSize id) {
+        return neighbour.node_id < id;
+      });
+      for (; it != adjacency.end() && it->node_id == second; ++it) {
+        if (IsEdgeValid(it->edge_id)) edge_ids.push_back(it->edge_id);
       }
-    }
+    };
+    collect(neighbours_[first]);
+    collect(in_neighbours_[first]);
+
+    std::sort(edge_ids.begin(), edge_ids.end());
+    edge_ids.erase(std::unique(edge_ids.begin(), edge_ids.end()), edge_ids.end());
     return edge_ids;
   }
 
@@ -223,7 +238,6 @@ class Graph : public GraphView<TSize> {
     edges_.push_back({id, from, to});
     adj_list_[from].push_back(id);
     neighbours_[from].emplace_back(to, id);
-    nodes_to_edge_.insert({std::minmax(from, to), id});
     if (weighted) weights_.push_back(weight);
 
     if (graph_type == GraphType::kUndirectedGraph) {
@@ -233,6 +247,7 @@ class Graph : public GraphView<TSize> {
       in_neighbours_[to].emplace_back(from, id);
     }
 
+    Reorder(from, to);
     return id;
   }
 
@@ -280,12 +295,11 @@ class Graph : public GraphView<TSize> {
       throw mg_exception::InvalidIDException();
     }
 
-    auto it = nodes_to_edge_.find(std::minmax(node_from, node_to));
-    if (it == nodes_to_edge_.end()) {
+    const auto joining = GetEdgesBetweenNodes(node_from, node_to);
+    if (joining.empty()) {
       return;
     }
-
-    auto edge_id = it->second;
+    const auto edge_id = joining.front();
 
     for (auto it = adj_list_[node_from].begin(); it != adj_list_[node_from].end(); ++it) {
       if (edges_[*it].to == node_to || edges_[*it].from == node_to) {
@@ -408,14 +422,48 @@ class Graph : public GraphView<TSize> {
     weights_.clear();
     memgraph_to_inner_id_.clear();
     inner_to_memgraph_id_.clear();
-    nodes_to_edge_.clear();
+    built_ = false;
   }
 
   void SetIsTransactional(bool is_transactional) { is_transactional_ = is_transactional; }
 
   bool IsTransactional() const { return is_transactional_; }
 
+  /// Puts the view in the form its readers expect, which every builder must do
+  /// before handing the view to an algorithm. Idempotent.
+  ///
+  /// Ordering each adjacency list by neighbour id is what lets an algorithm
+  /// intersect or search two of them without sorting them first, and what lets
+  /// the view answer which edges join two nodes without a second index. Edges
+  /// arrive in storage order, so the order cannot be an invariant of insertion
+  /// without making each insertion linear in the node's degree.
+  void Build() {
+    if (built_) return;
+    for (auto &neighbours : neighbours_) std::sort(neighbours.begin(), neighbours.end(), NeighbourLess);
+    for (auto &neighbours : in_neighbours_) std::sort(neighbours.begin(), neighbours.end(), NeighbourLess);
+    for (auto &edges : adj_list_) std::sort(edges.begin(), edges.end());
+    built_ = true;
+  }
+
  private:
+  /// Adjacency order: by neighbour, then by edge, so parallel edges to one
+  /// neighbour sit together and the order is total.
+  static bool NeighbourLess(const TNeighbour &left, const TNeighbour &right) {
+    if (left.node_id != right.node_id) return left.node_id < right.node_id;
+    return left.edge_id < right.edge_id;
+  }
+
+  /// Restores the order after an edge is added to an already built view. Only
+  /// the lists of the two endpoints can have been disturbed.
+  void Reorder(TSize first, TSize second) {
+    if (!built_) return;
+    for (const auto node_id : {first, second}) {
+      std::sort(neighbours_[node_id].begin(), neighbours_[node_id].end(), NeighbourLess);
+      std::sort(in_neighbours_[node_id].begin(), in_neighbours_[node_id].end(), NeighbourLess);
+      std::sort(adj_list_[node_id].begin(), adj_list_[node_id].end());
+    }
+  }
+
   // Constant is used for marking deleted edges.
   // If edge id is equal to constant, edge is deleted.
   static constexpr inline TSize k_deleted_edge_id_ = std::numeric_limits<TSize>::max();
@@ -435,8 +483,7 @@ class Graph : public GraphView<TSize> {
   std::unordered_map<TSize, std::uint64_t> inner_to_memgraph_edge_id_;
   std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_edge_id_;
 
-  std::multimap<std::pair<TSize, TSize>, TSize> nodes_to_edge_;
-
+  bool built_ = false;
   bool is_transactional_;
 };
 }  // namespace mg_graph
