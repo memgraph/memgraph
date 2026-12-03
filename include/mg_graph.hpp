@@ -29,6 +29,11 @@ namespace mg_graph {
 
 enum class GraphType : std::uint8_t { kDirectedGraph, kUndirectedGraph };
 
+/// Whether a view carries a weight for each of its edges. Like directedness,
+/// this is a property of the whole view: a builder decides it before any edge,
+/// and an edge of a weighted view always has a weight.
+enum class Weighted : std::uint8_t { kNo, kYes };
+
 /// Graph representation.
 template <typename TSize = std::uint64_t>
 class Graph : public GraphView<TSize> {
@@ -43,7 +48,8 @@ class Graph : public GraphView<TSize> {
  public:
   /// A view is directed or not as a whole: every builder in the tree decides it
   /// once, before any edge, so an edge does not carry its own.
-  explicit Graph(GraphType graph_type = GraphType::kDirectedGraph) : graph_type_(graph_type) {}
+  explicit Graph(GraphType graph_type = GraphType::kDirectedGraph, Weighted weighted = Weighted::kNo)
+      : graph_type_(graph_type), weighted_(weighted) {}
 
   GraphType Type() const { return graph_type_; }
 
@@ -174,8 +180,13 @@ class Graph : public GraphView<TSize> {
   /// @param[in] edge_id edge ID
   ///
   /// @return double weight
+  /// Throws on an unweighted view, which has no weight to give, and so cannot
+  /// read past the end of an array that was never filled.
   double GetWeight(TSize edge_id) const override {
-    if (edge_id < 0 || edge_id >= edges_.size()) {
+    if (weighted_ == Weighted::kNo) {
+      throw mg_exception::LogicException();
+    }
+    if (edge_id >= edges_.size()) {
       throw mg_exception::InvalidIDException();
     }
     return weights_[edge_id];
@@ -184,7 +195,7 @@ class Graph : public GraphView<TSize> {
   ///
   ///@brief Return true if graph has weights on edges.
   ///
-  bool IsWeighted() const override { return !weights_.empty(); }
+  bool IsWeighted() const override { return weighted_ == Weighted::kYes; }
 
   /// Creates a node.
   ///
@@ -219,9 +230,11 @@ class Graph : public GraphView<TSize> {
   ///
   /// @return new edge’s inner ID
   ///
+  /// `weight` is recorded only by a weighted view, where an edge given none
+  /// carries the default.
   std::optional<TSize> CreateEdge(std::uint64_t memgraph_id_from, std::uint64_t memgraph_id_to,
-                                  std::optional<std::uint64_t> memgraph_edge_id = std::nullopt, bool weighted = false,
-                                  double weight = 0.0) {
+                                  std::optional<std::uint64_t> memgraph_edge_id = std::nullopt,
+                                  std::optional<double> weight = std::nullopt) {
     std::uint64_t edge_id = (!memgraph_edge_id) ? edges_.size() : *memgraph_edge_id;
 
     auto fromOpt = GetInnerNodeIdOpt(memgraph_id_from);
@@ -238,7 +251,7 @@ class Graph : public GraphView<TSize> {
 
     const bool was_built = built_;
     edges_.push_back({id, from, to});
-    if (weighted) weights_.push_back(weight);
+    if (weighted_ == Weighted::kYes) weights_.push_back(weight.value_or(kDefaultWeight));
 
     if (was_built) Rebuild();
     return id;
@@ -413,6 +426,7 @@ class Graph : public GraphView<TSize> {
     inner_to_memgraph_id_.reserve(node_count);
     memgraph_to_inner_id_.reserve(node_count);
     edges_.reserve(edge_count);
+    if (weighted_ == Weighted::kYes) weights_.reserve(edge_count);
     inner_to_memgraph_edge_id_.reserve(edge_count);
   }
 
@@ -563,7 +577,10 @@ class Graph : public GraphView<TSize> {
   // sealed. A map kept per insertion costs an allocation for every edge.
   std::vector<std::pair<std::uint64_t, TSize>> edges_by_memgraph_id_;
 
+  static constexpr double kDefaultWeight = 1.0;
+
   GraphType graph_type_;
+  Weighted weighted_ = Weighted::kNo;
   bool built_ = false;
   bool is_transactional_ = false;
 };

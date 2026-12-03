@@ -165,6 +165,35 @@ TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
   EXPECT_THROW(graph.Build(), mg_exception::LogicException);
 }
 
+TEST(GraphView, EveryEdgeOfAWeightedViewHasAWeight) {
+  // The weight array used to grow only for edges given a weight, while the
+  // read was bounds-checked against the edge count, so a view with one of each
+  // read past the end. A view is weighted or it is not, like it is directed or
+  // it is not, and in a weighted one every edge has a weight.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph, mg_graph::Weighted::kYes);
+  graph.CreateNode(1);
+  graph.CreateNode(2);
+  graph.CreateNode(3);
+  graph.CreateEdge(1, 2, std::nullopt, 2.5);
+  graph.CreateEdge(2, 3);
+  graph.Build();
+
+  ASSERT_TRUE(graph.IsWeighted());
+  EXPECT_DOUBLE_EQ(graph.GetWeight(0), 2.5);
+  EXPECT_DOUBLE_EQ(graph.GetWeight(1), 1.0) << "an edge given no weight carries the default";
+}
+
+TEST(GraphView, AnUnweightedViewHasNoWeightToGive) {
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(1);
+  graph.CreateNode(2);
+  graph.CreateEdge(1, 2);
+  graph.Build();
+
+  EXPECT_FALSE(graph.IsWeighted());
+  EXPECT_THROW(graph.GetWeight(0), mg_exception::LogicException);
+}
+
 TEST(GraphView, WeightsStayWithTheirEdges) {
   const auto graph = mg_generate::BuildWeightedGraph(
       3, {{{0, 1}, 0.5}, {{1, 2}, 2.5}, {{0, 2}, 7.0}}, mg_graph::GraphType::kUndirectedGraph);
