@@ -1534,6 +1534,17 @@ TEST_F(VersioningBranchEngineTest, ADeletesOnlyVertexReadsAsTheBaseExceptForItsD
   before_owner.reset();
 }
 
+TEST_F(VersioningBranchEngineTest, TheTransactionPointsItsAccessorsAtItself) {
+  Fork();
+  auto &ctx = Begin(ms::READ);
+  EXPECT_EQ(ctx.GetTransaction()->branch_ctx, &ctx);
+  EXPECT_EQ(ctx.GetTransaction()->branch_storage_ctx, &ctx);
+  EXPECT_EQ(ctx.historical().GetTransaction()->branch_ctx, &ctx);
+  EXPECT_EQ(ctx.historical().GetTransaction()->branch_storage_ctx, nullptr);
+  EXPECT_EQ(&ctx.branch_storage(), &BranchStorage());
+  EXPECT_EQ(ctx.core(), core_);
+}
+
 TEST_F(VersioningBranchEngineTest, AccessSaysWhyMainWouldNotOpenTheForkPoint) {
   Fork();
   auto const failure = [&] {
