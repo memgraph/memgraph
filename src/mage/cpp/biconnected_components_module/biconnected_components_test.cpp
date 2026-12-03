@@ -10,8 +10,10 @@
 // licenses/APL.txt.
 
 #include <chrono>
+#include <cstdlib>
 #include <random>
 #include <set>
+#include <unordered_set>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -48,6 +50,44 @@ bool CheckBCC(std::vector<std::vector<mg_graph::Edge<>>> user,
   std::ranges::sort(user_bcc_edges);
 
   return user_bcc_edges == correct_bcc_edges_set;
+}
+
+/// Connected components of the graph with one node removed, counted the slow
+/// and obvious way, so the articulation points can be derived independently of
+/// the algorithm under test.
+std::uint64_t ComponentsWithout(const mg_graph::GraphView<> &graph, std::uint64_t removed) {
+  const auto count = graph.Nodes().size();
+  std::vector<bool> seen(count, false);
+  std::uint64_t components = 0;
+  for (std::uint64_t start = 0; start < count; ++start) {
+    if (start == removed || seen[start]) continue;
+    ++components;
+    std::vector<std::uint64_t> pending{start};
+    seen[start] = true;
+    while (!pending.empty()) {
+      const auto node = pending.back();
+      pending.pop_back();
+      for (const auto &neighbour : graph.Neighbours(node)) {
+        if (neighbour.node_id == removed || seen[neighbour.node_id]) continue;
+        seen[neighbour.node_id] = true;
+        pending.push_back(neighbour.node_id);
+      }
+    }
+  }
+  return components;
+}
+
+/// A node is an articulation point when removing it leaves more components
+/// behind than it found, counting only the nodes that remain.
+std::set<std::uint64_t> ArticulationPointsBruteForce(const mg_graph::GraphView<> &graph) {
+  const auto whole = ComponentsWithout(graph, graph.Nodes().size());  // remove nothing
+  std::set<std::uint64_t> points;
+  for (const auto &node : graph.Nodes()) {
+    const auto without = ComponentsWithout(graph, node.id);
+    const auto isolated_by_removal = graph.Neighbours(node.id).empty() ? 1 : 0;
+    if (without > whole - isolated_by_removal) points.insert(node.id);
+  }
+  return points;
 }
 }  // namespace
 
@@ -276,6 +316,64 @@ TEST(BCC, HandmadeArticulationPoint) {
                         {{2, 3}, {2, 4}, {3, 4}},
                         {{4, 5}, {4, 6}, {5, 6}, {5, 8}, {6, 8}},
                         {{6, 9}, {9, 10}, {6, 10}}}));
+}
+
+TEST(BCC, ArticulationPointsAgreeWithRemovingEachNode) {
+  // An independent oracle: a node is an articulation point exactly when taking
+  // it out leaves the rest in more pieces. Small enough graphs to afford it,
+  // enough of them to cover trees, cycles, and graphs with cut vertices.
+  for (unsigned seed = 1; seed <= 40; ++seed) {
+    std::mt19937 rng(seed);
+    const std::size_t nodes = 6 + (seed % 20);
+    const std::size_t edges = nodes + (seed % 11);
+    const auto graph = mg_generate::GenRandomGraph(nodes, edges);
+
+    std::unordered_set<std::uint64_t> articulation_points;
+    std::vector<std::unordered_set<std::uint64_t>> bcc_nodes;
+    bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
+
+    const std::set<std::uint64_t> found(articulation_points.begin(), articulation_points.end());
+    EXPECT_EQ(found, ArticulationPointsBruteForce(*graph)) << "seed " << seed << ", " << nodes << " nodes";
+  }
+}
+
+TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
+  for (unsigned seed = 1; seed <= 20; ++seed) {
+    const auto graph = mg_generate::GenRandomGraph(10 + seed, 20 + seed);
+
+    std::unordered_set<std::uint64_t> articulation_points;
+    std::vector<std::unordered_set<std::uint64_t>> bcc_nodes;
+    const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
+
+    std::multiset<std::uint64_t> placed;
+    for (const auto &component : components) {
+      for (const auto &edge : component) placed.insert(edge.id);
+    }
+    EXPECT_EQ(placed.size(), graph->Edges().size()) << "seed " << seed;
+    for (const auto &edge : graph->Edges()) {
+      EXPECT_EQ(placed.count(edge.id), 1U) << "edge " << edge.id << " at seed " << seed;
+    }
+  }
+}
+
+/// Runs the search on a path and exits, so a stack overflow shows up as the
+/// child's signal rather than as a crash of the test suite.
+[[noreturn]] void RunOnALongPath(std::size_t nodes) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  edges.reserve(nodes - 1);
+  for (std::size_t i = 0; i + 1 < nodes; ++i) edges.emplace_back(i, i + 1);
+  const auto graph = mg_generate::BuildGraph(nodes, edges, mg_graph::GraphType::kUndirectedGraph);
+
+  std::unordered_set<std::uint64_t> articulation_points;
+  std::vector<std::unordered_set<std::uint64_t>> bcc_nodes;
+  const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
+  std::exit(components.size() == nodes - 1 ? 0 : 2);
+}
+
+TEST(BCC, SurvivesALongPath) {
+  // The depth-first search goes as deep as the graph is long, so a path is the
+  // worst case for it.
+  EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(BCC, Performance) {
