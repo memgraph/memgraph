@@ -2410,6 +2410,28 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
   EXPECT_THROW(ast_generator.ParseQuery("SET n[k] += {x: 1}"), SyntaxException);
 }
 
+TEST_P(CypherMainVisitorTest, DynamicPropertyKeyNonStringLiteral) {
+  auto &ast_generator = *GetParam();
+  for (const auto &[text, type] : std::vector<std::pair<std::string, std::string>>{{"SET n[42] = 1", "int"},
+                                                                                   {"SET n.l[0] = 1", "int"},
+                                                                                   {"SET n[-1] = 1", "int"},
+                                                                                   {"SET n[1.5] = 1", "double"},
+                                                                                   {"SET n[true] = 1", "bool"},
+                                                                                   {"SET n[null] = 1", "null"},
+                                                                                   {"REMOVE n[['a']]", "list"},
+                                                                                   {"REMOVE n[{a: 1}]", "map"}}) {
+    try {
+      ast_generator.ParseQuery(text);
+      ADD_FAILURE() << text << " parsed";
+    } catch (const SemanticException &e) {
+      EXPECT_EQ(e.what(), fmt::format("A dynamic property key must be a STRING, got {}.", type)) << text;
+    }
+  }
+  for (const auto *text : {"SET n['a'] = 1", "SET n[k] = 1", "SET n[$p] = 1", "SET n[-k] = 1", "SET ns[0]['q'] = 1"}) {
+    EXPECT_NO_THROW(ast_generator.ParseQuery(text)) << text;
+  }
+}
+
 TEST_P(CypherMainVisitorTest, With) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n AS m RETURN 1"));

@@ -4554,6 +4554,31 @@ SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expr
     throw SyntaxException(
         "SET and REMOVE take a property as 'n.key', '(expression).key' or 'expression[key]', or labels as 'n:Label'.");
   }
+  // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
+  if (!ctx->memberAccess().empty()) {
+    antlr4::tree::ParseTree *key = ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0);
+    // Signs are skipped: stripping folds '-1' into one literal token.
+    while (dynamic_cast<MemgraphCypher::LiteralContext *>(key) == nullptr) {
+      if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(key)) {
+        key = signed_expression->expression2a();
+      } else if (key->children.size() == 1) {
+        key = key->children[0];
+      } else {
+        break;
+      }
+    }
+    if (auto *literal = dynamic_cast<MemgraphCypher::LiteralContext *>(key);
+        literal != nullptr && literal->StringLiteral() == nullptr) {
+      auto type_name = [literal] {
+        if (literal->CYPHERNULL()) return "null";
+        if (literal->booleanLiteral()) return "bool";
+        if (literal->numberLiteral()) return literal->numberLiteral()->integerLiteral() ? "int" : "double";
+        if (literal->listLiteral()) return "list";
+        return "map";
+      };
+      throw SemanticException("A dynamic property key must be a STRING, got {}.", type_name());
+    }
+  }
   return subscript;
 }
 
