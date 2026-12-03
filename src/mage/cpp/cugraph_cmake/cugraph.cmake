@@ -86,7 +86,7 @@ if (MG_ENABLE_CUGRAPH)
   include(rapids-cuda)
   # rapids_cuda_init_architectures() only applies its list via a project() hook
   # that has already run here; without this nvcc builds for sm_75 only.
-  set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;90a-real;100-real;120a-real;120"
+  set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;90a-real;100f-real;120a-real;120"
       CACHE STRING "CUDA architectures for the MAGE cuGraph modules")
   rapids_cuda_init_architectures("${MEMGRAPH_MAGE_PROJECT_NAME}")
   enable_language(CUDA)
