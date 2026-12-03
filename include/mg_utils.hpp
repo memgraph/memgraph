@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 
 #include "_mgp.hpp"
@@ -56,7 +57,7 @@ void CreateGraphNode(mg_graph::Graph<TSize> *graph, mgp_vertex *vertex) {
 ///
 template <typename TSize>
 void CreateGraphEdge(mg_graph::Graph<TSize> *graph, mgp_vertex *source, mgp_vertex *destination, mgp_edge *edge,
-                     bool weighted = false, double weight = 0.0) {
+                     std::optional<double> weight = std::nullopt) {
   // Get Memgraph-internal endpoint node IDs
   auto memgraph_id_from = mgp::vertex_get_id(source).as_int;
   auto memgraph_id_to = mgp::vertex_get_id(destination).as_int;
@@ -64,7 +65,7 @@ void CreateGraphEdge(mg_graph::Graph<TSize> *graph, mgp_vertex *source, mgp_vert
   // Get Memgraph-internal edge ID
   auto memgraph_edge_id = mgp::edge_get_id(edge).as_int;
 
-  graph->CreateEdge(memgraph_id_from, memgraph_id_to, memgraph_edge_id, weighted, weight);
+  graph->CreateEdge(memgraph_id_from, memgraph_id_to, memgraph_edge_id, weight);
 }
 }  // namespace mg_graph
 
@@ -128,7 +129,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
                                                      const mg_graph::GraphType graph_type, bool weighted = false,
                                                      const char *weight_property = nullptr,
                                                      double default_weight = 1.0) {
-  auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type);
+  auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type,
+                                                        weighted ? mg_graph::Weighted::kYes : mg_graph::Weighted::kNo);
   graph->SetIsTransactional(mgp::graph_is_transactional(memgraph_graph));
   graph->Reserve(mgp::graph_approximate_vertex_count(memgraph_graph),
                  mgp::graph_approximate_edge_count(memgraph_graph));
@@ -165,9 +167,10 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
            out_edge = mgp::edges_iterator_next(edges_it)) {
         auto destination = mgp::edge_get_to(out_edge);
 
-        double weight = weighted ? mg_utility::GetNumericProperty(out_edge, weight_property, memory, default_weight)
-                                 : default_weight;
-        mg_graph::CreateGraphEdge(graph.get(), source, destination, out_edge, weighted, weight);
+        const std::optional<double> weight =
+            weighted ? std::optional{mg_utility::GetNumericProperty(out_edge, weight_property, memory, default_weight)}
+                     : std::nullopt;
+        mg_graph::CreateGraphEdge(graph.get(), source, destination, out_edge, weight);
       }
     }
   }
@@ -207,7 +210,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
                                                         mgp_list *subgraph_edges, const mg_graph::GraphType graph_type,
                                                         bool weighted = false, const char *weight_property = nullptr,
                                                         double default_weight = 1.0) {
-  auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type);
+  auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type,
+                                                        weighted ? mg_graph::Weighted::kYes : mg_graph::Weighted::kNo);
 
   ///
   /// Mapping Memgraph in-memory vertices into the graph view
@@ -234,9 +238,10 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
 
     if (subgraph_node_ids.find(source_id) != subgraph_node_ids.end() &&
         subgraph_node_ids.find(destination_id) != subgraph_node_ids.end()) {
-      double weight =
-          weighted ? mg_utility::GetNumericProperty(edge, weight_property, memory, default_weight) : default_weight;
-      mg_graph::CreateGraphEdge(graph.get(), source, destination, edge, weighted, weight);
+      const std::optional<double> weight =
+          weighted ? std::optional{mg_utility::GetNumericProperty(edge, weight_property, memory, default_weight)}
+                   : std::nullopt;
+      mg_graph::CreateGraphEdge(graph.get(), source, destination, edge, weight);
     }
   }
 
