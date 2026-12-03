@@ -919,7 +919,11 @@ TYPED_TEST(InterpreterTest, PlanThatReachesStorageIsRefused) {
   const memgraph::query::frontend::StrippedQuery scanning{"MATCH (n) RETURN 1"};
   const memgraph::query::frontend::StrippedQuery ping{"RETURN 1"};
 
-  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(scanning.stripped_query()); });
+  // On disk the transaction is not snapshot-stable, so its plans sit under a key of their own.
+  auto const scanning_key = std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
+                                ? memgraph::query::NotSnapshotStableKey(scanning)
+                                : scanning.stripped_query();
+  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(scanning_key); });
   ASSERT_TRUE(scanning_plan.has_value());
   plan_cache->WithLock([&](auto &cache) { cache.put(ping.stripped_query(), *scanning_plan); });
 
@@ -2822,7 +2826,10 @@ TYPED_TEST(InterpreterTest, ProcedurePlanReuseAndGenerationInvalidation) {
 // can invalidate, so a reload must leave its cached plan and AST alone.
 TYPED_TEST(InterpreterTest, ModuleFreePlanSurvivesModuleReload) {
   const std::string query = "MATCH (n) RETURN n";
-  const auto key = memgraph::query::frontend::StrippedQuery{query}.stripped_query();
+  const memgraph::query::frontend::StrippedQuery stripped{query};
+  const auto key = std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
+                       ? memgraph::query::NotSnapshotStableKey(stripped)
+                       : stripped.stripped_query();
   auto cached_plan = [&] {
     return this->db->plan_cache()->WithLock([&](auto &cache) {
       auto entry = cache.get(key);
