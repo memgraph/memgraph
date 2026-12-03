@@ -64,7 +64,8 @@ void MirrorMainEnumsIntoBranchStorage(storage::InMemoryStorage &branch_storage, 
             "BranchCore::Build: failed to obtain a database protector for the freshly-built branch "
             "storage while mirroring main's enum definitions -- should be impossible (a null "
             "database_protector_factory_ always resolves to a non-null DefaultDatabaseProtector, storage.cpp).");
-  auto commit_res = unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)));
+  auto commit_res =
+      unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)).without_wal());
   MG_ASSERT(commit_res.has_value(), "BranchCore::Build: enum-definition mirror commit failed.");
 }
 
@@ -104,8 +105,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   config.track_label_counts = false;
   config.experimental_commit_lock_narrowing = false;
   // config.gc stays main's: the branch storage needs its own GC or committed branch deltas are never freed while
-  // another transaction is active. The branch storage is never durable: no WAL, snapshot or recovery (a recovery
-  // failure would Clear() the shared mapper).
+  // another transaction is active. No snapshot or recovery (a recovery failure would Clear() the shared mapper), and no
+  // WAL unless Build makes it a durable branch.
   config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::DISABLED;
   config.durability.snapshot_interval = utils::SchedulerInterval{};
   config.durability.recover_on_startup = false;
@@ -117,9 +118,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   return config;
 }
 
-std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
-                                                                                     const ForkPoint &fork,
-                                                                                     uint64_t fork_ts) {
+std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
+    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, std::optional<uint64_t> branch_id) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -131,7 +131,16 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   }
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
-  const storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
+  storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
+  // A durable branch keeps its WAL in its own directory; BranchStorageConfig's snapshot interval stays empty because no
+  // thread snapshots a branch, whose WAL is all its durable state.
+  if (branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
+                                   storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL) {
+    config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+    config.durability.storage_directory =
+        main.config_.durability.storage_directory / "branches" / std::to_string(*branch_id);
+    config.durability.root_data_directory = config.durability.storage_directory;
+  }
   // The branch counts its own deltas, apart from main's gauge.
   auto delta_gauge = std::make_unique<prometheus::Gauge>();
   metrics::DatabaseMetricHandles metric_handles{};
@@ -149,7 +158,8 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
       storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor});
   branch_storage->ReportNameOf(main);
 
-  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards.
+  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards. Mirror
+  // commits are rebuilt on every build, so they stay out of the branch WAL.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
   return std::shared_ptr<BranchCore>(
@@ -682,6 +692,11 @@ storage::Result<bool> BranchContext::DeleteBaseEdge(const storage::EdgeAccessor 
   // Listed before the delete mark, so a visible delete mark is always found from both endpoints. The edge overlay is
   // the only write: no endpoint overlay is touched, so deletes of different edges at one vertex never conflict.
   ListBaseEdgeDelete(overlays(), from.Gid(), to.Gid(), edge_overlay);
+  // Recorded before the delete mark, so a committed delete mark always has its WAL record. The commit emits a record
+  // only for an edge whose delete mark delta this transaction wrote, so one left by a conflicting or no-op delete is
+  // inert.
+  transaction_.RecordBaseEdgeDelete(edge_overlay->gid,
+                                    {.from_gid = from.Gid(), .to_gid = to.Gid(), .edge_type_id = base_edge.EdgeType()});
   // As stock: the conflict check comes before the deleted one, so a delete this transaction cannot build on is a
   // SERIALIZATION_ERROR and one it can (its own, or committed before it began) a no-op.
   auto const deleted = overlay::MarkEdgeDeleted(&transaction_, edge_overlay);
