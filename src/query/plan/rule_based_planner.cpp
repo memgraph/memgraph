@@ -1037,38 +1037,15 @@ std::unique_ptr<LogicalOperator> PlanProjectionAndOrdering(std::unique_ptr<Logic
 
 namespace {
 
-/// Whether a plan reaches a variable-length expansion, which reads at View::OLD wherever it is planned.
-bool ReadsAVariableLengthExpansion(LogicalOperator &op) {
-  class Finder final : public HierarchicalLogicalOperatorVisitor {
-   public:
-    using HierarchicalLogicalOperatorVisitor::PostVisit;
-    using HierarchicalLogicalOperatorVisitor::PreVisit;
-    using HierarchicalLogicalOperatorVisitor::Visit;
-
-    bool Visit(Once & /*unused*/) override { return true; }
-
-    bool PreVisit(ExpandVariable & /*unused*/) override {
-      found = true;
-      return false;
-    }
-
-    bool found = false;
-  };
-
-  auto finder = Finder{};
-  op.Accept(finder);
-  return finder.found;
-}
-
-/// Whether a branch of this body reads at View::OLD because of an expansion it holds. Asked of the planned branches,
-/// because a branch written as a nested body settles its own views while it is planned.
-bool ABranchReadsAPinnedExpansion(const ReturnBodyContext &body) {
+/// Whether a branch of this body is a read that serves no view but the older one, and so is owed an
+/// AdvanceCommand. Asked of the planned branches, for the reason @c OnlyServesTheOlderView gives.
+bool ABranchIsOwedAnAdvance(const ReturnBodyContext &body) {
   using BodyPosition = ReturnBodyContext::BodyPosition;
-  auto const reads_one = [](auto const &branch) { return branch.op && ReadsAVariableLengthExpansion(*branch.op); };
+  auto const owed = [](auto const &branch) { return branch.op && OnlyServesTheOlderView(*branch.op); };
   for (auto const position : {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere}) {
     auto const &at = body.branches_at(position);
-    if (std::ranges::any_of(at.subqueries, reads_one)) return true;
-    if (std::ranges::any_of(at.comprehensions, reads_one)) return true;
+    if (std::ranges::any_of(at.subqueries, owed)) return true;
+    if (std::ranges::any_of(at.comprehensions, owed)) return true;
   }
   return false;
 }
@@ -1226,7 +1203,7 @@ std::unordered_set<Symbol> CollectPatternComprehensionSymbols(const std::vector<
 storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
                                        const std::unordered_set<Symbol> &bound_symbols,
                                        const std::unordered_set<Symbol> &write_bound_symbols) {
-  if (!HasVariableLengthExpansion(pc)) return preferred;
+  if (!OnlyServesTheOlderView(pc)) return preferred;
   // View::OLD cannot see a node a write clause of this query part bound, and View::NEW is not available here.
   auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
     return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
@@ -1338,7 +1315,7 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
   // it is. A branch of this body that is held at the older view is the exception: it reads the state the clauses
   // before it left, and only the command moving on puts that write there.
   const ReturnBodyContext body(ret.body_, symbol_table, bound_symbols, storage, &subquery_ctx);
-  bool const advance_command = is_write && ABranchReadsAPinnedExpansion(body);
+  bool const advance_command = is_write && ABranchIsOwedAnAdvance(body);
   return GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 }
 
