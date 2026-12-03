@@ -385,9 +385,13 @@ TEST_F(VersioningGatedTest, BranchTransactionSetupTimesOutBehindAQueuedUniqueReq
   unique.join();
 }
 
-// The session commits through the branch transaction, which publishes its base deletes: the interpreter's COMMIT of an
-// explicit branch transaction.
-TEST_F(VersioningGatedTest, BranchSessionCommitPublishesTheBaseDeletes) {
+// The base vertices the branch deleted, as a fresh reader sees them.
+static uint64_t DeletedAsOfNow(memgraph::versioning::BranchCore &core) {
+  return core.Access(memgraph::storage::StorageAccessType::READ)->DeletedBaseVertexCount(memgraph::storage::View::OLD);
+}
+
+// A delete counts for readers once the explicit branch transaction commits.
+TEST_F(VersioningGatedTest, BranchSessionCommitMakesTheBaseDeletesVisible) {
   faker.Interpret("CREATE (:V), (:V)");
   Fork();
   auto const core = faker.interpreter.current_db_.branch_core();
@@ -397,15 +401,15 @@ TEST_F(VersioningGatedTest, BranchSessionCommitPublishesTheBaseDeletes) {
   auto *const ctx = faker.interpreter.current_db_.execution_db_accessor_->branch_context();
   ASSERT_NE(ctx, nullptr);
   ASSERT_TRUE(ctx->DeleteBaseVertex(memgraph::storage::Gid::FromUint(0), true).value());
-  EXPECT_EQ(core->BaseDeletes(), (memgraph::versioning::ObjectCounts{0, 0})) << "published by the commit";
+  EXPECT_EQ(DeletedAsOfNow(*core), 0U) << "visible after the commit";
   faker.Interpret("COMMIT");
 
-  EXPECT_EQ(core->BaseDeletes(), (memgraph::versioning::ObjectCounts{1, 0}));
+  EXPECT_EQ(DeletedAsOfNow(*core), 1U);
 }
 
-// DbAccessor::PeriodicCommit on a branch transaction commits through the branch transaction: each batch publishes only
-// the deletes made since the previous one.
-TEST_F(VersioningGatedTest, BranchPeriodicCommitPublishesEachBatchsBaseDeletes) {
+// DbAccessor::PeriodicCommit on a branch transaction commits through the branch transaction: each batch's deletes
+// become visible with it.
+TEST_F(VersioningGatedTest, BranchPeriodicCommitMakesEachBatchsBaseDeletesVisible) {
   faker.Interpret("CREATE (:V), (:V)");
   Fork();
   auto &current_db = faker.interpreter.current_db_;
@@ -416,10 +420,10 @@ TEST_F(VersioningGatedTest, BranchPeriodicCommitPublishesEachBatchsBaseDeletes) 
   auto &ctx = *current_db.execution_db_accessor_->branch_context();
   ASSERT_TRUE(ctx.DeleteBaseVertex(gid(0), true).value());
   ASSERT_TRUE(current_db.execution_db_accessor_->PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
-  EXPECT_EQ(core->BaseDeletes(), (memgraph::versioning::ObjectCounts{1, 0}));
+  EXPECT_EQ(DeletedAsOfNow(*core), 1U);
 
   ASSERT_TRUE(ctx.DeleteBaseVertex(gid(1), true).value());
   ASSERT_TRUE(ctx.PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   current_db.CleanupDBTransaction(false);
-  EXPECT_EQ(core->BaseDeletes(), (memgraph::versioning::ObjectCounts{2, 0})) << "the first batch counted once";
+  EXPECT_EQ(DeletedAsOfNow(*core), 2U);
 }
