@@ -55,6 +55,8 @@ using ::testing::UnorderedElementsAre;
 const std::filesystem::path kStorageDirectory{std::filesystem::temp_directory_path() / "versioning_branch_wal"};
 // The DBMS durability KVStore that versioning requires for the branch ledger.
 const std::filesystem::path kKvDirectory{std::filesystem::temp_directory_path() / "versioning_branch_wal_kv"};
+// The database's directory relative to the DBMS root, which keys its ledger in the KVStore.
+const std::filesystem::path kRelDir{"versioning_branch_wal"};
 
 struct Options {
   bool properties_on_edges{true};
@@ -220,7 +222,8 @@ class VersioningBranchWalTest : public ::testing::Test {
 };
 
 struct Fixture {
-  explicit Fixture(Options options = {}) : kv{kKvDirectory}, db{MakeConfig(options), &kv}, arena_scope{&db.Arena()} {
+  explicit Fixture(Options options = {})
+      : kv{kKvDirectory}, db{MakeConfig(options), &kv, kRelDir}, arena_scope{&db.Arena()} {
     base = CreateBase(db, options.properties_on_edges, options.loop, options.hub_edges);
     EXPECT_TRUE(db.version_store()->CreateBranch("b").has_value());
     auto const listing = db.version_store()->Get("b");
@@ -320,7 +323,7 @@ TEST_F(VersioningBranchWalTest, NativeEdgeOnAnOverlayIsAStockCreateEdge) {
   uint64_t native_vertex = 0;
   auto const out = RunBranch([&](Fixture &f) {
     BranchTxn(*f.core, [&](mv::BranchContext &c) {
-      auto overlay = c.StorageVertex(f.base.v2);
+      auto overlay = c.FindStorageVertex(f.base.v2);
       ASSERT_TRUE(overlay.has_value());
       auto vertex = c.CreateVertex();
       native_vertex = vertex.Gid().AsUint();
@@ -561,7 +564,7 @@ TEST_F(VersioningBranchWalTest, EnumMirrorStaysOutOfTheBranchWal) {
   uint64_t id = 0;
   {
     memgraph::kvstore::KVStore kv{kKvDirectory};
-    memgraph::dbms::Database db{MakeConfig(), &kv};
+    memgraph::dbms::Database db{MakeConfig(), &kv, kRelDir};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
     {
       auto unique = db.UniqueAccess();
