@@ -8,6 +8,9 @@ export PIP_BREAK_SYSTEM_PACKAGES=1
 
 local_cache_host=${MGDEPS_CACHE_HOST_PORT:-mgdeps-cache:8000}
 WGET_TIMEOUT=60
+# uv defaults to a 30s HTTP timeout and 3 retries, which is too tight for a slow PyPI.
+export UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT:-120}
+export UV_HTTP_RETRIES=${UV_HTTP_RETRIES:-8}
 use_cache=true
 if [[ "${local_cache_host%:*}" == "false" ]]; then
   use_cache=false

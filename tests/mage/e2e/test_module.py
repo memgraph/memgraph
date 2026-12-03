@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Dict, List
 
@@ -25,6 +26,8 @@ class TestConstants:
     INPUT_FILE = "input.cyp"
     OUTPUT = "output"
     QUERY = "query"
+    RETRIES = "retries"
+    RETRY_DELAY_SEC = 5
     TEST_FILE = "test.yml"
     FILENAME_PLACEHOLDER = "_file"
     TEST_MODULE_DIR_SUFFIX = "_test"
@@ -165,6 +168,20 @@ def _execute_cyphers(input_cyphers: List[str], db: Memgraph):
         db.execute(query)
 
 
+def _fetch_with_retries(query: str, db: Memgraph, retries: int) -> List:
+    """
+    Run a read query, retrying on failure. Tests that depend on an external service opt in with `retries`.
+    """
+    for attempt in range(retries + 1):
+        try:
+            return list(db.execute_and_fetch(query))
+        except Exception as e:
+            if attempt == retries:
+                raise
+            print(f"Query failed (attempt {attempt + 1}/{retries + 1}), retrying: {e}")
+            time.sleep(TestConstants.RETRY_DELAY_SEC * (attempt + 1))
+
+
 def _run_test(test_dict: Dict, db: Memgraph):
     """
     Run queries on Memgraph and compare them to expected results stored in test_dict
@@ -177,7 +194,7 @@ def _run_test(test_dict: Dict, db: Memgraph):
         pytest.fail("Test file has no valid format.")
 
     if output_test:
-        result_query = list(db.execute_and_fetch(test_query))
+        result_query = _fetch_with_retries(test_query, db, test_dict.get(TestConstants.RETRIES, 0))
 
         result = _replace(result_query, Node)
 
