@@ -74,6 +74,10 @@ target_link_libraries(${test_prefix}expression_lowering mg-query)
 if(MG_ENTERPRISE)
     add_benchmark(query/property_permission.cpp)
     target_link_libraries(${test_prefix}property_permission mg-query mg-glue mg-auth)
+
+    # Run by hand: GidTable lookups against the sharded map they replaced.
+    add_local_benchmark(versioning_overlay_lookup.cpp)
+    target_link_libraries(${test_prefix}versioning_overlay_lookup mg::versioning mg::storage mg-memory-utils)
 endif()
 
 add_benchmark(query/planner.cpp)

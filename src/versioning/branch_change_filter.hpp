@@ -20,7 +20,6 @@
 #include <memory>
 
 #include "absl/hash/hash.h"
-#include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/vertex_row_filter.hpp"
 
@@ -52,13 +51,10 @@ class BranchChangeFilters {
   explicit BranchChangeFilters(uint64_t base_vertex_count)
       : property_(kFilterWords),
         label_(kFilterWords),
-        edge_(kFilterWords),
         property_field_(PropertyFieldWords(base_vertex_count)),
         deleted_(kFilterWords),
         vertex_change_(kFilterWords),
-        vertex_dropped_(kFilterWords),
-        base_edge_property_(kFilterWords),
-        base_edge_deleted_(kFilterWords) {}
+        vertex_dropped_(kFilterWords) {}
 
   BranchChangeFilters(const BranchChangeFilters &) = delete;
   BranchChangeFilters &operator=(const BranchChangeFilters &) = delete;
@@ -102,12 +98,6 @@ class BranchChangeFilters {
     return property_field_.MayContain(storage::Gid::FromUint(CombineGidProp(gid, pid)));
   }
 
-  // Call for BOTH endpoints of a changed edge: the from-vertex with OUT, the to-vertex with IN. A direction is a key of
-  // its own, so an OUT read does not probe a vertex that only gained an IN edge.
-  void RecordEdgeChange(storage::Gid endpoint_gid, storage::EdgeDirection direction) {
-    edge_.Insert(EdgeKey(endpoint_gid, direction));
-  }
-
   void RecordVertexDeleted(storage::Gid gid) {
     deleted_.Insert(gid);
     vertex_change_.Insert(gid);
@@ -140,37 +130,8 @@ class BranchChangeFilters {
 
   [[nodiscard]] bool MayHavePropertyChange(storage::Gid gid) const noexcept { return property_.MayContain(gid); }
 
-  [[nodiscard]] bool MayHaveEdgeChange(storage::Gid gid, storage::EdgeDirection direction) const noexcept {
-    return edge_.MayContain(EdgeKey(gid, direction));
-  }
-
-  // Keyed by the EDGE's gid (a different gid space): own filters and pid gate.
-  void RecordBaseEdgeProperty(storage::Gid edge_gid, storage::PropertyId pid) {
-    base_edge_property_.Insert(edge_gid);
-    edge_pid_gate_[PidWord(pid)].fetch_or(PidBit(pid), std::memory_order_release);
-  }
-
-  void RecordBaseEdgeDeleted(storage::Gid edge_gid) { base_edge_deleted_.Insert(edge_gid); }
-
-  [[nodiscard]] bool MayHaveBaseEdgePropertyChange(storage::Gid edge_gid) const noexcept {
-    return base_edge_property_.MayContain(edge_gid);
-  }
-
-  [[nodiscard]] bool MayHaveBaseEdgePropertyFieldChange(storage::Gid edge_gid, storage::PropertyId pid) const noexcept {
-    if ((edge_pid_gate_[PidWord(pid)].load(std::memory_order_acquire) & PidBit(pid)) == 0) return false;
-    return base_edge_property_.MayContain(edge_gid);
-  }
-
-  [[nodiscard]] bool MayHaveBaseEdgeDeleted(storage::Gid edge_gid) const noexcept {
-    return base_edge_deleted_.MayContain(edge_gid);
-  }
-
  private:
   using LazyGidFilter = storage::LazyGidFilter;
-
-  [[nodiscard]] static storage::Gid EdgeKey(storage::Gid gid, storage::EdgeDirection direction) noexcept {
-    return storage::Gid::FromUint((gid.AsUint() << 1U) | (direction == storage::EdgeDirection::IN ? 1U : 0U));
-  }
 
   // A real hash, not an XOR: XOR of small structured integers collides systematically.
   [[nodiscard]] static uint64_t CombineGidProp(storage::Gid gid, storage::PropertyId pid) noexcept {
@@ -189,18 +150,14 @@ class BranchChangeFilters {
   [[nodiscard]] static uint64_t PidBit(storage::PropertyId pid) noexcept { return GateBit(pid.AsUint()); }
 
   std::array<std::atomic<uint64_t>, kPidGateBits / 64> pid_gate_{};
-  std::array<std::atomic<uint64_t>, kPidGateBits / 64> edge_pid_gate_{};
   std::array<std::atomic<uint64_t>, kPidGateBits / 64> label_touched_gate_{};
   std::atomic<bool> any_vertex_deleted_{false};
   LazyGidFilter property_;
   LazyGidFilter label_;
-  LazyGidFilter edge_;
   LazyGidFilter property_field_;
   LazyGidFilter deleted_;
   LazyGidFilter vertex_change_;
   LazyGidFilter vertex_dropped_;
-  LazyGidFilter base_edge_property_;
-  LazyGidFilter base_edge_deleted_;
 };
 
 }  // namespace memgraph::versioning
