@@ -15,7 +15,9 @@
 /// about how the adjacency is stored and survive a change of representation.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -196,6 +198,59 @@ TEST(GraphView, AdjacencyIsSortedByNeighbourId) {
     for (const auto &neighbour : graph->Neighbours(node.id)) ids.push_back(neighbour.node_id);
     EXPECT_TRUE(std::ranges::is_sorted(ids)) << "adjacency of node " << node.id << " is not sorted";
   }
+}
+
+/// Two procedures can run at once, each building its own view, and one view can
+/// be read by several threads. Neither may mutate anything shared, which is why
+/// the view is sealed by its builder rather than finished lazily on first read.
+/// Run this under the thread sanitiser for the claim to mean anything.
+TEST(GraphViewConcurrency, OneSealedViewIsSafeToReadFromManyThreads) {
+  const auto graph = mg_generate::GenRandomGraph(400, 2000, mg_graph::GraphType::kUndirectedGraph);
+
+  std::size_t expected = 0;
+  for (const auto &node : graph->Nodes()) expected += graph->Neighbours(node.id).size();
+
+  constexpr int kReaders = 8;
+  std::vector<std::size_t> seen(kReaders, 0);
+  std::vector<std::thread> readers;
+  readers.reserve(kReaders);
+  for (int reader = 0; reader < kReaders; ++reader) {
+    readers.emplace_back([&graph, &seen, reader] {
+      std::size_t total = 0;
+      for (const auto &node : graph->Nodes()) {
+        total += graph->Neighbours(node.id).size();
+        for (const auto &neighbour : graph->Neighbours(node.id)) {
+          total += graph->GetEdgesBetweenNodes(node.id, neighbour.node_id).empty() ? 1 : 0;
+          total += graph->GetMemgraphNodeId(node.id) == node.id ? 0 : 1;
+        }
+      }
+      seen[reader] = total;
+    });
+  }
+  for (auto &reader : readers) reader.join();
+
+  for (int reader = 0; reader < kReaders; ++reader) {
+    EXPECT_EQ(seen[reader], expected) << "reader " << reader << " saw a different graph";
+  }
+}
+
+TEST(GraphViewConcurrency, ViewsBuiltConcurrentlyAgree) {
+  constexpr int kBuilders = 8;
+  std::vector<std::size_t> degree_sums(kBuilders, 0);
+  std::vector<std::thread> builders;
+  builders.reserve(kBuilders);
+  for (int builder = 0; builder < kBuilders; ++builder) {
+    builders.emplace_back([&degree_sums, builder] {
+      const auto graph =
+          mg_generate::BuildGraph(5, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}}, mg_graph::GraphType::kUndirectedGraph);
+      std::size_t total = 0;
+      for (const auto &node : graph->Nodes()) total += graph->Neighbours(node.id).size();
+      degree_sums[builder] = total;
+    });
+  }
+  for (auto &builder : builders) builder.join();
+
+  for (const auto sum : degree_sums) EXPECT_EQ(sum, 10U);
 }
 
 }  // namespace
