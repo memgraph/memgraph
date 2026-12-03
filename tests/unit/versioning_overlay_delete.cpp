@@ -9,9 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Stock DeleteVertex on an overlay, MarkEdgeDeleted (overlay_mark_deleted.hpp) and the collection pass that keeps a
-// deleted overlay alive (the ctor's RetainedGidFloors). Overlays are heap objects outside vertices_/edges_ with no
-// delta, as a branch creates them.
+// Stock DeleteVertex on an overlay, the stock delete of a claimed edge overlay between two vertex overlays
+// (its entries put into both adjacencies, then DetachDelete) and the collection pass that keeps a deleted overlay alive
+// (the ctor's RetainedGidFloors). Overlays are heap objects outside vertices_/edges_ with no delta, as a branch creates
+// them.
 
 #include <algorithm>
 #include <functional>
@@ -30,11 +31,9 @@
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "tests/test_commit_args_helper.hpp"
-#include "versioning/overlay_mark_deleted.hpp"
 #include "versioning/overlay_state.hpp"
 
 namespace ms = memgraph::storage;
-namespace overlay = memgraph::versioning::overlay;
 
 namespace {
 
@@ -61,7 +60,7 @@ std::unique_ptr<ms::InMemoryStorage> MakeStorage(bool floors) {
                                                                 nullptr,
                                                                 nullptr,
                                                                 nullptr,
-                                                                memgraph::storage::durability::HistoryBounds{},
+                                                                memgraph::storage::durability::HistoryFloor{},
                                                                 ms::RetainedGidFloors{.vertex = kFloor, .edge = kFloor})
                         : std::make_unique<ms::InMemoryStorage>(config);
   if (floors) {
@@ -71,14 +70,24 @@ std::unique_ptr<ms::InMemoryStorage> MakeStorage(bool floors) {
   return storage;
 }
 
-class MarkDeletedTest : public testing::Test {
+class OverlayDeleteTest : public testing::Test {
  protected:
   void SetUp() override {
     storage = MakeStorage(true);
     type = storage->NameToEdgeType("T");
     vertex = std::make_unique<ms::Vertex>(ms::Gid::FromUint(7), nullptr);
     other = std::make_unique<ms::Vertex>(ms::Gid::FromUint(8), nullptr);
-    edge = std::make_unique<ms::Edge>(ms::Gid::FromUint(9), nullptr);
+    third = std::make_unique<ms::Vertex>(ms::Gid::FromUint(10), nullptr);
+    edge = MakeEdge(9, other.get());
+    sibling = MakeEdge(11, third.get());
+  }
+
+  // An edge overlay from `vertex` to `to`, with its entries in both adjacencies as a branch's delete leaves them.
+  std::unique_ptr<ms::Edge> MakeEdge(uint64_t gid, ms::Vertex *to) {
+    auto made = std::make_unique<ms::Edge>(ms::Gid::FromUint(gid), nullptr);
+    vertex->out_edges.emplace_back(type, to, ms::EdgeRef{made.get()});
+    to->in_edges.emplace_back(type, vertex.get(), ms::EdgeRef{made.get()});
+    return made;
   }
 
   std::unique_ptr<Acc> Writer() { return storage->Access(ms::WRITE, kSnapshot, std::nullopt); }
@@ -104,6 +113,15 @@ class MarkDeletedTest : public testing::Test {
         .has_value();
   }
 
+  // Stock delete of a claimed edge overlay: whether it deleted one.
+  ms::Result<bool> DeleteEdge(Acc &acc, ms::Edge *victim, ms::Vertex *to) {
+    auto edge_accessor =
+        ms::EdgeAccessor{ms::EdgeRef{victim}, type, vertex.get(), to, storage.get(), acc.GetTransaction()};
+    auto deleted = acc.DetachDelete({}, {&edge_accessor}, false);
+    if (!deleted) return std::unexpected{deleted.error()};
+    return deleted->has_value() && !(*deleted)->second.empty();
+  }
+
   // Stock non-detach DeleteVertex, as a branch deletes a vertex overlay.
   ms::Result<bool> DeleteVertex(Acc &acc) {
     auto overlay_vertex = ms::VertexAccessor{vertex.get(), storage.get(), acc.GetTransaction()};
@@ -112,8 +130,12 @@ class MarkDeletedTest : public testing::Test {
     return deleted->has_value();
   }
 
-  Op MarkEdgeDeletedOp() {
-    return [this](Acc &acc) { return ErrorOf(overlay::MarkEdgeDeleted(acc.GetTransaction(), edge.get())); };
+  Op DeleteEdgeOp() {
+    return [this](Acc &acc) { return ErrorOf(DeleteEdge(acc, edge.get(), other.get())); };
+  }
+
+  Op DeleteSiblingEdgeOp() {
+    return [this](Acc &acc) { return ErrorOf(DeleteEdge(acc, sibling.get(), third.get())); };
   }
 
   Op SetEdgePropertyOp() {
@@ -138,27 +160,34 @@ class MarkDeletedTest : public testing::Test {
 
   std::unique_ptr<ms::InMemoryStorage> storage;
   ms::EdgeTypeId type;
-  std::unique_ptr<ms::Vertex> vertex, other;
-  std::unique_ptr<ms::Edge> edge;
+  std::unique_ptr<ms::Vertex> vertex, other, third;
+  std::unique_ptr<ms::Edge> edge, sibling;
 };
 
-class MarkDeletedLifecycle : public MarkDeletedTest, public testing::WithParamInterface<bool> {};
+class OverlayDeleteLifecycle : public OverlayDeleteTest, public testing::WithParamInterface<bool> {};
 
 }  // namespace
 
-// A delete mark commits (surviving collection, deleted for new snapshots, visible to older ones, edge count untouched)
-// or aborts (overlay and count restored).
-TEST_P(MarkDeletedLifecycle, VertexAndEdgeMarkDeletedCommitOrAbort) {
+// An edge delete pops the claimed entries and counts the edge down once; it commits (surviving collection, deleted for
+// new snapshots, visible to older ones) or aborts (overlay, entries and count restored). The vertex delete then finds
+// no adjacency left.
+TEST_P(OverlayDeleteLifecycle, VertexAndEdgeDeleteCommitOrAbort) {
   bool const commit = GetParam();
   auto const count = storage->edge_count_.load();
   auto old_reader = Reader();
   {
     auto writer = Writer();
+    ASSERT_EQ(ErrorOf(DeleteVertex(*writer)), Err{ms::Error::VERTEX_HAS_EDGES}) << "the claimed entries are edges";
+    ASSERT_EQ(DeleteEdge(*writer, edge.get(), other.get()), ms::Result<bool>{true});
+    ASSERT_EQ(DeleteEdge(*writer, sibling.get(), third.get()), ms::Result<bool>{true});
     ASSERT_EQ(DeleteVertex(*writer), ms::Result<bool>{true});
-    ASSERT_EQ(ErrorOf(overlay::MarkEdgeDeleted(writer->GetTransaction(), edge.get())), Err{});
     EXPECT_FALSE(VertexLive(*writer));
     EXPECT_FALSE(EdgeLive(*writer));
-    EXPECT_EQ(storage->edge_count_.load(), count);
+    EXPECT_TRUE(vertex->out_edges.empty());
+    EXPECT_TRUE(other->in_edges.empty());
+    EXPECT_EQ(storage->edge_count_.load(), count - 2) << "stock counts each edge down once";
+    EXPECT_EQ(DeleteEdge(*writer, edge.get(), other.get()), ms::Result<bool>{false}) << "already deleted";
+    EXPECT_EQ(storage->edge_count_.load(), count - 2);
     if (commit) {
       Commit(*writer);
     } else {
@@ -172,22 +201,42 @@ TEST_P(MarkDeletedLifecycle, VertexAndEdgeMarkDeletedCommitOrAbort) {
 
   EXPECT_EQ(vertex->deleted(), commit);
   EXPECT_EQ(edge->deleted(), commit);
+  EXPECT_EQ(vertex->out_edges.size(), commit ? 0U : 2U) << "an abort restores the claimed entries";
+  EXPECT_EQ(other->in_edges.size(), commit ? 0U : 1U);
   auto reader = Reader();
   EXPECT_EQ(VertexLive(*reader), !commit);
   EXPECT_EQ(EdgeLive(*reader), !commit);
-  EXPECT_EQ(storage->edge_count_.load(), count);
+  EXPECT_EQ(storage->edge_count_.load(), commit ? count - 2 : count);
 }
 
-INSTANTIATE_TEST_SUITE_P(CommitOrAbort, MarkDeletedLifecycle, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(CommitOrAbort, OverlayDeleteLifecycle, testing::Bool());
 
-TEST_F(MarkDeletedTest, ConcurrentWritersOfTheSameOverlayConflict) {
-  Conflict(MarkEdgeDeletedOp(), MarkEdgeDeletedOp());
-  Conflict(MarkEdgeDeletedOp(), SetEdgePropertyOp());
-  Conflict(SetEdgePropertyOp(), MarkEdgeDeletedOp());
+TEST_F(OverlayDeleteTest, AbortThenDeleteAgainDeletesTheEdge) {
+  {
+    auto writer = Writer();
+    ASSERT_EQ(DeleteEdge(*writer, edge.get(), other.get()), ms::Result<bool>{true});
+    writer->Abort();
+  }
+  auto writer = Writer();
+  EXPECT_EQ(DeleteEdge(*writer, edge.get(), other.get()), ms::Result<bool>{true});
+  EXPECT_FALSE(EdgeLive(*writer));
+  Commit(*writer);
+  EXPECT_TRUE(vertex->out_edges.size() == 1U && other->in_edges.empty());
+}
+
+TEST_F(OverlayDeleteTest, ConcurrentWritersOfTheSameOverlayConflict) {
+  Conflict(DeleteEdgeOp(), DeleteEdgeOp());
+  Conflict(DeleteEdgeOp(), SetEdgePropertyOp());
+  Conflict(SetEdgePropertyOp(), DeleteEdgeOp());
+}
+
+// As on main, a delete writes both endpoints, so another edge at the same vertex conflicts.
+TEST_F(OverlayDeleteTest, DeletesOfDifferentEdgesAtOneVertexConflict) {
+  Conflict(DeleteEdgeOp(), DeleteSiblingEdgeOp());
 }
 
 // With floors, collection retires native objects (gid >= floor) as on main while keeping the overlays.
-TEST(MarkDeletedCollection, ANativeObjectIsRetiredWithOrWithoutFloors) {
+TEST(OverlayDeleteCollection, ANativeObjectIsRetiredWithOrWithoutFloors) {
   for (bool const floors : {false, true}) {
     SCOPED_TRACE(floors);
     auto storage = MakeStorage(floors);

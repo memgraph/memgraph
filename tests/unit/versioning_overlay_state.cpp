@@ -23,6 +23,8 @@
 #include <gtest/gtest.h>
 
 #include "storage/v2/edge.hpp"
+#include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/edge_ref.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
@@ -32,7 +34,6 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/atomic_utils.hpp"
 #include "utils/bound.hpp"
-#include "versioning/overlay_mark_deleted.hpp"
 #include "versioning/overlay_state.hpp"
 
 namespace ms = memgraph::storage;
@@ -243,7 +244,13 @@ TEST_F(OverlayStateTest, AMarkDeletedIsReadPerViewAndRefusesFurtherWrites) {
   EXPECT_EQ(deleted(tx, ms::View::NEW), (std::pair{false, false}));
   auto vertex_accessor = ms::VertexAccessor{vertex.get(), storage.get(), tx};
   ASSERT_TRUE(writer->DeleteVertex(&vertex_accessor)->has_value());
-  ASSERT_TRUE(*overlay::MarkEdgeDeleted(tx, edge.get()));
+  // The edge's delete is the stock delete of its overlay once its entries sit in the endpoints' adjacency.
+  from->out_edges.emplace_back(kEdgeType, to.get(), ms::EdgeRef{edge.get()});
+  to->in_edges.emplace_back(kEdgeType, from.get(), ms::EdgeRef{edge.get()});
+  auto edge_accessor = ms::EdgeAccessor{ms::EdgeRef{edge.get()}, kEdgeType, from.get(), to.get(), storage.get(), tx};
+  auto const removed = writer->DetachDelete({}, {&edge_accessor}, false);
+  ASSERT_TRUE(removed.has_value() && removed->has_value());
+  ASSERT_EQ((*removed)->second.size(), 1U);
   EXPECT_EQ(deleted(tx, ms::View::NEW), (std::pair{true, true}));
   EXPECT_EQ(deleted(tx, ms::View::OLD), (std::pair{false, false})) << "not before the command advances";
   for (bool const on_edge : {false, true}) {
