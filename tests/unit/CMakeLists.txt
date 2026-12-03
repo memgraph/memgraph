@@ -1047,11 +1047,6 @@ add_unit_test(versioning_edge_overlay_index
     LINK_TARGETS mg::versioning mg::storage
 )
 
-add_unit_test(versioning_deleted_base_edges
-    SOURCES versioning_deleted_base_edges.cpp
-    LINK_TARGETS mg::versioning mg::storage
-)
-
 add_unit_test(versioning_overlay_index
     SOURCES versioning_overlay_index.cpp
     LINK_TARGETS mg::versioning mg::storage

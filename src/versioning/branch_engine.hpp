@@ -37,9 +37,9 @@
 #include "storage/v2/view.hpp"
 #include "utils/logging.hpp"
 #include "utils/resource_lock.hpp"
+#include "versioning/base_edge_filter.hpp"
 #include "versioning/branch_change_filter.hpp"
 #include "versioning/branch_info.hpp"
-#include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
 #include "versioning/overlay_index.hpp"
 
@@ -252,7 +252,8 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Skips the overlay probe unless the vertex is branched and the filter says the branch may have deleted it.
   bool IsBaseVertexDeleted(const storage::VertexAccessor &base_vertex, storage::View view);
 
-  // Deleted on the branch (a vertex delete deletes its edges first). False for a native edge.
+  // Deleted on the branch (a vertex delete deletes its edges first), at `view` of this transaction. False for a native
+  // edge.
   bool IsBaseEdgeDeleted(const storage::EdgeAccessor &base_edge, storage::View view);
 
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
@@ -330,7 +331,7 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<storage::ExpandedEdges> InEdges(const storage::VertexAccessor &vertex, storage::View view);
 
   // Base edges (View::OLD) minus those the overlay deleted, plus native ones. A deleted base vertex yields none and
-  // sets `*vertex_deleted`. `base_hint`, when given, is the held base accessor: a clear branched bit expands it
+  // sets `*vertex_deleted`. `base_hint`, when given, is the held base accessor: a vertex without an overlay expands it
   // directly. By gid alone, a native vertex deleted in this transaction is not found: use OutEdges/InEdges with an
   // accessor.
   storage::ExpandedEdges ResolveEdges(storage::Gid vertex_gid, storage::EdgeDirection direction, storage::View view,
@@ -380,17 +381,16 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   std::optional<storage::VertexAccessor> OverlayForRead(const storage::VertexAccessor &vertex,
                                                         MayHaveChange &&may_have_change);
 
-  // The edge overlay of `edge` a read must consult, or null when the filters (`may_have_change`, delete) say it cannot
-  // matter.
-  template <typename MayHaveChange>
-  storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge, MayHaveChange &&may_have_change);
+  // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
+  // so without a lookup).
+  storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
 
   storage::Result<storage::ExpandedEdges> VertexEdges(const storage::VertexAccessor &vertex,
                                                       storage::EdgeDirection direction, storage::View view);
 
-  // The base edges among `candidates` deleted at `view`: those whose edge overlay is deleted. A stale candidate (an
-  // aborted or not-yet-visible delete) is not deleted. No index lock is held.
-  DeletedBaseEdges ReadDeletedBaseEdges(std::span<storage::Edge *const> candidates, storage::View view);
+  // Whether a base edge of `vertex_gid`'s adjacency is deleted at `view`: inactive when the vertex has no overlay. A
+  // fresh lookup each call, never kept across statements.
+  BaseEdgeFilter MakeBaseEdgeFilter(storage::Gid vertex_gid, storage::View view) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.
