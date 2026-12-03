@@ -214,6 +214,10 @@ class BranchWalReplayer {
               if (acc.FindCreatedEdge(d.gid, d.from_vertex, storage::View::NEW)) {
                 throw utils::BasicException("Edge {} already exists in the branch.", d.gid.AsUint());
               }
+              // A deleted edge stays in the store until GC, and FindCreatedEdge no longer sees it.
+              if (branch_storage_.HoldsEdgeObject(d.gid)) {
+                throw utils::BasicException("Edge with gid {} already exists.", d.gid.AsUint());
+              }
               auto from = Require(acc.FindStorageVertex(d.from_vertex), "attaching an edge to vertex", d.from_vertex);
               auto to = Require(acc.FindStorageVertex(d.to_vertex), "attaching an edge to vertex", d.to_vertex);
               Require(acc.CreateEdgeAt(d.gid, from, to, core_.NameToEdgeType(d.edge_type)), "creating edge", d.gid);
