@@ -33,43 +33,24 @@
 namespace memgraph::dbms {
 
 namespace {
-void RecordWalEpoch(storage::InMemoryStorage &storage, std::string const &epoch_id, uint64_t ldt) {
-  // CreateSnapshot reads the epoch and history under engine_lock_, and its runner starts with the storage.
-  auto const engine_guard = std::scoped_lock{storage.engine_lock_};
-  auto &state = storage.repl_storage_state_;
-  if (!state.history.empty() && state.history.back().first == epoch_id) {
-    state.history.back().second = ldt;
-  } else {
-    state.history.emplace_back(epoch_id, ldt);
-    state.epoch_.SetEpoch(epoch_id);
-  }
-}
-
 uint64_t LastDurableTimestamp(storage::InMemoryStorage const &storage) {
   return storage.repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
 }
-}  // namespace
 
-bool ReplayWalFile(storage::InMemoryStorage &storage, std::filesystem::path const &wal_path,
+// Applies the transactions of `wal_path` newer than the last durable timestamp as commits that do not append to the
+// WAL, calling `on_txn_begin` with each one's durable timestamp before its first delta.
+void ReplayWalFile(storage::InMemoryStorage &storage, std::filesystem::path const &wal_path,
                    storage::durability::WalInfo const &wal_info, std::function<void(uint64_t)> on_txn_begin) {
-  storage::durability::Decoder decoder;
-  const auto version = decoder.Initialize(wal_path, storage::durability::kWalMagic);
-  if (!version || !storage::durability::IsVersionSupported(*version)) {
-    spdlog::error("WAL file {} has no valid magic and version", wal_path);
-    return false;
-  }
-  decoder.SetPosition(wal_info.offset_deltas);
   const storage::WalApplyOptions options{
       .mode = storage::WalApplyMode::kWalFile, .on_txn_begin = std::move(on_txn_begin), .persist_wal = false};
-  uint64_t delta_idx{0};
-  while (delta_idx < wal_info.num_deltas) {
-    const auto res = storage.ApplyWalTransaction(&decoder, *version, options);
-    if (!res) return false;
-    delta_idx += res->current_delta_idx;
-  }
-  // Overrunning the stated count means a transaction-end marker was lost.
-  return delta_idx == wal_info.num_deltas;
+  storage::durability::ForEachWalTransaction(
+      wal_path, wal_info, [&](storage::durability::BaseDecoder &decoder, uint64_t const version) {
+        const auto res = storage.ApplyWalTransaction(&decoder, version, options);
+        if (!res) throw utils::BasicException("applying a delta of WAL file {} failed", wal_path.string());
+        return res->current_delta_idx;
+      });
 }
+}  // namespace
 
 std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InMemoryStorage &storage,
                                                                     const storage::durability::RecoveryTail &tail,
@@ -108,11 +89,11 @@ std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InM
       const auto info = storage::durability::ReadWalContents(file);
       const auto ldt_before = LastDurableTimestamp(storage);
       if (info.to_timestamp <= ldt_before) continue;
-      if (!ReplayWalFile(storage, file, info, pin_due)) {
-        return failed(fmt::format("replaying WAL file '{}' failed", file.string()));
-      }
+      ReplayWalFile(storage, file, info, pin_due);
       if (const auto ldt_after = LastDurableTimestamp(storage); ldt_after != ldt_before) {
-        RecordWalEpoch(storage, info.epoch_id, ldt_after);
+        // CreateSnapshot reads the epoch and history under engine_lock_, and its runner starts with the storage.
+        const auto engine_guard = std::scoped_lock{storage.engine_lock_};
+        storage.repl_storage_state_.RecordWalEpoch(info.epoch_id, ldt_after);
       }
     }
     pin_due(std::numeric_limits<uint64_t>::max());
