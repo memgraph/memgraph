@@ -928,6 +928,56 @@ TYPED_TEST(InterpreterTest, PlanThatReachesStorageIsRefused) {
   EXPECT_EQ(stream.GetSummary().count("graph_free"), 0U);
 }
 
+namespace {
+// Ten `(:C:A {p: i})` vertices, indexed so `(n:(A|B)&C) WHERE n.p > 0` can seek `:C(p)` or scan `:C`.
+template <typename TFixture>
+void CreateLabelDisjunctionGraph(TFixture &fixture) {
+  for (auto const *query :
+       {"CREATE INDEX ON :A", "CREATE INDEX ON :B", "CREATE INDEX ON :C", "CREATE INDEX ON :C(p)"}) {
+    fixture.Interpret(query);
+  }
+  fixture.Interpret("UNWIND range(1, 10) AS i CREATE (:C:A {p: i})");
+}
+}  // namespace
+
+// A property seek's new entry is hidden from an open scan and its old entry no longer matches, so a key
+// that a concurrent commit moves ahead of the cursor is lost. Planning under snapshot isolation first also
+// checks that the plan cache does not hand that plan to a transaction that sees concurrent commits.
+TYPED_TEST(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByAConcurrentCommit) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  CreateLabelDisjunctionGraph(*this);
+  const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
+  this->Interpret(query);
+
+  this->Interpret("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+  auto [stream, qid] = this->Prepare(query);
+  this->Pull(&stream, 1, qid);
+  InterpreterFaker writer{&this->interpreter_context, this->db};
+  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
+  this->Pull(&stream, {}, qid);
+
+  EXPECT_EQ(stream.GetResults().size(), 10U);
+}
+
+// A periodic commit renews the snapshot while the scan is open, so a read-only query under snapshot
+// isolation meets the same lost key as a READ COMMITTED one.
+TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAConcurrentCommit) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  CreateLabelDisjunctionGraph(*this);
+
+  auto [stream, qid] = this->Prepare("USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p");
+  this->Pull(&stream, 1, qid);
+  InterpreterFaker writer{&this->interpreter_context, this->db};
+  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
+  this->Pull(&stream, {}, qid);
+
+  EXPECT_EQ(stream.GetResults().size(), 10U);
+}
+
 #ifdef MG_ENTERPRISE
 // A quota is charged through whichever tracker the query has, so having one no longer costs a user the
 // transaction-free path.
