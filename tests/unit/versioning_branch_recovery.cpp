@@ -961,6 +961,182 @@ NativePair CreateNativeLoop(Env &env) {
 }
 }  // namespace
 
+// ---- Replay of a log that does not fit what the branch holds
+
+namespace {
+using WalEdit = std::function<void(std::string &bytes, const std::vector<TxnSpan> &txns)>;
+
+// Rewrites the branch's only WAL file, which holds `expected_transactions`, as a never-finalized one that `edit` has
+// changed: a log no live branch writes, as a gid is handed out once and a record names what the branch holds.
+void EditWal(const std::filesystem::path &file, size_t expected_transactions, const WalEdit &edit) {
+  const auto spans = ReadWalSpans(file);
+  ASSERT_EQ(spans.size(), expected_transactions);
+  std::filesystem::path current;
+  CrashAt(file, std::filesystem::file_size(file), &current);
+  ASSERT_FALSE(current.empty());
+  auto bytes = ReadFile(current);
+  edit(bytes, spans);
+  WriteFile(current, bytes);
+}
+
+WalEdit RepeatTransaction(size_t copy, size_t after) {
+  return [=](std::string &bytes, const std::vector<TxnSpan> &txns) {
+    bytes.insert(txns[after].end, bytes.substr(txns[copy].begin, txns[copy].end - txns[copy].begin));
+  };
+}
+
+WalEdit DropTransaction(size_t index) {
+  return [=](std::string &bytes, const std::vector<TxnSpan> &txns) {
+    bytes.erase(txns[index].begin, txns[index].end - txns[index].begin);
+  };
+}
+
+// Writes branches "bad" (`workload`, whose WAL then goes through `edit`), "good" (one native vertex) and "never" (no
+// writes), restarts, and requires that only "bad" is unavailable, for a reason with `expected`, that the others are
+// replayed, and that main takes writes.
+void ExpectOnlyTheBadBranchIsUnavailable(const std::function<void(Env &)> &workload, size_t transactions,
+                                         const WalEdit &edit, std::string_view expected) {
+  uint64_t bad_id = 0;
+  ms::Gid good_native;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    auto bad = db.version_store()->CreateBranch("bad");
+    ASSERT_TRUE(bad.has_value());
+    bad_id = bad->id;
+    ASSERT_TRUE(db.version_store()->CreateBranch("good").has_value());
+    ASSERT_TRUE(db.version_store()->CreateBranch("never").has_value());
+    for (const auto *name : {"bad", "good"}) {
+      auto ctx = Checkout(db, name);
+      ASSERT_NE(ctx, nullptr);
+      Env env{db, *ctx, base};
+      if (std::string_view{name} == "bad") {
+        workload(env);
+      } else {
+        env.Txn([&](mv::BranchContext &c) { good_native = c.CreateVertex().Gid(); });
+      }
+    }
+  }
+  const auto files = WalFiles(bad_id);
+  ASSERT_EQ(files.size(), 1u);
+  EditWal(files.front(), transactions, edit);
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto reason = UnavailableReason(db, "bad");
+  ASSERT_TRUE(reason.has_value());
+  EXPECT_THAT(*reason, HasSubstr(expected));
+  EXPECT_EQ(UnavailableReason(db, "good"), std::nullopt);
+  EXPECT_EQ(UnavailableReason(db, "never"), std::nullopt);
+  auto good = Checkout(db, "good");
+  ASSERT_NE(good, nullptr);
+  EXPECT_TRUE(good->Access(ms::READ)->FindVertex(good_native, ms::View::NEW).has_value());
+  EXPECT_TRUE(NewMainVertex(db).has_value());
+}
+}  // namespace
+
+TEST_F(VersioningBranchRecoveryTest, ALogThatCreatesTheSameVertexTwiceMakesOnlyThatBranchUnavailable) {
+  ExpectOnlyTheBadBranchIsUnavailable([](Env &e) { e.Txn([](mv::BranchContext &c) { c.CreateVertex(); }); },
+                                      /*transactions=*/1,
+                                      RepeatTransaction(/*copy=*/0, /*after=*/0),
+                                      "already exists in the branch");
+}
+
+// The edge's gid is still in the branch storage after its delete, so creating it again is a collision, not a new edge.
+TEST_F(VersioningBranchRecoveryTest, ALogThatCreatesAnEdgeGidAgainAfterItsDeleteMakesOnlyThatBranchUnavailable) {
+  ms::Gid edge_gid;
+  ExpectOnlyTheBadBranchIsUnavailable(
+      [&](Env &e) {
+        ms::Gid n1;
+        ms::Gid n2;
+        e.Txn([&](mv::BranchContext &c) {
+          n1 = c.CreateVertex().Gid();
+          n2 = c.CreateVertex().Gid();
+        });
+        e.Txn([&](mv::BranchContext &c) {
+          auto from = c.FindVertex(n1, ms::View::NEW);
+          auto to = c.FindVertex(n2, ms::View::NEW);
+          ASSERT_TRUE(from.has_value() && to.has_value());
+          auto edge = c.CreateEdge(&*from, &*to, e.EdgeType("T"));
+          ASSERT_TRUE(edge.has_value());
+          edge_gid = edge->Gid();
+        });
+        e.Txn([&](mv::BranchContext &c) {
+          auto edge = c.FindCreatedEdge(edge_gid, n1, ms::View::NEW);
+          ASSERT_TRUE(edge.has_value());
+          ASSERT_TRUE(c.DeleteEdge(&*edge).has_value());
+        });
+      },
+      /*transactions=*/3,
+      RepeatTransaction(/*copy=*/1, /*after=*/2),
+      "Edge with gid");
+}
+
+// A record on a native vertex the log never created is a damaged log, not a skipped record.
+TEST_F(VersioningBranchRecoveryTest, ARecordOnAVertexTheLogNeverCreatedMakesOnlyThatBranchUnavailable) {
+  ExpectOnlyTheBadBranchIsUnavailable(
+      [](Env &e) {
+        ms::Gid n1;
+        e.Txn([&](mv::BranchContext &c) { n1 = c.CreateVertex().Gid(); });
+        e.Txn([&](mv::BranchContext &c) {
+          auto vertex = c.FindVertex(n1, ms::View::NEW);
+          ASSERT_TRUE(vertex.has_value());
+          ASSERT_TRUE(c.SetProperty(*vertex, e.Prop("a"), ms::PropertyValue(1)).has_value());
+        });
+      },
+      /*transactions=*/2,
+      DropTransaction(0),
+      "is not in the branch");
+}
+
+// A branch that fails to replay is dropped from the recovery as it is: main's counters are raised to its floors, which
+// the ledger holds, and not to the natives its log held. A broken branch is not replayable later by design, so the
+// natives it did not give back are not reserved.
+TEST_F(VersioningBranchRecoveryTest, MainsCountersAreRaisedOnlyToTheFloorsOfAnUnavailableBranch) {
+  mv::ForkPoint fork{};
+  uint64_t top_vertex = 0;
+  uint64_t top_edge = 0;
+  uint64_t bad_id = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    {
+      // The gids main's own recovery cannot see, so only the floors can carry the counters to them.
+      auto acc = db.Access(ms::WRITE);
+      auto v = acc->CreateVertex();
+      ASSERT_TRUE(acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T")).has_value());
+      acc->Abort();
+    }
+    auto info = db.version_store()->CreateBranch("bad");
+    ASSERT_TRUE(info.has_value());
+    bad_id = info->id;
+    fork = info->fork;
+    auto ctx = Checkout(db, "bad");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, *ctx, base};
+    for (int i = 0; i < 4; ++i) {
+      const auto created = CreateNativeLoop(env);
+      top_vertex = created.vertex;
+      top_edge = created.edge;
+    }
+  }
+  ASSERT_GT(top_vertex + 1, fork.vertex_gid_floor);
+  ASSERT_GT(top_edge + 1, fork.edge_gid_floor);
+  const auto files = WalFiles(bad_id);
+  ASSERT_EQ(files.size(), 1u);
+  EditWal(files.front(), /*expected_transactions=*/4, RepeatTransaction(/*copy=*/0, /*after=*/3));
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto reason = UnavailableReason(db, "bad");
+  ASSERT_TRUE(reason.has_value());
+  EXPECT_THAT(*reason, HasSubstr("already exists"));
+  EXPECT_EQ(Mem(db)->vertex_id_.load(), fork.vertex_gid_floor);
+  EXPECT_EQ(Mem(db)->edge_id_.load(), fork.edge_gid_floor);
+}
+
 // ---- Startup recovery
 
 // Branch natives are gids main's counter handed out, which main's own recovery does not see: main must end above them,
