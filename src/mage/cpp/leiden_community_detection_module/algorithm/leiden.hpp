@@ -28,7 +28,10 @@ constexpr std::uint64_t kDefaultRandomSeed = 0x5EED;
 /// @param graph The graph on which to perform community detection.
 /// @param gamma Parameter that controls the resolution of the algorithm.
 /// @param theta Parameter that adjusts merging of communities based on modularity.
-/// @param resolution_parameter Controls the granularity of the detected communities.
+/// @param resolution_parameter Has no bearing on the partition. The granularity
+/// is set by gamma alone, and this argument reaches nothing that decides where
+/// a node ends up. It is still accepted so that a caller naming it keeps
+/// working.
 /// @param max_iterations The maximum number of iterations the algorithm will run.
 /// @param random_seed Seeds the randomness the algorithm uses to pick an order
 /// and to break ties, so one graph gives one answer. Naming the same seed gives
