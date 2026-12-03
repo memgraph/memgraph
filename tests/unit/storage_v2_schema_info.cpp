@@ -17,6 +17,7 @@
 #include <filesystem>
 
 #include "dbms/constants.hpp"
+#include "schema_info_churn.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
@@ -34,20 +35,18 @@
 
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
-constexpr auto testSuite = "storage_v2_schema_info";
-const std::filesystem::path storage_directory{std::filesystem::temp_directory_path() / testSuite};
 
-struct InMemTransactional {};
-
-struct InMemAnalytical {};
+std::filesystem::path SchemaInfoStorageDirectory() {
+  return std::filesystem::temp_directory_path() / "storage_v2_schema_info";
+}
 
 template <typename StorageType>
 class SchemaInfoTest : public testing::Test {
  protected:
   void SetUp() override {
-    std::filesystem::remove_all(storage_directory);
+    std::filesystem::remove_all(SchemaInfoStorageDirectory());
     config_.salient.name = memgraph::dbms::kDefaultDB;
-    memgraph::storage::UpdatePaths(config_, storage_directory);
+    memgraph::storage::UpdatePaths(config_, SchemaInfoStorageDirectory());
     config_.durability.snapshot_wal_mode =
         memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config_.salient.items.properties_on_edges = false;
@@ -59,7 +58,7 @@ class SchemaInfoTest : public testing::Test {
   }
 
   void TearDown() override {
-    std::filesystem::remove_all(storage_directory);
+    std::filesystem::remove_all(SchemaInfoStorageDirectory());
     this->storage.reset(nullptr);
   }
 
@@ -70,38 +69,6 @@ class SchemaInfoTest : public testing::Test {
                        : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
                                                                           : StorageMode::IN_MEMORY_ANALYTICAL)};
 };
-
-template <typename StorageType>
-class SchemaInfoTestWEdgeProp : public testing::Test {
- protected:
-  void SetUp() override {
-    std::filesystem::remove_all(storage_directory);
-    config_.salient.name = memgraph::dbms::kDefaultDB;
-    memgraph::storage::UpdatePaths(config_, storage_directory);
-    config_.durability.snapshot_wal_mode =
-        memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-    config_.salient.items.properties_on_edges = true;
-    config_.salient.storage_mode = mode;
-    config_.salient.items.enable_schema_info = true;
-
-    // TODO OnDisk not supported at this time
-    this->storage = std::make_unique<memgraph::storage::InMemoryStorage>(config_);
-  }
-
-  void TearDown() override {
-    std::filesystem::remove_all(storage_directory);
-    this->storage.reset(nullptr);
-  }
-
-  memgraph::storage::Config config_;
-  std::unique_ptr<memgraph::storage::Storage> storage;
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage>
-                       ? StorageMode::ON_DISK_TRANSACTIONAL
-                       : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
-                                                                          : StorageMode::IN_MEMORY_ANALYTICAL)};
-};
-
-using StorageTypes = ::testing::Types<InMemTransactional, InMemAnalytical>;
 
 TEST(SchemaInfoContext, ConfrontJSON) {
   {
@@ -2345,127 +2312,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// A pair of vertices joined by one edge: the fixture both stress tests below churn from several
-// threads at once. The edge is recreated during the run, so its id is the one that moves.
-struct EdgePair {
-  Gid from;
-  Gid to;
-  Gid edge;
-};
-
-// Adds the label where the vertex carries none and removes it where it carries one, reporting
-// whether the write went through. A writer racing another for the same vertex loses sometimes.
-bool ToggleLabel(VertexAccessor &vertex, LabelId label) {
-  const auto labels = vertex.Labels(View::NEW);
-  if (!labels) return false;
-  return labels->empty() ? vertex.AddLabel(label).has_value() : vertex.RemoveLabel(label).has_value();
-}
-
-// Every schema the churn can settle into: either vertex may carry its label, and the edge may hold
-// no property or one of the three types the writers set. Vertices with equal label sets share an
-// entry, which is why an unlabelled pair is counted once as two.
-std::vector<nlohmann::json> SettledSchemas() {
-  const auto node = [](const nlohmann::json &labels, int count) {
-    auto entry = nlohmann::json::object();
-    entry["count"] = count;
-    entry["labels"] = labels;
-    entry["properties"] = nlohmann::json::array();
-    return entry;
-  };
-
-  const auto sole_property_of_type = [](std::string_view type) {
-    auto instances = nlohmann::json::object();
-    instances["count"] = 1;
-    instances["type"] = type;
-    auto property = nlohmann::json::object();
-    property["count"] = 1;
-    property["filling_factor"] = 100.0;
-    property["key"] = "p1";
-    property["types"] = nlohmann::json::array({instances});
-    return nlohmann::json::array({property});
-  };
-
-  std::vector<nlohmann::json> schemas;
-  for (const bool from_labelled : {false, true}) {
-    for (const bool to_labelled : {false, true}) {
-      const auto from_labels = from_labelled ? nlohmann::json::array({"L1"}) : nlohmann::json::array();
-      const auto to_labels = to_labelled ? nlohmann::json::array({"L2"}) : nlohmann::json::array();
-
-      auto nodes = nlohmann::json::array();
-      if (!from_labelled && !to_labelled) {
-        nodes.push_back(node(nlohmann::json::array(), 2));
-      } else {
-        nodes.push_back(node(from_labels, 1));
-        nodes.push_back(node(to_labels, 1));
-      }
-
-      auto properties = std::vector<nlohmann::json>{nlohmann::json::array()};
-      for (const auto *type : {"String", "Integer", "Boolean"}) {
-        properties.push_back(sole_property_of_type(type));
-      }
-
-      for (const auto &edge_properties : properties) {
-        auto edge = nlohmann::json::object();
-        edge["count"] = 1;
-        edge["type"] = "E1";
-        edge["start_node_labels"] = from_labels;
-        edge["end_node_labels"] = to_labels;
-        edge["properties"] = edge_properties;
-
-        auto schema = nlohmann::json::object();
-        schema["nodes"] = nodes;
-        schema["edges"] = nlohmann::json::array({edge});
-        schemas.push_back(std::move(schema));
-      }
-    }
-  }
-  return schemas;
-}
-
-// A reader can catch the moment the edge is gone, and the node counts still have to agree.
-bool MatchesASettledSchema(const nlohmann::json &schema, const std::vector<nlohmann::json> &settled) {
-  return std::ranges::any_of(settled, [&schema](const nlohmann::json &candidate) {
-    if (schema.at("edges").empty()) return ConfrontJSON(schema.at("nodes"), candidate.at("nodes"));
-    return ConfrontJSON(schema, candidate);
-  });
-}
-
-// Empty when every property is held by no more objects than its group counts and each instance of
-// it carries one type; otherwise what did not add up.
-std::string CountsThatDoNotAddUp(const nlohmann::json &schema) {
-  for (const auto *group : {"nodes", "edges"}) {
-    for (const auto &entry : schema.at(group)) {
-      const auto count = entry.at("count").get<int64_t>();
-      for (const auto &property : entry.at("properties")) {
-        const auto property_count = property.at("count").get<int64_t>();
-        const auto key = property.at("key").get<std::string>();
-        if (property_count > count) {
-          return fmt::format("{} hold property '{}' but only {} exist", property_count, key, count);
-        }
-        int64_t typed = 0;
-        for (const auto &instances : property.at("types")) typed += instances.at("count").get<int64_t>();
-        if (typed != property_count) {
-          return fmt::format(
-              "property '{}' is held {} times but {} instances carry a type", key, property_count, typed);
-        }
-      }
-    }
-  }
-  return {};
-}
-
-EdgePair CreateEdgePair(InMemoryStorage &storage, EdgeTypeId edge_type) {
-  auto acc = storage.Access(memgraph::storage::WRITE);
-  auto from = acc->CreateVertex();
-  auto to = acc->CreateVertex();
-  auto edge = acc->CreateEdge(&from, &to, edge_type);
-  MG_ASSERT(edge.has_value(), "Could not create the edge the churn runs against");
-  const EdgePair pair{.from = from.Gid(), .to = to.Gid(), .edge = edge->Gid()};
-  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value(),
-            "Could not commit the edge the churn runs against");
-  return pair;
-}
-
 }  // namespace
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -2584,145 +2430,6 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto t2 = std::jthread(modify_edge);
   auto t3 = std::jthread(modify_edge2);
   auto t4 = std::jthread(read_schema);
-}
-
-// Property counts are maintained by applying each transaction's schema diff, which walks version
-// chains the collector is free to trim. Every snapshot must still account for each property against
-// the objects that hold it, which is why a sweep runs throughout.
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
-  auto *in_memory = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
-
-  auto l1 = in_memory->NameToLabel("L1");
-  auto l2 = in_memory->NameToLabel("L2");
-  auto p1 = in_memory->NameToProperty("p1");
-  auto e1 = in_memory->NameToEdgeType("E1");
-
-  const auto pair = CreateEdgePair(*in_memory, e1);
-  std::atomic<Gid> edge_gid = pair.edge;
-  std::atomic_bool running = true;
-
-  // Bounded by the clock rather than by a read count, so the cost holds across build types while
-  // the writers get as many interleavings as the build allows.
-  static constexpr auto kBudget = 5s;
-  static constexpr auto kReadCadence = 1ms;
-
-  // A race this test cannot provoke would pass without exercising anything, so the work done is
-  // asserted at the end alongside the schema itself. The floors sit far below what the slowest
-  // build manages: they catch a run that did nothing, rather than pinning a rate.
-  static constexpr uint64_t kLeastCommits = 500;
-  static constexpr uint64_t kLeastSweeps = 50;
-  static constexpr uint64_t kLeastReads = 100;
-  std::atomic_uint64_t commits = 0;
-  std::atomic_uint64_t sweeps = 0;
-  std::atomic_uint64_t reads = 0;
-
-  auto commit = [&](auto &acc) {
-    if (acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value()) ++commits;
-  };
-
-  // Writers race each other for the same three objects, so a conflicting operation is expected and
-  // its transaction is simply dropped.
-  auto modify_labels = [&]() {
-    uint8_t i = 0;
-    while (running) {
-      ++i;
-      auto acc = in_memory->Access(memgraph::storage::WRITE);
-      bool can_commit = true;
-      if (i % 2 == 0) {
-        auto from = acc->FindVertex(pair.from, View::NEW);
-        ASSERT_TRUE(from);
-        can_commit &= ToggleLabel(*from, l1);
-      }
-      if (i % 3 == 0) {
-        auto to = acc->FindVertex(pair.to, View::NEW);
-        ASSERT_TRUE(to);
-        can_commit &= ToggleLabel(*to, l2);
-      }
-      if (can_commit) commit(acc);
-    }
-  };
-
-  auto add_and_remove_property = [&]() {
-    while (running) {
-      auto acc = in_memory->Access(memgraph::storage::WRITE);
-      auto edge = acc->FindEdge(edge_gid, View::NEW);
-      if (!edge) continue;
-      const auto props = edge->Properties(View::NEW);
-      if (!props) continue;
-      const bool can_commit =
-          props->empty() ? edge->SetProperty(p1, PropertyValue{""}).has_value() : edge->ClearProperties().has_value();
-      if (can_commit) commit(acc);
-    }
-  };
-
-  auto retype_property = [&]() {
-    while (running) {
-      auto acc = in_memory->Access(memgraph::storage::WRITE);
-      auto edge = acc->FindEdge(edge_gid, View::NEW);
-      if (!edge) continue;
-      bool can_commit = edge->SetProperty(p1, PropertyValue{123}).has_value();
-      if (can_commit) can_commit = edge->SetProperty(p1, PropertyValue{true}).has_value();
-      if (can_commit) commit(acc);
-    }
-  };
-
-  auto recreate_edge = [&]() {
-    // Analytical does not support multi-threaded deletion.
-    if (in_memory->storage_mode_ != memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) return;
-    while (running) {
-      auto acc = in_memory->Access(memgraph::storage::WRITE);
-      auto edge = acc->FindEdge(edge_gid, View::NEW);
-      if (edge) {
-        if (!acc->DeleteEdge(&*edge).has_value()) continue;
-      } else {
-        auto from = acc->FindVertex(pair.from, View::NEW);
-        auto to = acc->FindVertex(pair.to, View::NEW);
-        ASSERT_TRUE(from);
-        ASSERT_TRUE(to);
-        auto recreated = acc->CreateEdge(&*from, &*to, e1);
-        if (!recreated) continue;
-        edge_gid = recreated->Gid();
-      }
-      commit(acc);
-    }
-  };
-
-  // A forced collection, taking the shared hold the periodic one takes, so the writers keep
-  // running alongside it.
-  auto collect_garbage = [&]() {
-    while (running) {
-      in_memory->FreeMemory({}, false);
-      ++sweeps;
-    }
-  };
-
-  auto read_schema = [&]() {
-    auto stop = memgraph::utils::OnScopeExit{[&]() { running = false; }};
-    const auto deadline = std::chrono::steady_clock::now() + kBudget;
-    while (std::chrono::steady_clock::now() < deadline) {
-      const auto json = in_memory->schema_info_.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
-      const auto complaint = CountsThatDoNotAddUp(json);
-      ASSERT_TRUE(complaint.empty()) << complaint << "\n" << json;
-      ++reads;
-      std::this_thread::sleep_for(kReadCadence);
-    }
-  };
-
-  {
-    auto t1 = std::jthread(modify_labels);
-    auto t2 = std::jthread(add_and_remove_property);
-    auto t3 = std::jthread(retype_property);
-    auto t4 = std::jthread(recreate_edge);
-    // Two collectors, so a sweep is nearly always in flight against a commit applying its update.
-    auto t5 = std::jthread(collect_garbage);
-    auto t6 = std::jthread(collect_garbage);
-    auto t7 = std::jthread(read_schema);
-  }
-
-  EXPECT_GT(commits, kLeastCommits) << "writers never got a transaction through, so nothing was tracked";
-  EXPECT_GT(sweeps, kLeastSweeps) << "the collector never ran, so no chain was ever trimmed";
-  EXPECT_GT(reads, kLeastReads) << "the schema was never read";
 }
 
 TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
