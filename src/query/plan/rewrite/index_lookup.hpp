@@ -37,6 +37,7 @@
 #include "query/plan/cost_constants.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
+#include "query/plan/read_write_type_checker.hpp"
 #include "query/plan/rewrite/balanced_union.hpp"
 #include "query/plan/rewrite/general.hpp"
 #include "query/plan/rewrite/order_by_elimination.hpp"
@@ -174,6 +175,36 @@ struct IndexHints {
 
 namespace impl {
 
+/// Flags every operator that lets a scan meet writes while it is open: a write by this query, or a periodic
+/// commit, which renews the snapshot so the scan sees other transactions' commits.
+struct ScanMayMeetWritesChecker : ReadWriteTypeChecker {
+  using ReadWriteTypeChecker::PreVisit;
+
+  bool PreVisit(PeriodicCommit & /*op*/) override {
+    UpdateType(RWType::RW);
+    return false;
+  }
+
+  bool PreVisit(PeriodicSubquery & /*op*/) override {
+    UpdateType(RWType::RW);
+    return false;
+  }
+};
+
+/// A label-property index entry stays where the scan started only if the plan never writes and the transaction
+/// cannot see a concurrent commit; a label index entry does not move when a property changes.
+template <class TDbAccessor>
+bool CanSeekBesideLabelDisjunction(LogicalOperator &root, TDbAccessor *db) {
+  if constexpr (requires { db->IsSnapshotStable(); }) {
+    if (!db->IsSnapshotStable()) return false;
+    ScanMayMeetWritesChecker checker;
+    checker.InferRWType(root);
+    return checker.type == ReadWriteTypeChecker::RWType::NONE || checker.type == ReadWriteTypeChecker::RWType::R;
+  } else {
+    return false;
+  }
+}
+
 struct HashPair {
   template <class T1, class T2>
   std::size_t operator()(const std::pair<T1, T2> &pair) const {
@@ -186,14 +217,16 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
  public:
   IndexLookupRewriter(SymbolTable *symbol_table, AstStorage *ast_storage, TDbAccessor *db, IndexHints index_hints,
                       const Parameters &parameters, bool parallel_execution = false,
-                      std::unordered_set<Symbol> inherited_bound_symbols = {})
+                      std::unordered_set<Symbol> inherited_bound_symbols = {},
+                      bool allow_or_label_property_seek = false)
       : symbol_table_(symbol_table),
         ast_storage_(ast_storage),
         db_(db),
         index_hints_(std::move(index_hints)),
         parameters_(parameters),
         order_by_eliminator_(db, prev_ops_, parallel_execution),
-        inherited_bound_symbols_(std::move(inherited_bound_symbols)) {}
+        inherited_bound_symbols_(std::move(inherited_bound_symbols)),
+        allow_or_label_property_seek_(allow_or_label_property_seek) {}
 
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
@@ -945,6 +978,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Enclosing scope's symbols: live on the frame, but not produced by this branch, so they must stay
   // out of the plan - ModifiedSymbols has consumers that read it as "produced by this subtree".
   std::unordered_set<Symbol> const inherited_bound_symbols_;
+  // A property seek beside a label disjunction is safe only while no write can move a vertex in the index.
+  bool const allow_or_label_property_seek_;
 
   struct LabelPropertyIndex {
     LabelIx label;
@@ -1013,8 +1048,14 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // a Union/Merge/Optional branch inside a subquery would lose the enclosing scope again.
   void RewriteBranch(std::shared_ptr<LogicalOperator> *branch, std::unordered_set<Symbol> inherited = {}) {
     inherited.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
-    IndexLookupRewriter<TDbAccessor> rewriter(
-        symbol_table_, ast_storage_, db_, index_hints_, parameters_, false, std::move(inherited));
+    IndexLookupRewriter<TDbAccessor> rewriter(symbol_table_,
+                                              ast_storage_,
+                                              db_,
+                                              index_hints_,
+                                              parameters_,
+                                              false,
+                                              std::move(inherited),
+                                              allow_or_label_property_seek_);
     (*branch)->Accept(rewriter);
     if (rewriter.new_root_) {
       *branch = rewriter.new_root_;
@@ -1965,7 +2006,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     std::optional<LabelPropertyIndex> found_index = FindBestLabelPropertiesIndex(node_symbol, bound_symbols);
     if (found_index &&
         // Use label+property index if we satisfy max_vertex_count.
-        (!max_vertex_count || *max_vertex_count >= found_index->vertex_count)) {
+        (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
+        (or_labels.empty() || allow_or_label_property_seek_)) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
@@ -2166,8 +2208,9 @@ std::unique_ptr<LogicalOperator> RewriteWithIndexLookup(std::unique_ptr<LogicalO
                                                         SymbolTable *symbol_table, AstStorage *ast_storage,
                                                         TDbAccessor *db, IndexHints index_hints,
                                                         const Parameters &parameters, bool parallel_execution = false) {
+  auto const allow_or_label_property_seek = impl::CanSeekBesideLabelDisjunction(*root_op, db);
   impl::IndexLookupRewriter<TDbAccessor> rewriter(
-      symbol_table, ast_storage, db, index_hints, parameters, parallel_execution);
+      symbol_table, ast_storage, db, index_hints, parameters, parallel_execution, {}, allow_or_label_property_seek);
   root_op->Accept(rewriter);
   if (rewriter.new_root_) {
     // The root operator was removed (e.g., OrderBy elimination or Filter removal).
