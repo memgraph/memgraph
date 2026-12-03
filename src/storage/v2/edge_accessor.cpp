@@ -591,7 +591,7 @@ bool EdgeAccessor::GetVectorInto(PropertyId property, View view, std::vector<flo
 Result<void> EdgeAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
                                               std::span<PropertyValue> out, View view) const {
   MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
-  MG_ASSERT(std::ranges::all_of(ordered_properties.paths(), [](PropertyPath const &path) { return path.size() == 1; }),
+  MG_ASSERT(ordered_properties.every_path_names_one_property(),
             "Replaying a property delta over a set of paths handles only single-property paths");
   auto const paths = ordered_properties.paths();
   // Asking for one property at a time answers Null here rather than refusing, so asking for a set
