@@ -532,7 +532,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
   bool PostVisit(Filter &op) override {
     if (!op.expression_) return true;
 
-    PrefetchBelow(op, PropertyLookupRewriter::ValueUse::kDiscarded, storage::View::OLD, [&op](auto &&each) {
+    PrefetchBelow(op, PropertyLookupRewriter::ValueUse::kDiscarded, op.view_, [&op](auto &&each) {
       each(op.expression_);
     });
     return true;
