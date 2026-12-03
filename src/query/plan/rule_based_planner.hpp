@@ -57,8 +57,12 @@ struct SubqueryBranchPlanner {
   /// @param bound_symbols Everything bound on the chain the branch will be spliced onto. The caller owns this because
   /// it varies: a MERGE branch binds its pattern into a copy, and a WHERE/ORDER BY subquery also sees the
   /// WITH/RETURN's output symbols.
+  /// @param a_boundary_can_be_given whether the chain this is spliced onto may be closed with a clause boundary.
+  /// A comprehension that reads at the older view needs one to see a write of its own query part, and a branch
+  /// chain cannot be given one, so that is where such a comprehension is still refused.
   virtual std::unique_ptr<LogicalOperator> Plan(const PatternComprehensionMatching &matching, storage::View view,
-                                                const std::unordered_set<Symbol> &bound_symbols) = 0;
+                                                const std::unordered_set<Symbol> &bound_symbols,
+                                                bool a_boundary_can_be_given) = 0;
   /// Builds an EXISTS branch for a forced bool fold, i.e. without the deferred fold's `EvaluatePatternFilter` tail.
   /// Takes @p write_occurred rather than a view, because the branch has to pass the fact itself down to its own body,
   /// not just the view it resolves to here.
@@ -316,7 +320,14 @@ std::unordered_set<Symbol> MergeBranchComprehensions(query::Clause *clause, cons
 /// @param write_bound_symbols symbols a write clause of this query part bound, which View::OLD cannot see.
 storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
                                        const std::unordered_set<Symbol> &bound_symbols,
-                                       const std::unordered_set<Symbol> &write_bound_symbols);
+                                       const std::unordered_set<Symbol> &write_bound_symbols,
+                                       bool a_boundary_can_be_given);
+
+/// Whether a comprehension's pattern expands from a node a write clause of this query part bound, so that only the
+/// older view can serve it and only a clause boundary can put that write there.
+bool ExpandsFromAWriteOfThisPart(const PatternComprehensionMatching &pc,
+                                 const std::unordered_set<Symbol> &bound_symbols,
+                                 const std::unordered_set<Symbol> &write_bound_symbols);
 
 /// Whether no part of a plan produces columns, so the plan runs only for its side effects and a CALL over it keeps
 /// the outer row count. Checked per UNION part, because Union::OutputSymbols lists only RETURN columns and so misses
@@ -344,8 +355,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
   /// Implements SubqueryBranchPlanner interface
   std::unique_ptr<LogicalOperator> Plan(const PatternComprehensionMatching &matching, storage::View view,
-                                        const std::unordered_set<Symbol> &bound_symbols) override {
-    return PlanPatternComprehension(matching, *context_->symbol_table, bound_symbols, view);
+                                        const std::unordered_set<Symbol> &bound_symbols,
+                                        bool a_boundary_can_be_given) override {
+    return PlanPatternComprehension(matching, *context_->symbol_table, bound_symbols, view, a_boundary_can_be_given);
   }
 
   /// Implements SubqueryBranchPlanner interface
@@ -506,8 +518,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
         // Plan and apply the satisfiable comprehensions this clause originates, before the clause itself.
         auto plan_and_apply_comprehensions = [&](const std::unordered_set<Symbol> &eligible) {
-          input_op = SpliceSatisfiedComprehensions(
-              std::move(input_op), pending_comprehensions, context.bound_symbols, branch_sees_write(), eligible);
+          input_op = SpliceSatisfiedComprehensions(std::move(input_op),
+                                                   pending_comprehensions,
+                                                   context.bound_symbols,
+                                                   branch_sees_write(),
+                                                   eligible,
+                                                   /*a_boundary_can_be_given=*/true);
         };
 
         for (const auto &clause : single_query_part.remaining_clauses) {
@@ -614,7 +630,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                      pending_comprehensions,
                                                      context.bound_symbols,
                                                      write_occurred || call_proc->graph_access_ == GraphAccess::Write,
-                                                     eligible);
+                                                     eligible,
+                                                     /*a_boundary_can_be_given=*/true);
             if (call_proc->where_) {
               // Split as filter collection splits, so an index scan below finds the label test it consumes.
               // Written back, because planning runs once per start node the variable-start planner tries.
@@ -784,11 +801,13 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   /// comprehension is planned first and wrapped with RollUpApply before the outer one's Produce.
   /// @param view Only a preference: this is the one place every comprehension, nested ones included, passes through,
   /// so @c impl::PatternComprehensionView is applied here once rather than at each drain site.
+  /// @param a_boundary_can_be_given passed through to that rule: see the virtual this overrides.
   std::unique_ptr<LogicalOperator> PlanPatternComprehension(const PatternComprehensionMatching &matching,
                                                             const SymbolTable &symbol_table,
                                                             const std::unordered_set<Symbol> &bound_symbols,
-                                                            storage::View view) {
-    view = impl::PatternComprehensionView(matching, view, bound_symbols, query_part_symbols_.write_bound);
+                                                            storage::View view, bool a_boundary_can_be_given) {
+    view = impl::PatternComprehensionView(
+        matching, view, bound_symbols, query_part_symbols_.write_bound, a_boundary_can_be_given);
     std::unique_ptr<LogicalOperator> new_input;
     // Create a copy of bound_symbols and add external symbols from the pattern comprehension.
     // External symbols are references to variables from outer scope (e.g., FOREACH variable `x`
@@ -799,8 +818,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     MatchContext match_ctx{matching, symbol_table, pc_bound_symbols, view};
     new_input = PlanMatching(match_ctx, std::move(new_input));
-    new_input = ApplyNestedPatternComprehensions(
-        std::move(new_input), matching.nested_pattern_comprehensions, symbol_table, pc_bound_symbols, view);
+    new_input = ApplyNestedPatternComprehensions(std::move(new_input),
+                                                 matching.nested_pattern_comprehensions,
+                                                 symbol_table,
+                                                 pc_bound_symbols,
+                                                 view,
+                                                 a_boundary_can_be_given);
     new_input = std::make_unique<Produce>(std::move(new_input), std::vector{matching.result_expr});
     return new_input;
   }
@@ -1043,11 +1066,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   // Used when a pattern comprehension's result expression contains other pattern comprehensions.
   std::unique_ptr<LogicalOperator> ApplyNestedPatternComprehensions(
       std::unique_ptr<LogicalOperator> input_op, const std::vector<PatternComprehensionMatching> &nested_comprehensions,
-      const SymbolTable &symbol_table, std::unordered_set<Symbol> &bound_symbols, storage::View view) {
+      const SymbolTable &symbol_table, std::unordered_set<Symbol> &bound_symbols, storage::View view,
+      bool a_boundary_can_be_given) {
     for (const auto &nested : nested_comprehensions) {
       // A preference for the nested one too: its own edges decide, so a variable-length nested pattern reads
       // View::OLD even under a View::NEW parent.
-      auto nested_op = PlanPatternComprehension(nested, symbol_table, bound_symbols, view);
+      auto nested_op = PlanPatternComprehension(nested, symbol_table, bound_symbols, view, a_boundary_can_be_given);
       auto nested_symbols = nested_op->ModifiedSymbols(symbol_table);
       input_op = std::make_unique<RollUpApply>(
           std::move(input_op), std::move(nested_op), nested_symbols, nested.result_symbol);
@@ -1715,15 +1739,20 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   std::unique_ptr<LogicalOperator> SpliceSatisfiedComprehensions(
       std::unique_ptr<LogicalOperator> chain,
       std::unordered_map<Symbol, PatternComprehensionMatching> &pending_comprehensions,
-      const std::unordered_set<Symbol> &bound_symbols, bool write_occurred,
-      const std::unordered_set<Symbol> &eligible) {
+      const std::unordered_set<Symbol> &bound_symbols, bool write_occurred, const std::unordered_set<Symbol> &eligible,
+      bool a_boundary_can_be_given = false) {
     for (auto it = pending_comprehensions.begin(); it != pending_comprehensions.end();) {
       const auto &[sym, pc] = *it;
       if (!eligible.contains(sym) || !DepsSatisfied(pc, bound_symbols)) {
         ++it;
         continue;
       }
-      auto pc_op = Plan(pc, SubqueryView(pc, write_occurred), bound_symbols);
+      if (a_boundary_can_be_given &&
+          impl::ExpandsFromAWriteOfThisPart(pc, bound_symbols, query_part_symbols_.write_bound)) {
+        auto const carried = chain->ModifiedSymbols(*context_->symbol_table);
+        chain = std::make_unique<Accumulate>(std::move(chain), carried, /*advance_command=*/true);
+      }
+      auto pc_op = Plan(pc, SubqueryView(pc, write_occurred), bound_symbols, a_boundary_can_be_given);
       auto symbols = pc_op->ModifiedSymbols(*context_->symbol_table);
       chain = std::make_unique<RollUpApply>(std::move(chain), std::move(pc_op), symbols, sym);
       it = pending_comprehensions.erase(it);
@@ -1958,8 +1987,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                named_paths,
                                filters,
                                storage::View::OLD);
-    last_op = ApplyNestedPatternComprehensions(
-        std::move(last_op), matching.nested_pattern_comprehensions, symbol_table, bound_symbols, storage::View::OLD);
+    last_op = ApplyNestedPatternComprehensions(std::move(last_op),
+                                               matching.nested_pattern_comprehensions,
+                                               symbol_table,
+                                               bound_symbols,
+                                               storage::View::OLD,
+                                               /*a_boundary_can_be_given=*/false);
     last_op = std::make_unique<Produce>(std::move(last_op), std::vector{matching.result_expr});
     auto list_collection_symbols = last_op->ModifiedSymbols(symbol_table);
     last_op = std::make_unique<RollUpApply>(

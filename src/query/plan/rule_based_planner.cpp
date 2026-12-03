@@ -867,8 +867,12 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
     if (it == pending.end()) {
       return;
     }
-    auto op = subquery_ctx_->planner->Plan(
-        it->second, SubqueryView(it->second, subquery_ctx_->write_occurred), BranchBoundSymbols());
+    // A returning or closing body ends in the accumulation its own clause builds, so the boundary such a
+    // comprehension needs is already below it whenever this part wrote.
+    auto op = subquery_ctx_->planner->Plan(it->second,
+                                           SubqueryView(it->second, subquery_ctx_->write_occurred),
+                                           BranchBoundSymbols(),
+                                           /*a_boundary_can_be_given=*/true);
     Bucket(position_).comprehensions.emplace_back(std::move(op), result_sym, it->second.expansion_symbols);
     pending.erase(it);
   }
@@ -1183,19 +1187,33 @@ std::unordered_set<Symbol> CollectPatternComprehensionSymbols(const std::vector<
   return symbols;
 }
 
-storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
-                                       const std::unordered_set<Symbol> &bound_symbols,
-                                       const std::unordered_set<Symbol> &write_bound_symbols) {
-  if (!OnlyServesTheOlderView(pc)) return preferred;
-  // View::OLD cannot see a node a write clause of this query part bound, and View::NEW is not available here.
-  auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
+bool ExpandsFromAWriteOfThisPart(const PatternComprehensionMatching &pc,
+                                 const std::unordered_set<Symbol> &bound_symbols,
+                                 const std::unordered_set<Symbol> &write_bound_symbols) {
+  if (!OnlyServesTheOlderView(pc)) return false;
+  return std::ranges::any_of(pc.expansion_symbols, [&](const Symbol &sym) {
     return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
   });
-  if (unseeable != pc.expansion_symbols.end()) {
-    throw QueryException(
-        "A variable-length pattern cannot expand from '{}', which a write clause of this query part binds. Close that "
-        "clause with a WITH before the pattern.",
-        unseeable->name());
+}
+
+storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
+                                       const std::unordered_set<Symbol> &bound_symbols,
+                                       const std::unordered_set<Symbol> &write_bound_symbols,
+                                       bool a_boundary_can_be_given) {
+  if (!OnlyServesTheOlderView(pc)) return preferred;
+  // Only the older view serves this pattern, and it holds a node a write clause of this part bound only once the
+  // command has moved on from that write. A chain that can close with a boundary is given one; a branch chain cannot
+  // be, and there the query is refused rather than answered from a state the write never reached.
+  if (!a_boundary_can_be_given) {
+    auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
+      return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
+    });
+    if (unseeable != pc.expansion_symbols.end()) {
+      throw QueryException(
+          "A variable-length pattern cannot expand from '{}', which a write clause of this query part binds. Close "
+          "that clause with a WITH before the pattern.",
+          unseeable->name());
+    }
   }
   return storage::View::OLD;
 }
