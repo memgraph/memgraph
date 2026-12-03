@@ -2039,17 +2039,16 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
   auto *single_query = storage_->Create<SingleQuery>();
-  // Parallel to `clauses_`: true for a `WITH *` parsed from a standalone ORDER BY, SKIP or LIMIT, so refusals name it.
-  std::vector<bool> is_standalone_tail;
+  // The `WITH *` clauses parsed from a standalone ORDER BY, SKIP or LIMIT, so that refusals name the clause.
+  std::vector<Clause const *> standalone_tails;
   for (auto *child : ctx->clause()) {
     antlrcpp::Any got = child->accept(this);
     if (got.type() == typeid(Clause *)) {
       single_query->clauses_.push_back(std::any_cast<Clause *>(got));
-      is_standalone_tail.push_back(child->orderSkipLimit() != nullptr);
+      if (child->orderSkipLimit()) standalone_tails.push_back(single_query->clauses_.back());
     } else {
       auto child_clauses = std::any_cast<std::vector<Clause *>>(got);
       single_query->clauses_.insert(single_query->clauses_.end(), child_clauses.begin(), child_clauses.end());
-      is_standalone_tail.insert(is_standalone_tail.end(), child_clauses.size(), false);
     }
   }
 
@@ -2075,7 +2074,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
     }
   };
 
-  for (auto const &[clause, standalone_tail] : std::views::zip(single_query->clauses_, is_standalone_tail)) {
+  for (Clause *clause : single_query->clauses_) {
     const auto &clause_type = clause->GetTypeInfo();
     // Cache so I don't have to evaluate multiple times in the if-else loop
     bool const is_load_csv = utils::IsSubtype(clause_type, LoadCsv::kType);
@@ -2146,6 +2145,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       }
       has_return = true;
     } else if (utils::IsSubtype(clause_type, With::kType)) {
+      bool const standalone_tail = std::ranges::contains(standalone_tails, clause);
       if (has_return) {
         throw SemanticException(standalone_tail ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order: "
                                                   "RETURN … ORDER BY … SKIP … LIMIT …."
@@ -2157,8 +2157,8 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       DLOG_FATAL("Can't happen");
     }
   }
-  // Checked apart from the write flags: a writing CALL {} sets `subquery_has_update` and no later clause resets it.
-  if (is_standalone_tail.back() && !parsing_subquery_body_) {
+  // Apart from the write flags: a tail resets `has_update`, and a writing CALL {} sets `subquery_has_update` for good.
+  if (ctx->clause().back()->orderSkipLimit() && !parsing_subquery_body_) {
     throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
   bool is_standalone_call_procedure = has_call_procedure && single_query->clauses_.size() == 1U;
@@ -2234,7 +2234,7 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
     return static_cast<Clause *>(std::any_cast<CallSubquery *>(ctx->callSubquery()->accept(this)));
   }
   if (ctx->orderSkipLimit()) {
-    // A standalone ORDER BY, SKIP or LIMIT is `WITH *` with that tail.
+    // A standalone ORDER BY, SKIP or LIMIT is `WITH *` with that tail; `*` needs no `ReferToProjectedItems`.
     auto *with = storage_->Create<With>();
     with->body_ = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
     with->body_.all_identifiers = true;
