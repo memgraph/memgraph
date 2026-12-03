@@ -4548,6 +4548,35 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
   return set_items;
 }
 
+namespace {
+
+// The literal an expression consists of, below operator-free precedence levels and unary signs; else nullptr.
+// Signs are skipped because stripping folds '-1' into one literal token.
+MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression) {
+  while (dynamic_cast<MemgraphCypher::LiteralContext *>(expression) == nullptr) {
+    if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(expression)) {
+      expression = signed_expression->expression2a();
+    } else if (expression->children.size() == 1) {
+      expression = expression->children[0];
+    } else {
+      return nullptr;
+    }
+  }
+  return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
+}
+
+// A literal's type as TypedValue::Type prints it, so parse-time and run-time errors read the same.
+std::string_view LiteralTypeName(MemgraphCypher::LiteralContext *literal) {
+  if (literal->StringLiteral()) return "string";
+  if (literal->CYPHERNULL()) return "null";
+  if (literal->booleanLiteral()) return "bool";
+  if (literal->numberLiteral()) return literal->numberLiteral()->integerLiteral() ? "int" : "double";
+  if (literal->listLiteral()) return "list";
+  return "map";
+}
+
+}  // namespace
+
 SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
   auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
   if (subscript == nullptr) {
@@ -4556,27 +4585,9 @@ SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expr
   }
   // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
   if (!ctx->memberAccess().empty()) {
-    antlr4::tree::ParseTree *key = ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0);
-    // Signs are skipped: stripping folds '-1' into one literal token.
-    while (dynamic_cast<MemgraphCypher::LiteralContext *>(key) == nullptr) {
-      if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(key)) {
-        key = signed_expression->expression2a();
-      } else if (key->children.size() == 1) {
-        key = key->children[0];
-      } else {
-        break;
-      }
-    }
-    if (auto *literal = dynamic_cast<MemgraphCypher::LiteralContext *>(key);
-        literal != nullptr && literal->StringLiteral() == nullptr) {
-      auto type_name = [literal] {
-        if (literal->CYPHERNULL()) return "null";
-        if (literal->booleanLiteral()) return "bool";
-        if (literal->numberLiteral()) return literal->numberLiteral()->integerLiteral() ? "int" : "double";
-        if (literal->listLiteral()) return "list";
-        return "map";
-      };
-      throw SemanticException("A dynamic property key must be a STRING, got {}.", type_name());
+    auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
+    if (literal != nullptr && literal->StringLiteral() == nullptr) {
+      throw SemanticException("A dynamic property key must be a STRING, got {}.", LiteralTypeName(literal));
     }
   }
   return subscript;
