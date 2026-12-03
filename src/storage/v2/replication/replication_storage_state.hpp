@@ -50,6 +50,10 @@ struct ReplicationStorageState {
   // History
   void SaveLatestHistory();
 
+  // Records that WAL replay reached `ldt` in `epoch_id`, switching to that epoch if it is new. Outside startup recovery
+  // the caller holds engine_lock_.
+  void RecordWalEpoch(const std::string &epoch_id, uint64_t ldt);
+
   void Reset();
 
   template <typename F>

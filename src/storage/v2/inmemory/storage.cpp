@@ -1261,7 +1261,7 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     if (narrowing) engine_guard.unlock();
   };
 
-  // Specific case in which durability mode is != PERIODIC_SNAPSHOT_WITH_WAL
+  // No WAL append: durability mode without WAL, or the commit replays an existing WAL (without_wal).
   if (!commit_args.wal_allowed() || !mem_storage->InitializeWalFile(epoch_id)) {
     with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
     // No WAL file, hence no need to finalize it

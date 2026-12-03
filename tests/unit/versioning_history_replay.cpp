@@ -87,8 +87,8 @@ struct Recovered {
                 nullptr,
                 nullptr,
                 nullptr,
-                ms::durability::HistoryBounds{.floor = bound.value_or(ms::Storage::kNoRetentionFloor),
-                                              .recover_only_to_floor = bound.has_value()}},
+                ms::durability::HistoryFloor{.floor = bound.value_or(ms::durability::kNoRetentionFloor),
+                                             .recover_only_to_floor = bound.has_value()}},
         tail{storage.TakeRecoveryTail()} {}
 
   double UnreleasedDeltas() { return registration.handles().unreleased_delta_objects.Value(); }
@@ -96,7 +96,7 @@ struct Recovered {
   memgraph::utils::UUID utils_uuid;
   memgraph::metrics::PrometheusMetrics::Registration registration;
   ms::InMemoryStorage storage;
-  std::optional<ms::durability::RecoveryTail> tail;
+  ms::durability::RecoveryTail tail;
 };
 
 // The graph by names, so storages whose name ids differ compare equal.
@@ -293,9 +293,8 @@ TEST_F(VersioningHistoryReplayTest, TailReplayRestoresEpochAndHistory) {
 
   // Bounded recovery below the fork; the rest, including the second-epoch WAL files, is replayed from the tail.
   Recovered r{kDirMain, fork_ts - 1};
-  ASSERT_TRUE(r.tail.has_value());
   const std::array forks{fork_ts, tail_fork_ts};
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, forks);
+  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, forks);
   ASSERT_TRUE(pins.has_value()) << pins.error();
   ASSERT_EQ(pins->size(), 2U);
 
@@ -329,15 +328,14 @@ TEST_F(VersioningHistoryReplayTest, RefusesForkAtOrBeforeTheRecoveredState) {
 
   auto const durable = WriteMainHistory(kDirMain, 3);
   Recovered r{kDirMain, durable[0]};
-  ASSERT_TRUE(r.tail.has_value());
-  ASSERT_EQ(r.tail->reached_timestamp, durable[0]);
+  ASSERT_EQ(r.tail.reached_timestamp, durable[0]);
 
-  auto refused = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, std::array{durable[0]});
+  auto refused = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0]});
   EXPECT_FALSE(refused.has_value());
   EXPECT_EQ(r.storage.OldestForkPin(), ms::InMemoryStorage::kNoForkPin);
   EXPECT_EQ(Ldt(r.storage), durable[0]) << "nothing replayed";
 
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, std::span<const uint64_t>{});
+  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::span<const uint64_t>{});
   ASSERT_TRUE(pins.has_value()) << pins.error();
   EXPECT_TRUE(pins->empty());
   EXPECT_EQ(Ldt(r.storage), durable.back());
@@ -414,14 +412,13 @@ TEST_F(VersioningHistoryReplayTest, ReplayMatchesUnboundedRecovery) {
     SCOPED_TRACE(fmt::format("commit lock narrowing: {}", narrowing));
     FreshCopy(kDirMain, kDirB);
     Recovered r{kDirB, durable[0], narrowing};
-    ASSERT_TRUE(r.tail.has_value());
     // The one file straddles the bound: it holds commits on both sides of it.
-    ASSERT_EQ(r.tail->wal_files.size(), 1U);
+    ASSERT_EQ(r.tail.wal_files.size(), 1U);
     auto const at_recovered = DumpLatest(r.storage);
     const std::array<std::string const *, 4> expected_at{&at_recovered, &at_recovered, &at_gap, &unbounded_graph};
     auto const wals_before = WalFiles(kDirB);
 
-    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, forks);
+    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, forks);
     ASSERT_TRUE(pins.has_value()) << pins.error();
     ASSERT_EQ(pins->size(), forks.size());
     EXPECT_EQ(WalFiles(kDirB), wals_before) << "tail replay must not write the WAL";
@@ -433,13 +430,14 @@ TEST_F(VersioningHistoryReplayTest, ReplayMatchesUnboundedRecovery) {
     auto const info = r.storage.repl_storage_state_.commit_ts_info_.load();
     EXPECT_EQ(info.ldt_, unbounded_ldt);
     EXPECT_EQ(info.num_committed_txns_, unbounded_committed);
-    Gc(r.storage);
-    EXPECT_GT(r.UnreleasedDeltas(), 0) << "the pins must keep the replayed history";
-    for (size_t i = 0; i < forks.size(); ++i) EXPECT_EQ(DumpAt(r.storage, (*pins)[i]), *expected_at[i]) << "fork " << i;
-
+    // Before the historical reads: each one takes a timestamp.
     CommitVertex(r.storage);
     EXPECT_EQ(Ldt(r.storage), unbounded_next) << "the next commit lands where it would after an unbounded recovery";
     EXPECT_EQ(WalFiles(kDirB).back().second, Ldt(r.storage)) << "appends resume after replay";
+
+    Gc(r.storage);
+    EXPECT_GT(r.UnreleasedDeltas(), 0) << "the pins must keep the replayed history";
+    for (size_t i = 0; i < forks.size(); ++i) EXPECT_EQ(DumpAt(r.storage, (*pins)[i]), *expected_at[i]) << "fork " << i;
     for (auto const pin : *pins) r.storage.ReleaseForkPin(pin);
     Gc(r.storage);
     EXPECT_EQ(r.UnreleasedDeltas(), 0) << "history is reclaimable without the pins";
@@ -479,8 +477,7 @@ TEST_F(VersioningHistoryReplayTest, AbortedWalTransactionIsSkipped) {
   for (auto const &dir : {kDirMain, kDirB}) {
     SCOPED_TRACE(dir.string());
     Recovered r{dir, first};
-    ASSERT_TRUE(r.tail.has_value());
-    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, std::array{aborted, aborted + 1, last});
+    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{aborted, aborted + 1, last});
     ASSERT_TRUE(pins.has_value()) << pins.error();
     EXPECT_EQ(DumpLatest(r.storage), expected) << "the aborted transaction is not applied";
     for (auto const pin : *pins) {
@@ -493,27 +490,33 @@ TEST_F(VersioningHistoryReplayTest, AbortedWalTransactionIsSkipped) {
 }
 
 // A tail WAL that cannot be replayed fails the call and releases every pin taken so far. A delta count that does not
-// match the file is rejected by ReplayWalFile; halving the newest WAL keeps its header summary, so there the failure is
-// a delta decode error thrown out of replay.
+// match the file is rejected by ForEachWalTransaction; halving the newest WAL keeps its header summary, so there the
+// failure is a delta decode error thrown out of replay.
 TEST_F(VersioningHistoryReplayTest, CorruptTailWalFailsWithoutPins) {
   auto const durable = WriteMainHistory(kDirMain, 3);
   std::filesystem::path wal;
   {
     Recovered r{kDirMain, durable[0]};
-    ASSERT_TRUE(r.tail.has_value());
-    ASSERT_FALSE(r.tail->wal_files.empty());
-    wal = r.tail->wal_files.back();
+    ASSERT_FALSE(r.tail.wal_files.empty());
+    wal = r.tail.wal_files.back();
     auto info = ms::durability::ReadWalContents(wal);
     ASSERT_GT(info.num_deltas, 1U);
     --info.num_deltas;
-    EXPECT_FALSE(memgraph::dbms::ReplayWalFile(r.storage, wal, info, [](uint64_t) {}));
+    ms::WalApplyOptions const options{.mode = ms::WalApplyMode::kWalFile, .persist_wal = false};
+    EXPECT_THROW(ms::durability::ForEachWalTransaction(
+                     wal,
+                     info,
+                     [&](ms::durability::BaseDecoder &decoder, uint64_t const version) {
+                       auto const res = r.storage.ApplyWalTransaction(&decoder, version, options);
+                       return res ? res->current_delta_idx : info.num_deltas;
+                     }),
+                 ms::durability::RecoveryFailure);
   }
 
   // Bounded recovery reads the straddling WAL, so it runs on the intact file and only then is the tail file halved.
   Recovered r{kDirMain, durable[0]};
-  ASSERT_TRUE(r.tail.has_value());
   std::filesystem::resize_file(wal, std::filesystem::file_size(wal) / 2);
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, *r.tail, std::array{durable[0] + 1, durable[2] + 1});
+  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0] + 1, durable[2] + 1});
   ASSERT_FALSE(pins.has_value());
   EXPECT_THAT(pins.error(), ::testing::HasSubstr("threw"));
   EXPECT_EQ(r.storage.OldestForkPin(), ms::InMemoryStorage::kNoForkPin);

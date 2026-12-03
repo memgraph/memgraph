@@ -827,16 +827,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
         }
 
         if (wal_contains_changes) {
-          if (!epoch_history->empty() && epoch_history->back().first == wal_file.epoch_id) {
-            epoch_history->back().second = *last_loaded_timestamp;
-            spdlog::trace("WAL file continuation from the epoch perspective. Updates epoch {} to ldt {}.",
-                          wal_file.epoch_id,
-                          *last_loaded_timestamp);
-          } else {  // Update history with new epoch that contains new timestamp
-            epoch_history->emplace_back(wal_file.epoch_id, *last_loaded_timestamp);
-            repl_storage_state.epoch_.SetEpoch(wal_file.epoch_id);
-            spdlog::trace("Set epoch to {} for db {} with ldt {}", wal_file.epoch_id, db_name, *last_loaded_timestamp);
-          }
+          repl_storage_state.RecordWalEpoch(wal_file.epoch_id, *last_loaded_timestamp);
+          spdlog::trace("Recorded epoch {} for db {} with ldt {}", wal_file.epoch_id, db_name, *last_loaded_timestamp);
         }
 
       } catch (const RecoveryFailure &e) {
