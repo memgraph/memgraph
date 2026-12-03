@@ -181,6 +181,9 @@ class InMemoryStorage final : public Storage {
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                               utils::ResourceLockGuard guard);
 
+    /// A borrower; see Storage::Accessor::BorrowHold.
+    InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
     std::expected<void, ConstraintViolation> ExistenceConstraintsViolation() const;
 
     std::expected<void, ConstraintViolation> UniqueConstraintsViolation() const;
@@ -856,7 +859,7 @@ class InMemoryStorage final : public Storage {
   void FreeMemory(utils::ResourceLockGuard main_guard, bool periodic) override;
 
  private:
-  std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+  std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
                                          std::optional<IsolationLevel> override_isolation_level) override;
 
  public:

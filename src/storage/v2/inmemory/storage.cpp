@@ -654,6 +654,13 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
                                                     utils::ResourceLockGuard guard)
     : Accessor(storage, override_isolation_level, std::move(guard)), config_(storage->config_.salient.items) {}
 
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
+                                                    std::optional<IsolationLevel> override_isolation_level,
+                                                    LentHold hold)
+    : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
+
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
@@ -5166,8 +5173,8 @@ std::unique_ptr<Storage::Accessor> InMemoryStorage::ReadOnlyAccess(
 }
 
 std::unique_ptr<Storage::Accessor> InMemoryStorage::AccessOnHold(
-    utils::ResourceLockGuard guard, std::optional<IsolationLevel> override_isolation_level) {
-  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, std::move(guard)});
+    LentHold hold, std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, hold});
 }
 
 std::unique_ptr<Storage::Accessor> InMemoryStorage::TryAccess(StorageAccessType rw_type,

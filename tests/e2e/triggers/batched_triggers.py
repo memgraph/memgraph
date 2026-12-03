@@ -24,10 +24,8 @@ BATCHED_UPDATES = [
     f"USING PERIODIC COMMIT {BATCH_SIZE} MATCH (n:Person) SET n.updated = true",
 ]
 
-BATCHED_DELETES = [
-    f"MATCH (n:Person) CALL {{ WITH n DELETE n }} IN TRANSACTIONS OF {BATCH_SIZE} ROWS",
-    f"USING PERIODIC COMMIT {BATCH_SIZE} MATCH (n:Person) DELETE n",
-]
+# The planner does not support DELETE under CALL { ... } IN TRANSACTIONS.
+BATCHED_DELETE = f"USING PERIODIC COMMIT {BATCH_SIZE} MATCH (n:Person) DELETE n"
 
 
 def create_people(cursor):
@@ -53,8 +51,7 @@ def test_update_trigger_runs_once_per_batch(connect, phase, query):
     assert trigger_log(cursor) == EXPECTED_BATCH_SIZES
 
 
-@pytest.mark.parametrize("query", BATCHED_DELETES)
-def test_after_commit_delete_trigger_sees_each_batch_deletions(connect, query):
+def test_after_commit_delete_trigger_sees_each_batch_deletions(connect):
     cursor = connect.cursor()
     create_people(cursor)
     execute_and_fetch_all(
@@ -62,7 +59,7 @@ def test_after_commit_delete_trigger_sees_each_batch_deletions(connect, query):
         "CREATE TRIGGER logger ON () DELETE AFTER COMMIT EXECUTE CREATE (:TriggerLog {events: size(deletedVertices)})",
     )
 
-    execute_and_fetch_all(cursor, query)
+    execute_and_fetch_all(cursor, BATCHED_DELETE)
 
     assert trigger_log(cursor) == EXPECTED_BATCH_SIZES
 

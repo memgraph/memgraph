@@ -60,6 +60,11 @@ class DiskStorage final : public Storage {
     explicit DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                           utils::ResourceLockGuard guard);
 
+    /// A borrower; see Storage::Accessor::BorrowHold.
+    DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
+    void BeginDiskTransaction(DiskStorage *storage);
+
    public:
     DiskAccessor(const DiskAccessor &) = delete;
     DiskAccessor &operator=(const DiskAccessor &) = delete;
@@ -652,7 +657,7 @@ class DiskStorage final : public Storage {
   DurableMetadata *GetDurableMetadata() { return &durable_metadata_; }
 
  private:
-  std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+  std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
                                          std::optional<IsolationLevel> override_isolation_level) override;
 
   void LoadPersistingMetadataInfo();

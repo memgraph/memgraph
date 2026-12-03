@@ -142,6 +142,19 @@ Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> over
              "an accessor's guard must be a held guard on its own storage's main_lock_");
 }
 
+Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold)
+    : storage_(storage),
+      // The lender still owns the hold these reads happen under; guard_ stays empty until TakeHold().
+      transaction_(storage->CreateTransaction(override_isolation_level.value_or(storage->isolation_level_),
+                                              storage->storage_mode_)),
+      is_transaction_active_(true),
+      original_access_type_(ToAccessType(hold.guard.type())) {
+  DMG_ASSERT(hold.guard.owns_lock() && hold.guard.mutex() == std::addressof(storage_->main_lock_),
+             "a borrower must be built on a held guard on its own storage's main_lock_");
+}
+
+void Storage::Accessor::TakeHold(LentHold hold) noexcept { guard_ = std::move(hold.guard); }
+
 Storage::Accessor::Accessor(Accessor &&other) noexcept
     : storage_(other.storage_),
       guard_(std::move(other.guard_)),
@@ -156,13 +169,13 @@ Storage::Accessor::Accessor(Accessor &&other) noexcept
 
 auto Accessor::BorrowHold(std::optional<IsolationLevel> override_isolation_level) -> BorrowedAccessor {
   DMG_ASSERT(guard_.owns_lock(), "only a held guard can be borrowed");
-  // A throw once the guard has left this accessor would release the hold instead of lending it.
-  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
-  auto borrower = storage_->AccessOnHold(std::move(guard_), override_isolation_level);
+  auto borrower = storage_->AccessOnHold(LentHold{guard_}, override_isolation_level);
   return BorrowedAccessor{borrower.release(), ReturnHold{this}};
 }
 
 void Accessor::ReturnHold::operator()(Accessor *borrower) const {
+  // Runs from a destructor, where a throw terminates, and ending the transaction allocates.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
   borrower->EndTransaction();
   lender->guard_ = borrower->ReleaseGuard();
   delete borrower;

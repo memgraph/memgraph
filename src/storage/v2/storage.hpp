@@ -264,6 +264,12 @@ using PlanInvalidatorPtr = std::unique_ptr<PlanInvalidator>;
 
 class Accessor;
 
+/// The hold a borrowing accessor is built on, still owned by its lender. The borrower takes it only once it is
+/// fully constructed, so a borrower that fails to construct leaves the hold with the lender.
+struct LentHold {
+  utils::ResourceLockGuard &guard;
+};
+
 /// What a drop does when the index it names is not there.
 ///
 /// A statement reports it, because the user asked to drop something that does not exist. A replica
@@ -526,7 +532,7 @@ class Storage {
 
  private:
   /// An accessor on a hold the caller already owns; it acquires nothing. Used by Accessor::BorrowHold.
-  virtual std::unique_ptr<Accessor> AccessOnHold(utils::ResourceLockGuard guard,
+  virtual std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
                                                  std::optional<IsolationLevel> override_isolation_level) = 0;
 };
 
@@ -567,6 +573,10 @@ class Accessor {
   /// passed in: SetIsolationLevel and SetStorageMode write them under UNIQUE, so a caller reading
   /// them before acquiring could build a transaction against a mode that has since changed.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, utils::ResourceLockGuard guard);
+
+  /// Builds a borrower on its lender's hold, read under while the lender still owns it. The most-derived
+  /// constructor takes the hold with TakeHold() as its last step.
+  Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
 
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
@@ -1430,6 +1440,8 @@ class Accessor {
   /// Ends the transaction as destruction does: aborts it if still active, then finalizes it.
   /// Ending it again does nothing.
   virtual void EndTransaction() = 0;
+
+  void TakeHold(LentHold hold) noexcept;
 
   Storage *storage_;
   /// One guard for all four ways to hold main_lock_. The mode is mutable state, not a property of
