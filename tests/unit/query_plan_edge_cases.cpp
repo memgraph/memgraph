@@ -167,6 +167,10 @@ TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheDegreeFunction) {
   CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE degree(m) = 0 } AS e");
 }
 
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAFixedLengthExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[:E]->(y:L) } AS e");
+}
+
 /// The same two rules when an index serves the read. An index is a second copy of what a record
 /// holds, written by the same command, so a scan reading it answers as the scan of a record does.
 ///
