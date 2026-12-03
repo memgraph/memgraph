@@ -130,6 +130,39 @@ TYPED_TEST(QueryExecution, AComprehensionReadsWhatAMergeBeforeItCreated) {
   EXPECT_EQ(rows[0][0].ValueInt(), 0);
 }
 
+/// Committing in batches bounds how much uncommitted writing a query holds. It does not change
+/// which state a later clause reads: a clause still consumes every row before the next one starts,
+/// so a branch of a returning body still sees what every row of the clauses before it wrote.
+#define CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE(directive)                        \
+  do {                                                                         \
+    this->Execute("MATCH (n) DETACH DELETE n");                                \
+    auto rows = this->Execute(directive                                        \
+                              " UNWIND [1, 2] AS i CREATE (:L {v: i}) "        \
+                              "RETURN COUNT { MATCH (n:L) } AS c ORDER BY c"); \
+    ASSERT_EQ(rows.size(), 2U);                                                \
+    EXPECT_EQ(rows[0][0].ValueInt(), 2);                                       \
+    EXPECT_EQ(rows[1][0].ValueInt(), 2);                                       \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ABranchSeesEveryRowsWrite) { CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE(""); }
+
+TYPED_TEST(QueryExecution, APinnedBranchSeesEveryRowsWriteUnderAPeriodicCommit) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // This branch needs both halves of the boundary: the rows gathered, and the command moved on so
+  // the older view it is held at holds those writes.
+  auto rows = this->Execute(
+      "USING PERIODIC COMMIT 1 UNWIND [1, 2] AS i CREATE (:L)-[:E]->(:L) "
+      "RETURN size([(a:L)-[*1..2]->(b:L) | 1]) AS c ORDER BY c");
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 2);
+  EXPECT_EQ(rows[1][0].ValueInt(), 2);
+}
+
+TYPED_TEST(QueryExecution, ABranchSeesEveryRowsWriteUnderAPeriodicCommit) {
+  CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE("USING PERIODIC COMMIT 1");
+}
+
 /// The same two rules when an index serves the read. An index is a second copy of what a record
 /// holds, written by the same command, so a scan reading it answers as the scan of a record does.
 ///
