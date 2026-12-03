@@ -1254,12 +1254,8 @@ class Filter : public memgraph::query::plan::LogicalOperator {
   std::vector<std::shared_ptr<memgraph::query::plan::LogicalOperator>> pattern_filters_;
   Expression *expression_;
   memgraph::query::plan::Filters all_filters_;
-  /// The view this filter's own expressions read a record at.
-  ///
-  /// A clause sees what the clauses before it did, and within one command nothing folds a write
-  /// into the older view, so a filter planned after a write reads the newer one. That is the same
-  /// decision the scans below it were planned with, and it has to reach the filter's expressions
-  /// too: they read the record themselves rather than through the scan.
+  /// The view this filter's own expressions read a record at. They read it themselves rather than through the
+  /// scan below, so they need the view that scan was planned with.
   storage::View view_{storage::View::OLD};
 
   static std::string SingleFilterName(const query::plan::FilterInfo &single_filter);
