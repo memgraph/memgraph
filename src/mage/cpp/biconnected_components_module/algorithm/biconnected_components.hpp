@@ -23,7 +23,6 @@ namespace bcc_utility {
 /// Simple struct that keeps the state of nodes in algorithms that rely on
 /// DFS traversal.
 struct NodeState {
-  std::unordered_map<std::uint64_t, bool> visited;
   std::unordered_map<std::uint64_t, std::uint64_t> discovery, low_link;
   std::uint64_t counter = 0;
 
@@ -41,10 +40,6 @@ struct NodeState {
 ///@param bcc_edges Current biconnected components
 ///@param graph Graph to work on
 ///
-void BccDFS(std::uint64_t node_id, std::uint64_t parent_id, bcc_utility::NodeState *state,
-            std::stack<mg_graph::Edge<>> *edge_stack, std::vector<std::vector<mg_graph::Edge<>>> *bcc_edges,
-            std::vector<std::unordered_set<std::uint64_t>> *bcc_nodes, const mg_graph::GraphView<> &graph,
-            std::unordered_set<std::uint64_t> &articulation_points);
 
 }  // namespace bcc_utility
 
