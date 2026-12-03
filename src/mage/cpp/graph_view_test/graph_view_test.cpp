@@ -128,6 +128,19 @@ TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
   EXPECT_NE(graph.GetInnerEdgeId(700), graph.GetInnerEdgeId(900));
 }
 
+TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
+  // Each stored edge reaches a builder once, so the same storage id arriving
+  // twice means the builder is wrong. Saying so when the view is sealed costs
+  // nothing per edge; noticing it per insertion costs a lookup per edge.
+  mg_graph::Graph<> graph;
+  graph.CreateNode(10);
+  graph.CreateNode(20);
+  graph.CreateEdge(10, 20, mg_graph::GraphType::kUndirectedGraph, 700);
+  graph.CreateEdge(20, 10, mg_graph::GraphType::kUndirectedGraph, 700);
+
+  EXPECT_THROW(graph.Build(), mg_exception::LogicException);
+}
+
 TEST(GraphView, WeightsStayWithTheirEdges) {
   const auto graph = mg_generate::BuildWeightedGraph(
       3, {{{0, 1}, 0.5}, {{1, 2}, 2.5}, {{0, 2}, 7.0}}, mg_graph::GraphType::kUndirectedGraph);
