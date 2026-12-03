@@ -144,6 +144,15 @@ class ReplicationStorageClient {
 
   auto State() const -> replication::ReplicaState { return *replica_state_.Lock(); }
 
+  // Throws utils::TryLockException when the state is locked.
+  auto TryState() const -> std::optional<replication::ReplicaState> {
+    try {
+      return *replica_state_.TryLock();
+    } catch (utils::TryLockException const &) {
+      return std::nullopt;
+    }
+  }
+
   auto GetTimestampInfo(Storage const *storage) const -> TimestampInfo;
 
   /**

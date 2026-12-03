@@ -26,6 +26,8 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -970,7 +972,34 @@ PrometheusMetrics::PrometheusMetrics()
                                  .Help("Unix time the licence expires; +Inf if it never expires")
                                  .Register(registry_)},
       memory_limit_bytes_{memory_limit_family_.Add({})},
-      memory_tracked_bytes_{memory_tracked_family_.Add({})}
+      memory_tracked_bytes_{memory_tracked_family_.Add({})},
+      replication_role_family_{prometheus::BuildGauge()
+                                   .Name("memgraph_replication_role")
+                                   .Help("1 if the instance's replication role is the `role` label, otherwise 0")
+                                   .Register(registry_)},
+      accepts_writes_family_{prometheus::BuildGauge()
+                                 .Name("memgraph_accepts_writes")
+                                 .Help("1 if replication lets this instance accept writes: it is a main, and in HA "
+                                       "its writes are enabled. Doesn't reflect licence or storage limits.")
+                                 .Register(registry_)},
+      registered_replicas_family_{prometheus::BuildGauge()
+                                      .Name("memgraph_registered_replicas")
+                                      .Help("Number of replicas registered on the main")
+                                      .Register(registry_)},
+      replica_state_family_{prometheus::BuildGauge()
+                                .Name("memgraph_replica_state")
+                                .Help("1 if the replica's state on the database, as seen by the main, is the `state` "
+                                      "label, otherwise 0. Keeps its last value while the replica's state is busy.")
+                                .Register(registry_)},
+      replica_txns_behind_family_{prometheus::BuildGauge()
+                                      .Name("memgraph_replica_transactions_behind")
+                                      .Help("Number of committed transactions the replica is behind the main on "
+                                            "the database")
+                                      .Register(registry_)},
+      main_role_{replication_role_family_.Add({{"role", "main"}})},
+      replica_role_{replication_role_family_.Add({{"role", "replica"}})},
+      accepts_writes_{accepts_writes_family_.Add({})},
+      registered_replicas_{registered_replicas_family_.Add({})}
 #ifdef MG_ENTERPRISE
       ,
       instance_up_family_{prometheus::BuildGauge()
@@ -1117,6 +1146,10 @@ void PrometheusMetrics::SetWorkerPoolResolver(WorkerPoolResolver resolver) {
 
 void PrometheusMetrics::SetStorageSnapshotResolver(StorageSnapshotResolver resolver) {
   storage_snapshot_resolver_ = std::move(resolver);
+}
+
+void PrometheusMetrics::SetReplicationHealthResolver(ReplicationHealthResolver resolver) {
+  replication_health_resolver_ = std::move(resolver);
 }
 
 #ifdef MG_ENTERPRISE
@@ -1569,6 +1602,10 @@ void PrometheusMetrics::UpdateGauges() {
     worker_queue_length_->Set(static_cast<double>(pool.queued));
   }
 
+  if (replication_health_resolver_) {
+    if (auto const health = replication_health_resolver_()) UpdateReplicationGauges(*health);
+  }
+
 #ifdef MG_ENTERPRISE
   // The resolver returns nullopt on a data instance, so Raft series exist only on coordinators.
   auto const raft = raft_status_resolver_ ? raft_status_resolver_() : std::nullopt;
@@ -1649,6 +1686,52 @@ void PrometheusMetrics::UpdateGauges() {
         ->Set(static_cast<double>(inst.last_succ_resp_ms) / 1000.0);
   }
 #endif
+}
+
+void PrometheusMetrics::UpdateReplicationGauges(ReplicationHealth const &health) {
+  main_role_.Set(health.is_main ? 1.0 : 0.0);
+  replica_role_.Set(health.is_main ? 0.0 : 1.0);
+  accepts_writes_.Set(health.writeable ? 1.0 : 0.0);
+  registered_replicas_.Set(static_cast<double>(health.registered_replicas));
+
+  auto const reported = health.replicas | rv::transform([](auto const &replica) {
+                          return std::tuple{replica.replica, replica.database, std::string{replica.mode}};
+                        }) |
+                        r::to<std::set>();
+
+  std::scoped_lock const lock{replica_gauges_.mutex};
+  auto &entries = replica_gauges_.entries;
+  for (auto it = entries.begin(); it != entries.end();) {
+    if (reported.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    for (auto *gauge : it->second.states) replica_state_family_.Remove(gauge);
+    replica_txns_behind_family_.Remove(it->second.txns_behind);
+    it = entries.erase(it);
+  }
+
+  for (auto const &replica : health.replicas) {
+    auto key = std::tuple{replica.replica, replica.database, std::string{replica.mode}};
+    auto it = entries.find(key);
+    if (it == entries.end()) {
+      prometheus::Labels const labels{
+          {"mg_instance", replica.replica}, {"database", replica.database}, {"mode", std::string{replica.mode}}};
+      ReplicaGauges gauges{.states = replica.states | rv::keys | rv::transform([&](auto const state) {
+                                       auto state_labels = labels;
+                                       state_labels.emplace("state", state);
+                                       return &replica_state_family_.Add(state_labels);
+                                     }) |
+                                     r::to<std::vector>(),
+                           .txns_behind = &replica_txns_behind_family_.Add(labels)};
+      it = entries.emplace(std::move(key), std::move(gauges)).first;
+    }
+    auto const &gauges = it->second;
+    if (replica.state_known) {
+      for (auto const &[gauge, state] : rv::zip(gauges.states, replica.states)) gauge->Set(state.second ? 1.0 : 0.0);
+    }
+    gauges.txns_behind->Set(static_cast<double>(replica.txns_behind));
+  }
 }
 
 uint64_t PrometheusMetrics::UpdateAndGetPeakMemoryRes(uint64_t const current) const {

@@ -30,6 +30,7 @@
 #include "dbms/database.hpp"
 #include "disk_test_utils.hpp"
 #include "license/license.hpp"
+#include "metrics/replication_health.hpp"
 #include "metrics/scoped_gauge.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "storage/v2/config.hpp"
@@ -145,6 +146,35 @@ TEST(PrometheusMetrics, LicenseExpiryIsInfiniteForAPerpetualLicence) {
 
 TEST(PrometheusMetrics, LicenseExpiryIsAbsentWithoutALicence) {
   EXPECT_EQ(LicenseExpiryAfterUpdate(std::nullopt), std::nullopt);
+}
+
+TEST(PrometheusMetrics, AReplicaWithAnUnknownStateKeepsItsLastState) {
+  memgraph::metrics::ReplicationHealth health{.is_main = true,
+                                              .writeable = true,
+                                              .registered_replicas = 1,
+                                              .replicas = {{.replica = "replica_1",
+                                                            .database = "memgraph",
+                                                            .mode = "sync",
+                                                            .states = {{"ready", true}, {"maybe_behind", false}},
+                                                            .txns_behind = 0}}};
+  memgraph::metrics::PrometheusMetrics pm;
+  pm.SetReplicationHealthResolver([&health] { return std::optional{health}; });
+  pm.UpdateGauges();
+
+  health.writeable = false;
+  auto &replica = health.replicas.front();
+  replica.states = {{"ready", false}, {"maybe_behind", false}};
+  replica.state_known = false;
+  replica.txns_behind = 3;
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  prometheus::Labels const labels{{"mg_instance", "replica_1"}, {"database", "memgraph"}, {"mode", "sync"}};
+  auto ready = labels;
+  ready.emplace("state", "ready");
+  EXPECT_EQ(FindGauge(families, "memgraph_replica_state", ready), 1.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_replica_transactions_behind", labels), 3.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_accepts_writes"), 0.0);
 }
 
 TEST(PrometheusMetrics, LicenseExpiryIsRemovedWhenTheLicenceGoesInvalid) {
