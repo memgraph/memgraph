@@ -1514,6 +1514,8 @@ TYPED_TEST(TestSymbolGenerator, StandaloneOrderByRefusesAggregation) {
 TYPED_TEST(TestSymbolGenerator, StandaloneOrderByCannotReadDroppedVariable) {
   ExpectSemanticError(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b WHERE b > 0 ORDER BY a RETURN b"),
                       "Unbound variable: a.");
+  // A WITH's own ORDER BY may read the variable the projection renames.
+  EXPECT_NO_THROW(MakeSymbolTable(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b ORDER BY a RETURN b")));
 }
 
 TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateKeepsPredefinedIdentifierInside) {

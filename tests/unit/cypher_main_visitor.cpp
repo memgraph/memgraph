@@ -2533,11 +2533,6 @@ TEST_P(CypherMainVisitorTest, ProjectionKeepsItsOrderSkipLimit) {
   EXPECT_EQ(ret.order_by.size(), 1U);
   EXPECT_EQ(ret.skip, nullptr);
   EXPECT_TRUE(ret.limit);
-
-  // The tail may sort by a variable the projection renames.
-  query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("UNWIND [1] AS a WITH a AS b ORDER BY a RETURN b"));
-  ASSERT_TRUE(query);
-  EXPECT_EQ(ClauseNames(*query->single_query_), (std::vector<std::string>{"Unwind", "With", "Return"}));
 }
 
 TEST_P(CypherMainVisitorTest, StandaloneClauseTakesNoWhere) {
@@ -7091,8 +7086,21 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseEndsQuery) {
   }
   TestInvalidQueryWithMessage<SemanticException>(
       "UNWIND [1] AS a WITH a", ast_generator, "Query should either create or update something, or return results!");
-  // A trailing WITH after a writing CALL keeps master's behaviour.
+  // Only a standalone clause is refused after a writing CALL; a trailing WITH there stays accepted.
   EXPECT_NO_THROW(ast_generator.ParseQuery("UNWIND [1] AS a CALL (a) { CREATE (:T) } WITH a"));
+  // EXISTS and COUNT bodies may end with a standalone clause.
+  EXPECT_NO_THROW(ast_generator.ParseQuery("RETURN EXISTS { UNWIND [1] AS a LIMIT 1 } AS e"));
+  EXPECT_NO_THROW(ast_generator.ParseQuery("RETURN COUNT { UNWIND [1, 2, 3] AS a SKIP 1 } AS c"));
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneClauseEndsUpdatePart) {
+  auto &ast_generator = *GetParam();
+  // As WITH does, a standalone clause after an update lets a read clause follow.
+  auto *query =
+      dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("UNWIND [1] AS a CREATE (t:T) LIMIT 1 MATCH (n) RETURN n"));
+  ASSERT_TRUE(query);
+  EXPECT_EQ(ClauseNames(*query->single_query_),
+            (std::vector<std::string>{"Unwind", "Create", "With", "Match", "Return"}));
 }
 
 TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
@@ -7138,6 +7146,14 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
         const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query_str));
         ASSERT_NE(query, nullptr);
         check_parsed_call_proc(*query, read_proc, GraphAccess::Read, kQueryParts);
+      }
+      {
+        SCOPED_TRACE("Read proc, standalone ORDER BY");
+        const auto query_str =
+            fmt::format("CALL {}() YIELD {},{} ORDER BY {} RETURN {}", read_proc, fst, snd, fst, fst);
+        const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query_str));
+        ASSERT_NE(query, nullptr);
+        check_parsed_call_proc(*query, read_proc, GraphAccess::Read, 3);
       }
     }
     {
