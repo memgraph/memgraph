@@ -66,19 +66,48 @@ struct SubqueryBranchPlanner {
                                                               const std::unordered_set<Symbol> &bound_symbols) = 0;
 };
 
-/// ExpandVariable requires View::OLD, so a branch whose pattern has a variable-length edge must use it.
-inline bool HasVariableLengthExpansion(const Matching &matching) {
+/// Whether a read can be given nothing but View::OLD. ExpandVariable reads there and nowhere else, so a pattern
+/// holding a variable-length edge is such a read, and what a clause owes it is an AdvanceCommand rather than a
+/// wider view: see @c SubqueryView and @c PatternComprehensionView, which are the two sites that decide what to do
+/// about one.
+///
+/// Asked of a pattern where the pattern is what there is, and of a planned operator where it is not: a branch
+/// written as a nested body leaves @c Matching::expansions empty and carries its own query parts instead, so
+/// nothing about the read is visible until it has been planned.
+inline bool OnlyServesTheOlderView(const Matching &matching) {
   return std::ranges::any_of(matching.expansions,
                              [](const auto &expansion) { return expansion.edge && expansion.edge->IsVariable(); });
 }
 
+inline bool OnlyServesTheOlderView(LogicalOperator &op) {
+  class Finder final : public HierarchicalLogicalOperatorVisitor {
+   public:
+    using HierarchicalLogicalOperatorVisitor::PostVisit;
+    using HierarchicalLogicalOperatorVisitor::PreVisit;
+    using HierarchicalLogicalOperatorVisitor::Visit;
+
+    bool Visit(Once & /*unused*/) override { return true; }
+
+    bool PreVisit(ExpandVariable & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool found = false;
+  };
+
+  auto finder = Finder{};
+  op.Accept(finder);
+  return finder.found;
+}
+
 /// The view rule for a correlated-subquery branch, shared by every splice point. A clause sees the effects of the
 /// clauses before it, and within one command no AdvanceCommand folds a write into View::OLD, so a branch planned
-/// after a write reads View::NEW - except where ExpandVariable cannot service it. There the clause owes the branch an
-/// AdvanceCommand instead, which is what puts the write into View::OLD. A branch written as a nested body reaches
-/// View::OLD through its own planning rather than through here, so what decides that is the planned branch.
+/// after a write reads View::NEW - except for a read that serves no other view, which is owed an AdvanceCommand
+/// instead. A branch written as a nested body shows nothing of that here, so the deciding is done on the planned
+/// branch: see @c OnlyServesTheOlderView.
 inline storage::View SubqueryView(const Matching &matching, bool write_occurred) {
-  if (HasVariableLengthExpansion(matching)) return storage::View::OLD;
+  if (OnlyServesTheOlderView(matching)) return storage::View::OLD;
   return write_occurred ? storage::View::NEW : storage::View::OLD;
 }
 
