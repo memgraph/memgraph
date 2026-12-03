@@ -947,7 +947,8 @@ TypedValue Keys(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   auto *dba = ctx.db_accessor;
   auto get_keys = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector keys(ctx.memory);
-    auto maybe_props = record_accessor.Properties(ctx.view);
+    // Only the property names are read below, so a value left as a reference is never looked at.
+    auto maybe_props = record_accessor.PropertiesCompact(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
