@@ -16,7 +16,9 @@
 /// any answer it gives, and that it gives the same one twice.
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <random>
 #include <set>
 #include <vector>
 
@@ -57,6 +59,93 @@ TEST(Leiden, EveryNodeGetsACommunity) {
 
   ASSERT_EQ(hierarchy.size(), graph->Nodes().size());
   for (const auto &levels : hierarchy) EXPECT_FALSE(levels.empty()) << "a node with no community in its hierarchy";
+}
+
+constexpr std::uint64_t kPlantedGroups = 5;
+constexpr std::uint64_t kPlantedPerGroup = 100;
+
+/// Groups of nodes joined densely inside and sparsely between, so that the
+/// grouping is the answer the algorithm should find. The generator is seeded,
+/// so one call gives one graph.
+///
+/// Recovering this needs more than one pass: the groups are far too large for
+/// a single round of local moving to assemble, so the algorithm has to
+/// aggregate and work on the aggregated graph.
+std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight) {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> coin(0.0, 1.0);
+  const auto nodes = kPlantedGroups * kPlantedPerGroup;
+
+  std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, double>> edges;
+  for (std::uint64_t u = 0; u < nodes; ++u) {
+    for (std::uint64_t v = u + 1; v < nodes; ++v) {
+      const bool together = u / kPlantedPerGroup == v / kPlantedPerGroup;
+      if (coin(rng) < (together ? 0.16 : 0.008)) edges.push_back({{u, v}, weight});
+    }
+  }
+  return mg_generate::BuildWeightedGraph(nodes, edges, mg_graph::GraphType::kUndirectedGraph);
+}
+
+/// The group each node was planted in.
+std::vector<std::uint64_t> PlantedTruth() {
+  std::vector<std::uint64_t> truth(kPlantedGroups * kPlantedPerGroup);
+  for (std::uint64_t i = 0; i < truth.size(); ++i) truth[i] = i / kPlantedPerGroup;
+  return truth;
+}
+
+/// Whether two labellings group the nodes identically, whatever labels they use.
+bool SameGrouping(const std::vector<std::uint64_t> &left, const std::vector<std::uint64_t> &right) {
+  if (left.size() != right.size()) return false;
+  std::map<std::uint64_t, std::uint64_t> left_to_right;
+  std::map<std::uint64_t, std::uint64_t> right_to_left;
+  for (std::size_t i = 0; i < left.size(); ++i) {
+    const auto [l, l_fresh] = left_to_right.try_emplace(left[i], right[i]);
+    const auto [r, r_fresh] = right_to_left.try_emplace(right[i], left[i]);
+    if (l->second != right[i] || r->second != left[i]) return false;
+  }
+  return true;
+}
+
+TEST(Leiden, GroupsJoinedDenselyInsideAreRecoveredExactly) {
+  // A planted partition is the one case where the right answer is known, and
+  // these groups are separated far enough that any correct implementation
+  // finds them. Each group is larger than one round of local moving can
+  // assemble, so this only passes if the aggregated graph carries the weight
+  // of the edges it stands for.
+  const auto graph = PlantedPartition(1.0);
+
+  const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+  EXPECT_TRUE(SameGrouping(FinalCommunities(hierarchy), PlantedTruth())) << "the planted groups were not recovered";
+}
+
+TEST(Leiden, GroupsAreRecoveredWithinAFewPasses) {
+  // Each pass either improves the partition or leaves it alone, so a planted
+  // partition this well separated is assembled in a handful of passes. Asking
+  // for a few and getting the groups back is what rules out a quality function
+  // that moves nodes back and forth without settling.
+  constexpr std::uint64_t kAFewPasses = 10;
+  const auto graph = PlantedPartition(1.0);
+
+  const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kAFewPasses);
+
+  EXPECT_TRUE(SameGrouping(FinalCommunities(hierarchy), PlantedTruth()))
+      << "the planted groups were not recovered within " << kAFewPasses << " passes";
+}
+
+TEST(Leiden, TheUnitEdgeWeightIsMeasuredInDoesNotChangeTheCommunities) {
+  // Scaling every edge weight by one constant describes the same graph in a
+  // different unit, so it cannot change which nodes belong together. The
+  // quality function compares an edge weight against a penalty, and both sides
+  // have to scale with the weights for that comparison to mean the same thing.
+  const auto in_grams = PlantedPartition(1.0);
+  const auto in_kilograms = PlantedPartition(1000.0);
+
+  const auto from_grams = leiden_alg::GetCommunities(*in_grams, kGamma, kTheta, kResolution, kUnlimitedIterations);
+  const auto from_kilograms =
+      leiden_alg::GetCommunities(*in_kilograms, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+  EXPECT_EQ(FinalCommunities(from_grams), FinalCommunities(from_kilograms));
 }
 
 TEST(Leiden, TheSameGraphGivesTheSameAnswerTwice) {
