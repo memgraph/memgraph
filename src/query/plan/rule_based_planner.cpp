@@ -1035,23 +1035,6 @@ std::unique_ptr<LogicalOperator> PlanProjectionAndOrdering(std::unique_ptr<Logic
   return last_op;
 }
 
-namespace {
-
-/// Whether a branch of this body is a read that serves no view but the older one, and so is owed an
-/// AdvanceCommand. Asked of the planned branches, for the reason @c OnlyServesTheOlderView gives.
-bool ABranchIsOwedAnAdvance(const ReturnBodyContext &body) {
-  using BodyPosition = ReturnBodyContext::BodyPosition;
-  auto const owed = [](auto const &branch) { return branch.op && OnlyServesTheOlderView(*branch.op); };
-  for (auto const position : {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere}) {
-    auto const &at = body.branches_at(position);
-    if (std::ranges::any_of(at.subqueries, owed)) return true;
-    if (std::ranges::any_of(at.comprehensions, owed)) return true;
-  }
-  return false;
-}
-
-}  // namespace
-
 std::unique_ptr<LogicalOperator> GenReturnBody(std::unique_ptr<LogicalOperator> input_op, bool advance_command,
                                                const ReturnBodyContext &body, bool accumulate,
                                                Expression *commit_frequency) {
@@ -1311,11 +1294,11 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
   // final result of 'k' increments.
   bool const has_periodic_commit = commit_frequency != nullptr;
   bool const accumulate = is_write && !has_periodic_commit;
-  // Returning needs no later clause to see this one's writes, so the accumulation normally leaves the command where
-  // it is. A branch of this body that is held at the older view is the exception: it reads the state the clauses
-  // before it left, and only the command moving on puts that write there.
+  // A clause boundary means two things together: every row has cleared the clauses below it, and their writes are
+  // in range of a read taken there. Closing a part with WITH has always meant both, and returning now means the
+  // same, because a branch of this body reading at the older view is owed exactly that second half.
+  bool const advance_command = is_write;
   const ReturnBodyContext body(ret.body_, symbol_table, bound_symbols, storage, &subquery_ctx);
-  bool const advance_command = is_write && ABranchIsOwedAnAdvance(body);
   return GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 }
 
