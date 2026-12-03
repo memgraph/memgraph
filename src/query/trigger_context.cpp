@@ -60,7 +60,7 @@ template <typename T>
 concept LabelUpdateContext = utils::SameAsAnyOf<T, detail::SetVertexLabel, detail::RemovedVertexLabel>;
 
 template <LabelUpdateContext TContext>
-TypedValue ToTypedValue(const std::vector<TContext> &values, DbAccessor *dba) {
+TypedValue ToTypedValue(const std::vector<TContext> &values, DbAccessor *dba, utils::MemoryResource *memory) {
   std::unordered_map<storage::LabelId, std::vector<TypedValue>> vertices_by_labels;
 
   for (const auto &value : values) {
@@ -69,7 +69,7 @@ TypedValue ToTypedValue(const std::vector<TContext> &values, DbAccessor *dba) {
     }
   }
 
-  TypedValue result{std::vector<TypedValue>{}};
+  TypedValue result{TypedValue::TVector(memory)};
   auto &typed_values = result.ValueList();
   for (auto &[label_id, vertices] : vertices_by_labels) {
     typed_values.emplace_back(std::map<std::string, TypedValue>{
@@ -82,10 +82,10 @@ TypedValue ToTypedValue(const std::vector<TContext> &values, DbAccessor *dba) {
 }
 
 template <ConvertableToTypedValue T>
-TypedValue ToTypedValue(const std::vector<T> &values, DbAccessor *dba)
+TypedValue ToTypedValue(const std::vector<T> &values, DbAccessor *dba, utils::MemoryResource *memory)
   requires(!LabelUpdateContext<T>)
 {
-  TypedValue result{std::vector<TypedValue>{}};
+  TypedValue result{TypedValue::TVector(memory)};
   auto &typed_values = result.ValueList();
   typed_values.reserve(values.size());
 
@@ -127,9 +127,9 @@ template <typename T>
 concept ContextInfo = WithToMap<T> && WithIsValid<T>;
 
 template <ContextInfo... Args>
-TypedValue Concatenate(DbAccessor *dba, const std::vector<Args> &...args) {
+TypedValue Concatenate(DbAccessor *dba, utils::MemoryResource *memory, const std::vector<Args> &...args) {
   const auto size = (args.size() + ...);
-  TypedValue result{std::vector<TypedValue>{}};
+  TypedValue result{TypedValue::TVector(memory)};
   auto &concatenated = result.ValueList();
   concatenated.reserve(size);
 
@@ -349,53 +349,55 @@ void TriggerContext::AdaptForAccessor(DbAccessor *accessor) {
   adapt_context_with_edge(&removed_edge_properties_);
 }
 
-TypedValue TriggerContext::GetTypedValue(const TriggerIdentifierTag tag, DbAccessor *dba) const {
+TypedValue TriggerContext::GetTypedValue(const TriggerIdentifierTag tag, DbAccessor *dba,
+                                         utils::MemoryResource *memory) const {
   switch (tag) {
     case TriggerIdentifierTag::CREATED_VERTICES:
-      return ToTypedValue(created_vertices_, dba);
+      return ToTypedValue(created_vertices_, dba, memory);
 
     case TriggerIdentifierTag::CREATED_EDGES:
-      return ToTypedValue(created_edges_, dba);
+      return ToTypedValue(created_edges_, dba, memory);
 
     case TriggerIdentifierTag::CREATED_OBJECTS:
-      return Concatenate(dba, created_vertices_, created_edges_);
+      return Concatenate(dba, memory, created_vertices_, created_edges_);
 
     case TriggerIdentifierTag::DELETED_VERTICES:
-      return ToTypedValue(deleted_vertices_, dba);
+      return ToTypedValue(deleted_vertices_, dba, memory);
 
     case TriggerIdentifierTag::DELETED_EDGES:
-      return ToTypedValue(deleted_edges_, dba);
+      return ToTypedValue(deleted_edges_, dba, memory);
 
     case TriggerIdentifierTag::DELETED_OBJECTS:
-      return Concatenate(dba, deleted_vertices_, deleted_edges_);
+      return Concatenate(dba, memory, deleted_vertices_, deleted_edges_);
 
     case TriggerIdentifierTag::SET_VERTEX_PROPERTIES:
-      return ToTypedValue(set_vertex_properties_, dba);
+      return ToTypedValue(set_vertex_properties_, dba, memory);
 
     case TriggerIdentifierTag::SET_EDGE_PROPERTIES:
-      return ToTypedValue(set_edge_properties_, dba);
+      return ToTypedValue(set_edge_properties_, dba, memory);
 
     case TriggerIdentifierTag::REMOVED_VERTEX_PROPERTIES:
-      return ToTypedValue(removed_vertex_properties_, dba);
+      return ToTypedValue(removed_vertex_properties_, dba, memory);
 
     case TriggerIdentifierTag::REMOVED_EDGE_PROPERTIES:
-      return ToTypedValue(removed_edge_properties_, dba);
+      return ToTypedValue(removed_edge_properties_, dba, memory);
 
     case TriggerIdentifierTag::SET_VERTEX_LABELS:
-      return ToTypedValue(set_vertex_labels_, dba);
+      return ToTypedValue(set_vertex_labels_, dba, memory);
 
     case TriggerIdentifierTag::REMOVED_VERTEX_LABELS:
-      return ToTypedValue(removed_vertex_labels_, dba);
+      return ToTypedValue(removed_vertex_labels_, dba, memory);
 
     case TriggerIdentifierTag::UPDATED_VERTICES:
       return Concatenate(
-          dba, set_vertex_properties_, removed_vertex_properties_, set_vertex_labels_, removed_vertex_labels_);
+          dba, memory, set_vertex_properties_, removed_vertex_properties_, set_vertex_labels_, removed_vertex_labels_);
 
     case TriggerIdentifierTag::UPDATED_EDGES:
-      return Concatenate(dba, set_edge_properties_, removed_edge_properties_);
+      return Concatenate(dba, memory, set_edge_properties_, removed_edge_properties_);
 
     case TriggerIdentifierTag::UPDATED_OBJECTS:
       return Concatenate(dba,
+                         memory,
                          set_vertex_properties_,
                          set_edge_properties_,
                          removed_vertex_properties_,
