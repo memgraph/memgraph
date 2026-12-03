@@ -195,7 +195,7 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseVertexAfterWritesReplays) {
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v3), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=4 e=2"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexReplaysItsDeletedEdgesAndCounts) {
@@ -203,7 +203,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexReplaysItsDeletedE
       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); }); });
   EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
   EXPECT_TRUE(r.replayed.At(r.base.v3).out.empty()) << "e2 is deleted with its endpoint";
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=4 e=1"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DeletingABaseEdgeReplays) {
@@ -220,7 +220,7 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseEdgeReplays) {
         },
         {.properties_on_edges = properties_on_edges});
     EXPECT_TRUE(r.replayed.At(r.base.v1).out.empty());
-    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\n"));
+    EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\ncounts v=4 e=2"));
     EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " overlay=1"));
   }
 }
@@ -236,7 +236,8 @@ TEST_F(VersioningBranchRecoveryTest, ABaseEdgeDeletedThenItsEndpointInOneTransac
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n")) << "e1 counted once, e2 with the vertex";
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=4 e=1"))
+      << "e1 counted once, e2 with the vertex";
   EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("filter e" + std::to_string(r.base.e1.AsUint()) + " overlay=1"))
       << "the edge's own overlay must exist, not only the vertex's";
 }
@@ -249,7 +250,7 @@ TEST_F(VersioningBranchRecoveryTest, ABaseEdgeDeletedThenItsEndpointInALaterTran
     });
     e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); });
   });
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=4 e=1"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, ANativeEdgeCreatedThenDetachDeletedWithItsBaseEndpointReplays) {
@@ -284,7 +285,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithACommittedNati
     });
   });
   EXPECT_EQ(r.replayed.Find(r.base.v2), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n")) << "e1 goes with v2";
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=5 e=2")) << "e1 goes with v2";
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithNativeEdgesToNativeAndBaseVerticesReplays) {
@@ -347,14 +348,14 @@ TEST_F(VersioningBranchRecoveryTest, DeletingABaseSelfLoopReplays) {
     });
   });
   EXPECT_TRUE(r.replayed.At(r.base.v4).out.empty());
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\n"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=0\ncounts v=4 e=2"));
 }
 
 TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithASelfLoopReplays) {
   auto const r = RunRoundTrip(
       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); });
   EXPECT_EQ(r.replayed.Find(r.base.v4), nullptr);
-  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\ncounts v=4 e=2"));
 }
 
 // The live DETACH claims and deletes each edge at both endpoints in one stock delete, replay one edge at a time, so the
@@ -416,6 +417,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingAHubReplaysEveryNeighbourExpa
     ASSERT_EQ(live.size(), static_cast<size_t>(kEdges));
     for (auto const &[outs, ins] : live) EXPECT_TRUE(outs.empty() && ins.empty()) << "no hub edge survives live";
     EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
+    EXPECT_EQ(ctx->ApproximateCounts().edges, 0U) << "every hub edge is counted down by its delete";
   }
 
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
@@ -425,6 +427,7 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingAHubReplaysEveryNeighbourExpa
   ASSERT_NE(ctx, nullptr);
   EXPECT_EQ(expansions(*ctx), live);
   EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
+  EXPECT_EQ(ctx->ApproximateCounts().edges, 0U) << "the replay counts the edges down as the live run did";
   auto const [out_degree, in_degree] = main_edges_of_hub(db);
   EXPECT_EQ(out_degree + in_degree, static_cast<size_t>(kEdges)) << "main keeps the hub and all its edges";
 }
@@ -518,9 +521,9 @@ void WriteAfterRestart(Env &e, ms::Gid native, int64_t value) {
 // does not count, the deleted base vertex keeps its two base edges deleted, the native objects are the branch
 // storage's.
 TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
-  // 4 + 2 native - 1 deleted vertices; 3 + 1 native - 2 deleted edges.
+  // 4 + 2 native vertices; 3 + 1 native - 2 deleted edges.
   constexpr mv::ObjectCounts kForkCounts{.vertices = 4, .edges = 3};
-  constexpr mv::ObjectCounts kBranchCounts{.vertices = 5, .edges = 2};
+  constexpr mv::ObjectCounts kBranchCounts{.vertices = 6, .edges = 2};
   {
     TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
@@ -539,6 +542,7 @@ TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
       ASSERT_TRUE(*c.DeleteBaseVertex(base.v1, true));
     });
     EXPECT_EQ(ctx->ApproximateCounts(), kBranchCounts);
+    EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
   }
 
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
@@ -549,6 +553,7 @@ TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
   ASSERT_NE(ctx, nullptr);
   EXPECT_FALSE(built);
   EXPECT_EQ(ctx->ApproximateCounts(), kBranchCounts);
+  EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U) << "the replay deletes it again";
 }
 
 TEST_F(VersioningBranchRecoveryTest, WritesAcrossTwoRestartsReplayTheWholeChain) {

@@ -1966,7 +1966,7 @@ TEST_F(VersioningReadTest, ApproximateCountsOnABranchCoverTheBaseState) {
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
         auto dba = BranchDba(ctx);
-        EXPECT_EQ(dba.VerticesCount(), main_vertices + 1) << "a committed base delete leaves the count";
+        EXPECT_EQ(dba.VerticesCount(), main_vertices + 2) << "the estimate keeps a deleted base vertex";
         EXPECT_EQ(dba.EdgesCount(), main_edges + 1);
       },
       /*commit=*/false);
@@ -1980,7 +1980,7 @@ TEST_F(VersioningReadTest, ApproximateCountsOnABranchCoverTheBaseState) {
       [&](mv::BranchContext &ctx) {
         auto dba = BranchDba(ctx);
         EXPECT_EQ(dba.EdgesCount(), main_edges) << "a committed base edge delete leaves the count";
-        EXPECT_EQ(dba.VerticesCount(), main_vertices + 1);
+        EXPECT_EQ(dba.VerticesCount(), main_vertices + 2);
       },
       /*commit=*/false);
 }
