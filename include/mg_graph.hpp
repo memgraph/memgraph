@@ -76,6 +76,7 @@ class Graph : public GraphView<TSize> {
   std::vector<TSize> GetEdgesBetweenNodes(TSize first, TSize second) const override {
     std::vector<TSize> edge_ids;
     if (first >= nodes_.size() || second >= nodes_.size()) return edge_ids;
+    RequireSealed();
 
     const auto collect = [this, second, &edge_ids](std::span<const TNeighbour> adjacency) {
       auto it = std::lower_bound(adjacency.begin(), adjacency.end(), second, [](const TNeighbour &neighbour, TSize id) {
@@ -100,6 +101,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(incident_edges_, incident_offsets_, node_id);
   }
@@ -113,6 +115,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(out_neighbours_, out_offsets_, node_id);
   }
@@ -133,6 +136,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(in_neighbours_, in_offsets_, node_id);
   }
@@ -480,6 +484,12 @@ class Graph : public GraphView<TSize> {
   }
 
  private:
+  /// A view that has been filled but not sealed holds no adjacency. Answering
+  /// from it would report a graph with edges as having none, so it refuses.
+  void RequireSealed() const {
+    if (!built_) throw mg_exception::LogicException();
+  }
+
   /// Adjacency order: by neighbour, then by edge, so parallel edges to one
   /// neighbour sit together and the order is total.
   static bool NeighbourLess(const TNeighbour &left, const TNeighbour &right) {

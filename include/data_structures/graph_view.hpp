@@ -70,6 +70,15 @@ class GraphView {
   /// Gets all incident edges ids.
   ///
   /// @return all incident edges
+  ///
+  /// The spans the adjacency accessors return refer to storage the view owns.
+  /// One stays readable for as long as the view lives and nothing mutates it.
+  /// Adding or removing an edge, or adding a node, produces that storage again,
+  /// so a span taken before such a call must not be read after it. A reader
+  /// that needs to outlive a mutation has to copy what it needs.
+  ///
+  /// Reading adjacency from a view no builder has sealed throws, rather than
+  /// reporting a graph with edges as having none.
   virtual std::span<const TSize> IncidentEdges(TSize node_id) const = 0;
 
   /// Gets neighbour nodes.
