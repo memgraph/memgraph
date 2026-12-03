@@ -404,17 +404,14 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
   EXPECT_FALSE(core_->MayHavePropertyFieldChange(gid, pid));
   EXPECT_FALSE(core_->MayHaveVertexDeleted(gid));
   EXPECT_FALSE(core_->MayHaveAnyVertexDeleted());
-  EXPECT_FALSE(core_->MayHaveBaseEdgePropertyChange(gid));
-  EXPECT_FALSE(core_->MayHaveBaseEdgePropertyFieldChange(gid, pid));
-  EXPECT_FALSE(core_->MayHaveBaseEdgeDeleted(gid));
+  EXPECT_FALSE(core_->HasEdgeOverlay(gid));
 
   core_->RecordLabelChange(gid);
   core_->RecordPropertyChange(gid);
-  core_->RecordEdgeChange(gid, ms::EdgeDirection::OUT);
+  core_->edge_overlay_index().GetOrCreate(gid, ms::EdgeRef{gid});
   EXPECT_TRUE(core_->MayHaveLabelChange(gid));
   EXPECT_TRUE(core_->MayHavePropertyChange(gid));
-  EXPECT_TRUE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::OUT));
-  EXPECT_FALSE(core_->MayHaveEdgeChange(gid, ms::EdgeDirection::IN)) << "an OUT record is no IN record";
+  EXPECT_TRUE(core_->HasEdgeOverlay(gid));
 }
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {

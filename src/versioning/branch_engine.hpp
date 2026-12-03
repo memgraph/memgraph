@@ -90,10 +90,6 @@ class BranchCore {
 
   void RecordPropertyChange(storage::Gid gid) { change_filters_.RecordPropertyChange(gid); }
 
-  void RecordEdgeChange(storage::Gid endpoint_gid, storage::EdgeDirection direction) {
-    change_filters_.RecordEdgeChange(endpoint_gid, direction);
-  }
-
   bool MayHaveVertexDeleted(storage::Gid gid) const noexcept { return change_filters_.MayHaveVertexDeleted(gid); }
 
   bool MayHaveAnyVertexDeleted() const noexcept { return change_filters_.MayHaveAnyVertexDeleted(); }
@@ -116,22 +112,8 @@ class BranchCore {
 
   bool MayHavePropertyChange(storage::Gid gid) const noexcept { return change_filters_.MayHavePropertyChange(gid); }
 
-  bool MayHaveEdgeChange(storage::Gid gid, storage::EdgeDirection direction) const noexcept {
-    return change_filters_.MayHaveEdgeChange(gid, direction);
-  }
-
-  // Base-edge filters, keyed by edge gid.
-  bool MayHaveBaseEdgePropertyChange(storage::Gid edge_gid) const noexcept {
-    return change_filters_.MayHaveBaseEdgePropertyChange(edge_gid);
-  }
-
-  bool MayHaveBaseEdgePropertyFieldChange(storage::Gid edge_gid, storage::PropertyId pid) const noexcept {
-    return change_filters_.MayHaveBaseEdgePropertyFieldChange(edge_gid, pid);
-  }
-
-  bool MayHaveBaseEdgeDeleted(storage::Gid edge_gid) const noexcept {
-    return change_filters_.MayHaveBaseEdgeDeleted(edge_gid);
-  }
+  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
+  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
