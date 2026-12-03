@@ -12255,14 +12255,11 @@ void Interpreter::Commit() {
                    trigger_context = std::move(*trigger_context),
                    triggering_user =
                        user_or_role_ ? user_or_role_->clone() : nullptr /* deep copy (otherwise not thread safe) */,
-                   user_transaction = std::move(current_db_.db_transactional_accessor_)]() {
-        RunTriggersAfterCommit(db_acc,
-                               interpreter_context,
-                               trigger_context,
-                               triggering_user,
-                               *user_transaction,
-                               StoppingContext{.transaction_status = db_acc->after_commit_trigger_status(),
-                                               .is_shutting_down = &interpreter_context->is_shutting_down});
+                   user_transaction = std::move(current_db_.db_transactional_accessor_),
+                   stopping = StoppingContext{.transaction_status = db->after_commit_trigger_status(),
+                                              .is_shutting_down = &interpreter_context_->is_shutting_down}]() {
+        RunTriggersAfterCommit(
+            db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction, stopping);
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)
       });
