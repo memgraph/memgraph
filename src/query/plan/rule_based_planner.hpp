@@ -419,17 +419,31 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             std::make_unique<Once>(std::vector<Symbol>(initial_bound_symbols.begin(), initial_bound_symbols.end()));
       }
 
-      // Whether this UNION part wrote since its last WITH.
-      bool wrote_since_with = false;
-      bool projected_since_with = false;
+      // The command each clause of this union part reads at, in the sense the semantics gives it: it moves on at a
+      // clause that writes and nowhere else, so a run of clauses that only read shares one. What a read of the graph
+      // answers cannot change between two clauses sharing a command.
+      //
+      // Run time coalesces further, moving the transaction's own command on only where a boundary is placed, so the
+      // marks below record where those boundaries fall. Every question this state is asked reduces to a comparison
+      // against one of them.
+      uint64_t command = 0;
+      uint64_t command_at_the_last_boundary = 0;
+      uint64_t command_when_this_part_began = 0;
+      /// The command at which a projection last read out of a record, if one has.
+      std::optional<uint64_t> projection_at{};
+
+      auto const wrote_since_the_last_boundary = [&] { return command != command_at_the_last_boundary; };
+      auto const wrote_in_this_part = [&] { return command != command_when_this_part_began; };
       // A projection earlier in this command reads a record a write is about to change. Rows stream, so without
       // draining them first that write lands before a later row reaches the projection, which then answers with
       // what the write left rather than with what the clause before it saw.
       auto drain_before_a_write = [&]() {
-        if (!projected_since_with) return;
+        // Only a projection sharing this command can be contradicted by the write. One from an earlier command has a
+        // boundary between it and this write, which orders the two already.
+        if (projection_at != command) return;
         auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
         input_op = std::make_unique<Accumulate>(std::move(input_op), carried, /*advance_command=*/false);
-        projected_since_with = false;
+        projection_at.reset();
       };
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
@@ -526,14 +540,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
         for (const auto &clause : single_query_part.remaining_clauses) {
           collect_clause_symbols(clause);
         }
-        // Track whether a write operation has occurred - comprehensions planned after writes
-        // need to use View::NEW to see the newly created/modified data.
-        bool write_occurred = false;
+        command_when_this_part_began = command;
 
         // What a subquery branch planned here has to see: a write earlier in this part, or - when this part *is* an
         // EXISTS branch - the write it was spliced after. Kept apart from `write_occurred`, which the MERGE, CALL and
         // FOREACH arms below read to ask about this part alone.
-        auto const branch_sees_write = [&] { return write_occurred || subquery_branch_after_write_; };
+        auto const branch_sees_write = [&] { return wrote_in_this_part() || subquery_branch_after_write_; };
 
         // Plan and apply the satisfiable comprehensions this clause originates, before the clause itself.
         auto plan_and_apply_comprehensions = [&](const std::unordered_set<Symbol> &eligible) {
@@ -554,11 +566,11 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                        .write_occurred = branch_sees_write()};
 
           if (auto *ret = utils::Downcast<Return>(clause)) {
-            CheckSubqueryBodyInvariants(context, wrote_since_with, query_parts.commit_frequency);
+            CheckSubqueryBodyInvariants(context, wrote_since_the_last_boundary(), query_parts.commit_frequency);
             input_op = impl::GenReturn(*ret,
                                        std::move(input_op),
                                        *context.symbol_table,
-                                       wrote_since_with,
+                                       wrote_since_the_last_boundary(),
                                        context.bound_symbols,
                                        *context.ast_storage,
                                        subquery_ctx,
@@ -572,12 +584,11 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                             return branch.contains(sym);
                           });
             // GenMerge's ON MATCH narrowing asks whether a clause *before* this MERGE wrote.
-            bool const wrote_before_merge = write_occurred;
+            bool const wrote_before_merge = wrote_in_this_part();
             // A MERGE may create, so it counts as a write - marked before its own drain, as at every other write
             // site, so a comprehension in its pattern sees what earlier rows created. Only an all-anonymous one
             // reaches here; a user-declared atom fails earlier in filter generation (pre-existing, MATCH too).
-            wrote_since_with = true;
-            write_occurred = true;
+            ++command;
             plan_and_apply_comprehensions(eligible);
             input_op = GenMerge(*merge,
                                 std::move(input_op),
@@ -585,14 +596,14 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                 pending_comprehensions,
                                 wrote_before_merge);
           } else if (auto *with = utils::Downcast<query::With>(clause)) {
-            CheckSubqueryBodyInvariants(context, wrote_since_with, /*commit_frequency=*/nullptr);
+            CheckSubqueryBodyInvariants(context, wrote_since_the_last_boundary(), /*commit_frequency=*/nullptr);
             // Noted here and paid for at the next write clause: a projection that read a record must not be
             // contradicted by a write that had not run when it read.
-            projected_since_with = projected_since_with || impl::ProjectionReadsARecord(*with);
+            if (impl::ProjectionReadsARecord(*with)) projection_at = command;
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
                                      *context.symbol_table,
-                                     wrote_since_with,
+                                     wrote_since_the_last_boundary(),
                                      context.bound_symbols,
                                      *context.ast_storage,
                                      subquery_ctx,
@@ -600,11 +611,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      context.in_subquery_body,
                                      context.scoped_call_imports);
             // WITH clause advances the command, so reset the flag.
-            wrote_since_with = false;
+            command_at_the_last_boundary = command;
           } else if (IsWriteClause(clause)) {
             drain_before_a_write();
-            wrote_since_with = true;
-            write_occurred = true;
+            ++command;
             plan_and_apply_comprehensions(impl::OriginatingIn(clause, pending_comprehensions));
             auto op = HandleWriteClause(clause, input_op, *context.symbol_table, context.bound_symbols);
             MG_ASSERT(op, "Expected write clause to be handled");
@@ -644,12 +654,13 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                              call_proc->void_procedure_);
             // Above the operator, below the Filter: the slot is rewritten per procedure output row, which is what
             // the WHERE reads.
-            input_op = SpliceSatisfiedComprehensions(std::move(input_op),
-                                                     pending_comprehensions,
-                                                     context.bound_symbols,
-                                                     write_occurred || call_proc->graph_access_ == GraphAccess::Write,
-                                                     eligible,
-                                                     /*a_boundary_can_be_given=*/true);
+            input_op =
+                SpliceSatisfiedComprehensions(std::move(input_op),
+                                              pending_comprehensions,
+                                              context.bound_symbols,
+                                              wrote_in_this_part() || call_proc->graph_access_ == GraphAccess::Write,
+                                              eligible,
+                                              /*a_boundary_can_be_given=*/true);
             if (call_proc->where_) {
               // Split as filter collection splits, so an index scan below finds the label test it consumes.
               // Written back, because planning runs once per start node the variable-start planner tries.
@@ -685,8 +696,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                 std::move(input_op), load_jsonl->file_, load_jsonl->configs_, row_sym);
           } else if (auto *foreach = utils::Downcast<query::Foreach>(clause)) {
             drain_before_a_write();
-            wrote_since_with = true;
-            write_occurred = true;
+            ++command;
             // One set gates both chains, whichever binds the symbols first. Forced: `ForeachCursor::Pull` evaluates
             // the list expression before writing the loop variable, so a list comprehension must drain here, and
             // `origin_clause` is the whole FOREACH. An uncorrelated body one is therefore hoisted out of the loop.
@@ -705,7 +715,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                            merge_id,
                                            pending_comprehensions,
                                            eligible,
-                                           write_occurred);
+                                           wrote_in_this_part());
           } else if (auto *call_sub = utils::Downcast<query::CallSubquery>(clause)) {
             auto scoped_variables = std::invoke([&]() -> std::optional<std::unordered_set<Symbol>> {
               if (!call_sub->has_variable_scope_) {
@@ -733,7 +743,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                       call_sub->optional_,
                                       scoped_variables);
             if (subquery->writes) {
-              wrote_since_with = true;
+              ++command;
               if (!has_periodic_commit) {
                 input_op = std::make_unique<Accumulate>(
                     std::move(input_op), input_op->ModifiedSymbols(*context.symbol_table), is_root_query);
