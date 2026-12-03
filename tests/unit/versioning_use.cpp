@@ -237,7 +237,7 @@ std::string RefusalOf(InterpreterFaker &faker, const std::string &query) {
 }
 
 constexpr std::string_view kNeedsBranchUse =
-    "You are not authorized to execute this query on database \"\"! Missing privilege: BRANCH_USE. Ask your "
+    "You are not authorized to execute this query on database \"memgraph\"! Missing privilege: BRANCH_USE. Ask your "
     "database administrator to grant it.";
 
 TEST_F(VersioningGatedTest, UseBranchWithoutBranchUseIsRefusedAndTheSessionStaysPut) {
