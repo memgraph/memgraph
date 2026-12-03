@@ -28,6 +28,7 @@
 
 #include <gtest/gtest.h>
 
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "interpreter_faker.hpp"
 #include "kvstore/kvstore.hpp"
@@ -118,6 +119,7 @@ class VersioningFixture : public ::testing::Test {
 
   memgraph::storage::Config config{[&] {
     memgraph::storage::Config config{};
+    config.salient.name = memgraph::dbms::kDefaultDB;
     config.durability.storage_directory = data_directory;
     config.experimental_versioning = true;
     config.experimental_commit_lock_narrowing = kNarrowing;
