@@ -76,7 +76,8 @@ ms::Config MakeConfig(bool recover_on_startup) {
 
 // A Database wired to the test's ledger store.
 struct TestDatabase : memgraph::dbms::Database {
-  explicit TestDatabase(ms::Config config) : memgraph::dbms::Database(std::move(config), ledger_kv.Get()) {}
+  explicit TestDatabase(ms::Config config)
+      : memgraph::dbms::Database(config, ledger_kv.Get(), ledger_kv.RelDir(config.durability.storage_directory)) {}
 };
 
 void Commit(ms::Storage::Accessor &acc) {
@@ -184,7 +185,7 @@ std::unique_ptr<ms::Storage::Accessor> ReadBranch(memgraph::dbms::Database &db, 
 }
 
 std::optional<memgraph::versioning::LedgerContents> ReadLedger() {
-  auto read = memgraph::versioning::BranchLedger{*ledger_kv.Get(), kDbUuid}.Read();
+  auto read = memgraph::versioning::BranchLedger{*ledger_kv.Get(), ledger_kv.RelDir(kStorageDirectory)}.Read();
   EXPECT_TRUE(read.has_value());
   return read.has_value() ? *read : std::nullopt;
 }
@@ -473,7 +474,8 @@ TEST_F(VersioningDurabilityRestartTest, MainStartsWhenItsHistoryDoesNotReachTheO
   EXPECT_EQ(db.version_store()->DropBranch("b"), mv::DropResult::kDropped);
 }
 
-// With allow_recovery_failure the bounded recovery comes up broken instead of throwing; main still recovers on its own.
+// The bounded recovery runs with allow_recovery_failure off whatever the user set, so it always throws on failure;
+// with the user's flag on, main's own recovery that follows still succeeds and main is not broken.
 TEST_F(VersioningDurabilityRestartTest, MainStartsWhenTheBoundedRecoveryOnlyComesUpBroken) {
   MakeMainUnrecoverableUpToTheFork();
   RemoveWalFiles();
@@ -485,6 +487,32 @@ TEST_F(VersioningDurabilityRestartTest, MainStartsWhenTheBoundedRecoveryOnlyCome
   EXPECT_FALSE(db.storage()->IsBroken());
   EXPECT_EQ(db.Access(ms::READ)->ApproximateVertexCount(), 2U);
   ExpectBranchSetAside(db, "b", {"recovered up to the branch's fork point"});
+}
+
+// The snapshot the bounded recovery starts from is corrupt, while main's newest one is fine: main falls back to
+// recovering on its own with all its data and the branch is set aside.
+TEST_F(VersioningDurabilityRestartTest, MainRecoversFullyWhenTheSnapshotBeforeTheForkIsCorrupt) {
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    auto gids = CreateBase(db);
+    Snapshot(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    MoveMainOn(db, gids);
+    Snapshot(db);
+  }
+  RemoveWalFiles();
+  const auto snapshots = ms::durability::GetSnapshotFiles(kStorageDirectory / ms::durability::kSnapshotDirectory);
+  ASSERT_TRUE(snapshots.has_value());
+  ASSERT_EQ(snapshots->size(), 2U);
+  CorruptSnapshot(
+      std::ranges::min_element(*snapshots, {}, &ms::durability::SnapshotDurabilityInfo::durable_timestamp)->path);
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_FALSE(db.storage()->IsBroken());
+  EXPECT_EQ(db.Access(ms::READ)->ApproximateVertexCount(), 2U) << "main recovers its newest snapshot";
+  ExpectBranchSetAside(db, "b", {});
 }
 
 // Main's history ends before what the branch saw at its fork (here: every durable file is gone): main starts with what
@@ -597,7 +625,7 @@ TEST_F(VersioningDurabilityRestartTest, BranchesSurviveRestartAndNewBranchesCont
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   ASSERT_EQ(db.version_store()->List().size(), 2u);
-  EXPECT_EQ(Mem(db)->RetentionFloor(), mv::RecoverableBelow(db.version_store()->Get("b1")->info));
+  EXPECT_EQ(Mem(db)->RetentionFloor(), mv::RecoverableBelow(db.version_store()->Get("b1")->info.fork.durable_fork_ts));
 
   auto b3 = db.version_store()->CreateBranch("b3");
   ASSERT_TRUE(b3.has_value());

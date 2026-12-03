@@ -17,7 +17,6 @@
 #include <utility>
 
 #include "kvstore/kvstore.hpp"
-#include "utils/uuid.hpp"
 #include "versioning/branch_ledger.hpp"
 
 namespace memgraph::tests {
@@ -38,8 +37,13 @@ class LedgerKv {
     std::filesystem::remove_all(directory_);
   }
 
-  static std::string Key(const utils::UUID &db_uuid) {
-    return std::string{versioning::kBranchLedgerKeyPrefix} + std::string{db_uuid};
+  // Stands in for the database's directory relative to the DBMS root, which the DBMS passes to the Database.
+  static std::filesystem::path RelDir(const std::filesystem::path &storage_directory) {
+    return storage_directory.filename();
+  }
+
+  static std::string Key(const std::filesystem::path &storage_directory) {
+    return versioning::BranchLedgerKey(RelDir(storage_directory));
   }
 
  private:
