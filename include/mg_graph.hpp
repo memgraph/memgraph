@@ -41,8 +41,11 @@ class Graph : public GraphView<TSize> {
                 "only (uint8_t, uint16_t, uint32_t, or uint64_t).");
 
  public:
-  /// Create object Graph
-  explicit Graph() = default;
+  /// A view is directed or not as a whole: every builder in the tree decides it
+  /// once, before any edge, so an edge does not carry its own.
+  explicit Graph(GraphType graph_type = GraphType::kDirectedGraph) : graph_type_(graph_type) {}
+
+  GraphType Type() const { return graph_type_; }
 
   /// Gets all graph nodes.
   ///
@@ -217,7 +220,6 @@ class Graph : public GraphView<TSize> {
   /// @return new edge’s inner ID
   ///
   std::optional<TSize> CreateEdge(std::uint64_t memgraph_id_from, std::uint64_t memgraph_id_to,
-                                  const GraphType graph_type = GraphType::kDirectedGraph,
                                   std::optional<std::uint64_t> memgraph_edge_id = std::nullopt, bool weighted = false,
                                   double weight = 0.0) {
     std::uint64_t edge_id = (!memgraph_edge_id) ? edges_.size() : *memgraph_edge_id;
@@ -236,7 +238,6 @@ class Graph : public GraphView<TSize> {
 
     const bool was_built = built_;
     edges_.push_back({id, from, to});
-    undirected_.push_back(graph_type == GraphType::kUndirectedGraph);
     if (weighted) weights_.push_back(weight);
 
     if (was_built) Rebuild();
@@ -392,7 +393,6 @@ class Graph : public GraphView<TSize> {
     out_offsets_.clear();
     in_offsets_.clear();
     incident_offsets_.clear();
-    undirected_.clear();
     nodes_.clear();
     edges_.clear();
     weights_.clear();
@@ -413,7 +413,6 @@ class Graph : public GraphView<TSize> {
     inner_to_memgraph_id_.reserve(node_count);
     memgraph_to_inner_id_.reserve(node_count);
     edges_.reserve(edge_count);
-    undirected_.reserve(edge_count);
     inner_to_memgraph_edge_id_.reserve(edge_count);
   }
 
@@ -428,6 +427,7 @@ class Graph : public GraphView<TSize> {
   void Build() {
     if (built_) return;
     const auto node_count = nodes_.size();
+    const bool undirected = graph_type_ == GraphType::kUndirectedGraph;
 
     out_offsets_.assign(node_count + 1, 0);
     in_offsets_.assign(node_count + 1, 0);
@@ -439,7 +439,7 @@ class Graph : public GraphView<TSize> {
       const auto &edge = edges_[id];
       count(edge.from, out_offsets_);
       count(edge.from, incident_offsets_);
-      if (undirected_[id]) {
+      if (undirected) {
         count(edge.to, out_offsets_);
         count(edge.to, incident_offsets_);
       } else {
@@ -465,7 +465,7 @@ class Graph : public GraphView<TSize> {
       const auto &edge = edges_[id];
       out_neighbours_[out_cursor[edge.from]++] = TNeighbour(edge.to, id);
       incident_edges_[incident_cursor[edge.from]++] = id;
-      if (undirected_[id]) {
+      if (undirected) {
         out_neighbours_[out_cursor[edge.to]++] = TNeighbour(edge.from, id);
         incident_edges_[incident_cursor[edge.to]++] = id;
       } else {
@@ -550,10 +550,6 @@ class Graph : public GraphView<TSize> {
   std::vector<TSize> in_offsets_;
   std::vector<TSize> incident_offsets_;
 
-  // Whether each edge was created as undirected, which decides where it lands
-  // when the arrays are produced.
-  std::vector<bool> undirected_;
-
   std::vector<double> weights_;
 
   std::vector<TNode> nodes_;
@@ -567,7 +563,8 @@ class Graph : public GraphView<TSize> {
   // sealed. A map kept per insertion costs an allocation for every edge.
   std::vector<std::pair<std::uint64_t, TSize>> edges_by_memgraph_id_;
 
+  GraphType graph_type_;
   bool built_ = false;
-  bool is_transactional_;
+  bool is_transactional_ = false;
 };
 }  // namespace mg_graph
