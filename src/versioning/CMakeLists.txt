@@ -10,6 +10,7 @@ target_sources(mg-versioning
         branch_ledger.hpp
         edge_overlay_index.hpp
         gate.hpp
+        gid_table.hpp
         overlay_state.hpp
         overlay_index.hpp
         version_store.hpp
