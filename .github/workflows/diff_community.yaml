@@ -66,6 +66,12 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -118,8 +124,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit
 
       - name: Save ctest results

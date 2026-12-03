@@ -52,6 +52,12 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Clean up Docker
         if: always()
         continue-on-error: true
@@ -133,8 +139,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 5 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Run replication large test
         run: |
@@ -145,8 +151,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 5 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Start Jepsen monitoring (habank)
         if: ${{ env.MONITORING_HOST != '' }}
@@ -171,8 +177,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 6 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Stop Jepsen monitoring (habank)
         if: ${{ always() && env.MONITORING_HOST != '' }}
