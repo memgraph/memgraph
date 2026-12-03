@@ -71,34 +71,13 @@ struct SubqueryBranchPlanner {
 /// wider view: see @c SubqueryView and @c PatternComprehensionView, which are the two sites that decide what to do
 /// about one.
 ///
-/// Asked of a pattern where the pattern is what there is, and of a planned operator where it is not: a branch
-/// written as a nested body leaves @c Matching::expansions empty and carries its own query parts instead, so
-/// nothing about the read is visible until it has been planned.
+/// Asked of a pattern, which is all a correlated branch written as a pattern has. A branch written as a nested body
+/// shows nothing here, leaving @c Matching::expansions empty and carrying its own query parts instead, so a clause
+/// cannot tell from this whether such a branch needs the boundary. It gives it one whenever it wrote, which is the
+/// answer for both.
 inline bool OnlyServesTheOlderView(const Matching &matching) {
   return std::ranges::any_of(matching.expansions,
                              [](const auto &expansion) { return expansion.edge && expansion.edge->IsVariable(); });
-}
-
-inline bool OnlyServesTheOlderView(LogicalOperator &op) {
-  class Finder final : public HierarchicalLogicalOperatorVisitor {
-   public:
-    using HierarchicalLogicalOperatorVisitor::PostVisit;
-    using HierarchicalLogicalOperatorVisitor::PreVisit;
-    using HierarchicalLogicalOperatorVisitor::Visit;
-
-    bool Visit(Once & /*unused*/) override { return true; }
-
-    bool PreVisit(ExpandVariable & /*unused*/) override {
-      found = true;
-      return false;
-    }
-
-    bool found = false;
-  };
-
-  auto finder = Finder{};
-  op.Accept(finder);
-  return finder.found;
 }
 
 /// The view rule for a correlated-subquery branch, shared by every splice point. A clause sees the effects of the
