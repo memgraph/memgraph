@@ -528,9 +528,7 @@ class CachePropertiesRewriter final : public HierarchicalLogicalOperatorVisitor 
   bool PostVisit(Filter &op) override {
     if (!op.expression_) return true;
 
-    CacheBelow(op, PropertyLookupCacher::ValueUse::kDiscarded, storage::View::OLD, [&op](auto &&each) {
-      each(op.expression_);
-    });
+    CacheBelow(op, PropertyLookupCacher::ValueUse::kDiscarded, op.view_, [&op](auto &&each) { each(op.expression_); });
     return true;
   }
 
