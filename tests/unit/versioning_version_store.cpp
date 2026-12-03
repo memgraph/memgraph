@@ -23,6 +23,7 @@
 #include <latch>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -36,21 +37,13 @@
 #include "versioning/version_store.hpp"
 
 using memgraph::versioning::Branch;
-using memgraph::versioning::BranchCore;
 using memgraph::versioning::BranchInfo;
-using memgraph::versioning::CoreResult;
 using memgraph::versioning::DropResult;
 using memgraph::versioning::ForkPoint;
 using memgraph::versioning::VersionStore;
 
 namespace {
 constexpr uint64_t kNoRetentionFloor = memgraph::storage::durability::kNoRetentionFloor;
-
-// Non-null BranchCore* that is never dereferenced (incomplete type here).
-CoreResult MakeCore() {
-  auto token = std::make_shared<int>(0);
-  return std::shared_ptr<BranchCore>{token, reinterpret_cast<BranchCore *>(token.get())};
-}
 }  // namespace
 
 class VersionStoreTest : public ::testing::Test {
@@ -81,7 +74,8 @@ class VersionStoreTest : public ::testing::Test {
     live_.erase(it);
   }
 
-  std::unique_ptr<VersionStore> MakeStore() {
+  std::unique_ptr<VersionStore> MakeStore(uint64_t next_branch_id = 2,
+                                          std::span<const VersionStore::RestoredBranch> restored = {}) {
     return std::make_unique<VersionStore>(
         [this] {
           const auto ts = Acquire();
@@ -94,13 +88,21 @@ class VersionStoreTest : public ::testing::Test {
         [this](uint64_t ts) { Release(ts); },
         [this](uint64_t floor) { floors_.push_back(floor); },
         Ledger(),
-        root_);
+        root_,
+        next_branch_id,
+        restored);
   }
 
-  memgraph::versioning::BranchLedger Ledger() const { return memgraph::versioning::BranchLedger{*kv_, uuid_}; }
+  // Branches 5 and 6 sit past next_branch_id 2, so the ledger refuses every write while both exist (standing in for a
+  // failing KVStore). Their pins are live_ {100, 101}.
+  std::unique_ptr<VersionStore> MakeBrokenStore() {
+    const std::vector<VersionStore::RestoredBranch> restored{
+        {.branch = {.name = "a", .info = {.id = 5, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()},
+        {.branch = {.name = "b", .info = {.id = 6, .fork = {.durable_fork_ts = 101}}}, .runtime_pin = Acquire()}};
+    return MakeStore(2, restored);
+  }
 
-  // The ledger refuses every write while next_branch_id is below 2, standing in for a failing KVStore.
-  static void BreakLedger(VersionStore &store) { store.Restore(1, {}); }
+  memgraph::versioning::BranchLedger Ledger() const { return memgraph::versioning::BranchLedger{*kv_, rel_dir_}; }
 
   std::filesystem::path BranchDir(uint64_t id) const { return root_ / std::to_string(id); }
 
@@ -109,7 +111,7 @@ class VersionStoreTest : public ::testing::Test {
   std::filesystem::path dir_;
   std::filesystem::path root_;
   std::unique_ptr<memgraph::kvstore::KVStore> kv_;
-  memgraph::utils::UUID uuid_;
+  std::filesystem::path rel_dir_{std::filesystem::path{"databases"} / memgraph::utils::GenerateUUID()};
   uint64_t next_ts_{100};
   std::mutex live_mutex_;
   std::vector<uint64_t> live_;
@@ -167,26 +169,25 @@ TEST_F(VersionStoreTest, DuplicateNameIsRefusedWithoutAPin) {
 }
 
 TEST_F(VersionStoreTest, LedgerWriteFailureLeavesNoPinOrBranchAndDropsNothing) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  BreakLedger(*store);
+  auto store = MakeBrokenStore();
+  MakeDir(5);
+  const std::vector<uint64_t> pins{100, 101};
 
-  EXPECT_FALSE(store->CreateBranch("b"));
-  EXPECT_FALSE(store->Exists("b"));
-  EXPECT_EQ(live_, std::vector<uint64_t>{100});
+  EXPECT_FALSE(store->CreateBranch("c"));
+  EXPECT_FALSE(store->Exists("c"));
+  EXPECT_EQ(live_, pins);
 
   EXPECT_FALSE(store->DropBranch("a"));
   EXPECT_TRUE(store->Exists("a"));
-  EXPECT_EQ(live_, std::vector<uint64_t>{100});
-  EXPECT_TRUE(std::filesystem::exists(BranchDir(2)));
+  EXPECT_EQ(live_, pins);
+  EXPECT_TRUE(std::filesystem::exists(BranchDir(5)));
   EXPECT_TRUE(store->Checkout("a")) << "a failed drop leaves the branch usable";
 }
 
 TEST_F(VersionStoreTest, FailedCreateRestoresTheIdCounter) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  ASSERT_TRUE(store->CreateBranch("b"));
-  store->Restore(3, {});  // the counter now collides with b's id, so the ledger refuses the next write
+  const std::vector<VersionStore::RestoredBranch> restored{
+      {.branch = {.name = "b", .info = {.id = 3, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()}};
+  auto store = MakeStore(3, restored);  // the counter collides with b's id, so the ledger refuses the next write
 
   EXPECT_FALSE(store->CreateBranch("c"));
   ASSERT_EQ(store->DropBranch("b"), DropResult::kDropped);
@@ -280,7 +281,6 @@ TEST_F(VersionStoreTest, ForcedDropKeepsSessionsUsableAndReleasesWithTheLastOne)
 
   EXPECT_EQ(s1->info().id, a->id);
   EXPECT_EQ(s1->name(), "a");
-  EXPECT_TRUE(s1->GetOrBuildCore([] { return MakeCore(); }));
 
   s1.reset();
   EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last session";
@@ -356,82 +356,13 @@ TEST_F(VersionStoreTest, ListCountsCheckoutsAndGaugeReturnsToStart) {
   EXPECT_EQ(store->List()[0].sessions, 0);
 }
 
-TEST_F(VersionStoreTest, ConcurrentFirstCallersBuildTheCoreOnce) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  auto session = *store->Checkout("a");
-  constexpr size_t kThreads = 8;
-  std::atomic<int> builds{0};
-  std::latch start{kThreads};
-  std::vector<std::shared_ptr<BranchCore>> results(kThreads);
-  std::vector<std::thread> threads;
-  for (size_t i = 0; i < kThreads; ++i) {
-    threads.emplace_back([&, i] {
-      start.arrive_and_wait();
-      auto core = session->GetOrBuildCore([&] {
-        ++builds;
-        for (int y = 0; y < 1000; ++y) std::this_thread::yield();
-        return MakeCore();
-      });
-      if (core) results[i] = *core;
-    });
-  }
-  for (auto &t : threads) t.join();
-  EXPECT_EQ(builds.load(), 1);
-  ASSERT_NE(results[0], nullptr);
-  for (const auto &r : results) EXPECT_EQ(r, results[0]);
-}
-
-TEST_F(VersionStoreTest, FailedBuildIsNotCached) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  auto session = *store->Checkout("a");
-  int builds = 0;
-  auto failed = session->GetOrBuildCore([&]() -> CoreResult {
-    ++builds;
-    return std::unexpected(std::string{"boom"});
-  });
-  ASSERT_FALSE(failed);
-  EXPECT_EQ(failed.error(), "boom");
-  auto retry = session->GetOrBuildCore([&] {
-    ++builds;
-    return MakeCore();
-  });
-  ASSERT_TRUE(retry);
-  EXPECT_EQ(builds, 2);
-  EXPECT_EQ(*session->GetOrBuildCore([&]() -> CoreResult {
-    ADD_FAILURE() << "built twice";
-    return MakeCore();
-  }),
-            *retry);
-}
-
-TEST_F(VersionStoreTest, SeparateBranchesBuildIndependently) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  ASSERT_TRUE(store->CreateBranch("b"));
-  auto a = *store->Checkout("a");
-  auto b = *store->Checkout("b");
-  int builds = 0;
-  auto build = [&] {
-    ++builds;
-    return MakeCore();
-  };
-  auto ca = a->GetOrBuildCore(build);
-  auto cb = b->GetOrBuildCore(build);
-  ASSERT_TRUE(ca && cb);
-  EXPECT_EQ(builds, 2);
-  EXPECT_NE(*ca, *cb);
-}
-
 TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {
-  auto store = MakeStore();
   const auto ts_a = Acquire();
   const auto ts_b = Acquire();
   const std::vector<VersionStore::RestoredBranch> restored{
       {.branch = {.name = "a", .info = {.id = 4, .fork = {.durable_fork_ts = 50}}}, .runtime_pin = ts_a},
       {.branch = {.name = "b", .info = {.id = 7, .fork = {.durable_fork_ts = 30}}}, .runtime_pin = ts_b}};
-  store->Restore(9, restored);
+  auto store = MakeStore(9, restored);
   EXPECT_FALSE(store->Empty());
   EXPECT_EQ(store->Get("a")->info.id, 4);
   EXPECT_EQ(store->Get("b")->info.id, 7);
@@ -450,25 +381,25 @@ TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {
 }
 
 TEST_F(VersionStoreTest, RestoreOfNothingPublishesNoFloorAndStaysEmpty) {
-  auto store = MakeStore();
-  store->Restore(5, {});
+  auto store = MakeStore(5);
   EXPECT_TRUE(store->Empty());
   ASSERT_FALSE(floors_.empty());
   EXPECT_EQ(floors_.back(), kNoRetentionFloor);
   EXPECT_EQ(store->CreateBranch("a")->id, 5);
 }
 
-TEST_F(VersionStoreTest, RetentionFloorIsRepublishedAfterFailedCreateAndAfterDrop) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  ASSERT_TRUE(store->CreateBranch("b"));
-  BreakLedger(*store);
+TEST_F(VersionStoreTest, RetentionFloorIsRepublishedAfterFailedCreate) {
+  auto store = MakeBrokenStore();
   floors_.clear();
   ASSERT_FALSE(store->CreateBranch("c"));
   ASSERT_EQ(floors_.size(), 1);
   EXPECT_EQ(floors_.back(), 99) << "the failed branch's pin does not lower the floor";
+}
 
-  store->Restore(4, {});
+TEST_F(VersionStoreTest, RetentionFloorIsRepublishedAfterDrop) {
+  auto store = MakeStore();
+  ASSERT_TRUE(store->CreateBranch("a"));
+  ASSERT_TRUE(store->CreateBranch("b"));
   floors_.clear();
   ASSERT_EQ(store->DropBranch("a"), DropResult::kDropped);
   EXPECT_EQ(floors_.back(), 100) << "only b remains";
@@ -489,10 +420,9 @@ TEST_F(VersionStoreTest, RestartRestoresWhatTheLedgerHolds) {
   ASSERT_TRUE(read && *read);
   const auto fresh_pin = Acquire();
   ASSERT_NE(fresh_pin, b->fork.durable_fork_ts);
-  store = MakeStore();
   std::vector<VersionStore::RestoredBranch> restored;
   restored.push_back({.branch = (*read)->branches[0], .runtime_pin = fresh_pin});
-  store->Restore((*read)->next_branch_id, restored);
+  store = MakeStore((*read)->next_branch_id, restored);
 
   const auto listed = store->List();
   ASSERT_EQ(listed.size(), 1);
