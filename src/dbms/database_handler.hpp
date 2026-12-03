@@ -65,9 +65,10 @@ class DatabaseHandler : public Handler<Database> {
    * @param name Name associating the new interpreter context
    * @param config Storage configuration
    * @param durability DBMS durability KVStore holding the branch ledgers
+   * @param rel_dir The database's directory relative to the DBMS root, which keys its branch ledger
    * @return HandlerT::NewResult
    */
-  HandlerT::NewResult New(storage::Config config, kvstore::KVStore *durability) {
+  HandlerT::NewResult New(storage::Config config, kvstore::KVStore *durability, std::filesystem::path rel_dir) {
     // Control that no one is using the same data directory
     if (std::ranges::any_of(*this, [&](auto &elem) {
           // A hot/cold COLD shell is a no-value gatekeeper (access() == nullopt). It does not hold a
@@ -83,7 +84,8 @@ class DatabaseHandler : public Handler<Database> {
       return std::unexpected{NewError::EXISTS};
     }
 
-    return HandlerT::New(std::piecewise_construct, *config.salient.name.str_view(), config, durability);
+    return HandlerT::New(
+        std::piecewise_construct, *config.salient.name.str_view(), config, durability, std::move(rel_dir));
   }
 
   /**
@@ -96,10 +98,11 @@ class DatabaseHandler : public Handler<Database> {
    * @param config Storage configuration (already path-resolved by the caller)
    * @return a HOT utils::Gatekeeper<Database> by value (move)
    */
-  utils::Gatekeeper<Database> BuildDetached(storage::Config config, kvstore::KVStore *durability) {
+  utils::Gatekeeper<Database> BuildDetached(storage::Config config, kvstore::KVStore *durability,
+                                            std::filesystem::path rel_dir) {
     // Build OFF the map (no insert). The Database ctor recovers when
     // config.durability.recover_on_startup == true. Returned by value (move).
-    return utils::Gatekeeper<Database>{std::move(config), durability};
+    return utils::Gatekeeper<Database>{std::move(config), durability, std::move(rel_dir)};
   }
 
   /**

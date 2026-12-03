@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -78,9 +79,10 @@ class Database {
    *
    * @param config storage configuration
    */
-  /// `durability` is the DBMS durability KVStore holding the branch ledger (enterprise only); it must outlive the
-  /// Database. It may be null only with Graph Versioning off: with it on, a null store asserts.
-  explicit Database(storage::Config config, kvstore::KVStore *durability = nullptr);
+  /// `durability` is the DBMS durability KVStore holding the branch ledger (enterprise only), keyed by `rel_dir`, the
+  /// database's directory relative to the DBMS root; the store must outlive the Database. Both may be left out only
+  /// with Graph Versioning off: with it on, a null store or an empty `rel_dir` asserts.
+  explicit Database(storage::Config config, kvstore::KVStore *durability = nullptr, std::filesystem::path rel_dir = {});
   ~Database();
 
   /**
@@ -136,6 +138,9 @@ class Database {
    * @return const utils::UUID&
    */
   const utils::UUID &uuid() const;
+
+  /// The directory relative to the DBMS root that the database was built with; keys its branch ledger.
+  const std::filesystem::path &rel_dir() const { return rel_dir_; }
 
   /**
    * @brief Returns the storage configuration
@@ -265,6 +270,8 @@ class Database {
   // Declared first so it is released last: the storage's garbage collector writes to these metrics
   // until it is joined, which happens while the storage is being destroyed.
   metrics::PrometheusMetrics::Registration metrics_;
+
+  std::filesystem::path rel_dir_;  //!< directory relative to the DBMS root, as stored in the durable entry
 
   // Enforcement-only: caps total per-DB memory (tenant profile limit).
   // No parent — does not roll up to any global. Per-DB domain trackers list this

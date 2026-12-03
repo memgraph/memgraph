@@ -69,9 +69,9 @@ const memgraph::utils::UUID kDbUuid;
 
 memgraph::tests::LedgerKv ledger_kv{kKvRoot};
 
-std::string ReadLedger() { return ledger_kv.Get()->Get(ledger_kv.Key(kDbUuid)).value_or(""); }
+std::string ReadLedger() { return ledger_kv.Get()->Get(ledger_kv.Key(kRoot)).value_or(""); }
 
-void WriteLedger(const std::string &value) { ASSERT_TRUE(ledger_kv.Get()->Put(ledger_kv.Key(kDbUuid), value)); }
+void WriteLedger(const std::string &value) { ASSERT_TRUE(ledger_kv.Get()->Put(ledger_kv.Key(kRoot), value)); }
 
 // Small WAL files rotate every few commits, so a history spans several of them.
 constexpr uint64_t kSmallWalKiB = 1;
@@ -95,7 +95,8 @@ ms::Config MakeConfig(bool recover, bool versioning = true, uint64_t wal_kib = k
 
 // A Database wired to the test's ledger store.
 struct TestDatabase : memgraph::dbms::Database {
-  explicit TestDatabase(ms::Config config) : memgraph::dbms::Database(std::move(config), ledger_kv.Get()) {}
+  explicit TestDatabase(ms::Config config)
+      : memgraph::dbms::Database(config, ledger_kv.Get(), ledger_kv.RelDir(config.durability.storage_directory)) {}
 };
 
 // Makes the vertex section undecodable while the header still reads, so the file is listed and then fails to load.
@@ -565,7 +566,7 @@ std::filesystem::path CreateBranchedDatabase() {
     acc->CreateVertex();
     Commit(*acc);
   }
-  const auto read = memgraph::versioning::BranchLedger{*ledger_kv.Get(), kDbUuid}.Read();
+  const auto read = memgraph::versioning::BranchLedger{*ledger_kv.Get(), ledger_kv.RelDir(kRoot)}.Read();
   EXPECT_TRUE(read.has_value() && read->has_value());
   const auto marker = kRoot / "branches" / std::to_string((*read)->branches.at(0).info.id) / "wal" / "marker";
   std::filesystem::create_directories(marker.parent_path());
@@ -626,7 +627,7 @@ TEST_F(VersioningBoundedRecoveryTest, AnUnreadableLedgerStopsTheDatabaseAndLeave
     TestDatabase db{std::move(config)};
     FAIL() << "the database started with an unreadable ledger";
   } catch (const memgraph::utils::BasicException &e) {
-    EXPECT_THAT(e.what(), ::testing::HasSubstr(ledger_kv.Key(kDbUuid)));
+    EXPECT_THAT(e.what(), ::testing::HasSubstr(ledger_kv.Key(kRoot)));
     EXPECT_THAT(e.what(), ::testing::HasSubstr("databases/.durability"));
     EXPECT_THAT(e.what(), ::testing::HasSubstr("tenant1"));
   }
