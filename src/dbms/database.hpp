@@ -178,7 +178,7 @@ class Database {
   std::atomic<query::TransactionStatus> *after_commit_trigger_status() { return &after_commit_trigger_status_; }
 
   // See after_commit_triggers_mutex_.
-  std::mutex &after_commit_triggers_mutex() { return after_commit_triggers_mutex_; }
+  std::timed_mutex &after_commit_triggers_mutex() { return after_commit_triggers_mutex_; }
 
   /**
    * @brief Add task to the after commit trigger thread pool.
@@ -287,7 +287,7 @@ class Database {
   // Held for each run of the AFTER COMMIT triggers, so the database runs them one transaction at a time. The pool
   // has a single worker, but a batch of a periodic commit runs its triggers on the query's own thread. Declared
   // before the pool so it outlives the worker.
-  std::mutex after_commit_triggers_mutex_;
+  std::timed_mutex after_commit_triggers_mutex_;
   utils::ThreadPool after_commit_trigger_pool_{1};   //!< Thread pool for after commit triggers
   std::unique_ptr<query::stream::Streams> streams_;  //!< Streams associated with the storage
   query::PlanCacheLRU plan_cache_;                   //!< Plan cache associated with the storage

@@ -4132,7 +4132,7 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 namespace {
 void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
                             TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
-                            storage::Storage::Accessor &user_transaction);
+                            storage::Storage::Accessor &user_transaction, StoppingContext const &stopping);
 
 void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
                              std::atomic<TransactionStatus> *transaction_status,
@@ -4177,7 +4177,7 @@ thread_local bool running_after_commit_triggers = false;
 // triggers run once it is committed and before the next batch starts, while what it deleted is still readable.
 std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &current_db,
                                                                    InterpreterContext *interpreter_context,
-                                                                   std::atomic<TransactionStatus> *transaction_status,
+                                                                   StoppingContext const &stopping,
                                                                    std::shared_ptr<QueryUserOrRole> const &user_or_role,
                                                                    storage::CommitArgs commit_args) {
   if (running_after_commit_triggers) {
@@ -4189,7 +4189,7 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
   auto trigger_context = std::move(*collector).TransformToTriggerContext();
   collector.emplace(db->trigger_store()->GetEventTypes());
 
-  RunTriggersBeforeCommit(current_db, interpreter_context, transaction_status, user_or_role, trigger_context);
+  RunTriggersBeforeCommit(current_db, interpreter_context, stopping.transaction_status, user_or_role, trigger_context);
 
   // Runs between the batch's commit and the start of the next batch, where storage forbids a throw: the batch is
   // already committed, so a failing trigger must not fail the query, and nothing may leave this callback.
@@ -4200,7 +4200,8 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
                              interpreter_context,
                              std::move(trigger_context),
                              user_or_role ? user_or_role->clone() : nullptr,
-                             *current_db.db_transactional_accessor_);
+                             *current_db.db_transactional_accessor_,
+                             stopping);
     } catch (const std::exception &e) {
       // The failure is often the memory limit, which logging it must not hit again.
       utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
@@ -4391,7 +4392,7 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
   auto *trigger_context_collector =
       current_db.trigger_context_collector_ ? &*current_db.trigger_context_collector_ : nullptr;
   auto *db_arena_pool = &current_db.db_acc_->get()->Arena();
-  auto *transaction_status = stopping_context.transaction_status;
+  auto batch_stopping_context = stopping_context;
   auto batch_user_or_role = user_or_role;
   auto pull_plan = std::make_shared<PullPlan>(plan,
                                               parsed_query.parameters,
@@ -4418,11 +4419,12 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
 #endif
   );
   if (trigger_context_collector) {
-    pull_plan->CommitBatchesWith(
-        [&current_db, interpreter_context, transaction_status, user_or_role = std::move(batch_user_or_role)](
-            storage::CommitArgs commit_args) {
-          return CommitBatch(current_db, interpreter_context, transaction_status, user_or_role, std::move(commit_args));
-        });
+    pull_plan->CommitBatchesWith([&current_db,
+                                  interpreter_context,
+                                  stopping = std::move(batch_stopping_context),
+                                  user_or_role = std::move(batch_user_or_role)](storage::CommitArgs commit_args) {
+      return CommitBatch(current_db, interpreter_context, stopping, user_or_role, std::move(commit_args));
+    });
   }
   // The one way a client can tell; such a query is otherwise reported like any other.
   if (skipped_transaction) summary->insert_or_assign("graph_free", true);
@@ -11754,17 +11756,32 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
 // The user transaction is committed but not yet finalized, which keeps what it deleted readable. Each trigger
 // runs in a transaction of its own on the user transaction's hold of the storage lock, borrowed rather than
 // taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
+// `stopping` is what the run stops on: the query's own status, deadline and shutdown for a batch of a periodic
+// commit, or the database's after-commit status for a run on the trigger pool.
 void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
                             TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user,
-                            storage::Storage::Accessor &user_transaction) {
+                            storage::Storage::Accessor &user_transaction, StoppingContext const &stopping) {
   // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
-  // waiting for it cannot close a cycle with a pending UNIQUE.
-  std::lock_guard const one_run_at_a_time{db_acc->after_commit_triggers_mutex()};
+  // waiting for it cannot close a cycle with a pending UNIQUE. Waiting can take as long as another run, so it
+  // gives up once this run is asked to stop.
+  constexpr auto kStopCheckInterval = std::chrono::milliseconds{10};
+  std::unique_lock one_run_at_a_time{db_acc->after_commit_triggers_mutex(), std::defer_lock};
+  while (!one_run_at_a_time.try_lock_for(kStopCheckInterval)) {
+    if (stopping.MustAbort() != AbortReason::NO_ABORT) {
+      spdlog::warn("AFTER COMMIT triggers on database '{}' were stopped while waiting for another run", db_acc->name());
+      return;
+    }
+  }
   running_after_commit_triggers = true;
   utils::OnScopeExit const leave_trigger_run{[] { running_after_commit_triggers = false; }};
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
     if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
+    if (stopping.MustAbort() != AbortReason::NO_ABORT) {
+      spdlog::warn(
+          "AFTER COMMIT triggers on database '{}' were stopped before trigger '{}'", db_acc->name(), trigger.Name());
+      return;
+    }
     QueryAllocator execution_memory{db_acc->DbQueryMemoryTracker()};
 
     // create a new transaction for each trigger
@@ -11784,7 +11801,7 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
                       execution_memory.resource(),
                       flags::run_time::GetExecutionTimeout(),
                       &interpreter_context->is_shutting_down,
-                      /* transaction_status = */ db_acc->after_commit_trigger_status(),
+                      stopping.transaction_status,
                       trigger_context,
                       is_main,
                       triggering_user,
@@ -12239,7 +12256,13 @@ void Interpreter::Commit() {
                    triggering_user =
                        user_or_role_ ? user_or_role_->clone() : nullptr /* deep copy (otherwise not thread safe) */,
                    user_transaction = std::move(current_db_.db_transactional_accessor_)]() {
-        RunTriggersAfterCommit(db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction);
+        RunTriggersAfterCommit(db_acc,
+                               interpreter_context,
+                               trigger_context,
+                               triggering_user,
+                               *user_transaction,
+                               StoppingContext{.transaction_status = db_acc->after_commit_trigger_status(),
+                                               .is_shutting_down = &interpreter_context->is_shutting_down});
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)
       });
