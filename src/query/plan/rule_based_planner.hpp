@@ -57,9 +57,8 @@ struct SubqueryBranchPlanner {
   /// @param bound_symbols Everything bound on the chain the branch will be spliced onto. The caller owns this because
   /// it varies: a MERGE branch binds its pattern into a copy, and a WHERE/ORDER BY subquery also sees the
   /// WITH/RETURN's output symbols.
-  /// @param a_boundary_can_be_given whether the chain this is spliced onto may be closed with a clause boundary.
-  /// A comprehension that reads at the older view needs one to see a write of its own query part, and a branch
-  /// chain cannot be given one, so that is where such a comprehension is still refused.
+  /// @param a_boundary_can_be_given whether the chain this is spliced onto can be closed with a clause boundary.
+  /// A read that serves only the older view needs one; a branch chain cannot be given one, so there it is refused.
   virtual std::unique_ptr<LogicalOperator> Plan(const PatternComprehensionMatching &matching, storage::View view,
                                                 const std::unordered_set<Symbol> &bound_symbols,
                                                 bool a_boundary_can_be_given) = 0;
@@ -70,25 +69,18 @@ struct SubqueryBranchPlanner {
                                                               const std::unordered_set<Symbol> &bound_symbols) = 0;
 };
 
-/// Whether a read can be given nothing but View::OLD. ExpandVariable reads there and nowhere else, so a pattern
-/// holding a variable-length edge is such a read, and what a clause owes it is an AdvanceCommand rather than a
-/// wider view: see @c SubqueryView and @c PatternComprehensionView, which are the two sites that decide what to do
-/// about one.
+/// Whether a read can be given nothing but View::OLD: ExpandVariable reads there and nowhere else, so a pattern
+/// holding a variable-length edge is one. Such a read is owed an AdvanceCommand rather than a wider view.
 ///
-/// Asked of a pattern, which is all a correlated branch written as a pattern has. A branch written as a nested body
-/// shows nothing here, leaving @c Matching::expansions empty and carrying its own query parts instead, so a clause
-/// cannot tell from this whether such a branch needs the boundary. It gives it one whenever it wrote, which is the
-/// answer for both.
+/// A branch written as a nested body leaves @c Matching::expansions empty, so this says nothing about one.
 inline bool OnlyServesTheOlderView(const Matching &matching) {
   return std::ranges::any_of(matching.expansions,
                              [](const auto &expansion) { return expansion.edge && expansion.edge->IsVariable(); });
 }
 
-/// The view rule for a correlated-subquery branch, shared by every splice point. A clause sees the effects of the
-/// clauses before it, and within one command no AdvanceCommand folds a write into View::OLD, so a branch planned
-/// after a write reads View::NEW - except for a read that serves no other view, which is owed an AdvanceCommand
-/// instead. A branch written as a nested body shows nothing of that here, so the deciding is done on the planned
-/// branch: see @c OnlyServesTheOlderView.
+/// The view rule for a correlated-subquery branch, shared by every splice point. Within one command no
+/// AdvanceCommand folds a write into View::OLD, so a branch planned after a write reads View::NEW, unless it is a
+/// read that serves no other view: that one is owed the boundary instead.
 inline storage::View SubqueryView(const Matching &matching, bool write_occurred) {
   if (OnlyServesTheOlderView(matching)) return storage::View::OLD;
   return write_occurred ? storage::View::NEW : storage::View::OLD;
@@ -262,11 +254,9 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
                                            const std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                            SubqueryContext &subquery_ctx, Expression *commit_frequency);
 
-/// Whether a projection read anything out of a record, rather than passing symbols through.
-///
-/// Only such a projection can be contradicted by a later write: one that projects `n AS a` holds
-/// the record itself, which no write to it changes, while one that projects `n.p` holds a value a
-/// write to `p` would have changed had it run first.
+/// Whether a projection read anything out of a record, rather than passing symbols through. Only such a projection
+/// can be contradicted by a later write: `n AS a` holds the record, which a write to it does not change, while
+/// `n.p` holds a value a write to `p` would have changed had it run first.
 inline bool ProjectionReadsARecord(const query::With &with) {
   return std::ranges::any_of(with.body_.named_expressions, [](query::NamedExpression *named) {
     return named != nullptr && utils::Downcast<query::Identifier>(named->expression_) == nullptr;
@@ -399,13 +389,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
       bool projected_since_with = false;
-      // A projection earlier in this command reads a record a write is about to change. Rows
-      // stream, so without draining them first that write lands before a later row reaches the
-      // projection, and the projection answers with what the write left rather than with what the
-      // clause before it saw. Draining is what orders the two.
-      //
-      // Asked at every clause that writes, including the ones that write through a body of their
-      // own: a subquery or a FOREACH is as much a write of this command as a SET is.
+      // A projection earlier in this command reads a record a write is about to change. Rows stream, so without
+      // draining them first that write lands before a later row reaches the projection, which then answers with
+      // what the write left rather than with what the clause before it saw.
       auto drain_before_a_write = [&]() {
         if (!projected_since_with) return;
         auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
@@ -567,9 +553,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                 wrote_before_merge);
           } else if (auto *with = utils::Downcast<query::With>(clause)) {
             CheckSubqueryBodyInvariants(context, wrote_since_with, /*commit_frequency=*/nullptr);
-            // A projection evaluates its expressions against the record as this command has left
-            // it, so a write after it must not have run yet when it reads. Noted here and paid for
-            // at the next write clause, and only where the projection read a record at all.
+            // Noted here and paid for at the next write clause: a projection that read a record must not be
+            // contradicted by a write that had not run when it read.
             projected_since_with = projected_since_with || impl::ProjectionReadsARecord(*with);
             input_op = impl::GenWith(*with,
                                      std::move(input_op),

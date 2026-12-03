@@ -247,9 +247,8 @@ TYPED_TEST(QueryPlanTest, FineGrainedCreateReturn) {
 #endif
 
 #ifdef MG_ENTERPRISE
-// A label write asks whether the user may change this record, and the record is the one the
-// clauses before it left. A record an earlier clause of the same command created is therefore the
-// record the check is about, so the check has to read it where that clause put it.
+// A label write is judged on the record the clauses before it left, so one an earlier clause of the same command
+// created is judged on the labels that clause gave it.
 TYPED_TEST(QueryPlanTest, FineGrainedSetLabelsOnARecordCreatedByTheSameCommand) {
   memgraph::license::global_license_checker.EnableTesting();
 

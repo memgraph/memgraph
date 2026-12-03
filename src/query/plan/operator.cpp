@@ -6991,9 +6991,8 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
-    // Check SET_LABEL on the existing vertex (gatekeeper check). The record this asks about is the
-    // one the clauses before it left, which includes a record an earlier clause of this command
-    // created, so the labels it is judged on are the ones that clause gave it.
+    // Check SET_LABEL on the existing vertex (gatekeeper check). View::NEW because the record is as the
+    // clauses before this one left it, including one an earlier clause of this command created.
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
         !context.auth_checker->Has(
             vertex, storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_LABEL)) {
@@ -7352,8 +7351,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
-    // Check REMOVE_LABEL on the existing vertex (gatekeeper check), on the record as the clauses
-    // before this one left it.
+    // Check REMOVE_LABEL on the existing vertex (gatekeeper check), on the record as the clauses before
+    // this one left it.
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
         !context.auth_checker->Has(
             vertex, storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::REMOVE_LABEL)) {
