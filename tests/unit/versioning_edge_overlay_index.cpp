@@ -13,20 +13,22 @@
 #include <atomic>
 #include <barrier>
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "storage/v2/edge_direction.hpp"
+#include "storage/v2/edge_ref.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/vertex.hpp"
 #include "versioning/edge_overlay_index.hpp"
-#include "versioning/overlay_index.hpp"
 
 namespace ms = memgraph::storage;
+using memgraph::versioning::BaseVertexOverlay;
+using memgraph::versioning::ClaimBaseEdge;
 using memgraph::versioning::EdgeOverlayIndex;
-using memgraph::versioning::ListBaseEdgeDelete;
-using memgraph::versioning::OverlayIndex;
 
 namespace {
 constexpr uint64_t kGidFloor = uint64_t{1} << 20;
@@ -35,7 +37,7 @@ ms::Gid G(uint64_t gid) { return ms::Gid::FromUint(gid); }
 }  // namespace
 
 TEST(VersioningEdgeOverlayIndex, FirstCreatorsBaseStandsAndOverlayIsDeltaLess) {
-  EdgeOverlayIndex index;
+  EdgeOverlayIndex index{kGidFloor};
   ms::Edge base_edge(ms::Gid::FromUint(9), nullptr);
   ms::Edge another(ms::Gid::FromUint(9), nullptr);
   EXPECT_EQ(index.Find(G(9)), nullptr);
@@ -53,7 +55,7 @@ TEST(VersioningEdgeOverlayIndex, FirstCreatorsBaseStandsAndOverlayIsDeltaLess) {
 TEST(VersioningEdgeOverlayIndex, ConcurrentGetOrCreateSameGidReturnsOneOverlay) {
   constexpr unsigned kThreads = 16;
   constexpr uint64_t kGids = 2000;
-  EdgeOverlayIndex index;
+  EdgeOverlayIndex index{kGidFloor};
   std::vector<std::vector<ms::Edge *>> results(kThreads, std::vector<ms::Edge *>(kGids));
   {
     std::vector<std::jthread> threads;
@@ -73,113 +75,195 @@ TEST(VersioningEdgeOverlayIndex, ConcurrentGetOrCreateSameGidReturnsOneOverlay) 
 
 namespace {
 
-using Candidates = std::vector<ms::Edge *>;
-
-Candidates CandidatesOf(const OverlayIndex &index, uint64_t gid, ms::EdgeDirection direction) {
-  const auto copy = index.FindWithDeleteCandidates(G(gid), direction, true).candidates;
-  return {copy.begin(), copy.end()};
-}
-
 ms::Edge *MakeEdge(EdgeOverlayIndex &edges, uint64_t gid) { return edges.GetOrCreate(G(gid), ms::EdgeRef{G(gid)}); }
 
 }  // namespace
 
-TEST(VersioningEdgeOverlayIndex, ListingCoversBothEndpointsAndARepeatIsANoOp) {
-  constexpr auto kOut = ms::EdgeDirection::OUT;
-  constexpr auto kIn = ms::EdgeDirection::IN;
-  OverlayIndex vertices{kGidFloor};
-  EdgeOverlayIndex edges;
-  auto *e = MakeEdge(edges, 1);
-  EXPECT_TRUE(CandidatesOf(vertices, 1, kOut).empty());
-
-  ListBaseEdgeDelete(vertices, G(1), G(2), e);
-  EXPECT_EQ(CandidatesOf(vertices, 1, kOut), Candidates{e});
-  EXPECT_EQ(CandidatesOf(vertices, 2, kIn), Candidates{e});
-  EXPECT_TRUE(CandidatesOf(vertices, 1, kIn).empty());
-  EXPECT_TRUE(CandidatesOf(vertices, 2, kOut).empty());
-
-  ListBaseEdgeDelete(vertices, G(1), G(2), e);
-  EXPECT_EQ(CandidatesOf(vertices, 1, kOut).size(), 1U);
-  EXPECT_EQ(CandidatesOf(vertices, 2, kIn).size(), 1U);
-}
-
-TEST(VersioningEdgeOverlayIndex, SelfLoopListsOnceInEachDirectionAndASnapshotIsUnaffectedByLaterAppends) {
-  OverlayIndex vertices{kGidFloor};
-  EdgeOverlayIndex edges;
-  auto *e1 = MakeEdge(edges, 1);
-  auto *loop = MakeEdge(edges, 2);
-  ListBaseEdgeDelete(vertices, G(1), G(2), e1);
-
-  const auto snapshot = CandidatesOf(vertices, 1, ms::EdgeDirection::OUT);
-  ListBaseEdgeDelete(vertices, G(1), G(1), loop);
-  EXPECT_EQ(snapshot, Candidates{e1});
-  EXPECT_EQ(CandidatesOf(vertices, 1, ms::EdgeDirection::OUT), (Candidates{e1, loop}));
-  EXPECT_EQ(CandidatesOf(vertices, 1, ms::EdgeDirection::IN), Candidates{loop});
-}
-
-TEST(VersioningEdgeOverlayIndex, ConcurrentListingOnSharedEndpointLosesNoEdgeUnderConcurrentReads) {
-  constexpr unsigned kWriters = 4;
-  constexpr unsigned kReaders = 3;
-  constexpr uint64_t kEdgesPerWriter = 500;
-  OverlayIndex vertices{kGidFloor};
-  EdgeOverlayIndex edges;
-
-  std::atomic<unsigned> writers_done{0};
-  std::vector<std::thread> threads;
-  for (unsigned w = 0; w < kWriters; ++w) {
-    threads.emplace_back([&, w] {
-      for (uint64_t i = 0; i < kEdgesPerWriter; ++i) {
-        const uint64_t id = w * kEdgesPerWriter + i;
-        ListBaseEdgeDelete(vertices, G(0), G(id + 1), MakeEdge(edges, id + 1));
-      }
-      writers_done.fetch_add(1, std::memory_order_release);
-    });
-  }
-  for (unsigned r = 0; r < kReaders; ++r) {
-    threads.emplace_back([&] {
-      size_t last = 0;
-      while (writers_done.load(std::memory_order_acquire) < kWriters) {
-        const auto out = CandidatesOf(vertices, 0, ms::EdgeDirection::OUT);
-        EXPECT_GE(out.size(), last);
-        last = out.size();
-      }
-    });
-  }
-  for (auto &t : threads) t.join();
-
-  auto out = CandidatesOf(vertices, 0, ms::EdgeDirection::OUT);
-  EXPECT_EQ(out.size(), kWriters * kEdgesPerWriter);  // distinct edges: no duplicates possible
-  for (uint64_t id = 0; id < kWriters * kEdgesPerWriter; ++id) {
-    EXPECT_NE(std::ranges::find(out, edges.Find(G(id + 1))), out.end()) << id;
-    EXPECT_EQ(CandidatesOf(vertices, id + 1, ms::EdgeDirection::IN), Candidates{edges.Find(G(id + 1))});
-  }
-}
-
-TEST(VersioningEdgeOverlayIndex, RacingListersOfOneEdgeListItOnBothEndpoints) {
-  constexpr uint64_t kEdges = 300;
-  OverlayIndex vertices{kGidFloor};
-  EdgeOverlayIndex edges;
-  std::barrier sync{2};
-  const auto lister = [&] {
-    for (uint64_t i = 0; i < kEdges; ++i) {
-      sync.arrive_and_wait();
-      ListBaseEdgeDelete(vertices, G(1), G(2), MakeEdge(edges, i + 1));
-    }
-  };
+TEST(VersioningEdgeOverlayIndex, RacingCreatorsOfOneGidPublishExactlyOneWinnerWhoseBaseStands) {
+  constexpr unsigned kThreads = 8;
+  constexpr uint64_t kGids = 500;
+  EdgeOverlayIndex index{kGidFloor};
+  std::barrier sync{kThreads};
+  std::vector<std::vector<ms::Edge *>> got(kThreads, std::vector<ms::Edge *>(kGids));
   {
-    std::jthread first(lister);
-    std::jthread second(lister);
+    std::vector<std::jthread> threads;
+    for (unsigned t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&, t] {
+        for (uint64_t gid = 0; gid < kGids; ++gid) {
+          sync.arrive_and_wait();
+          // Each thread proposes its own base; the first published stands for everyone.
+          got[t][gid] = index.GetOrCreate(G(gid), ms::EdgeRef{G(t)});
+        }
+      });
+    }
   }
+  for (uint64_t gid = 0; gid < kGids; ++gid) {
+    auto *winner = index.Find(G(gid));
+    ASSERT_NE(winner, nullptr);
+    for (unsigned t = 0; t < kThreads; ++t) ASSERT_EQ(got[t][gid], winner) << gid;
+    const auto base = index.FindBase(G(gid));
+    ASSERT_TRUE(base.has_value());
+    EXPECT_LT(base->gid.AsUint(), kThreads);
+  }
+}
 
-  const auto count = [](const Candidates &list, ms::Edge *e) { return std::ranges::count(list, e); };
-  const auto out = CandidatesOf(vertices, 1, ms::EdgeDirection::OUT);
-  const auto in = CandidatesOf(vertices, 2, ms::EdgeDirection::IN);
+TEST(VersioningEdgeOverlayIndex, AGidAtOrAboveTheFloorHasNoOverlayAndCannotBeCreated) {
+  EdgeOverlayIndex index{10};
+  EXPECT_EQ(index.Find(G(10)), nullptr);
+  EXPECT_EQ(index.Find(G(1000000)), nullptr);
+  EXPECT_NE(index.GetOrCreate(G(9), ms::EdgeRef{G(9)}), nullptr);
+  EXPECT_DEATH((void)index.GetOrCreate(G(10), ms::EdgeRef{G(10)}), "an overlay is only for a base edge");
+}
+
+namespace {
+
+const auto kType = ms::EdgeTypeId::FromUint(3);
+const auto kOtherType = ms::EdgeTypeId::FromUint(4);
+
+using Claimed = EdgeOverlayIndex::BaseEdgeOverlay;
+
+Claimed *Overlay(ms::Edge *e) { return static_cast<Claimed *>(e); }
+
+}  // namespace
+
+TEST(VersioningClaimBaseEdge, PushesOneEntryPerSideWithNoDeltaAndADoubleClaimIsIdempotent) {
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay from{G(1), nullptr};
+  BaseVertexOverlay to{G(2), nullptr};
+  auto *e = MakeEdge(edges, 5);
+
+  ClaimBaseEdge(&from, &to, e, kType);
+  ASSERT_EQ(from.out_edges.size(), 1U);
+  ASSERT_EQ(to.in_edges.size(), 1U);
+  EXPECT_TRUE(from.in_edges.empty());
+  EXPECT_TRUE(to.out_edges.empty());
+  EXPECT_EQ(std::get<ms::kEdgeTypeIdPos>(from.out_edges[0]), kType);
+  EXPECT_EQ(std::get<ms::kVertexPos>(from.out_edges[0]), &to);
+  EXPECT_EQ(std::get<ms::kEdgeRefPos>(from.out_edges[0]).ptr, e);
+  EXPECT_EQ(std::get<ms::kEdgeTypeIdPos>(to.in_edges[0]), kType);
+  EXPECT_EQ(std::get<ms::kVertexPos>(to.in_edges[0]), &from);
+  EXPECT_EQ(std::get<ms::kEdgeRefPos>(to.in_edges[0]).ptr, e);
+  EXPECT_EQ(from.delta(), nullptr);
+  EXPECT_EQ(to.delta(), nullptr);
+  EXPECT_TRUE(Overlay(e)->out_claimed.load());
+  EXPECT_TRUE(Overlay(e)->in_claimed.load());
+
+  ClaimBaseEdge(&from, &to, e, kType);
+  EXPECT_EQ(from.out_edges.size(), 1U);
+  EXPECT_EQ(to.in_edges.size(), 1U);
+}
+
+TEST(VersioningClaimBaseEdge, ASelfLoopIsClaimedOnceInEachDirectionUnderOneLock) {
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay v{G(1), nullptr};
+  auto *loop = MakeEdge(edges, 7);
+
+  // A nested acquisition of the one spin lock would hang here; the claim must take it once.
+  ClaimBaseEdge(&v, &v, loop, kOtherType);
+  ASSERT_EQ(v.out_edges.size(), 1U);
+  ASSERT_EQ(v.in_edges.size(), 1U);
+  EXPECT_EQ(std::get<ms::kVertexPos>(v.out_edges[0]), &v);
+  EXPECT_EQ(std::get<ms::kVertexPos>(v.in_edges[0]), &v);
+  EXPECT_TRUE(Overlay(loop)->out_claimed.load());
+  EXPECT_TRUE(Overlay(loop)->in_claimed.load());
+  EXPECT_TRUE(v.lock.try_lock()) << "the lock is released";
+  v.lock.unlock();
+
+  ClaimBaseEdge(&v, &v, loop, kOtherType);
+  EXPECT_EQ(v.out_edges.size(), 1U);
+  EXPECT_EQ(v.in_edges.size(), 1U);
+}
+
+TEST(VersioningClaimBaseEdge, ADeletedEndpointIsSkippedAndALaterClaimCompletesTheOtherSide) {
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay from{G(1), nullptr};
+  BaseVertexOverlay to{G(2), nullptr};
+  auto *e = MakeEdge(edges, 5);
+
+  to.SetDeleted(true);
+  ClaimBaseEdge(&from, &to, e, kType);
+  EXPECT_EQ(from.out_edges.size(), 1U);
+  EXPECT_TRUE(to.in_edges.empty());
+  EXPECT_TRUE(Overlay(e)->out_claimed.load());
+  EXPECT_FALSE(Overlay(e)->in_claimed.load()) << "a skipped side stays unclaimed";
+
+  to.SetDeleted(false);  // a restore (abort of the delete)
+  ClaimBaseEdge(&from, &to, e, kType);
+  EXPECT_EQ(from.out_edges.size(), 1U);
+  EXPECT_EQ(to.in_edges.size(), 1U);
+  EXPECT_TRUE(Overlay(e)->in_claimed.load());
+
+  auto *e2 = MakeEdge(edges, 6);
+  BaseVertexOverlay gone{G(3), nullptr};
+  gone.SetDeleted(true);
+  ClaimBaseEdge(&gone, &gone, e2, kType);
+  EXPECT_TRUE(gone.out_edges.empty());
+  EXPECT_TRUE(gone.in_edges.empty());
+}
+
+TEST(VersioningClaimBaseEdge, AClaimingSideListsTheEdgeAtItsVertexAndNothingElseDoes) {
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay from{G(1), nullptr};
+  BaseVertexOverlay to{G(2), nullptr};
+  BaseVertexOverlay unrelated{G(3), nullptr};
+  EXPECT_EQ(from.claims.load(), nullptr);
+  auto *e = MakeEdge(edges, 5);
+
+  to.SetDeleted(true);
+  ClaimBaseEdge(&from, &to, e, kType);
+  EXPECT_NE(from.claims.load(), nullptr);
+  EXPECT_EQ(to.claims.load(), nullptr) << "a skipped side claims nothing";
+  EXPECT_EQ(unrelated.claims.load(), nullptr);
+
+  to.SetDeleted(false);
+  ClaimBaseEdge(&from, &to, e, kType);
+  EXPECT_NE(to.claims.load(), nullptr);
+  EXPECT_EQ(unrelated.claims.load(), nullptr);
+}
+
+TEST(VersioningClaimBaseEdge, ASelfLoopIsListedInBothDirections) {
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay v{G(1), nullptr};
+  auto *e = MakeEdge(edges, 7);
+  ClaimBaseEdge(&v, &v, e, kType);
+  ASSERT_NE(v.claims.load(), nullptr);
+  EXPECT_EQ(v.claims.load()->out.size(), 1U);
+  EXPECT_EQ(v.claims.load()->in.size(), 1U);
+  EXPECT_EQ(v.claims.load()->out[0], e);
+}
+
+TEST(VersioningClaimBaseEdge, RacingClaimersOfOneEdgeAndOfManyEdgesAtOneHubLoseAndDuplicateNothing) {
+  constexpr unsigned kThreads = 4;
+  constexpr uint64_t kEdges = 300;
+  EdgeOverlayIndex edges{kGidFloor};
+  BaseVertexOverlay hub{G(0), nullptr};
+  std::deque<BaseVertexOverlay> leaves;
+  for (uint64_t i = 0; i < kEdges; ++i) leaves.emplace_back(G(i + 1), nullptr);
+  std::vector<ms::Edge *> overlays;
+  for (uint64_t i = 0; i < kEdges; ++i) overlays.push_back(MakeEdge(edges, i + 1));
+
+  std::barrier sync{kThreads};
+  {
+    std::vector<std::jthread> threads;
+    for (unsigned t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&] {
+        for (uint64_t i = 0; i < kEdges; ++i) {
+          sync.arrive_and_wait();
+          ClaimBaseEdge(&hub, &leaves[i], overlays[i], kType);
+        }
+      });
+    }
+  }
+  EXPECT_EQ(hub.out_edges.size(), kEdges);
+  EXPECT_TRUE(hub.in_edges.empty());
   for (uint64_t i = 0; i < kEdges; ++i) {
-    auto *e = edges.Find(G(i + 1));
-    EXPECT_TRUE(static_cast<EdgeOverlayIndex::BaseEdgeOverlay *>(e)->listed.load()) << i;
-    EXPECT_GE(count(out, e), 1) << i;
-    EXPECT_LE(count(out, e), 2) << i;
-    EXPECT_GE(count(in, e), 1) << i;
-    EXPECT_LE(count(in, e), 2) << i;
+    EXPECT_EQ(leaves[i].in_edges.size(), 1U) << i;
+    const auto &entry = std::get<ms::kEdgeRefPos>(leaves[i].in_edges[0]);
+    EXPECT_EQ(entry.ptr, overlays[i]) << i;
+    EXPECT_EQ(
+        std::ranges::count_if(hub.out_edges,
+                              [&](const auto &triple) { return std::get<ms::kEdgeRefPos>(triple).ptr == overlays[i]; }),
+        1)
+        << i;
   }
 }

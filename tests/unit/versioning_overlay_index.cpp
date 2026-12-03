@@ -20,14 +20,13 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <boost/container/small_vector.hpp>
 
-#include "storage/v2/edge.hpp"
-#include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
+#include "versioning/gid_table.hpp"
 #include "versioning/overlay_index.hpp"
 
 namespace ms = memgraph::storage;
+using memgraph::versioning::GidTable;
 using memgraph::versioning::OverlayIndex;
 
 namespace {
@@ -40,8 +39,6 @@ ms::Gid G(uint64_t gid) { return ms::Gid::FromUint(gid); }
 
 // Base pointers are never dereferenced; only compared.
 ms::Vertex *FakeBase(uint64_t gid) { return reinterpret_cast<ms::Vertex *>((gid + 1) * 16 + 8); }
-
-ms::Edge *FakeEdge(uint64_t id) { return reinterpret_cast<ms::Edge *>((id + 1) * 16); }
 
 const auto kLabelA = ms::LabelId::FromUint(1);
 const auto kLabelB = ms::LabelId::FromUint(2);
@@ -160,84 +157,6 @@ TEST_F(VersioningOverlayIndexTest, RacingCreatorsSeeOneOverlayWithTheWinnersLabe
     const auto labels = SortedLabels(overlay);
     ASSERT_EQ(labels.size(), 2U) << gid;
     EXPECT_EQ(labels[0], kLabelA);
-  }
-}
-
-TEST_F(VersioningOverlayIndexTest, DeleteCandidateOnAbsentGidMakesAnEntryButNoOverlayAndSurvivesOverlayCreation) {
-  constexpr auto kOut = ms::EdgeDirection::OUT;
-  constexpr auto kIn = ms::EdgeDirection::IN;
-  index.AppendDeleteCandidate(G(7), kOut, FakeEdge(1));
-
-  EXPECT_EQ(index.Find(G(7)).overlay, nullptr);
-  EXPECT_EQ(index.Find(G(7)).base_vertex, nullptr);
-  EXPECT_TRUE(index.FindWithDeleteCandidates(G(8), kOut, true).candidates.empty());
-  EXPECT_EQ(index.FindWithDeleteCandidates(G(7), kOut, true).candidates,
-            (boost::container::small_vector<ms::Edge *, 16>{FakeEdge(1)}));
-  EXPECT_TRUE(index.FindWithDeleteCandidates(G(7), kIn, true).candidates.empty());
-  EXPECT_TRUE(index.FindWithDeleteCandidates(G(7), kOut, false).candidates.empty());
-  EXPECT_TRUE(index.ForEachOverlay([](ms::Vertex *) { return false; })) << "a deletes entry is not an overlay";
-
-  auto *overlay = Create(7, std::array{kLabelA});
-  const auto expansion = index.FindWithDeleteCandidates(G(7), kOut, true);
-  EXPECT_EQ(expansion.overlay, overlay);
-  EXPECT_EQ(expansion.base_vertex, FakeBase(7));
-  EXPECT_EQ(expansion.candidates, (boost::container::small_vector<ms::Edge *, 16>{FakeEdge(1)}));
-  EXPECT_EQ(SortedLabels(overlay), std::vector{kLabelA});
-}
-
-TEST_F(VersioningOverlayIndexTest, ConcurrentAppendsOverlaysAndExpansionsLoseNothingAndCreateOneOverlay) {
-  constexpr size_t kThreads = 8;
-  constexpr uint64_t kGids = 64;
-  // Four shards (gid % 64), sixteen gids each, so threads contend on the shard locks.
-  constexpr auto kGidOf = [](uint64_t i) { return (i % 4) + (i / 4) * 64; };
-  constexpr int kOpsPerThread = 4000;
-  std::vector<std::vector<std::pair<uint64_t, ms::Edge *>>> appended(kThreads);
-  std::vector<std::vector<ms::Vertex *>> overlays(kThreads, std::vector<ms::Vertex *>(kGids, nullptr));
-  {
-    std::vector<std::jthread> threads;
-    for (size_t t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&, t] {
-        std::mt19937_64 rng{t};
-        uint64_t next_edge = t << 32;
-        for (int i = 0; i < kOpsPerThread; ++i) {
-          const uint64_t idx = rng() % kGids;
-          const uint64_t gid = kGidOf(idx);
-          switch (rng() % 3) {
-            case 0: {
-              auto *edge = FakeEdge(next_edge++);
-              index.AppendDeleteCandidate(G(gid), ms::EdgeDirection::OUT, edge);
-              appended[t].emplace_back(idx, edge);
-              break;
-            }
-            case 1:
-              overlays[t][idx] = Create(gid);
-              break;
-            default: {
-              const auto found = index.FindWithDeleteCandidates(G(gid), ms::EdgeDirection::OUT, true);
-              if (found.overlay != nullptr) EXPECT_EQ(found.base_vertex, FakeBase(gid));
-              break;
-            }
-          }
-        }
-      });
-    }
-  }
-
-  std::vector<std::vector<ms::Edge *>> expected(kGids);
-  for (const auto &per_thread : appended) {
-    for (const auto &[idx, edge] : per_thread) expected[idx].push_back(edge);
-  }
-  for (uint64_t idx = 0; idx < kGids; ++idx) {
-    const uint64_t gid = kGidOf(idx);
-    auto candidates = index.FindWithDeleteCandidates(G(gid), ms::EdgeDirection::OUT, true).candidates;
-    EXPECT_TRUE(index.FindWithDeleteCandidates(G(gid), ms::EdgeDirection::IN, true).candidates.empty());
-    std::ranges::sort(candidates);
-    std::ranges::sort(expected[idx]);
-    EXPECT_TRUE(std::ranges::equal(candidates, expected[idx])) << gid;
-    auto *overlay = index.Find(G(gid)).overlay;
-    for (size_t t = 0; t < kThreads; ++t) {
-      if (overlays[t][idx] != nullptr) EXPECT_EQ(overlays[t][idx], overlay) << gid;
-    }
   }
 }
 
@@ -363,7 +282,6 @@ TEST_F(VersioningOverlayIndexTest, FloorBoundariesIncludingAPartialLastSpanThatS
       ASSERT_NE(bounded.Find(G(gid)).overlay, nullptr) << floor << " " << gid;
     for (uint64_t gid = floor; gid < floor + kSpan + 1; ++gid)
       ASSERT_EQ(bounded.Find(G(gid)).overlay, nullptr) << floor;
-    EXPECT_TRUE(bounded.FindWithDeleteCandidates(G(floor), ms::EdgeDirection::OUT, true).candidates.empty());
     EXPECT_EQ(bounded.Find(G(floor + 123456789)).overlay, nullptr);
     if (first > 0) EXPECT_EQ(bounded.Find(G(first - 1)).overlay, nullptr) << "spans below were not touched";
     size_t visited = 0;
@@ -403,4 +321,100 @@ TEST_F(VersioningOverlayIndexTest, EveryInsertOrderOfOneSpanIsFoundAndWalkedInOr
     }
     for (const uint64_t gid : *order) ASSERT_EQ(span.GetOrCreate(G(gid), FakeBase(gid), NoLabels), made[gid]) << gid;
   }
+}
+
+// ---- GidTable<T> directly, with a payload that is not a Vertex.
+
+namespace {
+
+struct Payload {
+  explicit Payload(uint64_t gid) : gid(gid), check(~gid) {}
+
+  uint64_t gid;
+  uint64_t check;  // a reader must never see a published Payload half-built
+};
+
+using PayloadTable = GidTable<Payload>;
+
+bool Whole(const Payload *p, uint64_t gid) { return p != nullptr && p->gid == gid && p->check == ~gid; }
+
+// Publishes a fresh Payload for `gid`; frees it if it lost. Returns the one that stands.
+Payload *PublishNew(PayloadTable &table, uint64_t gid) {
+  auto owned = memgraph::memory::MakeDbAwareUnique<Payload>(gid);
+  auto *winner = table.Publish(G(gid), owned.get());
+  if (winner == owned.get()) owned.release();
+  return winner;
+}
+
+}  // namespace
+
+TEST(VersioningGidTable, EmptySparseAndDenseSpansLookUpWhatWasPublished) {
+  PayloadTable table{3 * kSpan};
+  EXPECT_EQ(table.Floor(), 3 * kSpan);
+  EXPECT_EQ(table.Lookup(G(0)), nullptr);
+  EXPECT_EQ(table.Lookup(G(3 * kSpan)), nullptr) << "at the floor";
+  for (uint64_t gid = 0; gid < kSpan; ++gid) ASSERT_TRUE(Whole(PublishNew(table, gid), gid));               // dense
+  for (uint64_t gid = kSpan; gid < 2 * kSpan; gid += 100) ASSERT_TRUE(Whole(PublishNew(table, gid), gid));  // sparse
+  for (uint64_t gid = 0; gid < kSpan; ++gid) ASSERT_TRUE(Whole(table.Lookup(G(gid)), gid));
+  for (uint64_t gid = kSpan; gid < 2 * kSpan; ++gid) {
+    ASSERT_EQ(Whole(table.Lookup(G(gid)), gid), (gid - kSpan) % 100 == 0) << gid;
+  }
+  for (uint64_t gid = 2 * kSpan; gid < 3 * kSpan; ++gid) ASSERT_EQ(table.Lookup(G(gid)), nullptr);
+
+  auto *again = table.Lookup(G(7));
+  auto spare = memgraph::memory::MakeDbAwareUnique<Payload>(7);
+  EXPECT_EQ(table.Publish(G(7), spare.get()), again) << "the first published stands; the caller keeps its own";
+}
+
+TEST(VersioningGidTable, ConcurrentPublishersOfTheSameAndOfDifferentGidsAcrossSparseToDenseGrowth) {
+  constexpr size_t kThreads = 8;
+  // Span 0 is filled completely (growth, middle inserts, the dense switch); span 1 gets every other gid.
+  std::vector<uint64_t> gids = Range(0, kSpan);
+  for (const uint64_t gid : Range(kSpan, 2 * kSpan, 2)) gids.push_back(gid);
+  PayloadTable table{2 * kSpan};
+  std::atomic<size_t> done{0};
+  std::atomic<bool> bad{false};
+  std::vector<std::vector<Payload *>> got(kThreads, std::vector<Payload *>(gids.size(), nullptr));
+  {
+    std::vector<std::jthread> threads;
+    for (size_t t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&, t] {
+        std::vector<size_t> order(gids.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::mt19937_64 rng{t};
+        std::ranges::shuffle(order, rng);
+        for (const size_t i : order) {
+          got[t][i] = PublishNew(table, gids[i]);
+          if (!Whole(got[t][i], gids[i]) || table.Lookup(G(gids[i])) != got[t][i]) bad = true;
+        }
+        done.fetch_add(1, std::memory_order_release);
+      });
+    }
+    // Readers probe published and never-published gids while the writers shift entries and switch spans.
+    for (size_t r = 0; r < 3; ++r) {
+      threads.emplace_back([&, r] {
+        std::mt19937_64 rng{1000 + r};
+        while (done.load(std::memory_order_acquire) < kThreads) {
+          const uint64_t gid = rng() % (2 * kSpan);
+          const auto *found = table.Lookup(G(gid));
+          const bool published = gid < kSpan || gid % 2 == 0;
+          if (found != nullptr && (!published || !Whole(found, gid))) bad = true;
+        }
+      });
+    }
+  }
+  EXPECT_FALSE(bad.load());
+  for (size_t i = 0; i < gids.size(); ++i) {
+    auto *stands = table.Lookup(G(gids[i]));
+    ASSERT_TRUE(Whole(stands, gids[i])) << gids[i];
+    for (size_t t = 0; t < kThreads; ++t) ASSERT_EQ(got[t][i], stands) << "exactly one winner per gid: " << gids[i];
+  }
+  for (uint64_t gid = kSpan + 1; gid < 2 * kSpan; gid += 2) ASSERT_EQ(table.Lookup(G(gid)), nullptr);
+
+  std::vector<uint64_t> walked;
+  EXPECT_TRUE(table.ForEach([&](Payload *p) {
+    walked.push_back(p->gid);
+    return true;
+  }));
+  EXPECT_EQ(walked, gids);
 }
