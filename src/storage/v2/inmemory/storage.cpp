@@ -1449,7 +1449,7 @@ void InMemoryStorage::InMemoryAccessor::PublishCommit(uint64_t const durability_
   mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
 
   if (config_.enable_schema_info) {
-    mem_storage->ProcessPendingSchemaUpdates(durability_commit_timestamp);
+    mem_storage->ProcessPendingSchemaUpdates(durability_commit_timestamp, engine_guard);
   }
 
   CheckForFastDiscardOfDeltas();
@@ -1991,7 +1991,12 @@ void InMemoryStorage::InMemoryAccessor::FinalizeTransaction() {
   }
 }
 
-void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
+void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts,
+                                                  std::unique_lock<utils::SpinLock> const &engine_guard) {
+  // The single boundary below covers whatever this call drains, which holds only while one commit
+  // applies at a time. That is what this lock gives, so it is required rather than incidental.
+  DMG_ASSERT(engine_guard.owns_lock() && engine_guard.mutex() == &engine_lock_,
+             "Applying schema updates requires engine_lock_ held");
   std::vector<SchemaUpdateData> to_process;
   uint64_t new_last_processed = 0;
   uint64_t applying_bound = std::numeric_limits<uint64_t>::max();
@@ -2012,8 +2017,8 @@ void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
     if (!to_process.empty()) {
       last_processed_commit_ts_ = new_last_processed;
       // Recorded under the same lock that removes the entries, so the collector never reads a
-      // moment where neither the queue nor this bound reports them. One bound holds every update
-      // drained here; a second drain would overwrite it and uncover the first one's chains.
+      // moment where neither the queue nor this bound reports them. A re-entrant drain would
+      // overwrite the boundary and uncover the chains the outer one is still walking.
       DMG_ASSERT(!applying_schema_bound_.has_value(), "Schema updates are being applied twice over");
       applying_schema_bound_ = applying_bound;
     }

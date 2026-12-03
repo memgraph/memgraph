@@ -2626,14 +2626,14 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
       bool can_commit = true;
       if (i % 2 == 0) {
         auto v = acc->FindVertex(from_gid, View::NEW);
-        if (!v) continue;
+        ASSERT_TRUE(v);
         const auto labels = v->Labels(View::NEW);
         if (!labels) continue;
         can_commit &= labels->empty() ? v->AddLabel(l1).has_value() : v->RemoveLabel(l1).has_value();
       }
       if (i % 3 == 0) {
         auto v = acc->FindVertex(to_gid, View::NEW);
-        if (!v) continue;
+        ASSERT_TRUE(v);
         const auto labels = v->Labels(View::NEW);
         if (!labels) continue;
         can_commit &= labels->empty() ? v->AddLabel(l2).has_value() : v->RemoveLabel(l2).has_value();
@@ -2677,7 +2677,8 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
       } else {
         auto v1 = acc->FindVertex(from_gid, View::NEW);
         auto v2 = acc->FindVertex(to_gid, View::NEW);
-        if (!v1 || !v2) continue;
+        ASSERT_TRUE(v1);
+        ASSERT_TRUE(v2);
         auto created = acc->CreateEdge(&*v1, &*v2, e1);
         if (!created) continue;
         edge_gid = created->Gid();
@@ -2686,7 +2687,8 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, PropertyCountsAddUpWhileCollecting) {
     }
   };
 
-  // The shared hold the periodic collector takes, so transactions keep running alongside it.
+  // A forced collection, taking the shared hold the periodic one takes, so the writers keep
+  // running alongside it.
   auto collect_garbage = [&]() {
     while (running) {
       in_memory->FreeMemory({}, false);
