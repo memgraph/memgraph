@@ -880,14 +880,16 @@ Feature: Pattern comprehensions
             | n | counts |
             | 1 | [[1]]  |
 
-    Scenario: Variable-length pattern comprehension over a node its own query part creates is rejected
+    Scenario: Variable-length pattern comprehension reaches a node its own query part creates
         Given an empty graph
         When executing query:
             """
-            CREATE (a:Person)-[:FRIEND]->(:Person)
-            RETURN [(a)-[:FRIEND*1..2]->(x) | x] AS reachable
+            CREATE (a:Person {id: 1})-[:FRIEND]->(:Person {id: 2})
+            RETURN [(a)-[:FRIEND*1..2]->(x) | x.id] AS reachable
             """
-        Then an error should be raised
+        Then the result should be:
+            | reachable |
+            | [2]       |
 
     Scenario: Pattern comprehension may not reuse an already bound relationship variable
         Given an empty graph
