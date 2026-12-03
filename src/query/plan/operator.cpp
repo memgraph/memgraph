@@ -5855,12 +5855,15 @@ void Produce::ProduceCursor::Shutdown() { input_cursor_->Shutdown(); }
 void Produce::ProduceCursor::Reset() { input_cursor_->Reset(); }
 
 CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
-                                 std::vector<CachedProperty> cached_properties)
-    : CacheProperties(input, std::vector<CachedPropertyGroup>{
-                                 CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}}) {}
+                                 std::vector<CachedProperty> cached_properties, storage::View view)
+    : CacheProperties(
+          input,
+          std::vector<CachedPropertyGroup>{CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}},
+          view) {}
 
-CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups)
-    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)) {}
+CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups,
+                                 storage::View view)
+    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)), view_(view) {}
 
 ACCEPT_WITH_INPUT(CacheProperties)
 
@@ -5888,6 +5891,7 @@ std::unique_ptr<LogicalOperator> CacheProperties::Clone(AstStorage *storage) con
   auto object = std::make_unique<CacheProperties>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->groups_ = groups_;
+  object->view_ = view_;
   return object;
 }
 
@@ -5933,8 +5937,10 @@ auto CacheProperties::CachePropertiesCursor::AnyPropertyReadable(CachedPropertyG
   }
 
   // A vertex's permissions are decided from its labels, and reading those takes the record's lock,
-  // so the whole group is decided from one read of them.
-  auto const labels = input.ValueVertex().Labels(storage::View::NEW);
+  // so the whole group is decided from one read of them. Read at the view the values are, because a
+  // command that writes labels leaves the two views naming different permissions and the lookups
+  // this answers for would have used this one.
+  auto const labels = input.ValueVertex().Labels(self_.view_);
   if (!labels) return false;
   return mark([&](storage::PropertyId property) { return PropertyReadAllowed(checker, *labels, property); });
 }
@@ -6003,13 +6009,25 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // One answer governs both the read and what the slots are then written as. A slot read as a
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
+    auto const of_the_record = [&](auto &&with) {
+      return reads_a_vertex ? with(input_value.ValueVertex().impl_) : with(input_value.ValueEdge().impl_);
+    };
+
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      // NEW so that the row sees writes made earlier in this same transaction, as a
-      // property lookup evaluated at this point would.
-      auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW)
-                                       : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW);
+      auto const read_at = [&](storage::View view) {
+        return of_the_record([&](auto const &accessor) {
+          return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, view);
+        });
+      };
+
+      auto read = read_at(self_.view_);
+      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+        // A record this command created is absent at the older view, and the lookups this stands in
+        // for answer such a record by reading it again at the newer one. Answering the same way
+        // keeps the pass from refusing a query that would otherwise return a row. A reference is
+        // still made at the view the lookup would have made it at, below.
+        read = read_at(storage::View::NEW);
+      }
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
@@ -6027,9 +6045,8 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
         }
         if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
           if (value.IsVectorIndexId()) {
-            auto const ref =
-                reads_a_vertex ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
-                               : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
+            auto const ref = of_the_record(
+                [&](auto const &accessor) { return VectorRefValue{accessor, cached.property_id, self_.view_}; });
             frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
             continue;
           }
