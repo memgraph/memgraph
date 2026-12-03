@@ -2440,6 +2440,90 @@ TEST_P(CypherMainVisitorTest, WithAnonymousVariableCapture) {
   CheckRWType(query, kRead);
 }
 
+std::vector<std::string> ClauseNames(const SingleQuery &single_query) {
+  std::vector<std::string> names;
+  for (const auto *clause : single_query.clauses_) names.emplace_back(clause->GetTypeInfo().name);
+  return names;
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneOrderSkipLimitIsWithStar) {
+  auto &ast_generator = *GetParam();
+  // The standalone spelling and the `WITH *` spelling build the same clauses.
+  for (const auto *text : {"MATCH (n) WITH n WHERE n.k > 1 ORDER BY n.k DESC SKIP 1 LIMIT 2 RETURN n",
+                           "MATCH (n) WITH n WHERE n.k > 1 WITH * ORDER BY n.k DESC SKIP 1 LIMIT 2 RETURN n"}) {
+    SCOPED_TRACE(text);
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    ASSERT_TRUE(query);
+    const auto &clauses = query->single_query_->clauses_;
+    ASSERT_EQ(ClauseNames(*query->single_query_), (std::vector<std::string>{"Match", "With", "With", "Return"}));
+    EXPECT_TRUE(dynamic_cast<With *>(clauses[1])->where_);
+    const auto *with = dynamic_cast<With *>(clauses[2]);
+    EXPECT_EQ(with->where_, nullptr);
+    EXPECT_TRUE(with->body_.all_identifiers);
+    EXPECT_FALSE(with->body_.distinct);
+    EXPECT_TRUE(with->body_.named_expressions.empty());
+    ASSERT_EQ(with->body_.order_by.size(), 1U);
+    EXPECT_EQ(with->body_.order_by[0].ordering, Ordering::DESC);
+    EXPECT_TRUE(dynamic_cast<PropertyLookup *>(with->body_.order_by[0].expression));
+    ASSERT_TRUE(with->body_.skip);
+    ast_generator.CheckLiteral(with->body_.skip, 1);
+    ASSERT_TRUE(with->body_.limit);
+    ast_generator.CheckLiteral(with->body_.limit, 2);
+    CheckRWType(query, kRead);
+  }
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneRunsSplitOutOfOrder) {
+  auto &ast_generator = *GetParam();
+  // A keyword out of the ORDER BY, SKIP, LIMIT order starts a new clause.
+  auto *query = dynamic_cast<CypherQuery *>(
+      ast_generator.ParseQuery("UNWIND [1] AS a LIMIT 2 ORDER BY a SKIP 1 ORDER BY a RETURN a"));
+  ASSERT_TRUE(query);
+  const auto &clauses = query->single_query_->clauses_;
+  ASSERT_EQ(ClauseNames(*query->single_query_), (std::vector<std::string>{"Unwind", "With", "With", "With", "Return"}));
+  const auto &limit_only = dynamic_cast<With *>(clauses[1])->body_;
+  EXPECT_TRUE(limit_only.order_by.empty());
+  EXPECT_EQ(limit_only.skip, nullptr);
+  ASSERT_TRUE(limit_only.limit);
+  ast_generator.CheckLiteral(limit_only.limit, 2);
+  const auto &order_skip = dynamic_cast<With *>(clauses[2])->body_;
+  EXPECT_EQ(order_skip.order_by.size(), 1U);
+  ASSERT_TRUE(order_skip.skip);
+  ast_generator.CheckLiteral(order_skip.skip, 1);
+  EXPECT_EQ(order_skip.limit, nullptr);
+  const auto &order_only = dynamic_cast<With *>(clauses[3])->body_;
+  EXPECT_EQ(order_only.order_by.size(), 1U);
+  EXPECT_EQ(order_only.skip, nullptr);
+  EXPECT_EQ(order_only.limit, nullptr);
+}
+
+TEST_P(CypherMainVisitorTest, ProjectionKeepsItsOrderSkipLimit) {
+  auto &ast_generator = *GetParam();
+  auto *query = dynamic_cast<CypherQuery *>(
+      ast_generator.ParseQuery("UNWIND [1] AS a WITH a ORDER BY a SKIP 1 LIMIT 1 RETURN a ORDER BY a LIMIT 1"));
+  ASSERT_TRUE(query);
+  ASSERT_EQ(ClauseNames(*query->single_query_), (std::vector<std::string>{"Unwind", "With", "Return"}));
+  const auto &with = dynamic_cast<With *>(query->single_query_->clauses_[1])->body_;
+  EXPECT_FALSE(with.all_identifiers);
+  EXPECT_EQ(with.order_by.size(), 1U);
+  EXPECT_TRUE(with.skip);
+  EXPECT_TRUE(with.limit);
+  const auto &ret = dynamic_cast<Return *>(query->single_query_->clauses_[2])->body_;
+  EXPECT_EQ(ret.order_by.size(), 1U);
+  EXPECT_EQ(ret.skip, nullptr);
+  EXPECT_TRUE(ret.limit);
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneClauseTakesNoWhere) {
+  auto &ast_generator = *GetParam();
+  try {
+    ast_generator.ParseQuery("UNWIND [1] AS a WITH a WHERE a > 0 ORDER BY a WHERE a < 3 RETURN a");
+    FAIL() << "expected a SyntaxException";
+  } catch (const SyntaxException &e) {
+    EXPECT_THAT(std::string{e.what()}, HasSubstr("'WHERE'"));
+  }
+}
+
 TEST_P(CypherMainVisitorTest, MatchAfterOptionalMatch) {
   auto &ast_generator = *GetParam();
   CypherQuery *query = nullptr;
@@ -6954,6 +7038,44 @@ void CheckParsedCallProcedure(const CypherQuery &query, Base &ast_generator,
 };
 }  // namespace
 
+TEST_P(CypherMainVisitorTest, StandaloneClauseAfterReturn) {
+  auto &ast_generator = *GetParam();
+  TestInvalidQueryWithMessage<SemanticException>("UNWIND [1] AS a RETURN a LIMIT 1 ORDER BY a",
+                                                 ast_generator,
+                                                 "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order.");
+  TestInvalidQueryWithMessage<SemanticException>(
+      "UNWIND [1] AS a RETURN a WITH a RETURN a", ast_generator, "RETURN can't be put before WITH.");
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneClauseEndsQuery) {
+  auto &ast_generator = *GetParam();
+  for (const auto *query : {"UNWIND [1] AS a ORDER BY a",
+                            "UNWIND [1] AS a CREATE (:T {v: a}) LIMIT 1",
+                            "UNWIND [1] AS a CALL (a) { CREATE (:T) } ORDER BY a",
+                            "CALL () { UNWIND [1] AS a CALL (a) { CREATE (:T) } LIMIT 1 } RETURN 1 AS z"}) {
+    SCOPED_TRACE(query);
+    TestInvalidQueryWithMessage<SemanticException>(
+        query, ast_generator, "A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
+  }
+  TestInvalidQueryWithMessage<SemanticException>(
+      "UNWIND [1] AS a WITH a", ast_generator, "Query should either create or update something, or return results!");
+  // Only a standalone clause is refused after a writing CALL; a trailing WITH there stays accepted.
+  EXPECT_NO_THROW(ast_generator.ParseQuery("UNWIND [1] AS a CALL (a) { CREATE (:T) } WITH a"));
+  // EXISTS and COUNT bodies may end with a standalone clause.
+  EXPECT_NO_THROW(ast_generator.ParseQuery("RETURN EXISTS { UNWIND [1] AS a LIMIT 1 } AS e"));
+  EXPECT_NO_THROW(ast_generator.ParseQuery("RETURN COUNT { UNWIND [1, 2, 3] AS a SKIP 1 } AS c"));
+}
+
+TEST_P(CypherMainVisitorTest, StandaloneClauseEndsUpdatePart) {
+  auto &ast_generator = *GetParam();
+  // As WITH does, a standalone clause after an update lets a read clause follow.
+  auto *query =
+      dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("UNWIND [1] AS a CREATE (t:T) LIMIT 1 MATCH (n) RETURN n"));
+  ASSERT_TRUE(query);
+  EXPECT_EQ(ClauseNames(*query->single_query_),
+            (std::vector<std::string>{"Unwind", "Create", "With", "Match", "Return"}));
+}
+
 TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
   auto &ast_generator = *GetParam();
   static constexpr std::string_view fst{"fst"};
@@ -6984,11 +7106,27 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
             "WITH can't be put after calling a writeable procedure, only RETURN clause can be put after.");
       }
       {
+        SCOPED_TRACE("Write proc, standalone ORDER BY");
+        TestInvalidQueryWithMessage<SemanticException>(
+            fmt::format("CALL {}() YIELD {},{} ORDER BY {} RETURN {}", write_proc, fst, snd, fst, fst),
+            ast_generator,
+            "ORDER BY, SKIP and LIMIT can't be put after calling a writeable procedure, only RETURN clause can be put "
+            "after.");
+      }
+      {
         SCOPED_TRACE("Read proc");
         const auto query_str = fmt::format(kQueryWithWith, read_proc, fst, snd, fst, snd, fst);
         const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query_str));
         ASSERT_NE(query, nullptr);
         check_parsed_call_proc(*query, read_proc, GraphAccess::Read, kQueryParts);
+      }
+      {
+        SCOPED_TRACE("Read proc, standalone ORDER BY");
+        const auto query_str =
+            fmt::format("CALL {}() YIELD {},{} ORDER BY {} RETURN {}", read_proc, fst, snd, fst, fst);
+        const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query_str));
+        ASSERT_NE(query, nullptr);
+        check_parsed_call_proc(*query, read_proc, GraphAccess::Read, 3);
       }
     }
     {
@@ -11123,7 +11261,14 @@ TEST(CypherParserTest, ValidQueryNeedsNoFullContextPrediction) {
                             "UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN RETURN 1 AS x WHEN i = 2 THEN { RETURN 2 AS x "
                             "UNION RETURN 3 AS x } ELSE { WHEN true THEN RETURN 4 AS x } } RETURN x",
                             "UNWIND [1] AS i CALL (i) { WHEN CASE WHEN i = 1 THEN true ELSE false END THEN RETURN CASE "
-                            "WHEN i = 1 THEN 1 ELSE 2 END AS x ELSE RETURN 3 AS x } RETURN x"}) {
+                            "WHEN i = 1 THEN 1 ELSE 2 END AS x ELSE RETURN 3 AS x } RETURN x",
+                            "MATCH (n) RETURN n ORDER BY n.a, toLower(n.b) DESC, n.c SKIP $s LIMIT $l",
+                            "MATCH (n) WITH n WHERE n.a > 1 ORDER BY n.a DESC SKIP 1 LIMIT 2 RETURN n",
+                            "UNWIND [1] AS a LIMIT 2 ORDER BY a SKIP 1 ORDER BY a RETURN a",
+                            "UNWIND [1] AS a WITH a ORDER BY a SKIP 1 LIMIT 1 RETURN a ORDER BY a LIMIT 1",
+                            "ORDER BY $x SKIP $s LIMIT $l RETURN 1",
+                            "UNWIND [1] AS x CALL (x) { WHEN x > 1 THEN UNWIND [3] AS a ORDER BY a LIMIT 1 RETURN a "
+                            "ELSE RETURN 0 AS a } RETURN x, a"}) {
     ::frontend::opencypher::Parser parser(query);
     ASSERT_TRUE(parser.tree()) << query;
     EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
