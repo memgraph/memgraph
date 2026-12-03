@@ -1039,6 +1039,36 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
   EXPECT_EQ(SeekCursors(*this), before_analytical);
 }
 
+// Expansion cost ignores degree, so beside a label disjunction an unhinted seek at an expansion's start, destination
+// or BFS destination can pick a dense traversal. Red if any of them seeks, or if a hint or a lone node loses its seek.
+TYPED_TEST(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  for (auto const *query : {"CREATE INDEX ON :S(id)",
+                            "CREATE INDEX ON :A",
+                            "CREATE INDEX ON :B",
+                            "CREATE INDEX ON :C",
+                            "CREATE INDEX ON :C(p)"}) {
+    this->Interpret(query);
+  }
+  this->Interpret("CREATE (:S {id: 0})-[:R]->(:M)-[:R]->(:C:A {p: 1})");
+  this->Interpret("UNWIND range(1, 50) AS i CREATE (:C), (:A), (:B)");
+
+  for (auto const *path :
+       {"-[*1..2]->", "-[*BFS]->", "-[*WSHORTEST (r, n | 1)]->", "-[*ALLSHORTEST (r, n | 1)]->", "-[]->()-[]->"}) {
+    auto const plan =
+        ExplainText(*this, fmt::format("MATCH (s:S {{id: 0}}){}(m:(A|B)&C) WHERE m.p = 1 RETURN count(*)", path));
+    EXPECT_EQ(plan.find("ScanAllByLabelProperties (m"), std::string::npos) << path << "\n" << plan;
+  }
+  auto const hinted =
+      ExplainText(*this, "USING INDEX :C(p) MATCH (s:S {id: 0})-[*1..2]->(m:(A|B)&C) WHERE m.p = 1 RETURN count(*)");
+  EXPECT_NE(hinted.find("ScanAllByLabelProperties (m"), std::string::npos) << hinted;
+  auto const subquery = ExplainText(
+      *this, "WITH [1] AS ids CALL (ids) { MATCH (t:(A|B)&C) WHERE t.p IN ids RETURN count(t) AS c } RETURN c");
+  EXPECT_NE(subquery.find("ScanAllByLabelProperties (t"), std::string::npos) << subquery;
+}
+
 #ifdef MG_ENTERPRISE
 // A quota is charged through whichever tracker the query has, so having one no longer costs a user the
 // transaction-free path.
