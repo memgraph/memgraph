@@ -735,6 +735,23 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
            ASSERT_TRUE(c.CreateEdge(&s4, &s3, e.EdgeType("T")).has_value());
          });
        }},
+      // The deleted edge's gid is still in the branch storage, so the second replay's create is a collision.
+      {"Edge with gid",
+       [](Env &e) {
+         ms::Gid edge;
+         e.Txn([&](mv::BranchContext &c) {
+           auto s4 = e.Overlay(e.base.v4);
+           auto s3 = e.Overlay(e.base.v3);
+           auto created = c.CreateEdge(&s4, &s3, e.EdgeType("T"));
+           ASSERT_TRUE(created.has_value());
+           edge = created->Gid();
+         });
+         e.Txn([&](mv::BranchContext &c) {
+           auto created = c.FindCreatedEdge(edge, e.base.v4, ms::View::NEW);
+           ASSERT_TRUE(created.has_value());
+           ASSERT_TRUE(c.DeleteEdge(&*created).has_value());
+         });
+       }},
   };
   for (const auto &[expected, workload] : cases) {
     SCOPED_TRACE(expected);

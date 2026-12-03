@@ -887,7 +887,8 @@ std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::CreateEdgeInterna
     } else {
       edge_acc = mem_storage->edges_.access();
       auto [it, inserted] = edge_acc->insert(Edge(gid, delta));
-      MG_ASSERT(inserted, "The edge must be inserted here!");
+      // Only a gid taken from a log (CreateEdgeEx) can collide; CreateEdge's comes from the counter.
+      if (!inserted) return std::nullopt;
       MG_ASSERT(it != edge_acc->end(), "Invalid Edge accessor!");
       edge_ptr = &*it;
     }
@@ -1072,7 +1073,7 @@ Result<EdgeAccessor> InMemoryStorage::InMemoryAccessor::CreateEdgeEx(VertexAcces
   atomic_fetch_max_explicit(&mem_storage->edge_id_, gid.AsUint() + 1, std::memory_order_acq_rel);
 
   auto result = CreateEdgeInternal(from_vertex, to_vertex, edge_type, from_state, to_state, gid, schema_acc, edge_acc);
-  MG_ASSERT(result.has_value(), "CreateEdgeInternal must not fail when called from CreateEdgeEx");
+  if (!result) throw utils::BasicException("Edge with gid {} already exists.", gid.AsUint());
   return *result;
 }
 
