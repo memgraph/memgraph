@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -507,6 +508,12 @@ WalInfo ReadWalInfo(const std::filesystem::path &path);
 /// A caller that already read the header can hand it over to save reading it again.
 /// @throw RecoveryFailure
 WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHeader> known_header = std::nullopt);
+
+/// Calls `apply_txn(decoder, version)` per transaction until `info.num_deltas` deltas are consumed; it returns how many
+/// it consumed. Transactions end at their end marker, so a count overshoot means a lost marker.
+/// @throw RecoveryFailure on invalid magic/version or overshoot
+uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
+                               const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn);
 
 /// Function used to read the WAL delta header. The function returns the delta
 /// timestamp.

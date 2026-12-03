@@ -457,7 +457,7 @@ std::optional<SingleTxnDeltasProcessingResult> InMemoryStorage::ApplyWalTransact
           // We don't do CRC verification on PrepareCommitRpc because we are already using TCP sockets
           if (loading_wal && txn_end.txn_crc.has_value() && !utils::CrcAccumulator::Verify(decoder->CrcAccValue())) {
             throw utils::BasicException(
-                "Replication WAL CRC mismatch (stored {}, residue {}).", *txn_end.txn_crc, decoder->CrcAccValue());
+                "WAL CRC mismatch (stored {}, residue {}).", *txn_end.txn_crc, decoder->CrcAccValue());
           }
           decoder->ResetCrcAcc();
 
