@@ -111,12 +111,12 @@ TEST(GraphView, IdsMapBothWaysForNonContiguousMemgraphIds) {
 TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
   // Edge ids come from storage too, and the view numbers its own edges from
   // zero, so the same round trip has to work for edges as for nodes.
-  mg_graph::Graph<> graph;
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(10);
   graph.CreateNode(20);
   graph.CreateNode(30);
-  graph.CreateEdge(10, 20, mg_graph::GraphType::kUndirectedGraph, 700);
-  graph.CreateEdge(20, 30, mg_graph::GraphType::kUndirectedGraph, 900);
+  graph.CreateEdge(10, 20, 700);
+  graph.CreateEdge(20, 30, 900);
   graph.Build();
 
   ASSERT_EQ(graph.Edges().size(), 2U);
@@ -128,15 +128,39 @@ TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
   EXPECT_NE(graph.GetInnerEdgeId(700), graph.GetInnerEdgeId(900));
 }
 
+TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
+  // Every builder in the tree decides directedness once for a whole view, so
+  // the view holds it and an edge does not carry its own.
+  mg_graph::Graph<> undirected(mg_graph::GraphType::kUndirectedGraph);
+  undirected.CreateNode(1);
+  undirected.CreateNode(2);
+  undirected.CreateEdge(1, 2);
+  undirected.Build();
+
+  EXPECT_EQ(undirected.Neighbours(0).size(), 1U) << "an undirected edge reaches both endpoints";
+  EXPECT_EQ(undirected.Neighbours(1).size(), 1U);
+  EXPECT_TRUE(undirected.InNeighbours(1).empty()) << "an undirected view keeps no separate in adjacency";
+
+  mg_graph::Graph<> directed(mg_graph::GraphType::kDirectedGraph);
+  directed.CreateNode(1);
+  directed.CreateNode(2);
+  directed.CreateEdge(1, 2);
+  directed.Build();
+
+  EXPECT_EQ(directed.Neighbours(0).size(), 1U);
+  EXPECT_TRUE(directed.Neighbours(1).empty()) << "a directed edge leaves its source only";
+  EXPECT_EQ(directed.InNeighbours(1).size(), 1U);
+}
+
 TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
   // Each stored edge reaches a builder once, so the same storage id arriving
   // twice means the builder is wrong. Saying so when the view is sealed costs
   // nothing per edge; noticing it per insertion costs a lookup per edge.
-  mg_graph::Graph<> graph;
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(10);
   graph.CreateNode(20);
-  graph.CreateEdge(10, 20, mg_graph::GraphType::kUndirectedGraph, 700);
-  graph.CreateEdge(20, 10, mg_graph::GraphType::kUndirectedGraph, 700);
+  graph.CreateEdge(10, 20, 700);
+  graph.CreateEdge(20, 10, 700);
 
   EXPECT_THROW(graph.Build(), mg_exception::LogicException);
 }
@@ -253,7 +277,7 @@ TEST(GraphViewLifetime, AdjacencyIsCorrectAgainAfterAMutation) {
   auto graph = mg_generate::BuildGraph(4, {{0, 1}, {1, 2}}, mg_graph::GraphType::kUndirectedGraph);
   ASSERT_EQ(graph->Neighbours(1).size(), 2U);
 
-  graph->CreateEdge(1, 3, mg_graph::GraphType::kUndirectedGraph);
+  graph->CreateEdge(1, 3);
   EXPECT_EQ(graph->Neighbours(1).size(), 3U);
   EXPECT_EQ(graph->Neighbours(3).size(), 1U);
 
@@ -271,10 +295,10 @@ TEST(GraphViewDegenerate, ReadingAnUnsealedViewIsRefused) {
   // A view that has been filled but not sealed has no adjacency to read. The
   // one thing it must not do is answer "no neighbours", because a graph with
   // edges reporting none is a wrong answer nothing reports.
-  mg_graph::Graph<> graph;
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(1);
   graph.CreateNode(2);
-  graph.CreateEdge(1, 2, mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateEdge(1, 2);
 
   EXPECT_THROW(graph.Neighbours(0), mg_exception::LogicException);
   EXPECT_THROW(graph.InNeighbours(0), mg_exception::LogicException);
