@@ -7,4 +7,8 @@ if (MG_MAGE_BUILD_TESTS)
     add_executable(graph_view_test graph_view_test.cpp)
     target_link_libraries(graph_view_test PRIVATE mg_utility mage_gtest)
     gtest_add_tests(TARGET graph_view_test TEST_PREFIX mage__)
+
+    add_executable(traverse_test traverse_test.cpp)
+    target_link_libraries(traverse_test PRIVATE mg_utility mage_gtest)
+    gtest_add_tests(TARGET traverse_test TEST_PREFIX mage__)
 endif()
