@@ -388,25 +388,53 @@ def test_failover_stays_in_primary_region(test_name):
 
     for region in ("eu", "us"):
         execute_and_fetch_all(leader_cursor, f"ADD REGION '{region}'")
-    for instance_id, region in ((1, "eu"), (2, "eu"), (3, "us")):
-        execute_and_fetch_all(leader_cursor, register_instance_query(instance_id, region=region))
+    execute_and_fetch_all(leader_cursor, register_instance_query(1, region="eu"))
+    execute_and_fetch_all(leader_cursor, register_instance_query(2, region="eu", mode="AS ASYNC"))
+    execute_and_fetch_all(leader_cursor, register_instance_query(3, region="us"))
     execute_and_fetch_all(leader_cursor, "SET INSTANCE instance_1 TO MAIN")
-    mg_sleep_and_assert([("instance_2", "sync"), ("instance_3", "sync")], partial(replica_modes, DATA_INSTANCE_PORT))
+    mg_sleep_and_assert([("instance_2", "async"), ("instance_3", "sync")], partial(replica_modes, DATA_INSTANCE_PORT))
     execute_and_fetch_all(leader_cursor, "SET 'eu' AS PRIMARY REGION")
 
-    # Failover stays inside the primary region.
+    # instance_2 is alive in the primary region but can't be promoted (ASYNC with sync_failover_only), so the failover
+    # doesn't leave the primary region: instance_3 is never promoted. Wait well past the 5s default
+    # instance_down_timeout_sec.
     interactive_mg_runner.kill(instances_description, "instance_1")
-    mg_sleep_and_assert("instance_2", partial(current_main, leader_cursor))
-
-    # With the whole primary region down, instance_3 in another region is never promoted, even though it is a SYNC
-    # replica that passes the lag check. Wait well past the 5s default instance_down_timeout_sec.
-    interactive_mg_runner.kill(instances_description, "instance_2")
     time.sleep(10)
-    assert instance_roles(leader_cursor) == {"instance_1": "replica", "instance_2": "main", "instance_3": "replica"}
+    assert instance_roles(leader_cursor) == {"instance_1": "main", "instance_2": "replica", "instance_3": "replica"}
 
     # Setting another primary region allows failover into it.
     execute_and_fetch_all(leader_cursor, "SET 'us' AS PRIMARY REGION")
     mg_sleep_and_assert("instance_3", partial(current_main, leader_cursor))
+
+
+def test_failover_across_regions(test_name):
+    instances_description = setup_cluster(test_name)
+    leader_cursor = connect(host="localhost", port=LEADER_PORT).cursor()
+
+    for region in ("eu", "us"):
+        execute_and_fetch_all(leader_cursor, f"ADD REGION '{region}'")
+    execute_and_fetch_all(leader_cursor, register_instance_query(1, region="eu"))
+    execute_and_fetch_all(leader_cursor, register_instance_query(2, region="eu"))
+    # Registered ASYNC, so sync_failover_only would exclude it from a failover within a region.
+    execute_and_fetch_all(leader_cursor, register_instance_query(3, region="us", mode="AS ASYNC"))
+    execute_and_fetch_all(leader_cursor, "SET INSTANCE instance_1 TO MAIN")
+    mg_sleep_and_assert([("instance_2", "sync"), ("instance_3", "async")], partial(replica_modes, DATA_INSTANCE_PORT))
+    execute_and_fetch_all(leader_cursor, "SET 'eu' AS PRIMARY REGION")
+
+    interactive_mg_runner.kill(instances_description, "instance_1")
+    mg_sleep_and_assert("instance_2", partial(current_main, leader_cursor))
+
+    # With the whole primary region down, the failover moves into another region, which becomes the primary region.
+    interactive_mg_runner.kill(instances_description, "instance_2")
+    mg_sleep_and_assert("instance_3", partial(current_main, leader_cursor))
+    assert_region_info_on_all_coordinators([("eu", ["instance_1", "instance_2"], False), ("us", ["instance_3"], True)])
+
+    # The old primary region's instances rejoin as ASYNC replicas of the new main.
+    interactive_mg_runner.start(instances_description, "instance_1")
+    interactive_mg_runner.start(instances_description, "instance_2")
+    mg_sleep_and_assert(
+        [("instance_1", "async"), ("instance_2", "async")], partial(replica_modes, DATA_INSTANCE_PORT + 2)
+    )
 
 
 def test_region_queries_rejected_on_data_instance(test_name):
