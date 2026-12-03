@@ -98,8 +98,8 @@ std::expected<LedgerContents, std::string> Deserialize(std::string_view payload)
 
 }  // namespace
 
-BranchLedger::BranchLedger(kvstore::KVStore &store, const utils::UUID &db_uuid)
-    : store_(store), key_(std::string{kBranchLedgerKeyPrefix} + std::string{db_uuid}) {}
+BranchLedger::BranchLedger(kvstore::KVStore &store, const std::filesystem::path &rel_dir)
+    : store_(store), key_(BranchLedgerKey(rel_dir)) {}
 
 std::expected<void, std::string> BranchLedger::Write(const LedgerContents &contents) const {
   // Also keeps dump() from throwing: valid names are ASCII.
