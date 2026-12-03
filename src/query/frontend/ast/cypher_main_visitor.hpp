@@ -889,6 +889,12 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   antlrcpp::Any visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) override;
 
   /**
+   * @return ReturnBody holding only ORDER BY, SKIP and LIMIT: those of a WITH or RETURN projection, or of a
+   * standalone clause, which `visitClause` makes a `WITH *`.
+   */
+  antlrcpp::Any visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) override;
+
+  /**
    * @return pair<bool, vector<NamedExpression*>> first member is true if
    * asterisk was found in return
    * expressions.
