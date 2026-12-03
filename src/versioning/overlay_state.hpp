@@ -47,9 +47,9 @@
 // base object, so the branch storage's own MVCC versions, aborts and collects it. Creation is delta-less and shared by
 // all branch transactions.
 //
-// STOCK: labels (CopyBaseLabels copies the full base label set, so AddLabel/RemoveLabel apply), vertex delete
-// (non-detach DeleteVertex is valid because an overlay's adjacency holds only native edges; never DetachDelete an
-// overlay) and edge delete (stock MarkEdgeAsDeleted minus the edge_count_ decrement, see MarkEdgeDeleted).
+// STOCK: labels (CopyBaseLabels copies the full base label set, so AddLabel/RemoveLabel apply), vertex delete and edge
+// delete (the stock delete of the edge overlay once its entries sit in both endpoints' adjacency), and the delete
+// checks (VertexAccessor::IsVisible, IsEdgeVisible).
 //
 // OVERLAY-SPECIFIC: only WriteProperties, because a key is absent (the base's value stands), an explicit null (the
 // base's value is removed) or a value. Stock erases a null and its abort restores a plain Null, so WriteProperties sets
@@ -70,18 +70,8 @@ inline bool IsDeleted(const storage::Transaction *transaction, const storage::Ve
   return !storage::VertexAccessor::IsVisible(overlay, transaction, view);
 }
 
-inline bool IsDeleted(const storage::Transaction *transaction, const storage::Edge *overlay, storage::View view) {
-  bool deleted = false;
-  const storage::Delta *delta = nullptr;
-  {
-    auto const guard = std::shared_lock{overlay->lock};
-    deleted = overlay->deleted();
-    delta = overlay->delta();
-  }
-  storage::ApplyDeltasForRead(transaction, delta, view, [&deleted](const storage::Delta &d) {
-    if (d.action == storage::Delta::Action::RECREATE_OBJECT) deleted = false;
-  });
-  return deleted;
+inline bool IsDeleted(const storage::Transaction *transaction, storage::Edge *overlay, storage::View view) {
+  return !storage::IsEdgeVisible(overlay, transaction, view);
 }
 
 namespace detail {

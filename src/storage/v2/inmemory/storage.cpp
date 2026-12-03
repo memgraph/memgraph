@@ -382,8 +382,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       global_locker_(file_retainer_.AddLocker())
 #ifdef MG_ENTERPRISE
       ,
-      retained_vertex_floor_(retained_gid_floors.vertex),
-      retained_edge_floor_(retained_gid_floors.edge)
+      retained_gid_floors_(retained_gid_floors)
 #endif
 {
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
@@ -3904,10 +3903,10 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // owned by the branch's overlay indexes; the floor tells them apart, as native gids are at or above it.
   bool overlays_filtered_vertices = false;
   bool overlays_filtered_edges = false;
-  if (retained_vertex_floor_ != 0 || retained_edge_floor_ != 0) [[unlikely]] {
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
     BatchedList<Gid> kept_vertices;
     for (auto const gid : current_deleted_vertices.elements()) {
-      if (gid.AsUint() >= retained_vertex_floor_) {
+      if (gid.AsUint() >= retained_gid_floors_.vertex) {
         kept_vertices.push_back(gid);
       } else {
         overlays_filtered_vertices = true;
@@ -3916,7 +3915,7 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
     current_deleted_vertices.swap(kept_vertices);
     BatchedList<Edge *> kept_edges;
     for (auto *const edge : current_deleted_edges.elements()) {
-      if (edge->gid.AsUint() >= retained_edge_floor_) {
+      if (edge->gid.AsUint() >= retained_gid_floors_.edge) {
         kept_edges.push_back(edge);
       } else {
         overlays_filtered_edges = true;

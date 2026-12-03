@@ -1367,8 +1367,7 @@ class InMemoryStorage final : public Storage {
 #ifdef MG_ENTERPRISE
   // The ctor's retained_gid_floors, fixed before the GC thread starts. A deleted object below a floor is an overlay:
   // the collection pass unlinks its deltas but never retires it. A floor of 0 retains nothing.
-  const uint64_t retained_vertex_floor_;
-  const uint64_t retained_edge_floor_;
+  const RetainedGidFloors retained_gid_floors_;
 #endif
 
   // Deleted light edges awaiting deferred free (see DrainLightEdgeGraveyard).
