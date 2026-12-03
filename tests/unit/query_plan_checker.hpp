@@ -1327,6 +1327,10 @@ class FakeDbAccessor {
   /// A real mapper, so the planner can resolve a filter's value without a storage accessor.
   auto GetNameIdMapper() const -> memgraph::storage::NameIdMapper * { return &name_id_mapper_; }
 
+  bool IsSnapshotStable() const { return snapshot_stable_; }
+
+  void SetSnapshotStable(bool snapshot_stable) { snapshot_stable_ = snapshot_stable; }
+
   auto GetStorageAccessor() const -> storage::Storage::Accessor * {
     // Stub implementation - returns nullptr
     // This will cause a crash if GetNameIdMapper() is called on the result
@@ -1354,6 +1358,7 @@ class FakeDbAccessor {
       edge_type_property_index_;
   std::unordered_map<memgraph::storage::PropertyId, int64_t> edge_property_index_;
   std::unordered_map<memgraph::storage::PropertyId, int64_t> vertex_property_index_;
+  bool snapshot_stable_{true};
 };
 
 /// Every operator type in the plan, through every branch, fold and subquery.
