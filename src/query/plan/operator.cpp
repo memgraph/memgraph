@@ -6004,12 +6004,19 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      // NEW so that the row sees writes made earlier in this same transaction, as a
-      // property lookup evaluated at this point would.
+    // NEW so that the row sees writes made earlier in this same transaction, as a
+    // property lookup evaluated at this point would.
+#ifdef MG_ENTERPRISE
+      auto const read =
+          reads_a_vertex
+              ? input_value.ValueVertex().ReadPropertyValues<kEmbeddings>(group.ordered(), slots, storage::View::NEW)
+              : input_value.ValueEdge().ReadPropertyValues<kEmbeddings>(group.ordered(), slots, storage::View::NEW);
+#else
       auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
                                              group.ordered(), slots, storage::View::NEW)
                                        : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
                                              group.ordered(), slots, storage::View::NEW);
+#endif
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
