@@ -193,6 +193,18 @@ BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, ui
   atomic_fetch_max_explicit(&branch_storage_->edge_id_, fork_.edge_gid_floor, std::memory_order_acq_rel);
 }
 
+ObjectCounts BranchCore::ApproximateCounts() const {
+  // Main's edge count drops when an edge is deleted, not when the delete commits, so a delete open at the fork leaves
+  // the recorded counts below the fork-visible edges and the branch's deletes of them can exceed the base.
+  const auto net = [](uint64_t base, uint64_t added, uint64_t deleted) {
+    return base + added > deleted ? base + added - deleted : 0;
+  };
+  const auto native = branch_storage_->GetApproximateCounts();
+  const auto deleted = BaseDeletes();
+  return {.vertices = net(fork_.counts.vertices, native.vertices, deleted.vertices),
+          .edges = net(fork_.counts.edges, native.edges, deleted.edges)};
+}
+
 // Reset first: the branch storage's deltas and indexes point at overlays owned by the overlay indexes.
 BranchCore::~BranchCore() {
   teardown_scope_.emplace(main_->DbArenaPool());
@@ -336,6 +348,17 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
 }
+
+std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edge_gid, storage::View view) {
+  if (!IsBaseEdgeGid(edge_gid)) return FindCreatedEdge(edge_gid, view);
+  auto edge = historical().FindEdge(edge_gid, storage::View::OLD);
+  if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
+  return edge;
+}
+
+int64_t BranchContext::VertexCount() { return static_cast<int64_t>(core_->ApproximateCounts().vertices); }
+
+int64_t BranchContext::EdgeCount() { return static_cast<int64_t>(core_->ApproximateCounts().edges); }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
   if (IsBaseEdgeGid(edge_gid)) return std::nullopt;
