@@ -180,12 +180,12 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   bool MayHavePropertyChange(storage::Gid gid) const noexcept { return change_filters_.MayHavePropertyChange(gid); }
 
-  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
-  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
-
   // False if no entry whose label+property key hashes to `key_hash` (storage::KeyHash) was ever inserted into the
   // branch storage's indexes: a lookup of that key then has nothing to find there.
   bool MayHaveBranchKey(uint64_t key_hash) const noexcept { return lookup_key_bloom_.MayContain(key_hash); }
+
+  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
+  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
