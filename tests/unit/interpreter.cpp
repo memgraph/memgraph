@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include "auth_query_handler_fixture.hpp"
 #include "auth_test_utils.hpp"
 #include "communication/bolt/v1/value.hpp"
@@ -976,6 +978,61 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAC
   this->Pull(&stream, {}, qid);
 
   EXPECT_EQ(stream.GetResults().size(), 10U);
+}
+
+namespace {
+template <typename TFixture>
+auto ExplainText(TFixture &fixture, std::string const &query) -> std::string {
+  auto stream = fixture.Interpret(fmt::format("EXPLAIN {}", query));
+  std::string out;
+  for (auto const &row : stream.GetResults()) out += fmt::format("{}\n", row[0].ValueString());
+  return out;
+}
+
+// Seek cursors made on the database so far: one per ScanAllByLabelProperties pulled.
+template <typename TFixture>
+double SeekCursors(TFixture &fixture) {
+  return fixture.db->metric_handles()->scan_all_by_label_properties_operator.Value();
+}
+}  // namespace
+
+// A write in any branch of the plan can move a vertex in the property index while the seek is open, so a write
+// in a UNION branch or in a WHEN branch keeps the label scan. Red if the write checker skips either branch.
+TYPED_TEST(InterpreterTest, LabelDisjunctionBesideAWriteInAUnionOrWhenBranchKeepsTheLabelScan) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  CreateLabelDisjunctionGraph(*this);
+
+  auto const read_only = ExplainText(*this, "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p AS p");
+  ASSERT_NE(read_only.find("ScanAllByLabelProperties"), std::string::npos) << read_only;
+  auto const union_write = ExplainText(*this,
+                                       "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p AS p "
+                                       "UNION ALL MATCH (m:C) SET m.q = 1 RETURN m.p AS p");
+  EXPECT_EQ(union_write.find("ScanAllByLabelProperties"), std::string::npos) << union_write;
+  auto const when_write = ExplainText(*this,
+                                      "MATCH (n:(A|B)&C) WHERE n.p > 0 CALL (n) { WHEN n.p > 5 THEN { SET n.q = 1 "
+                                      "RETURN 1 AS k } ELSE { RETURN 0 AS k } } RETURN n.p AS p, k");
+  EXPECT_EQ(when_write.find("ScanAllByLabelProperties"), std::string::npos) << when_write;
+}
+
+// An analytical transaction sees other transactions' writes at once, so it must not reuse a seek plan cached
+// under snapshot isolation. Red if the cache key or the planning input ignores the storage mode.
+TYPED_TEST(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage has no analytical mode.";
+  }
+  CreateLabelDisjunctionGraph(*this);
+  const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
+  auto const before_snapshot = SeekCursors(*this);
+  this->Interpret(query);
+  ASSERT_EQ(SeekCursors(*this), before_snapshot + 1);
+
+  this->Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  auto const before_analytical = SeekCursors(*this);
+  auto stream = this->Interpret(query);
+  EXPECT_EQ(stream.GetResults().size(), 10U);
+  EXPECT_EQ(SeekCursors(*this), before_analytical);
 }
 
 #ifdef MG_ENTERPRISE
