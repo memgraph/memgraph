@@ -28,26 +28,69 @@ void NodeState::Update(std::uint64_t node_id) {
   low_link[node_id] = counter;
 }
 
+/// One node's position in the search: which of its neighbours have been tried,
+/// and the child it is waiting on.
+struct Frame {
+  std::uint64_t node_id;
+  std::uint64_t parent_id;
+  std::size_t next_neighbour = 0;
+  std::uint64_t pending_child = 0;
+  std::uint64_t pending_child_edge = 0;
+  bool waiting_on_child = false;
+};
+
+/// Depth-first search over an explicit stack. The depth of this search is the
+/// depth of the graph, which on a path is its length, so holding it in call
+/// frames puts a limit on the size of graph the procedure survives.
 void BridgeDfs(std::uint64_t node_id, std::uint64_t parent_id, NodeState *state, std::vector<mg_graph::Edge<>> *bridges,
                const mg_graph::GraphView<> &graph) {
+  std::vector<Frame> frames;
   state->Update(node_id);
+  frames.push_back({.node_id = node_id, .parent_id = parent_id});
 
-  for (const auto &neigh : graph.Neighbours(node_id)) {
-    auto next_id = neigh.node_id;
-    if (state->visited[next_id]) {
-      if (next_id != parent_id) {
-        state->low_link[node_id] = std::min(state->low_link[node_id], state->discovery[next_id]);
+  while (!frames.empty()) {
+    if (frames.back().waiting_on_child) {
+      const auto current = frames.back().node_id;
+      const auto child = frames.back().pending_child;
+      state->low_link[current] = std::min(state->low_link[current], state->low_link[child]);
+
+      // An edge is a bridge when the subtree below it cannot reach back past
+      // this node, and when it is the only edge joining the two.
+      const auto &edge = graph.GetEdge(frames.back().pending_child_edge);
+      if (state->low_link[child] > state->discovery[current] &&
+          graph.GetEdgesBetweenNodes(edge.from, edge.to).size() == 1) {
+        bridges->push_back(edge);
       }
-      continue;
+      frames.back().waiting_on_child = false;
     }
 
-    BridgeDfs(next_id, node_id, state, bridges, graph);
-    state->low_link[node_id] = std::min(state->low_link[node_id], state->low_link[next_id]);
+    const auto current = frames.back().node_id;
+    const auto parent = frames.back().parent_id;
+    const auto adjacency = graph.Neighbours(current);
+    bool descended = false;
 
-    const auto &edge = graph.GetEdge(neigh.edge_id);
-    if (state->low_link[next_id] > state->discovery[node_id]) {
-      if (graph.GetEdgesBetweenNodes(edge.from, edge.to).size() == 1) bridges->push_back(edge);
+    while (frames.back().next_neighbour < adjacency.size()) {
+      const auto &neighbour = adjacency[frames.back().next_neighbour++];
+      const auto next_id = neighbour.node_id;
+
+      if (state->visited[next_id]) {
+        if (next_id != parent) {
+          state->low_link[current] = std::min(state->low_link[current], state->discovery[next_id]);
+        }
+        continue;
+      }
+
+      frames.back().pending_child = next_id;
+      frames.back().pending_child_edge = neighbour.edge_id;
+      frames.back().waiting_on_child = true;
+
+      state->Update(next_id);
+      frames.push_back({.node_id = next_id, .parent_id = current});
+      descended = true;
+      break;
     }
+
+    if (!descended) frames.pop_back();
   }
 }
 
