@@ -190,18 +190,6 @@ BranchContext::BranchContext(std::shared_ptr<BranchCore> core, HistoricalAccesso
   DMG_ASSERT(historical_ != nullptr, "BranchContext: the historical accessor is null.");
 }
 
-// ---- Commit
-
-// The counts publish with the commit, from its callback.
-std::expected<void, storage::StorageManipulationError> BranchContext::PrepareForCommitPhase(
-    storage::CommitArgs commit_args) {
-  if (base_delete_counts_ != ObjectCounts{}) {
-    transaction_.commit_callbacks_.Add([core = core_.get(), deleted = std::exchange(base_delete_counts_, {})](
-                                           uint64_t /*commit_ts*/) { core->AddBaseDeletes(deleted); });
-  }
-  return InMemoryAccessor::PrepareForCommitPhase(std::move(commit_args));
-}
-
 // ---- Overlays
 
 storage::VertexAccessor BranchContext::OverlayAccessor(storage::Vertex *overlay) {
@@ -289,6 +277,15 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   auto edge = FindBaseEdge(edge_gid, from_gid);
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
+}
+
+uint64_t BranchContext::DeletedBaseVertexCount(storage::View view) {
+  uint64_t deleted = 0;
+  overlays().ForEachOverlay([&](storage::Vertex *overlay) {
+    deleted += Deleted(overlay, view);
+    return true;
+  });
+  return deleted;
 }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
@@ -511,15 +508,16 @@ storage::Result<bool> BranchContext::RemoveLabel(storage::VertexAccessor &vertex
   return overlay.RemoveLabel(label);
 }
 
-template <typename Overlay, typename Writes>
-storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const Overlay &overlay,
+template <typename Writes>
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor &overlay,
                                                                     const Writes &writes) {
-  if constexpr (std::is_same_v<Overlay, storage::VertexAccessor>) {
-    return overlay::WriteProperties(&transaction_, branch_storage(), overlay.vertex_, writes);
-  } else {
-    return overlay::WriteProperties(
-        &transaction_, branch_storage(), overlay.edge, overlay.from, overlay.to, overlay.type, writes);
-  }
+  return overlay::WriteProperties(&transaction_, branch_storage(), overlay.vertex_, writes);
+}
+
+template <typename Writes>
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const EdgeOverlay &overlay, const Writes &writes) {
+  return overlay::WriteProperties(
+      &transaction_, branch_storage(), overlay.edge, overlay.from, overlay.to, overlay.type, writes);
 }
 
 template <typename Object>

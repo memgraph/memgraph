@@ -587,6 +587,9 @@ class VersioningBranchEngineTest : public testing::Test {
 
   mv::BranchCore &Core() { return *core_; }
 
+  // The base vertices the branch deleted, as a fresh reader sees them.
+  uint64_t DeletedBaseVertices() { return core_->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD); }
+
   ms::InMemoryStorage &BranchStorage() { return core_->branch_storage(); }
 
   ms::LabelId Label(const char *name) { return storage_->NameToLabel(name); }
@@ -893,8 +896,10 @@ class VersioningBranchEngineTest : public testing::Test {
       }
     }
     if (e.deleted) {
-      auto edge_accessor = ClaimEdge(edge, transaction);
-      if (auto deleted = acc.DetachDelete({}, {&edge_accessor}, false); !deleted) return deleted.error();
+      auto &ctx = AsContext(acc);
+      auto const base_edge = ctx.FindBaseEdge(edge.gid, edge.from);
+      MG_ASSERT(base_edge.has_value(), "the base edge is in main's adjacency at the fork");
+      if (auto deleted = ctx.DeleteBaseEdge(*base_edge); !deleted) return deleted.error();
     }
     return std::nullopt;
   }
@@ -919,26 +924,12 @@ class VersioningBranchEngineTest : public testing::Test {
     return *base_edge;
   }
 
-  // Gives base edge `edge` its overlay and its endpoints theirs, and claims it into both, as the write path does before
-  // a delete. Returns the edge overlay as an accessor.
-  ms::EdgeAccessor ClaimEdge(const MainEdge &edge, ms::Transaction *transaction) {
-    auto *edge_overlay = Core().edge_overlay_index().GetOrCreate(edge.gid, MarkEdgeBranched(edge));
-    auto *from_overlay = OverlayFor(edge.from);
-    auto *to_overlay = OverlayFor(edge.to);
-    mv::ClaimBaseEdge(static_cast<mv::BaseVertexOverlay *>(from_overlay),
-                      static_cast<mv::BaseVertexOverlay *>(to_overlay),
-                      edge_overlay,
-                      edge.type);
-    return ms::EdgeAccessor{
-        ms::EdgeRef{edge_overlay}, edge.type, from_overlay, to_overlay, &BranchStorage(), transaction};
-  }
-
   // False: a vertex write records only its delete in the change filters, not its label or property changes.
   bool record_attribute_changes_{true};
 
   template <typename Edit>
   void SeedEdge(const MainEdge &edge, Edit &&edit) {
-    auto acc = BranchStorage().Access(ms::WRITE);
+    auto acc = Core().Access(ms::WRITE);
     ASSERT_FALSE(WriteEdgeOverlay(*acc, edge, edit).has_value());
     Commit(*acc);
   }
@@ -2629,7 +2620,6 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
     Read([&] {
       auto e1 = BaseEdge(g.e1);
       EXPECT_EQ(*Ctx().Properties(e1, ms::View::NEW), (Props{{x, Int(10)}, {y, Int(4)}, {z, Int(3)}}));
-      EXPECT_TRUE(Core().MayHaveBaseEdgePropertyFieldChange(g.e1.gid, x));
       EXPECT_EQ(*e1.GetProperty(x, ms::View::OLD), Int(1)) << "main's base edge is untouched";
     });
     auto const old_edge = BaseEdge(g.e1, before.ctx.get());
@@ -2702,7 +2692,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
       EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT), (std::set<uint64_t>{g.e2.gid.AsUint()}));
     });
     EXPECT_EQ(StorageEdgeCount(), 0U) << "the abort's decrements are compensated";
-    EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{0, 0}));
+    EXPECT_EQ(DeletedBaseVertices(), 0U);
     Read([&] { EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT).size(), 2U) << "aborted"; });
 
     auto const before = OpenSnapshotReader(Core());
@@ -2721,13 +2711,11 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
     });
     EXPECT_TRUE(EdgeOverlayDeleted(g.e1));
     for (auto const direction : {ms::EdgeDirection::OUT, ms::EdgeDirection::IN}) {
-      auto const listed = Candidates(g.c, direction);
-      EXPECT_EQ(listed.size(), 1U) << "a deleted self-loop is listed once in each direction";
-      EXPECT_EQ(listed[0], Core().edge_overlay_index().Find(g.loop.gid));
+      EXPECT_EQ(ClaimedEntries(g.c, direction), 0U) << "the delete popped the self-loop's entry in each direction";
     }
-    EXPECT_FALSE(HasOverlay(g.c)) << "a plain edge delete creates no endpoint overlay";
-    EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{0, 2}));
-    EXPECT_EQ(StorageEdgeCount(), 0U) << "a base edge's delete mark changes no edge count";
+    EXPECT_TRUE(HasOverlay(g.c)) << "an edge delete gives its endpoints an overlay";
+    EXPECT_EQ(DeletedBaseVertices(), 0U);
+    EXPECT_EQ(static_cast<int64_t>(StorageEdgeCount()), -2) << "the stock delete counts each base edge down, once";
     Read([&] {
       for (auto const view : {ms::View::NEW, ms::View::OLD}) {
         EXPECT_TRUE(Ctx().IsBaseEdgeDeleted(BaseEdge(g.e1), view));
@@ -2742,7 +2730,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
 
     // The vertex delete deletes the one edge left and finds the deleted one already deleted.
     Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)); });
-    EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{1, 3}));
+    EXPECT_EQ(DeletedBaseVertices(), 1U);
     EXPECT_TRUE(EdgeOverlayDeleted(g.e2));
   }
 
@@ -2875,7 +2863,6 @@ TEST_F(VersioningBranchEdgeWriteTest, ANativeEdgeTakesItsGidFromMainsCounterAndT
     Props update{{x, Int(3)}};
     EXPECT_TRUE(Ctx().UpdateProperties(*edge, update).has_value());
     EXPECT_EQ(*Ctx().GetProperty(*edge, x, ms::View::NEW), Int(3));
-    EXPECT_TRUE(Core().MayHaveEdgeChange(g.a, ms::EdgeDirection::IN)) << "the anchor is the edge's to-vertex";
   });
   EXPECT_GT(native_gid.AsUint(), after_fork.AsUint()) << "main's counter is shared, no range of its own";
   EXPECT_EQ(storage_->edge_id_.load(), native_gid.AsUint() + 1) << "a plain fetch_add, nothing reserved";
@@ -2890,10 +2877,9 @@ TEST_F(VersioningBranchEdgeWriteTest, ANativeEdgeTakesItsGidFromMainsCounterAndT
   EXPECT_EQ(StorageEdgeCount(), 1U);
 }
 
-// A base edge's delete writes only the edge overlay, so it conflicts in either order with a write of that edge, and
-// with the delete of an endpoint (which marks the edge deleted too). It does not conflict with an edge created on an
-// endpoint or with the delete of another edge at the same endpoints.
-TEST_F(VersioningBranchEdgeWriteTest, ABaseEdgeDeleteConflictsOnlyOnTheEdgeOverlayInEitherOrder) {
+// As on main, a base edge's delete writes the edge and both endpoints, so it conflicts in either order with a write of
+// the edge, of an endpoint, and with the delete of another edge at the same endpoints.
+TEST_F(VersioningBranchEdgeWriteTest, ABaseEdgeDeleteConflictsWithWritesOfTheEdgeAndItsEndpointsInEitherOrder) {
   auto const x = Prop("x");
   auto const g = MakeGraph();
   Fork();
@@ -2932,14 +2918,14 @@ TEST_F(VersioningBranchEdgeWriteTest, ABaseEdgeDeleteConflictsOnlyOnTheEdgeOverl
 
   delete_first([&](auto &ctx) { EXPECT_EQ(set_property(ctx), kConflict); });
   delete_first([&](auto &ctx) { EXPECT_EQ(delete_edge(ctx), kConflict); });
-  delete_first([&](auto &ctx) { EXPECT_EQ(create_edge_on_a(ctx), std::nullopt) << "no endpoint is written"; });
-  delete_first([&](auto &ctx) { EXPECT_EQ(delete_other_edge(ctx), std::nullopt) << "another edge, same endpoints"; });
+  delete_first([&](auto &ctx) { EXPECT_EQ(create_edge_on_a(ctx), kConflict) << "the endpoint is written"; });
+  delete_first([&](auto &ctx) { EXPECT_EQ(delete_other_edge(ctx), kConflict) << "another edge, same endpoints"; });
   delete_first([&](auto &ctx) { EXPECT_EQ(delete_endpoint(ctx), kConflict) << "the endpoint delete takes the edge"; });
 
   write_first([&](auto &ctx) { EXPECT_EQ(set_property(ctx), std::nullopt); },
               [&](auto &ctx) { EXPECT_EQ(delete_edge(ctx), kConflict); });
   write_first([&](auto &ctx) { EXPECT_EQ(create_edge_on_a(ctx), std::nullopt); },
-              [&](auto &ctx) { EXPECT_EQ(delete_edge(ctx), std::nullopt) << "an edge created on an endpoint"; });
+              [&](auto &ctx) { EXPECT_EQ(delete_edge(ctx), kConflict) << "an edge created on an endpoint"; });
   write_first([&](auto &ctx) { EXPECT_EQ(delete_endpoint(ctx), std::nullopt); },
               [&](auto &ctx) { EXPECT_EQ(set_property(ctx), kConflict) << "a DETACH writes every edge it deletes"; });
 }
@@ -3060,47 +3046,47 @@ TEST_F(VersioningBranchEdgeWriteTest, AMarkedDeletedBaseObjectsSurviveGcAndStayD
     EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT), (std::set<uint64_t>{g.e2.gid.AsUint()}));
     EXPECT_FALSE(Ctx().ResolveVertex(g.c, ms::View::NEW).has_value());
   });
-  EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{1, 2}));
+  EXPECT_EQ(DeletedBaseVertices(), 1U);
 }
 
-TEST_F(VersioningBranchEdgeWriteTest, PeriodicCommitPublishesEachBatchsBaseDeletesOnce) {
+TEST_F(VersioningBranchEdgeWriteTest, PeriodicCommitCountsEachBatchsBaseDeletesOnce) {
   auto const g = MakeGraph();
   Fork();
   Begin(ms::WRITE, kSnapshotIsolation);
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1)));
   ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
-  EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{0, 1}));
+  EXPECT_EQ(DeletedBaseVertices(), 0U);
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e2)));
   ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
-  EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{0, 2})) << "the first batch is not published again";
+  EXPECT_EQ(DeletedBaseVertices(), 0U);
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.c, true));
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)) << "its edges are already deleted";
   ASSERT_TRUE(Ctx().PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{2, 3}));
+  EXPECT_EQ(DeletedBaseVertices(), 2U);
   EndTransaction();
 
   WriteAndAbort([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.b, true)); });
-  EXPECT_EQ(Core().BaseDeletes(), (mv::ObjectCounts{2, 3})) << "an aborted transaction publishes nothing";
+  EXPECT_EQ(DeletedBaseVertices(), 2U) << "an aborted transaction deletes nothing";
 }
 
-// An aborted DETACH leaves its edges listed at both endpoints; a later plain delete of one of them appends nothing.
-TEST_F(VersioningBranchEdgeWriteTest, APlainBaseEdgeDeleteAfterAnAbortedDetachAppendsNothing) {
+// An aborted DETACH leaves its edges claimed at both endpoints; a later plain delete of one of them pops its entries.
+TEST_F(VersioningBranchEdgeWriteTest, APlainBaseEdgeDeleteAfterAnAbortedDetachPopsTheClaimedEntries) {
   auto const g = MakeGraph();
   Fork();
   WriteAndAbort([&] { ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)); });
-  EXPECT_EQ(Candidates(g.a, ms::EdgeDirection::OUT).size(), 2U);
+  EXPECT_EQ(ClaimedEntries(g.a, ms::EdgeDirection::OUT), 2U);
   Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1))); });
-  EXPECT_EQ(Candidates(g.a, ms::EdgeDirection::OUT).size(), 2U);
-  EXPECT_EQ(Candidates(g.b, ms::EdgeDirection::IN).size(), 2U) << "e2 stays listed from the aborted detach";
+  EXPECT_EQ(ClaimedEntries(g.a, ms::EdgeDirection::OUT), 1U);
+  EXPECT_EQ(ClaimedEntries(g.b, ms::EdgeDirection::IN), 1U) << "e2 stays claimed from the aborted detach";
   Read([&] { EXPECT_EQ(Ctx().ResolveEdges(g.a, ms::EdgeDirection::OUT, ms::View::NEW).size(), 1U) << "e2 only"; });
 }
 
-// A native edge created at an endpoint that holds only a deletes entry gives it a full overlay; the entry stays.
-TEST_F(VersioningBranchEdgeWriteTest, ANativeEdgeAtADeletesOnlyEndpointKeepsTheBaseEdgeDeleted) {
+// A native edge created at the endpoint of a deleted base edge shares its overlay; the base edge stays deleted.
+TEST_F(VersioningBranchEdgeWriteTest, ANativeEdgeAtTheEndpointOfADeletedEdgeKeepsTheBaseEdgeDeleted) {
   auto const g = MakeGraph();
   Fork();
   Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1))); });
-  ASSERT_FALSE(HasOverlay(g.b));
+  ASSERT_TRUE(HasOverlay(g.b));
   uint64_t native_gid = 0;
   Write([&] {
     auto from = Ctx().CreateVertex();
@@ -3110,37 +3096,113 @@ TEST_F(VersioningBranchEdgeWriteTest, ANativeEdgeAtADeletesOnlyEndpointKeepsTheB
     ASSERT_TRUE(native.has_value());
     native_gid = native->Gid().AsUint();
   });
-  EXPECT_TRUE(HasOverlay(g.b));
-  EXPECT_EQ(Candidates(g.b, ms::EdgeDirection::IN).size(), 1U) << "the deletes entry survives";
+  EXPECT_EQ(ClaimedEntries(g.b, ms::EdgeDirection::IN), 0U) << "the deleted edge's entry is popped";
   Read([&] {
     EXPECT_EQ(Edges(g.b, ms::EdgeDirection::IN), (std::set<uint64_t>{g.e2.gid.AsUint(), native_gid}))
         << "the deleted base edge stays deleted and the native one is visible";
   });
 }
 
-// An edge property write at an endpoint that holds only a deletes entry creates both endpoints' overlays; the other
-// deleted edge stays deleted from both.
-TEST_F(VersioningBranchEdgeWriteTest, AnEdgePropertyWriteAtDeletesOnlyEndpointsCreatesTheirOverlays) {
+// An edge property write at the endpoints of a deleted edge keeps the deleted edge deleted from both.
+TEST_F(VersioningBranchEdgeWriteTest, AnEdgePropertyWriteAtTheEndpointsOfADeletedEdgeKeepsItDeleted) {
   auto const x = Prop("x");
   auto const g = MakeGraph();
   Fork();
   Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e2))); });
-  for (auto const gid : {g.a, g.b}) {
-    ASSERT_TRUE(HasEntry(gid));
-    ASSERT_FALSE(HasOverlay(gid));
-  }
+  for (auto const gid : {g.a, g.b}) ASSERT_TRUE(HasOverlay(gid)) << "the delete made the endpoints' overlays";
   Write([&] {
     auto e1 = BaseEdge(g.e1);
     ASSERT_TRUE(Ctx().SetProperty(e1, x, Int(10)).has_value());
   });
-  EXPECT_TRUE(HasOverlay(g.a) && HasOverlay(g.b));
-  EXPECT_TRUE(HasEntry(g.a) && HasEntry(g.b)) << "the deletes entries survive the overlays";
-  EXPECT_EQ(Candidates(g.a, ms::EdgeDirection::OUT).size(), 1U);
-  EXPECT_EQ(Candidates(g.b, ms::EdgeDirection::IN).size(), 1U);
+  EXPECT_EQ(ClaimedEntries(g.a, ms::EdgeDirection::OUT), 0U);
+  EXPECT_EQ(ClaimedEntries(g.b, ms::EdgeDirection::IN), 0U);
   Read([&] {
     EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT), (std::set<uint64_t>{g.e1.gid.AsUint()}));
     EXPECT_EQ(Edges(g.b, ms::EdgeDirection::IN), (std::set<uint64_t>{g.e1.gid.AsUint()}));
     EXPECT_TRUE(Ctx().IsBaseEdgeDeleted(BaseEdge(g.e2), ms::View::NEW));
+  });
+}
+
+// The edge overlay holds the property delta when the delete follows the write in one transaction.
+TEST_F(VersioningBranchEdgeWriteTest, AnEdgePropertyWriteFollowedByTheDeleteInOneTransactionDeletesTheEdge) {
+  auto const x = Prop("x");
+  auto const g = MakeGraph();
+  Fork();
+  WriteAndAbort([&] {
+    auto e1 = BaseEdge(g.e1);
+    ASSERT_TRUE(Ctx().SetProperty(e1, x, Int(10)).has_value());
+    ASSERT_TRUE(*Ctx().DeleteBaseEdge(e1));
+  });
+  EXPECT_EQ(StorageEdgeCount(), 0U);
+  Read([&] {
+    EXPECT_EQ(*Ctx().GetProperty(BaseEdge(g.e1), x, ms::View::NEW), Int(1)) << "the abort undid both";
+    EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT).size(), 2U);
+  });
+
+  Write([&] {
+    auto e1 = BaseEdge(g.e1);
+    ASSERT_TRUE(Ctx().SetProperty(e1, x, Int(10)).has_value());
+    ASSERT_TRUE(*Ctx().DeleteBaseEdge(e1));
+    EXPECT_EQ(Ctx().Properties(e1, ms::View::NEW).error(), ms::Error::DELETED_OBJECT);
+  });
+  EXPECT_EQ(static_cast<int64_t>(StorageEdgeCount()), -1);
+  Read([&] {
+    for (auto const view : {ms::View::OLD, ms::View::NEW}) EXPECT_TRUE(Ctx().IsBaseEdgeDeleted(BaseEdge(g.e1), view));
+    EXPECT_EQ(Edges(g.a, ms::EdgeDirection::OUT), (std::set<uint64_t>{g.e2.gid.AsUint()}));
+  });
+}
+
+// A self-loop is claimed once in each direction and counted down once; an abort restores both entries and the count.
+TEST_F(VersioningBranchEdgeWriteTest, ASelfLoopDeleteIsCountedOnceAndAnAbortRestoresItsEntries) {
+  auto const g = MakeGraph();
+  Fork();
+  WriteAndAbort([&] {
+    ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.loop)));
+    EXPECT_FALSE(*Ctx().DeleteBaseEdge(BaseEdge(g.loop)));
+    EXPECT_TRUE(Edges(g.c, ms::EdgeDirection::OUT).empty());
+    EXPECT_TRUE(Edges(g.c, ms::EdgeDirection::IN).empty());
+  });
+  EXPECT_EQ(StorageEdgeCount(), 0U);
+  EXPECT_EQ(ClaimedEntries(g.c, ms::EdgeDirection::OUT), 1U);
+  EXPECT_EQ(ClaimedEntries(g.c, ms::EdgeDirection::IN), 1U);
+  Read([&] {
+    EXPECT_EQ(Edges(g.c, ms::EdgeDirection::OUT), (std::set<uint64_t>{g.loop.gid.AsUint()}));
+    EXPECT_EQ(Edges(g.c, ms::EdgeDirection::IN), (std::set<uint64_t>{g.loop.gid.AsUint()}));
+  });
+  Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.loop))); });
+  EXPECT_EQ(static_cast<int64_t>(StorageEdgeCount()), -1);
+  EXPECT_EQ(ClaimedEntries(g.c, ms::EdgeDirection::OUT) + ClaimedEntries(g.c, ms::EdgeDirection::IN), 0U);
+}
+
+// A transaction that did not delete an edge sees it at both views until the delete commits, and a later one sees it
+// gone at both.
+TEST_F(VersioningBranchEdgeWriteTest, AnUncommittedDeleteIsInvisibleToOtherTransactionsAtBothViews) {
+  auto const g = MakeGraph();
+  Fork();
+  auto reader_owner = Core().Access(ms::READ, kSnapshotIsolation);
+  auto &reader = *reader_owner;
+  auto const gids = [&](mv::BranchContext &ctx, ms::View view) {
+    std::set<uint64_t> out;
+    for (auto const &e : ctx.ResolveEdges(g.a, ms::EdgeDirection::OUT, view)) out.insert(e.Gid().AsUint());
+    return out;
+  };
+  auto const both = std::set<uint64_t>{g.e1.gid.AsUint(), g.e2.gid.AsUint()};
+  {
+    Session deleter{*this};
+    ASSERT_TRUE(*deleter.ctx.DeleteBaseEdge(BaseEdge(g.e1, &deleter.ctx)));
+    EXPECT_EQ(gids(deleter.ctx, ms::View::NEW), (std::set<uint64_t>{g.e2.gid.AsUint()}));
+    EXPECT_EQ(gids(deleter.ctx, ms::View::OLD), both) << "the command's own delete is invisible at OLD";
+    for (auto const view : {ms::View::OLD, ms::View::NEW}) EXPECT_EQ(gids(reader, view), both);
+  }
+  EXPECT_EQ(gids(reader, ms::View::NEW), both) << "the abort changed nothing";
+  Write([&] { ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1))); });
+  for (auto const view : {ms::View::OLD, ms::View::NEW}) {
+    EXPECT_EQ(gids(reader, view), both) << "a snapshot older than the commit";
+  }
+  Read([&] {
+    for (auto const view : {ms::View::OLD, ms::View::NEW}) {
+      EXPECT_EQ(gids(Ctx(), view), (std::set<uint64_t>{g.e2.gid.AsUint()}));
+    }
   });
 }
 

@@ -108,18 +108,6 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   const ForkPoint &fork() const { return fork_; }
 
-  // The base vertices and edges deleted by the committed branch transactions so far.
-  ObjectCounts BaseDeletes() const noexcept {
-    return {.vertices = deleted_base_vertices_.load(std::memory_order_relaxed),
-            .edges = deleted_base_edges_.load(std::memory_order_relaxed)};
-  }
-
-  // Adds what a committed branch transaction deleted.
-  void AddBaseDeletes(ObjectCounts deleted) noexcept {
-    deleted_base_vertices_.fetch_add(deleted.vertices, std::memory_order_relaxed);
-    deleted_base_edges_.fetch_add(deleted.edges, std::memory_order_relaxed);
-  }
-
   // Gids below are base objects, gids at or above are branch-native.
   uint64_t vertex_gid_floor() const { return fork_.vertex_gid_floor; }
 
@@ -175,9 +163,6 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   uint64_t fork_ts_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
 
-  std::atomic<uint64_t> deleted_base_vertices_{0};
-  std::atomic<uint64_t> deleted_base_edges_{0};
-
   BranchChangeFilters change_filters_;
 
   // Own the overlays the branch storage's deltas and indexes point at. Declared after branch_storage_ and
@@ -215,11 +200,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::InMemoryStorage &main() const { return core_->main(); }
 
   storage::InMemoryStorage &branch_storage() const { return core_->branch_storage(); }
-
-  // Commits the branch transaction; once committed, the base vertices and edges deleted since the previous commit join
-  // the core's counts. Also each batch of a periodic commit, which commits through this.
-  std::expected<void, storage::StorageManipulationError> PrepareForCommitPhase(
-      storage::CommitArgs commit_args) override;
 
   // Main's accessor at fork_ts, opened before the branch storage's and released before this transaction is destroyed.
   storage::Storage::Accessor &historical() {
@@ -403,6 +383,9 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<storage::ExpandedEdges> OutEdges(const storage::VertexAccessor &vertex, storage::View view);
   storage::Result<storage::ExpandedEdges> InEdges(const storage::VertexAccessor &vertex, storage::View view);
 
+  // The base vertices whose overlay is deleted as of `view`.
+  uint64_t DeletedBaseVertexCount(storage::View view);
+
  private:
   friend class BranchCore;
 
@@ -474,8 +457,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
 
   // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to a base vertex's
   // or edge's overlay in one overlay::WriteProperties. Returns the overlay's old entries.
-  template <typename Overlay, typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const Overlay &overlay, const Writes &writes);
+  template <typename Writes>
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &overlay, const Writes &writes);
+  template <typename Writes>
+  storage::Result<overlay::OldEntries> WriteProperties(const EdgeOverlay &overlay, const Writes &writes);
 
   // The merged value `key` had before a write: the overlay's old entry, else the base's.
   template <typename Object>
@@ -538,9 +523,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.
   HistoricalAccessor historical_;
-  // How many base vertices and edges this transaction deleted since its last commit; published by
-  // PrepareForCommitPhase.
-  ObjectCounts base_delete_counts_;
 };
 
 }  // namespace memgraph::versioning
