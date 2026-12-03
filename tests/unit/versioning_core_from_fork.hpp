@@ -25,9 +25,13 @@ namespace memgraph::tests::versioning_core {
 // the registry. Each transaction on it is `core->Access(...)`.
 inline std::expected<std::shared_ptr<memgraph::versioning::BranchCore>, memgraph::versioning::BranchCore::BuildError>
 CoreFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts) {
-  // Read after the fork pin, as the registry does.
-  memgraph::versioning::ForkPoint const fork{.vertex_gid_floor = main.vertex_id_.load(std::memory_order_acquire),
-                                             .edge_gid_floor = main.edge_id_.load(std::memory_order_acquire)};
+  // Read after the fork pin, as AcquireForkPoint does (src/dbms/database.cpp).
+  auto const vertex_gid_floor = main.vertex_id_.load(std::memory_order_acquire);
+  auto const edge_gid_floor = main.edge_id_.load(std::memory_order_acquire);
+  auto const counts = main.GetApproximateCounts();
+  memgraph::versioning::ForkPoint const fork{.vertex_gid_floor = vertex_gid_floor,
+                                             .edge_gid_floor = edge_gid_floor,
+                                             .counts = {.vertices = counts.vertices, .edges = counts.edges}};
   return memgraph::versioning::BranchCore::Build(main, fork, fork_ts);
 }
 
