@@ -2039,13 +2039,13 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
   auto *single_query = storage_->Create<SingleQuery>();
-  // The `WITH *` clauses parsed from a standalone ORDER BY, SKIP or LIMIT, so that refusals name the clause.
-  std::vector<Clause const *> standalone_tails;
+  // Parsed as `WITH *`; kept so that refusals name the clause.
+  std::vector<Clause const *> order_skip_limit_clauses;
   for (auto *child : ctx->clause()) {
     antlrcpp::Any got = child->accept(this);
     if (got.type() == typeid(Clause *)) {
       single_query->clauses_.push_back(std::any_cast<Clause *>(got));
-      if (child->orderSkipLimit()) standalone_tails.push_back(single_query->clauses_.back());
+      if (child->orderSkipLimit()) order_skip_limit_clauses.push_back(single_query->clauses_.back());
     } else {
       auto child_clauses = std::any_cast<std::vector<Clause *>>(got);
       single_query->clauses_.insert(single_query->clauses_.end(), child_clauses.begin(), child_clauses.end());
@@ -2145,12 +2145,12 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       }
       has_return = true;
     } else if (utils::IsSubtype(clause_type, With::kType)) {
-      bool const standalone_tail = std::ranges::contains(standalone_tails, clause);
+      bool const is_order_skip_limit = std::ranges::contains(order_skip_limit_clauses, clause);
       if (has_return) {
-        throw SemanticException(standalone_tail ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
-                                                : "RETURN can't be put before WITH.");
+        throw SemanticException(is_order_skip_limit ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
+                                                    : "RETURN can't be put before WITH.");
       }
-      check_write_procedure(standalone_tail ? "ORDER BY, SKIP and LIMIT" : "WITH");
+      check_write_procedure(is_order_skip_limit ? "ORDER BY, SKIP and LIMIT" : "WITH");
       has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");
