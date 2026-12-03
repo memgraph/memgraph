@@ -2157,11 +2157,12 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       DLOG_FATAL("Can't happen");
     }
   }
+  // Checked apart from the write flags: a writing CALL {} sets `subquery_has_update` and no later clause resets it.
+  if (is_standalone_tail.back() && !parsing_subquery_body_) {
+    throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
+  }
   bool is_standalone_call_procedure = has_call_procedure && single_query->clauses_.size() == 1U;
   if (!has_update && !subquery_has_update && !has_return && !is_standalone_call_procedure && !parsing_subquery_body_) {
-    if (is_standalone_tail.back()) {
-      throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
-    }
     throw SemanticException("Query should either create or update something, or return results!");
   }
 
