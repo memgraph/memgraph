@@ -3160,6 +3160,18 @@ TEST_F(VersioningBranchEdgeWriteTest, AnEdgeDeleteOverAConcurrentDeleteConflicts
   deleting([&](auto &ctx) { return ErrorOf(ctx.DeleteBaseVertex(g.a, false)); });
 }
 
+// The stock entry point as DeleteBaseVertex: a vertex another transaction deleted uncommitted is a conflict, not a no-op.
+TEST_F(VersioningBranchEdgeWriteTest, DetachDeleteOverAnUncommittedDeleteConflictsUnderReadUncommitted) {
+  auto const g = MakeGraph();
+  Fork();
+  Session deleter{*this};
+  EXPECT_TRUE(*deleter.ctx.DeleteBaseVertex(g.c, true));
+  auto writer = Core().Access(ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
+  auto c = *writer->FindBaseVertex(g.c);
+  EXPECT_EQ(ErrorOf(writer->DetachDelete({&c}, {}, true)), ms::Error::SERIALIZATION_ERROR);
+  writer->Abort();
+}
+
 TEST_F(VersioningBranchEdgeWriteTest, AMarkedDeletedBaseObjectsSurviveGcAndStayDeleted) {
   auto const g = MakeGraph();
   Fork();

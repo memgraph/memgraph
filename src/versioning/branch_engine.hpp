@@ -400,6 +400,15 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<storage::EdgeAccessor> CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
                                                       storage::VertexAccessor &to, storage::EdgeTypeId edge_type);
 
+  // ---- Stock accessor entry point: DbAccessor calls it on a branch as on main.
+  //
+  // DetachDelete deletes branch-storage objects with the stock delete and base ones through their overlays
+  // (DeleteBaseEdge, DeleteBaseVertex); an already deleted vertex is a no-op, and a plain delete of a vertex with a
+  // visible edge fails before anything is written.
+  storage::Result<std::optional<std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>>>
+  DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::vector<storage::EdgeAccessor *> edges,
+               bool detach) override;
+
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
   std::optional<storage::VertexAccessor> ResolveVertex(storage::Gid gid, storage::View view);
 
