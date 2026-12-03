@@ -4551,7 +4551,8 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
 SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
   auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
   if (subscript == nullptr) {
-    throw SyntaxException("SET and REMOVE take a property as 'n.key' or 'n[key]', or labels as 'n:Label'.");
+    throw SyntaxException(
+        "SET and REMOVE take a property as 'n.key', '(expression).key' or 'expression[key]', or labels as 'n:Label'.");
   }
   return subscript;
 }

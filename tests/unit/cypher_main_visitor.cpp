@@ -2389,8 +2389,15 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
 
 TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
   auto &ast_generator = *GetParam();
-  const std::string refusal = "SET and REMOVE take a property as 'n.key' or 'n[key]', or labels as 'n:Label'.";
-  for (const auto *text : {"SET n[0..1] = 1", "SET (n) = 1", "SET head(n) = 1", "REMOVE n", "REMOVE n[0..1]"}) {
+  const std::string refusal =
+      "SET and REMOVE take a property as 'n.key', '(expression).key' or 'expression[key]', or labels as 'n:Label'.";
+  for (const auto *text : {"SET n[0..1] = 1",
+                           "SET (n) = 1",
+                           "SET head(n) = 1",
+                           "REMOVE n",
+                           "REMOVE n[0..1]",
+                           "SET (n.a) = 1",
+                           "SET ls[0].a = 3"}) {
     try {
       ast_generator.ParseQuery(text);
       ADD_FAILURE() << text << " parsed";

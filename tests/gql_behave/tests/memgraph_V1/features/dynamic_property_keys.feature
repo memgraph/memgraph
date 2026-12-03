@@ -49,7 +49,7 @@ Feature: Dynamic property keys
             | a    | v   |
             | null | 'a' |
 
-    Scenario: Two queries that differ only in the literal key share a cached plan
+    Scenario: Two queries that differ only in the literal key write their own keys
         # Pre-flight: new
         Given an empty graph
         And having executed:
