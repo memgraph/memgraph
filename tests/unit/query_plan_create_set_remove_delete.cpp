@@ -242,6 +242,84 @@ TYPED_TEST(QueryPlanTest, FineGrainedCreateReturn) {
 }
 #endif
 
+#ifdef MG_ENTERPRISE
+// A label write asks whether the user may change this record, and the record is the one the
+// clauses before it left. A record an earlier clause of the same command created is therefore the
+// record the check is about, so the check has to read it where that clause put it.
+TYPED_TEST(QueryPlanTest, FineGrainedSetLabelsOnARecordCreatedByTheSameCommand) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  auto const created = dba.NameToLabel("created");
+  auto const added = dba.NameToLabel("added");
+
+  SymbolTable symbol_table;
+  NodeCreationInfo node;
+  node.symbol = symbol_table.CreateSymbol("n", true);
+  node.labels.emplace_back(created);
+
+  auto create = std::make_shared<CreateNode>(nullptr, node);
+  std::vector<StorageLabelType> labels{added};
+  auto set_labels = std::make_shared<plan::SetLabels>(create, node.symbol, labels);
+
+  memgraph::auth::User user{"Test"};
+  user.fine_grained_access_handler().label_permissions().Grant({"created"}, memgraph::auth::kAllLabelPermissions);
+  user.fine_grained_access_handler().label_permissions().Grant({"added"}, memgraph::auth::kAllLabelPermissions);
+  user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  PullAll(*set_labels, &context);
+
+  dba.AdvanceCommand();
+  auto vertices = dba.Vertices(memgraph::storage::View::OLD);
+  auto it = vertices.begin();
+  ASSERT_NE(it, vertices.end());
+  auto found = (*it).Labels(memgraph::storage::View::OLD);
+  ASSERT_TRUE(found.has_value());
+  EXPECT_THAT(*found, testing::UnorderedElementsAre(created, added));
+}
+
+TYPED_TEST(QueryPlanTest, FineGrainedRemoveLabelsOnARecordCreatedByTheSameCommand) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  auto const created = dba.NameToLabel("created");
+  auto const removed = dba.NameToLabel("removed");
+
+  SymbolTable symbol_table;
+  NodeCreationInfo node;
+  node.symbol = symbol_table.CreateSymbol("n", true);
+  node.labels.emplace_back(created);
+  node.labels.emplace_back(removed);
+
+  auto create = std::make_shared<CreateNode>(nullptr, node);
+  std::vector<StorageLabelType> labels{removed};
+  auto remove_labels = std::make_shared<plan::RemoveLabels>(create, node.symbol, labels);
+
+  memgraph::auth::User user{"Test"};
+  user.fine_grained_access_handler().label_permissions().Grant({"created"}, memgraph::auth::kAllLabelPermissions);
+  user.fine_grained_access_handler().label_permissions().Grant({"removed"}, memgraph::auth::kAllLabelPermissions);
+  user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  PullAll(*remove_labels, &context);
+
+  dba.AdvanceCommand();
+  auto vertices = dba.Vertices(memgraph::storage::View::OLD);
+  auto it = vertices.begin();
+  ASSERT_NE(it, vertices.end());
+  auto found = (*it).Labels(memgraph::storage::View::OLD);
+  ASSERT_TRUE(found.has_value());
+  EXPECT_THAT(*found, testing::UnorderedElementsAre(created));
+}
+#endif
+
 TYPED_TEST(QueryPlanTest, CreateExpand) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
