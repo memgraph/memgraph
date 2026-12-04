@@ -45,9 +45,8 @@ void GetBiconnectedComponents(mgp_list *args, mgp_graph *memgraph_graph, mgp_res
     auto graph = mg_utility::GetGraphView(memgraph_graph, result, memory, mg_graph::GraphType::kUndirectedGraph);
 
     std::unordered_set<std::uint64_t> articulation_points;
-    std::vector<std::unordered_set<std::uint64_t>> bcc_nodes;
 
-    auto bccs = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
+    auto bccs = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points);
 
     for (std::uint64_t bcc_id = 0; bcc_id < bccs.size(); bcc_id++) {
       for (const auto &edge : bccs[bcc_id]) {
