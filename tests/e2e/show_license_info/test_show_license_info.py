@@ -9,6 +9,7 @@
 # by the Apache License, Version 2.0, included in the file
 # licenses/APL.txt.
 
+import os
 import sys
 
 import pytest
@@ -28,7 +29,7 @@ def expected_memory_limit_policy(license_type: str, memory_limit: str) -> str:
     return "All memory usage is limited."
 
 
-def test_empty_show_active_users_info(memgraph):
+def test_show_license_info(memgraph):
     results = list(memgraph.execute_and_fetch("SHOW LICENSE INFO"))
     assert len(results) == 8
 
@@ -44,7 +45,8 @@ def test_empty_show_active_users_info(memgraph):
     }
     assert {row["license info"] for row in results} == expected_keys
 
-    assert get_license_info_by_key(results, "organization_name") == "Memgraph"
+    # Memgraph reads the organisation name from this variable, so compare against it rather than a fixed name.
+    assert get_license_info_by_key(results, "organization_name") == os.environ.get("MEMGRAPH_ORGANIZATION_NAME")
     assert get_license_info_by_key(results, "is_valid") is True
     assert get_license_info_by_key(results, "status") == "You are running a valid Memgraph Enterprise License."
 

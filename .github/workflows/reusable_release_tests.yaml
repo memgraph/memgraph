@@ -39,8 +39,6 @@ env:
   OS: ${{ inputs.os }}
   TOOLCHAIN: v8
   ARCH: ${{ inputs.arch }}
-  MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-  MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
   BUILD_TYPE: ${{ inputs.build_type }}
   CONAN_REMOTE: ${{ secrets.CONAN_REMOTE }}
   CONAN_USERNAME: ${{ secrets.CONAN_USERNAME }}
@@ -65,6 +63,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
@@ -104,8 +108,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit
 
       - name: Collect core dumps
@@ -151,6 +155,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -191,8 +201,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit-coverage
 
       - name: Compute code coverage
@@ -201,8 +211,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph code-coverage
 
       - name: Save code coverage
@@ -255,6 +265,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -293,8 +309,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph leftover-CTest
 
       - name: Run drivers tests
@@ -303,8 +319,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -317,8 +333,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -331,8 +347,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -388,6 +404,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -426,8 +448,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -485,6 +507,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -523,8 +551,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -538,8 +566,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit
 
       - name: Create enterprise DEB package
@@ -548,8 +576,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           package-memgraph
 
           ./release/package/mgbuild.sh \
@@ -604,6 +632,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -642,8 +676,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -664,8 +698,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit
 
       - name: Run query modules unit tests
@@ -682,8 +716,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph query_modules_e2e
 
       - name: Create enterprise DEB package
@@ -692,8 +726,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           package-memgraph
 
           ./release/package/mgbuild.sh \
@@ -749,6 +783,12 @@ jobs:
           fetch-depth: 0
           ref:  ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -796,8 +836,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph micro-benchmark
 
       - name: Run macro benchmarks
@@ -806,8 +846,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph macro-benchmark
 
       - name: Run parallel macro benchmarks
@@ -816,8 +856,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph macro-benchmark-parallel
 
       - name: Collect core dumps
@@ -860,6 +900,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
@@ -913,8 +959,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -974,6 +1020,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -1012,8 +1064,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -1026,8 +1078,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -1040,8 +1092,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -1105,6 +1157,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Clean up Docker
         if: always()
@@ -1184,8 +1242,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 5 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Run replication large test
         run: |
@@ -1196,8 +1254,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 5 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Start Jepsen monitoring (habank)
         if: ${{ env.MONITORING_HOST != '' }}
@@ -1222,8 +1280,8 @@ jobs:
           --ignore-run-stdout-logs \
           --ignore-run-stderr-logs \
           --nodes-no 6 \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME"
 
       - name: Stop Jepsen monitoring (habank)
         if: ${{ always() && env.MONITORING_HOST != '' }}
@@ -1289,6 +1347,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -1327,8 +1391,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
