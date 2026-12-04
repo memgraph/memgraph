@@ -9,9 +9,6 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-/// @file graph.hpp
-/// This file contains the graph definitions.
-
 #pragma once
 
 #include <algorithm>
@@ -51,7 +48,13 @@ struct Indexes {
 /// and an edge of a weighted view always has a weight.
 enum class Weighted : std::uint8_t { kNo, kYes };
 
-/// Graph representation.
+/// A graph read out of the database and held for an algorithm to walk.
+///
+/// Two numberings meet here. The database gives every node and edge a stored
+/// id, which is sparse and as wide as the database is old. A view numbers its
+/// own nodes and edges from zero as it reads them, which is what lets the
+/// adjacency be arrays. Inner means the view's numbering and Memgraph means
+/// the stored one, and the accessors below convert between them.
 template <typename TSize = std::uint32_t>
 class Graph : public GraphView<TSize> {
   using typename GraphView<TSize>::TNode;
@@ -70,33 +73,17 @@ class Graph : public GraphView<TSize> {
 
   GraphType Type() const { return graph_type_; }
 
-  /// Gets all graph nodes.
-  ///
-  /// @return Vector of nodes
   const std::vector<TNode> &Nodes() const override { return nodes_; }
 
-  /// Gets all graph edges.
-  ///
-  /// This method always returns a complete list of edges. If some edges are
-  /// deleted with EraseEdge method, this method will return also deleted edges.
-  /// Deleted edges will have invalid edge id. Method CheckIfEdgeValid is used
-  /// for checking the edge. Recommendation is to use EraseEdge method only in
-  /// test cases.
-  /// @return Vector of edges.
+  /// Includes edges erased since the view was built, which keep their place
+  /// and lose their id. IsEdgeValid tells them apart.
   const std::vector<TEdge> &Edges() const override { return edges_; }
 
-  /// Gets the edges between two neighbour nodes.
-  ///
-  /// @param[in] first node id
-  /// @param[in] second node id
-  ///
-  /// @return     Iterator range
-  ///
   /// Answered from the ordered adjacency of `first`, which is why the view
   /// orders it: a separate index over node pairs costs an allocation per edge
   /// in every view, to serve the two algorithms that ask this question.
   ///
-  /// The query names two nodes rather than a direction, so a directed view
+  /// The query names two nodes and no direction, so a directed view
   /// looks in both of `first`'s adjacency lists. An undirected self loop
   /// appears twice in one list, so the result is deduplicated.
   std::vector<TSize> GetEdgesBetweenNodes(TSize first, TSize second) const override {
@@ -120,11 +107,7 @@ class Graph : public GraphView<TSize> {
     return edge_ids;
   }
 
-  /// Gets all incident edges ids.
-  ///
-  /// @return all incident edges
-  /// Needs the incident-edge index, so a view sealed without it refuses rather
-  /// than answering from an array that was never filled.
+  /// Needs the incident-edge index, so a view sealed without it refuses.
   std::span<const TSize> IncidentEdges(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
@@ -135,11 +118,6 @@ class Graph : public GraphView<TSize> {
     return Slice(incident_edges_, incident_offsets_, node_id);
   }
 
-  /// Gets neighbour nodes.
-  ///
-  /// @param[in] node_id target node id
-  ///
-  /// @return vector of neighbours
   std::span<const TNeighbour> Neighbours(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
@@ -149,18 +127,8 @@ class Graph : public GraphView<TSize> {
     return Slice(out_neighbours_, out_offsets_, node_id);
   }
 
-  /// Gets out-neighbour nodes.
-  ///
-  /// @param[in] node_id target node id
-  ///
-  /// @return vector of neighbours
   std::span<const TNeighbour> OutNeighbours(TSize node_id) const override { return Neighbours(node_id); }
 
-  /// Gets in-neighbour nodes.
-  ///
-  /// @param[in] node_id target node id
-  ///
-  /// @return vector of neighbours
   std::span<const TNeighbour> InNeighbours(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
@@ -170,11 +138,6 @@ class Graph : public GraphView<TSize> {
     return Slice(in_neighbours_, in_offsets_, node_id);
   }
 
-  /// Gets node with node id.
-  ///
-  /// @param[in] node_id node id
-  ///
-  /// @return target Node struct
   const TNode &GetNode(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
@@ -183,11 +146,6 @@ class Graph : public GraphView<TSize> {
     return nodes_[node_id];
   }
 
-  /// Gets Edge with edge id.
-  ///
-  /// @param[in] edge_id edge id
-  ///
-  /// @return Edge struct
   const TEdge &GetEdge(TSize edge_id) const override {
     if (edge_id >= edges_.size()) {
       throw mg_exception::InvalidIDException();
@@ -195,13 +153,7 @@ class Graph : public GraphView<TSize> {
     return edges_[edge_id];
   }
 
-  /// Gets edge weight by edge ID.
-  ///
-  /// @param[in] edge_id edge ID
-  ///
-  /// @return double weight
-  /// Throws on an unweighted view, which has no weight to give, and so cannot
-  /// read past the end of an array that was never filled.
+  /// Throws on an unweighted view, which has no weights to read.
   double GetWeight(TSize edge_id) const override {
     if (weighted_ == Weighted::kNo) {
       throw mg_exception::LogicException();
@@ -212,14 +164,8 @@ class Graph : public GraphView<TSize> {
     return weights_[edge_id];
   }
 
-  ///
-  ///@brief Return true if graph has weights on edges.
-  ///
   bool IsWeighted() const override { return weighted_ == Weighted::kYes; }
 
-  /// Creates a node.
-  ///
-  /// @return     Created node id
   std::optional<TSize> CreateNode(std::uint64_t memgraph_id) {
     if (memgraph_to_inner_id_.find(memgraph_id) != memgraph_to_inner_id_.end()) {
       return std::nullopt;
@@ -241,15 +187,6 @@ class Graph : public GraphView<TSize> {
   /// assumed value is (M + 1) for a GraphView with M edges.
   ///
   /// Throws an exception if the endpoints are not in the graph.
-  ///
-  ///@param memgraph_id_from -- source node’s Memgraph ID
-  ///@param memgraph_id_to -- destination node’s Memgraph ID
-  ///@param graph_type -- graph type (directed or undirected)
-  ///@param memgraph_edge_id -- edge’s Memgraph ID
-  ///@param weighted -- whether the graph is weighted
-  ///@param weight -- edge weight
-  ///
-  /// @return new edge’s inner ID
   ///
   /// `weight` is recorded only by a weighted view, where an edge given none
   /// carries the default.
@@ -281,9 +218,7 @@ class Graph : public GraphView<TSize> {
 
   /// Gets all valid edges.
   ///
-  /// Edge is valid if is not deleted with EraseEdge method.
-  ///
-  /// @return Vector of valid edges
+  /// The edges that have not been erased.
   std::vector<TEdge> ExistingEdges() const {
     std::vector<TEdge> edges_out;
     edges_out.reserve(edges_.size());
@@ -296,9 +231,7 @@ class Graph : public GraphView<TSize> {
 
   /// Checks if edge is valid.
   ///
-  /// Edge is valid if is created and if is not deleted.
-  ///
-  /// @return true if edge is valid, otherwise returns false
+  /// Whether the edge was created and has not been erased.
   bool IsEdgeValid(TSize edge_id) const {
     if (edge_id >= edges_.size()) {
       return false;
@@ -313,8 +246,6 @@ class Graph : public GraphView<TSize> {
   ///
   /// Recommendation is to use this method only in the tests.
   ///
-  /// @param[in] node_from node id of node on same edge
-  /// @param[in] node_to node id of node on same edge
   void EraseEdge(TSize node_from, TSize node_to) {
     if (node_from >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
@@ -336,8 +267,6 @@ class Graph : public GraphView<TSize> {
   ///
   /// Returns the GraphView ID from Memgraph's internal ID
   ///
-  /// @param node_id Memgraphs's inner ID
-  ///
   TSize GetInnerNodeId(std::uint64_t memgraph_id) const override {
     if (memgraph_to_inner_id_.find(memgraph_id) == memgraph_to_inner_id_.end()) {
       throw mg_exception::InvalidIDException();
@@ -345,11 +274,6 @@ class Graph : public GraphView<TSize> {
     return memgraph_to_inner_id_.at(memgraph_id);
   }
 
-  ///
-  /// Returns the GraphView ID from Memgraph's internal ID
-  ///
-  /// @param node_id Memgraphs's inner ID
-  ///
   std::optional<TSize> GetInnerNodeIdOpt(std::uint64_t memgraph_id) const override {
     auto it = memgraph_to_inner_id_.find(memgraph_id);
     if (it != memgraph_to_inner_id_.end()) {
@@ -361,11 +285,6 @@ class Graph : public GraphView<TSize> {
     return std::nullopt;
   }
 
-  ///
-  /// Returns the Memgraph database ID from graph view
-  ///
-  /// @param node_id view's inner ID
-  ///
   std::uint64_t GetMemgraphNodeId(TSize node_id) const override {
     if (node_id >= inner_to_memgraph_id_.size()) {
       throw mg_exception::InvalidIDException();
@@ -385,11 +304,6 @@ class Graph : public GraphView<TSize> {
     return memgraph_node_ids;
   }
 
-  ///
-  /// Returns the GraphView ID from Memgraph's internal edge ID
-  ///
-  /// @param memgraph_id Memgraphs's inner edge ID
-  ///
   TSize GetInnerEdgeId(std::uint64_t memgraph_id) const override {
     RequireSealed();
     RequireIndex(indexes_.edges_by_storage_id);
@@ -403,11 +317,6 @@ class Graph : public GraphView<TSize> {
     return it->second;
   }
 
-  ///
-  /// Returns the Memgraph database edge ID from graph view
-  ///
-  /// @param edge_id view's inner edge ID
-  ///
   std::uint64_t GetMemgraphEdgeId(TSize edge_id) const override {
     if (edge_id >= inner_to_memgraph_edge_id_.size()) {
       throw mg_exception::InvalidIDException();
@@ -443,7 +352,7 @@ class Graph : public GraphView<TSize> {
   bool IsTransactional() const { return is_transactional_; }
 
   /// Sizes the view's storage ahead of a build. The counts need only be
-  /// approximate: they decide how much is allocated once rather than grown.
+  /// approximate: they set the size of one allocation.
   void Reserve(std::size_t node_count, std::size_t edge_count) {
     nodes_.reserve(node_count);
     inner_to_memgraph_id_.reserve(node_count);
@@ -512,9 +421,10 @@ class Graph : public GraphView<TSize> {
     }
 
     // An index from storage edge id to the view's own, sorted so it can be
-    // searched, and so two edges claiming one storage id sit next to each
-    // other. A builder reaches each stored edge once, so that means the
-    // builder is wrong, and saying so here costs nothing per edge.
+    // searched and so two edges claiming one storage id sit next to each other.
+    // A builder reaches each stored edge once, so a repeat means the builder is
+    // wrong. Catching it here costs nothing per edge; catching it as each edge
+    // arrives would cost a lookup every time.
     edges_by_memgraph_id_.clear();
     if (indexes_.edges_by_storage_id) {
       edges_by_memgraph_id_.reserve(inner_to_memgraph_edge_id_.size());
@@ -544,8 +454,8 @@ class Graph : public GraphView<TSize> {
 
  private:
   /// The view numbers its own nodes and edges in TSize. One more than this type
-  /// can count cannot be numbered, and the number would start again from zero,
-  /// so the builder is told rather than given a view that quietly collides.
+  /// can count cannot be numbered: the number would start again from zero and
+  /// collide in silence, so the builder is told.
   static void RequireRoomFor(std::size_t count) {
     if (count >= std::numeric_limits<TSize>::max()) {
       throw mg_exception::OutOfRangeException();
@@ -553,7 +463,7 @@ class Graph : public GraphView<TSize> {
   }
 
   /// A reader asking a question the view was not asked to look up gets told,
-  /// rather than an answer from an array nothing filled.
+  /// because the array behind that question was never filled.
   static void RequireIndex(bool present) {
     if (!present) throw mg_exception::LogicException();
   }
@@ -611,8 +521,8 @@ class Graph : public GraphView<TSize> {
   std::vector<TEdge> edges_;
 
   std::vector<std::uint64_t> inner_to_memgraph_id_;
-  /// Open addressing, so the whole table is one block rather than a node per
-  /// node of the graph. A builder resolves both endpoints of every edge
+  /// Open addressing keeps the whole table in one block, with no allocation
+  /// per entry. A builder resolves both endpoints of every edge
   /// through this while the view is still filling, so it cannot be a sorted
   /// array built at sealing the way the edge index is.
   boost::unordered_flat_map<std::uint64_t, TSize> memgraph_to_inner_id_;

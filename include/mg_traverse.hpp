@@ -15,9 +15,8 @@
 /// A depth-first search is the same walk whichever algorithm is doing it: enter
 /// a node, try each neighbour, descend into the ones not yet seen, and come
 /// back up. What differs is what an algorithm does at those four moments. The
-/// walk is here once, so that the depth lives in a vector rather than in call
-/// frames, and so that the size of graph an algorithm survives does not depend
-/// on which algorithm it is.
+/// walk is here once, holding the depth in a vector, so no algorithm's own
+/// recursion decides how large a graph it survives.
 
 #pragma once
 

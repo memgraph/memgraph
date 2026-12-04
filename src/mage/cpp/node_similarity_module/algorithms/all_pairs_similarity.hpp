@@ -26,6 +26,10 @@
 
 namespace node_similarity_alg {
 
+/// How much two nodes' neighbourhoods agree, counted over the nodes they share.
+/// Jaccard divides that count by the nodes in either neighbourhood; overlap
+/// divides it by the smaller of the two, so one neighbourhood contained in the
+/// other scores one.
 enum class Similarity : std::uint8_t { kJaccard, kOverlap };
 
 struct SimilarPair {
@@ -120,9 +124,9 @@ inline std::vector<SimilarPair> KeepTopK(std::vector<SimilarPair> pairs, std::si
 
 }  // namespace detail
 
-/// Every pair whose similarity is at least `cutoff`. A cutoff of zero returns
-/// every pair, including those with nothing in common, which is what the
-/// procedure has always returned. A `top_k` of zero keeps all of them.
+/// Every pair whose similarity is at least `cutoff`, keeping each node's
+/// `top_k` best. Zero means no limit, for either: a cutoff of zero keeps
+/// pairs with nothing in common.
 inline std::vector<SimilarPair> AllPairsSimilarity(const mg_graph::GraphView<> &graph, Similarity mode, double cutoff,
                                                    std::uint64_t top_k) {
   const auto degrees = detail::DistinctDegrees(graph);

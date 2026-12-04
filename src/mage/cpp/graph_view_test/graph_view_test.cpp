@@ -129,8 +129,6 @@ TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
 }
 
 TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
-  // Every builder in the tree decides directedness once for a whole view, so
-  // the view holds it and an edge does not carry its own.
   mg_graph::Graph<> undirected(mg_graph::GraphType::kUndirectedGraph);
   undirected.CreateNode(1);
   undirected.CreateNode(2);
@@ -153,9 +151,6 @@ TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
 }
 
 TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
-  // Each stored edge reaches a builder once, so the same storage id arriving
-  // twice means the builder is wrong. Saying so when the view is sealed costs
-  // nothing per edge; noticing it per insertion costs a lookup per edge.
   mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(10);
   graph.CreateNode(20);
@@ -324,9 +319,6 @@ TEST(GraphViewLifetime, AdjacencyIsCorrectAgainAfterAMutation) {
 }
 
 TEST(GraphViewDegenerate, ReadingAnUnsealedViewIsRefused) {
-  // A view that has been filled but not sealed has no adjacency to read. The
-  // one thing it must not do is answer "no neighbours", because a graph with
-  // edges reporting none is a wrong answer nothing reports.
   mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(1);
   graph.CreateNode(2);

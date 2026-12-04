@@ -315,14 +315,10 @@ inline void InsertListValueResult(mgp_result_record *record, const char *field_n
   InsertRecord(record, field_name, value);
 }
 
-/// @brief Retrieves a node with the given ID to be fed into InsertNodeValueResult. If no node is found, the behavior’s
-/// up to the storage mode:
-/// * In transactional (ACID-compliant) storage modes one can expect vertices to not be erased -> InvalidIDException
-/// * In IN_MEMORY_ANALYTICAL mode, vertices might be erased by parallel transactions -> nullptr
-/// @param node_id
-/// @param graph
-/// @param memory
-/// @return
+/// The node with this id, for InsertNodeValueResult to hand back. What a
+/// missing node means is up to the storage mode: a transactional one cannot
+/// have erased it, so that is an InvalidIDException, while an analytical one
+/// can have erased it under a parallel transaction, which gives nullptr.
 inline mgp_vertex *GetNodeForInsertion(const std::uint64_t node_id, mgp_graph *graph, mgp_memory *memory) {
   auto *vertex = mgp::graph_get_vertex_by_id(graph, mgp_vertex_id{.as_int = static_cast<int64_t>(node_id)}, memory);
   if (!vertex && mgp::graph_is_transactional(graph)) {
