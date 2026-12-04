@@ -6305,11 +6305,11 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property =
+  const auto maybe_property_id =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, key_ids_);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
-  if (!maybe_property) return true;
-  const auto property = *maybe_property;
+  if (!maybe_property_id) return true;
+  const auto property = *maybe_property_id;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
@@ -7065,7 +7065,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   TypedValue lhs = self_.subject_->Accept(evaluator);
   // Intern the key only when the fine-grained checks need its id; the static spelling interns at plan time.
   const bool fine_grained = FineGrainedChecksActive(context);
-  const auto maybe_property =
+  const auto maybe_property_id =
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained, key_ids_);
 
   auto throw_remove_error = [&context](storage::Error error) {
@@ -7104,7 +7104,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
-      if (!maybe_property) {
+      if (!maybe_property_id) {
         check_writable(&lhs.ValueVertex());
         break;
       }
@@ -7118,16 +7118,16 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, *maybe_property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, *maybe_property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex(), *maybe_property);
+      remove_prop(&lhs.ValueVertex(), *maybe_property_id);
 
       break;
     case TypedValue::Type::Edge:
-      if (!maybe_property) {
+      if (!maybe_property_id) {
         check_writable(&lhs.ValueEdge());
         break;
       }
@@ -7139,12 +7139,13 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), *maybe_property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), *maybe_property_id, AuthQuery::PropertyPermissionType::WRITE))
+            [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge(), *maybe_property);
+      remove_prop(&lhs.ValueEdge(), *maybe_property_id);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
