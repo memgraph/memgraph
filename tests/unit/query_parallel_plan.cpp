@@ -992,7 +992,8 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
   auto label3_id = dba.Label("Label3");
   auto property = PROPERTY_PAIR(dba, "prop");
   dba.SetIndexCount(label3_id, 1000);
-  dba.SetIndexCount(label3_id, property.second, 1000);
+  // Smaller than the label scan, so only the IN veto keeps the label scan.
+  dba.SetIndexCount(label3_id, property.second, 10);
   // USING PARALLEL EXECUTION MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop IN $0 RETURN n
   auto *query = PARALLEL_QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
@@ -1005,6 +1006,81 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
   auto const chain = MainChain(&planner.plan());
   EXPECT_THAT(chain, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
   EXPECT_THAT(chain,
+              testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
+}
+
+// The veto is for IN alone: a parallel equality seek beside a label disjunction stays a seek.
+TYPED_TEST(TestPlanner, LabelDisjunctionEqualitySeeksUnderParallelExecution) {
+  LicenseWrapper license_wrapper;
+  FakeDbAccessor dba;
+  dba.Label("Label1");
+  dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, 1000);
+  dba.SetIndexCount(label3_id, property.second, 10);
+  // USING PARALLEL EXECUTION MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop = 1 RETURN n
+  auto *query = PARALLEL_QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                   WHERE(AND(OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
+                                LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")})),
+                             EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
+                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  EXPECT_THAT(MainChain(&planner.plan()), testing::Contains(testing::HasSubstr("ByLabelProperties")));
+}
+
+// A hint on the seek's index lifts the IN veto, as it lifts the expansion veto.
+TYPED_TEST(TestPlanner, LabelDisjunctionHintedInListSeeksUnderParallelExecution) {
+  LicenseWrapper license_wrapper;
+  FakeDbAccessor dba;
+  dba.Label("Label1");
+  dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, 1000);
+  dba.SetIndexCount(label3_id, property.second, 10);
+  // USING INDEX :Label3(prop) USING PARALLEL EXECUTION MATCH (n:Label3) WHERE (n:Label1 OR n:Label2)
+  // AND n.prop IN $0 RETURN n
+  auto *query = PARALLEL_QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                   WHERE(AND(OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
+                                LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")})),
+                             IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), PARAMETER_LOOKUP(0)))),
+                   RETURN("n")));
+  auto const hint = memgraph::query::IndexHint{
+      .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
+      .label_ix_ = this->storage.GetLabelIx("Label3"),
+      .property_ixs_ = {memgraph::query::PropertyIxPath{this->storage.GetPropertyIx("prop")}}};
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, {hint});
+  EXPECT_THAT(MainChain(&planner.plan()), testing::Contains(testing::HasSubstr("ByLabelProperties")));
+}
+
+// A CALL branch gets its own rewriter, which must still know the query runs in parallel.
+TYPED_TEST(TestPlanner, LabelDisjunctionInListInACallBranchKeepsTheLabelScan) {
+  LicenseWrapper license_wrapper;
+  FakeDbAccessor dba;
+  dba.Label("Label1");
+  dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, 1000);
+  dba.SetIndexCount(label3_id, property.second, 10);
+  // USING PARALLEL EXECUTION MATCH (m) CALL { MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop IN $0
+  // RETURN n } RETURN m, n
+  auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                                WHERE(AND(OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
+                                             LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")})),
+                                          IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), PARAMETER_LOOKUP(0)))),
+                                RETURN("n"));
+  auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto const names = OpNames(&planner.plan());
+  EXPECT_THAT(names, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
+  EXPECT_THAT(names,
               testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
 }
 
