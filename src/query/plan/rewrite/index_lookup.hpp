@@ -201,6 +201,13 @@ bool CanSeekBesideLabelDisjunction(LogicalOperator &root, TDbAccessor *db) {
   return checker.type == ReadWriteTypeChecker::RWType::NONE || checker.type == ReadWriteTypeChecker::RWType::R;
 }
 
+/// How a rewriter may seek beside a label disjunction: set once per query, copied into every branch rewriter.
+struct SeekPolicy {
+  bool allow_or_label_property_seek{false};
+  // USING PARALLEL EXECUTION: unlike the rewriter's parallel_execution, it stays true in branches.
+  bool parallel_query{false};
+};
+
 struct HashPair {
   template <class T1, class T2>
   std::size_t operator()(const std::pair<T1, T2> &pair) const {
@@ -213,8 +220,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
  public:
   IndexLookupRewriter(SymbolTable *symbol_table, AstStorage *ast_storage, TDbAccessor *db, IndexHints index_hints,
                       const Parameters &parameters, bool parallel_execution = false,
-                      std::unordered_set<Symbol> inherited_bound_symbols = {},
-                      bool allow_or_label_property_seek = false, bool parallel_query = false)
+                      std::unordered_set<Symbol> inherited_bound_symbols = {}, SeekPolicy seek_policy = {})
       : symbol_table_(symbol_table),
         ast_storage_(ast_storage),
         db_(db),
@@ -222,8 +228,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         parameters_(parameters),
         order_by_eliminator_(db, prev_ops_, parallel_execution),
         inherited_bound_symbols_(std::move(inherited_bound_symbols)),
-        allow_or_label_property_seek_(allow_or_label_property_seek),
-        parallel_query_(parallel_query) {}
+        seek_policy_(seek_policy) {}
 
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
@@ -976,10 +981,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Enclosing scope's symbols: live on the frame, but not produced by this branch, so they must stay
   // out of the plan - ModifiedSymbols has consumers that read it as "produced by this subtree".
   std::unordered_set<Symbol> const inherited_bound_symbols_;
-  // Whether CanSeekBesideLabelDisjunction allowed a property seek beside a label disjunction.
-  bool const allow_or_label_property_seek_;
-  // The query runs USING PARALLEL EXECUTION, including in branches, where the ctor's parallel_execution is false.
-  bool const parallel_query_;
+  SeekPolicy const seek_policy_;
 
   struct LabelPropertyIndex {
     LabelIx label;
@@ -1048,15 +1050,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // a Union/Merge/Optional branch inside a subquery would lose the enclosing scope again.
   void RewriteBranch(std::shared_ptr<LogicalOperator> *branch, std::unordered_set<Symbol> inherited = {}) {
     inherited.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
-    IndexLookupRewriter<TDbAccessor> rewriter(symbol_table_,
-                                              ast_storage_,
-                                              db_,
-                                              index_hints_,
-                                              parameters_,
-                                              false,
-                                              std::move(inherited),
-                                              allow_or_label_property_seek_,
-                                              parallel_query_);
+    IndexLookupRewriter<TDbAccessor> rewriter(
+        symbol_table_, ast_storage_, db_, index_hints_, parameters_, false, std::move(inherited), seek_policy_);
     (*branch)->Accept(rewriter);
     if (rewriter.new_root_) {
       *branch = rewriter.new_root_;
@@ -1545,9 +1540,10 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
     // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
     // A parallel IN seek builds index chunks and hands them to every worker once per list element.
-    auto const parallel_in = parallel_query_ && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
-                               return filter.property_filter->type_ == PropertyFilter::Type::IN;
-                             });
+    auto const parallel_in =
+        seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
+          return filter.property_filter->type_ == PropertyFilter::Type::IN;
+        });
     if (seek_hints == 0 && (at_expansion || parallel_in)) return false;
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
     int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
@@ -2062,7 +2058,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         // Use label+property index if we satisfy max_vertex_count.
         (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
         (or_labels.empty() ||
-         (allow_or_label_property_seek_ &&
+         (seek_policy_.allow_or_label_property_seek &&
           SeekBeatsScanWithoutIt(*found_index,
                                  node_symbol,
                                  bound_symbols,
@@ -2268,16 +2264,11 @@ std::unique_ptr<LogicalOperator> RewriteWithIndexLookup(std::unique_ptr<LogicalO
                                                         SymbolTable *symbol_table, AstStorage *ast_storage,
                                                         TDbAccessor *db, IndexHints index_hints,
                                                         const Parameters &parameters, bool parallel_execution = false) {
-  auto const allow_or_label_property_seek = impl::CanSeekBesideLabelDisjunction(*root_op, db);
-  impl::IndexLookupRewriter<TDbAccessor> rewriter(symbol_table,
-                                                  ast_storage,
-                                                  db,
-                                                  index_hints,
-                                                  parameters,
-                                                  parallel_execution,
-                                                  {},
-                                                  allow_or_label_property_seek,
-                                                  parallel_execution);
+  auto const seek_policy =
+      impl::SeekPolicy{.allow_or_label_property_seek = impl::CanSeekBesideLabelDisjunction(*root_op, db),
+                       .parallel_query = parallel_execution};
+  impl::IndexLookupRewriter<TDbAccessor> rewriter(
+      symbol_table, ast_storage, db, index_hints, parameters, parallel_execution, {}, seek_policy);
   root_op->Accept(rewriter);
   if (rewriter.new_root_) {
     // The root operator was removed (e.g., OrderBy elimination or Filter removal).
