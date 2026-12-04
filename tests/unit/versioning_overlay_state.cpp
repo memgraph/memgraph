@@ -34,6 +34,7 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/atomic_utils.hpp"
 #include "utils/bound.hpp"
+#include "versioning/edge_overlay_index.hpp"
 #include "versioning/overlay_state.hpp"
 
 namespace ms = memgraph::storage;
@@ -55,9 +56,10 @@ class OverlayStateTest : public testing::Test {
     config.gc = {.type = ms::Config::Gc::Type::NONE};
     storage = std::make_unique<ms::InMemoryStorage>(config);
     vertex = std::make_unique<ms::Vertex>(ms::Gid::FromUint(7), nullptr);
-    edge = std::make_unique<ms::Edge>(ms::Gid::FromUint(9), nullptr);
-    from = std::make_unique<ms::Vertex>(ms::Gid::FromUint(5), nullptr);
-    to = std::make_unique<ms::Vertex>(ms::Gid::FromUint(6), nullptr);
+    edge = std::make_unique<memgraph::versioning::BaseEdgeOverlay>(ms::Gid::FromUint(9),
+                                                                   ms::EdgeRef{ms::Gid::FromUint(9)});
+    from = std::make_unique<memgraph::versioning::BaseVertexOverlay>(ms::Gid::FromUint(5), nullptr);
+    to = std::make_unique<memgraph::versioning::BaseVertexOverlay>(ms::Gid::FromUint(6), nullptr);
   }
 
   std::unique_ptr<ms::Storage::Accessor> Writer() { return storage->Access(ms::WRITE, kSnapshot, std::nullopt); }
@@ -131,9 +133,9 @@ class OverlayStateTest : public testing::Test {
 
   std::unique_ptr<ms::InMemoryStorage> storage;
   std::unique_ptr<ms::Vertex> vertex;
-  std::unique_ptr<ms::Edge> edge;
-  std::unique_ptr<ms::Vertex> from;
-  std::unique_ptr<ms::Vertex> to;
+  std::unique_ptr<memgraph::versioning::BaseEdgeOverlay> edge;
+  std::unique_ptr<memgraph::versioning::BaseVertexOverlay> from;
+  std::unique_ptr<memgraph::versioning::BaseVertexOverlay> to;
 };
 
 // The overlay's storage carries every index an overlay can be in, as a branch storage mirrors them.
@@ -244,9 +246,8 @@ TEST_F(OverlayStateTest, AMarkDeletedIsReadPerViewAndRefusesFurtherWrites) {
   EXPECT_EQ(deleted(tx, ms::View::NEW), (std::pair{false, false}));
   auto vertex_accessor = ms::VertexAccessor{vertex.get(), storage.get(), tx};
   ASSERT_TRUE(writer->DeleteVertex(&vertex_accessor)->has_value());
-  // The edge's delete is the stock delete of its overlay once its entries sit in the endpoints' adjacency.
-  from->out_edges.emplace_back(kEdgeType, to.get(), ms::EdgeRef{edge.get()});
-  to->in_edges.emplace_back(kEdgeType, from.get(), ms::EdgeRef{edge.get()});
+  // The edge's delete is the stock delete of its overlay once it is claimed into the endpoints' adjacency.
+  memgraph::versioning::ClaimBaseEdge(from.get(), to.get(), edge.get(), kEdgeType);
   auto edge_accessor = ms::EdgeAccessor{ms::EdgeRef{edge.get()}, kEdgeType, from.get(), to.get(), storage.get(), tx};
   auto const removed = writer->DetachDelete({}, {&edge_accessor}, false);
   ASSERT_TRUE(removed.has_value() && removed->has_value());
