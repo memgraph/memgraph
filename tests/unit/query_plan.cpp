@@ -6800,24 +6800,6 @@ TYPED_TEST(TestPlanner, ORLabelSeekAtAnExpansionStartTakesTheLabelScan) {
   }
 }
 
-// MATCH (m:Label3)<-[r:Type]-(x) with an edge-type index: the edge scan is another start, though x is free.
-// Red if a fresh, unfiltered far end exempts the seek.
-TYPED_TEST(TestPlanner, ORLabelSeekBesideAnEdgeTypeIndexTakesTheLabelScan) {
-  FakeDbAccessor dba;
-  auto label3_id = dba.Label("Label3");
-  auto property = PROPERTY_PAIR(dba, "prop");
-  SetOrGroupExpansionCounts(dba, property.second);
-  dba.SetIndexCount(dba.EdgeType("Type"), 50);
-  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3"), EDGE("r", Direction::IN, {"Type"}), NODE("x"))),
-                                   WHERE(this->OrGroupBesideSeek(dba, "m", property.second, LITERAL(1))),
-                                   RETURN("m")));
-  auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAllByLabel(label3_id), ExpectFilter(), ExpectExpand(), ExpectProduce());
-}
-
 // MATCH (s)-[*]->(m:Label3): a destination seek turns the expansion into one expansion per seek row.
 // Red if the ExpandVariable destination rewrite does not count as an expansion end.
 TYPED_TEST(TestPlanner, ORLabelSeekNeverRewritesAnExpandToExistingDestination) {

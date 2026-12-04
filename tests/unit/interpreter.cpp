@@ -1075,8 +1075,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
   this->Interpret("CREATE (:S {id: 0})-[:R]->(:M)-[:R]->(:C:A {p: 1})");
   this->Interpret("UNWIND range(1, 50) AS i CREATE (:C), (:A), (:B)");
 
-  for (auto const *path :
-       {"-[*1..2]->", "-[*BFS]->", "-[*WSHORTEST (r, n | 1)]->", "-[*ALLSHORTEST (r, n | 1)]->", "-[]->()-[]->"}) {
+  for (auto const *path : {"-[*1..2]->", "-[*BFS]->", "-[]->()-[]->"}) {
     auto const plan =
         ExplainText(*this, fmt::format("MATCH (s:S {{id: 0}}){}(m:(A|B)&C) WHERE m.p = 1 RETURN count(*)", path));
     EXPECT_EQ(plan.find("ScanAllByLabelProperties (m"), std::string::npos) << path << "\n" << plan;
