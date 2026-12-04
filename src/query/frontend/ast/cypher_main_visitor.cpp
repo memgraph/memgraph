@@ -4565,14 +4565,15 @@ MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression)
   return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
 }
 
-// A literal's type as TypedValue::Type prints it, so parse-time and run-time errors read the same.
-std::string_view LiteralTypeName(MemgraphCypher::LiteralContext *literal) {
-  if (literal->StringLiteral()) return "string";
+// A non-string literal's type as TypedValue::Type prints it; nullopt for a string or an alternative not listed,
+// which leaves the key to the run-time check.
+std::optional<std::string_view> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
   if (literal->CYPHERNULL()) return "null";
   if (literal->booleanLiteral()) return "bool";
   if (literal->numberLiteral()) return literal->numberLiteral()->integerLiteral() ? "int" : "double";
   if (literal->listLiteral()) return "list";
-  return "map";
+  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return "map";
+  return std::nullopt;
 }
 
 }  // namespace
@@ -4586,8 +4587,8 @@ SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expr
   // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
   if (!ctx->memberAccess().empty()) {
     auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
-    if (literal != nullptr && literal->StringLiteral() == nullptr) {
-      throw SemanticException("A dynamic property key must be a STRING, got {}.", LiteralTypeName(literal));
+    if (auto type = literal ? NonStringLiteralType(literal) : std::nullopt) {
+      throw SemanticException("A dynamic property key must be a STRING, got {}.", *type);
     }
   }
   return subscript;

@@ -2419,7 +2419,8 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeyNonStringLiteral) {
                                                                                    {"SET n[true] = 1", "bool"},
                                                                                    {"SET n[null] = 1", "null"},
                                                                                    {"REMOVE n[['a']]", "list"},
-                                                                                   {"REMOVE n[{a: 1}]", "map"}}) {
+                                                                                   {"REMOVE n[{a: 1}]", "map"},
+                                                                                   {"SET n[m {.a}] = 1", "map"}}) {
     try {
       ast_generator.ParseQuery(text);
       ADD_FAILURE() << text << " parsed";
