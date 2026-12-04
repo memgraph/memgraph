@@ -95,7 +95,9 @@ TEST(BCC, EmptyGraph) {
   auto G = mg_generate::BuildGraph(0, {});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {}));
 }
@@ -104,7 +106,9 @@ TEST(BCC, SingleNode) {
   auto G = mg_generate::BuildGraph(1, {});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {}));
 }
@@ -113,7 +117,9 @@ TEST(BCC, DisconnectedNodes) {
   auto G = mg_generate::BuildGraph(100, {});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {}));
 }
@@ -128,7 +134,9 @@ TEST(BCC, Cycle) {
   auto G = mg_generate::BuildGraph(n, E);
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {E}));
 }
@@ -142,7 +150,9 @@ TEST(BCC, SmallTree) {
   auto G = mg_generate::BuildGraph(6, {{2, 4}, {1, 4}, {0, 2}, {1, 3}, {1, 5}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {{{2, 4}}, {{1, 4}}, {{0, 2}}, {{1, 3}}, {{1, 5}}}));
 }
@@ -155,7 +165,9 @@ TEST(BCC, RandomTree) {
   }
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, correct_bcc));
 }
@@ -169,7 +181,9 @@ TEST(BCC, HandmadeConnectedGraph1) {
   auto G = mg_generate::BuildGraph(8, {{0, 1}, {0, 2}, {1, 2}, {1, 3}, {3, 4}, {3, 7}, {4, 5}, {4, 6}, {5, 6}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC, {{{0, 1}, {1, 2}, {2, 0}}, {{1, 3}}, {{3, 7}}, {{3, 4}}, {{4, 5}, {5, 6}, {4, 6}}}));
 }
@@ -201,7 +215,9 @@ TEST(BCC, HandmadeConnectedGraph2) {
                                     {13, 14}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC,
                        {{{0, 1}, {1, 2}, {2, 0}},
@@ -230,7 +246,9 @@ TEST(BCC, HandmadeDisconnectedGraph) {
            {18, 19}, {18, 21}, {18, 20}, {21, 25}, {20, 22}, {22, 23}, {23, 24}, {22, 24}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC,
                        {{{0, 1}},
@@ -261,7 +279,9 @@ TEST(BCC, HandmadeCrossEdge) {
            {8, 7}, {6, 7}, {6, 8}, {9, 6}, {5, 6}, {7, 10}, {10, 13}, {10, 11}, {10, 12}, {13, 11}, {11, 12}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC,
                        {{{0, 1}, {1, 3}, {0, 3}, {1, 4}, {1, 2}, {2, 4}, {3, 4}, {2, 3}},
@@ -298,7 +318,9 @@ TEST(BCC, HandmadeArticulationPoint) {
                                     {6, 10}});
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   ASSERT_TRUE(CheckBCC(BCC,
                        {{{0, 1}, {1, 2}, {2, 0}},
@@ -318,7 +340,9 @@ TEST(BCC, ArticulationPointsAgreeWithRemovingEachNode) {
     const auto graph = mg_generate::GenRandomGraph(nodes, edges);
 
     std::unordered_set<std::uint64_t> articulation_points;
-    bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points);
+
+    std::vector<std::vector<std::uint64_t>> bcc_nodes;
+    bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
 
     const std::set<std::uint64_t> found(articulation_points.begin(), articulation_points.end());
     EXPECT_EQ(found, ArticulationPointsBruteForce(*graph)) << "seed " << seed << ", " << nodes << " nodes";
@@ -330,7 +354,9 @@ TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
     const auto graph = mg_generate::GenRandomGraph(10 + seed, 20 + seed);
 
     std::unordered_set<std::uint64_t> articulation_points;
-    const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points);
+
+    std::vector<std::vector<std::uint64_t>> bcc_nodes;
+    const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
 
     std::multiset<std::uint64_t> placed;
     for (const auto &component : components) {
@@ -352,7 +378,9 @@ TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
   const auto graph = mg_generate::BuildGraph(nodes, edges, mg_graph::GraphType::kUndirectedGraph);
 
   std::unordered_set<std::uint64_t> articulation_points;
-  const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
   std::exit(components.size() == nodes - 1 ? 0 : 2);
 }
 
@@ -367,7 +395,9 @@ TEST(BCC, Performance) {
   const mg_test_utility::Timer timer;
 
   std::unordered_set<std::uint64_t> articulation_points;
-  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points);
+
+  std::vector<std::vector<std::uint64_t>> bcc_nodes;
+  auto BCC = bcc_algorithm::GetBiconnectedComponents(*G, articulation_points, bcc_nodes);
 
   auto time_elapsed = timer.Elapsed();
   ASSERT_TRUE(time_elapsed < std::chrono::seconds(1));
