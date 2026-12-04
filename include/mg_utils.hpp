@@ -127,8 +127,8 @@ std::unordered_set<std::uint64_t> GraphNodeIDs(mg_graph::Graph<TSize> *graph) {
 template <typename TSize = std::uint64_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory,
                                                      const mg_graph::GraphType graph_type, bool weighted = false,
-                                                     const char *weight_property = nullptr,
-                                                     double default_weight = 1.0) {
+                                                     const char *weight_property = nullptr, double default_weight = 1.0,
+                                                     const mg_graph::Indexes indexes = {}) {
   auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type,
                                                         weighted ? mg_graph::Weighted::kYes : mg_graph::Weighted::kNo);
   graph->SetIsTransactional(mgp::graph_is_transactional(memgraph_graph));
@@ -175,7 +175,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
     }
   }
 
-  graph->Build();
+  graph->Build(indexes);
   return graph;
 }
 
@@ -184,8 +184,9 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
 template <typename TSize = std::uint64_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedGraphView(mgp_graph *memgraph_graph, mgp_result *result,
                                                              mgp_memory *memory, const mg_graph::GraphType graph_type,
-                                                             const char *weight_property, double default_weight) {
-  return GetGraphView(memgraph_graph, result, memory, graph_type, true, weight_property, default_weight);
+                                                             const char *weight_property, double default_weight,
+                                                             const mg_graph::Indexes indexes = {}) {
+  return GetGraphView(memgraph_graph, result, memory, graph_type, true, weight_property, default_weight, indexes);
 }
 
 ///@brief Maps the Memgraph in-memory graph to a user-defined subgraph view that contains the given nodes and edges.
@@ -209,7 +210,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
                                                         mgp_memory *memory, mgp_list *subgraph_nodes,
                                                         mgp_list *subgraph_edges, const mg_graph::GraphType graph_type,
                                                         bool weighted = false, const char *weight_property = nullptr,
-                                                        double default_weight = 1.0) {
+                                                        double default_weight = 1.0,
+                                                        const mg_graph::Indexes indexes = {}) {
   auto graph = std::make_unique<mg_graph::Graph<TSize>>(graph_type,
                                                         weighted ? mg_graph::Weighted::kYes : mg_graph::Weighted::kNo);
 
@@ -245,7 +247,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
     }
   }
 
-  graph->Build();
+  graph->Build(indexes);
   return graph;
 }
 
@@ -256,7 +258,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedSubgraphView(mgp_graph *memgr
                                                                 mgp_memory *memory, mgp_list *subgraph_nodes,
                                                                 mgp_list *subgraph_edges,
                                                                 const mg_graph::GraphType graph_type,
-                                                                const char *weight_property, double default_weight) {
+                                                                const char *weight_property, double default_weight,
+                                                                const mg_graph::Indexes indexes = {}) {
   return GetSubgraphView(memgraph_graph,
                          result,
                          memory,
@@ -265,7 +268,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedSubgraphView(mgp_graph *memgr
                          graph_type,
                          true,
                          weight_property,
-                         default_weight);
+                         default_weight,
+                         indexes);
 }
 
 namespace {
