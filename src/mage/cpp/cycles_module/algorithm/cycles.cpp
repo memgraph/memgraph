@@ -44,7 +44,7 @@ void FindNonSpanningTreeEdges(std::uint64_t node_id, const mg_graph::GraphView<>
   std::unordered_set<std::uint64_t> unique_neighbour;
   state->SetVisited(node_id);
   for (const auto &neigh : graph.Neighbours(node_id)) {
-    auto next_id = neigh.node_id;
+    const std::uint64_t next_id = neigh.node_id;
 
     // Check if is returning edge or already visited neighbour
     if (const auto parent = state->GetParent(node_id);

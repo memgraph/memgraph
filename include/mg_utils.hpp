@@ -124,7 +124,7 @@ std::unordered_set<std::uint64_t> GraphNodeIDs(mg_graph::Graph<TSize> *graph) {
 ///@param subgraph_edges -- edges selected for subgraph
 ///
 ///@return mg_graph::Graph -- graph view
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory,
                                                      const mg_graph::GraphType graph_type, bool weighted = false,
                                                      const char *weight_property = nullptr, double default_weight = 1.0,
@@ -181,7 +181,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
 
 ///@brief Maps the Memgraph in-memory graph to a user-defined *weighted* graph view.
 /// Kept for backward compatibility purposes.
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedGraphView(mgp_graph *memgraph_graph, mgp_result *result,
                                                              mgp_memory *memory, const mg_graph::GraphType graph_type,
                                                              const char *weight_property, double default_weight,
@@ -205,7 +205,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedGraphView(mgp_graph *memgraph
 ///@param subgraph_edges -- edges selected for subgraph
 ///
 ///@return mg_graph::Graph -- graph view
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_graph, mgp_result *result,
                                                         mgp_memory *memory, mgp_list *subgraph_nodes,
                                                         mgp_list *subgraph_edges, const mg_graph::GraphType graph_type,
@@ -253,7 +253,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
 
 ///@brief Maps the Memgraph in-memory graph to a user-defined *weighted* subgraph view.
 /// Kept for backward compatibility purposes.
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedSubgraphView(mgp_graph *memgraph_graph, mgp_result *result,
                                                                 mgp_memory *memory, mgp_list *subgraph_nodes,
                                                                 mgp_list *subgraph_edges,
