@@ -1936,11 +1936,11 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
 
   // In cross-region mode the candidates are the primary-region instances. Only when all of them are down does the
   // failover move to the other regions, whose replicas are ASYNC, so sync_failover_only doesn't apply to them.
-  bool const across_regions =
+  bool const region_failover =
       primary_region.has_value() && std::ranges::none_of(repl_instances_, [&](auto const &instance) {
         return instance.IsAlive() && raft_config_of(instance.InstanceName()).region == primary_region;
       });
-  if (across_regions) {
+  if (region_failover) {
     spdlog::warn("Every instance in the primary region {} is down, failing over into another region.", *primary_region);
   }
 
@@ -1950,18 +1950,18 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
 
     if (primary_region.has_value()) {
       bool const in_primary_region = raft_config.region == primary_region;
-      if (!across_regions && !in_primary_region) {
+      if (!region_failover && !in_primary_region) {
         spdlog::info("Skipping instance {} for a failover since it isn't in the primary region", instance_name);
         continue;
       }
-      if (across_regions && in_primary_region) {
+      if (region_failover && in_primary_region) {
         spdlog::info("Skipping instance {} for a failover since the primary region is down", instance_name);
         continue;
       }
     }
 
     // If sync failover is false then ASYNC instances can also be used for failover
-    if (sync_failover_only && !across_regions &&
+    if (sync_failover_only && !region_failover &&
         raft_config.replication_client_info.replication_mode == replication_coordination_glue::ReplicationMode::ASYNC) {
       spdlog::info("Skipping instance {} for a failover since was registered as async replica", instance_name);
       continue;
