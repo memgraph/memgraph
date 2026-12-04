@@ -3300,10 +3300,10 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
  private:
   UniqueCursorPtr Choose(Frame &frame, ExecutionContext &context) {
     if (BoundPermitsPruning(frame, context)) {
-      // Whoever marked this expansion owed the pruning walk a lambda it can decide.
+      // Whatever marked this expansion owed it a filter lambda the pruning walk can check.
       DMG_ASSERT(FilterLambdaPermitsPruning(self_, context.symbol_table),
-                 "A pruning BFS crossing edges either way cannot decide a filter lambda that reads "
-                 "the vertex an edge led to.");
+                 "An undirected pruning BFS may not carry a filter lambda that reads the inner "
+                 "node.");
       return MakeUniqueCursorPtr<PruningBFSCursor>(mem_, self_, mem_, metric_handles_);
     }
     return MakeUniqueCursorPtr<ExpandVariableCursor>(mem_, self_, mem_, metric_handles_);

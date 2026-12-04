@@ -22,17 +22,19 @@ namespace memgraph::query::plan {
 class LogicalOperator;
 class ExpandVariable;
 
-/// Whether @p expansion's filter lambda leaves a pruning BFS able to decide the closed walk it
-/// settles the source over. Crossing edges either way, that walk doubles back along the branch it
-/// met, crossing each of that branch's edges towards the vertex at its other end. The lambda is
-/// handed an edge together with the vertex crossing it led to, so doubling back hands it pairs the
-/// forward search never checked, the last of them at the source, which nothing checks anywhere. A
-/// lambda reading that vertex can refuse one of those pairs; one reading only the edge and what
-/// the row fixes cannot, and holds the value the search already passed it on. Following edges one
-/// way doubles back along nothing, so any lambda is safe there.
+/// Whether @p expansion's filter lambda leaves a pruning BFS able to check every arrival of the
+/// closed walk it settles the source over. An arrival is an edge together with the vertex crossing
+/// it led to, which is the pair a filter lambda is handed and admits or rejects.
 ///
-/// Only a rewrite holds the symbol table this needs, so the cursor asserts it rather than deciding
-/// it.
+/// Crossing edges either way, that walk doubles back along the branch it met, crossing each of
+/// that branch's edges towards the vertex at its other end. So it makes arrivals the forward
+/// search never checked, the last of them at the source, which nothing checks anywhere. A lambda
+/// reading the inner node rejects one of those and the walk no longer stands; a lambda reading
+/// only the inner edge and the row holds the value the search admitted the edge on, and it does.
+/// Following edges one way doubles back along nothing, so any lambda is safe there.
+///
+/// Only a rewrite holds the symbol table this needs, so the cursor asserts it rather than
+/// settling it.
 bool FilterLambdaPermitsPruning(ExpandVariable const &expansion, SymbolTable const &symbol_table);
 
 /// Marks the variable-length expansions a pruning BFS may replace. Which of the
