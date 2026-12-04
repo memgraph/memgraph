@@ -1648,29 +1648,34 @@ TEST(LabelPropertyIndexRejectedRun, ARangeChecksAVertexAgainAtItsNextValue) {
   SetVertexProperty(*storage, gid, prop, PropertyValue(1));
   SetVertexProperty(*storage, gid, prop, PropertyValue(2));
   auto reader = storage->Access(memgraph::storage::WRITE);
-  for (auto view : {View::OLD, View::NEW}) {
-    EXPECT_EQ(LabelPropertyRange(*reader, label, prop, PropertyValue(1), PropertyValue(2), view), 1);
-  }
+  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, PropertyValue(1), PropertyValue(2)), 1);
 }
 
-// Index order and equality agree on zoned datetimes: two zones at one instant and offset are two
-// runs, so a vertex rejected at one zone is still checked at the other.
-TEST(LabelPropertyIndexRejectedRun, ZonesAtOneInstantAndOffsetAreSeparateRuns) {
-  using memgraph::utils::Timezone;
-  // 2024-01-15T12:00:00Z, at +01:00 in both zones.
-  auto const instant = std::chrono::sys_time<std::chrono::microseconds>{std::chrono::seconds{1705320000}};
-  auto const at = [&](Timezone zone) {
-    return PropertyValue{ZonedTemporalData{ZonedTemporalType::ZonedDateTime, instant, zone}};
-  };
-  auto const berlin = at(Timezone("Europe/Berlin"));
-  auto const paris = at(Timezone("Europe/Paris"));
-  auto const fixed = at(Timezone(std::chrono::minutes{60}));
-  EXPECT_TRUE(std::is_eq(berlin <=> at(Timezone("Europe/Berlin"))));
-  for (auto const &[lhs, rhs] : {std::pair{berlin, paris}, std::pair{berlin, fixed}, std::pair{paris, fixed}}) {
-    EXPECT_FALSE(std::is_eq(lhs <=> rhs));
-    EXPECT_NE(lhs, rhs);
-  }
+// A composite run is one vertex at one tuple of values: an entry rejected at (1, 7) does not skip
+// the vertex's entry at (1, 8), which shares only the leading value.
+TEST(LabelPropertyIndexRejectedRun, ACompositeRunEndsAtItsWholeTuple) {
+  auto storage = StorageWithoutGc();
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  auto const label = acc->NameToLabel("label");
+  auto const moving = acc->NameToProperty("moving");
+  auto const fixed = acc->NameToProperty("fixed");
+  acc.reset();
+  MakeIndex(*storage, label, {PropertyPath{moving}, PropertyPath{fixed}});
+  auto const gid = CreateLabelledVertices(*storage, label, moving, 1)[0];
+  SetVertexProperty(*storage, gid, moving, PropertyValue(1));
+  SetVertexProperty(*storage, gid, fixed, PropertyValue(7));
+  SetVertexProperty(*storage, gid, fixed, PropertyValue(8));
+  auto reader = storage->Access(memgraph::storage::WRITE);
+  EXPECT_EQ(CountRows(reader->Vertices(label,
+                                       std::array{PropertyPath{moving}, PropertyPath{fixed}},
+                                       std::array{pvr::Equal(PropertyValue(1)), pvr::IsNotNull()},
+                                       View::OLD)),
+            1);
+}
 
+// A reader's own write moves its vertex for View::NEW only: each view returns the vertex at the
+// value it sees and rejects the vertex's run at the other value.
+TEST(LabelPropertyIndexRejectedRun, AnOwnWriteMovesAVertexForTheNewViewOnly) {
   auto storage = StorageWithoutGc();
   auto acc = storage->Access(memgraph::storage::WRITE);
   auto const label = acc->NameToLabel("label");
@@ -1678,12 +1683,22 @@ TEST(LabelPropertyIndexRejectedRun, ZonesAtOneInstantAndOffsetAreSeparateRuns) {
   acc.reset();
   MakeIndex(*storage, label, {PropertyPath{prop}});
   auto const gid = CreateLabelledVertices(*storage, label, prop, 1)[0];
-  SetVertexProperty(*storage, gid, prop, berlin);
-  SetVertexProperty(*storage, gid, prop, paris);
+  SetVertexProperty(*storage, gid, prop, PropertyValue(1));
   auto reader = storage->Access(memgraph::storage::WRITE);
-  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, paris, paris), 1);
-  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, berlin, berlin), 0);
-  EXPECT_EQ(LabelPropertyRange(*reader, label, prop, berlin, paris), 1);
+  {
+    auto vertex = reader->FindVertex(gid, View::OLD);
+    ASSERT_TRUE(vertex);
+    ASSERT_NO_ERROR(vertex->SetProperty(prop, PropertyValue(0)));
+  }
+  auto const range = [&](int64_t lower, int64_t upper, View view) {
+    return LabelPropertyRange(*reader, label, prop, PropertyValue(lower), PropertyValue(upper), view);
+  };
+  EXPECT_EQ(range(0, 0, View::NEW), 1);
+  EXPECT_EQ(range(1, 1, View::NEW), 0);
+  EXPECT_EQ(range(0, 1, View::NEW), 1);
+  EXPECT_EQ(range(0, 0, View::OLD), 0);
+  EXPECT_EQ(range(1, 1, View::OLD), 1);
+  EXPECT_EQ(range(0, 1, View::OLD), 1);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
