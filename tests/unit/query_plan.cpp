@@ -6843,6 +6843,56 @@ TYPED_TEST(TestPlanner, ORLabelSeekIgnoresExpansionsOfALaterQueryPart) {
       ExpectProduce());
 }
 
+// MATCH (m:Label3) ... WITH * MATCH (m)<-[]-(x:Label4): `WITH *` carries m's symbol over, so the later part's
+// Expand starts at the scanned symbol. Red if the ancestor walk does not stop at the WITH's Produce.
+TYPED_TEST(TestPlanner, ORLabelSeekIgnoresAnExpansionAfterWithStar) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  SetOrGroupExpansionCounts(dba, property.second);
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3"))),
+                                   WHERE(this->OrGroupBesideSeek(dba, "m", property.second, LITERAL(1))),
+                                   WITH("*"),
+                                   MATCH(PATTERN(NODE("m"), EDGE("r", Direction::IN), NODE("x", "Label4"))),
+                                   RETURN("x")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(
+      planner.plan(),
+      symbol_table,
+      ExpectScanAllByLabelProperties(
+          label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(LITERAL(1))}),
+      ExpectFilter(),
+      ExpectProduce(),
+      ExpectExpand(),
+      ExpectFilter(),
+      ExpectProduce());
+}
+
+// MATCH (m:Label3), (x)-[r]->(m): the planner scans m, then x, and expands from x to the bound m.
+// Red if `ExpansionMeetsNode` ignores a fixed Expand that ends at the node.
+TYPED_TEST(TestPlanner, ORLabelSeekAtAnExpansionEndTakesTheLabelScan) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  SetOrGroupExpansionCounts(dba, property.second);
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m", "Label3")), PATTERN(NODE("x"), EDGE("r", Direction::OUT), NODE("m"))),
+                         WHERE(this->OrGroupBesideSeek(dba, "m", property.second, LITERAL(1))),
+                         RETURN("m")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAllByLabel(label3_id),
+            ExpectFilter(),
+            ExpectScanAll(),
+            ExpectExpand(),
+            ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
