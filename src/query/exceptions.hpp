@@ -95,9 +95,10 @@ class SyntaxException : public QueryException {
   SPECIALIZE_GET_EXCEPTION_NAME(SyntaxException)
 };
 
-/// A query whose parse tree is too deep for the walk that turns it into an AST. Deliberately not a
-/// SyntaxException: the parser's caller answers one of those by parsing the original query a second
-/// time for a better message, and a query that is refused for its depth would pay that cost twice.
+/// A query nested too deeply to turn into an AST, found either in its text before parsing or in its
+/// parse tree afterwards. Deliberately not a SyntaxException: the parser's caller answers one of
+/// those by parsing the original query a second time for a better message, which a query refused
+/// for its depth would pay for twice.
 class NestingTooDeepException : public QueryException {
  public:
   using QueryException::QueryException;

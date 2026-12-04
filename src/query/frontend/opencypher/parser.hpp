@@ -29,23 +29,21 @@
 
 namespace memgraph::query::frontend::opencypher {
 
-/// The deepest parse tree the visitor that builds the AST can walk. That visitor recurses through
-/// the whole expression precedence chain per level of nesting written, so one nested parenthesis
-/// costs a double-figure number of tree levels and a matching number of stack frames, whose size
-/// depends on the build. This sits well below the depth that exhausts the stack on any build, and
-/// far above what a written query reaches. Note it counts tree levels rather than nesting a reader
-/// would count, and that a long chain of OR terms, the shape generated queries get long in, is one
-/// level holding many children rather than many levels.
-constexpr std::size_t kMaxNestingDepth = 10000;
+/// The deepest parse tree the walk that builds the AST can take. That walk recurses through the
+/// whole expression precedence chain per level of nesting written, so one written parenthesis costs
+/// a double-figure number of levels, and the frames those cost vary in size with the build: hence a
+/// limit well under the depth that exhausts any build's stack. Length is not depth here, so a long
+/// chain of OR terms is one level holding many children and stays well inside this.
+constexpr std::size_t kMaxParseTreeDepth = 10000;
 
 /// Deepest bracket nesting a query's text may reach. The parser descends recursively as it opens
 /// each bracket, so this has to be answered from the text: once the parser is running, the stack is
 /// already going. Set well below the nesting the parser survives, and far above a written query.
 constexpr std::size_t kMaxBracketNesting = 1000;
 
-/// Deepest nesting of `(`, `[` and `{` in the query text. Brackets inside a quoted string do not
-/// count; anything else, a comment included, does, since over-counting can only refuse a query that
-/// is already absurd, while under-counting would let one through to crash the parser.
+/// Brackets inside a quoted string do not count; anything else, a comment included, does, since
+/// over-counting can only refuse a query that is already absurd, while under-counting would let one
+/// through to crash the parser.
 inline std::size_t BracketNestingDepth(std::string_view query) {
   std::size_t depth = 0;
   std::size_t deepest = 0;
@@ -83,8 +81,8 @@ inline std::size_t BracketNestingDepth(std::string_view query) {
   return deepest;
 }
 
-/// Length of the longest path through the tree. Walks with an explicit stack, so measuring a tree
-/// cannot exhaust the stack that walking it recursively would.
+/// Walks with an explicit stack, so measuring a tree cannot exhaust the stack that walking it
+/// recursively would.
 inline std::size_t ParseTreeDepth(antlr4::tree::ParseTree *root) {
   if (root == nullptr) return 0;
   std::size_t deepest = 0;
@@ -111,7 +109,7 @@ class Parser {
    */
   explicit Parser(std::string query) : query_(std::move(query)) {
     // Checked before parsing, because the parser descends recursively per bracket and exhausts the
-    // stack on its own at a depth the tree check below would never get to see.
+    // stack on its own at a depth the parse tree check would never get to see.
     if (auto const nesting = BracketNestingDepth(query_); nesting > kMaxBracketNesting) {
       throw NestingTooDeepException(
           "Query is nested too deeply: brackets nest {} deep, where at most {} are supported.",
@@ -127,9 +125,9 @@ class Parser {
     if (!tree_) tree_ = ParseLL();
     // Refused here rather than while the AST is built, because that walk is the one that runs out
     // of stack, and a stack it has already exhausted leaves nothing to report the failure with.
-    if (auto const depth = ParseTreeDepth(tree_); depth > kMaxNestingDepth) {
+    if (auto const depth = ParseTreeDepth(tree_); depth > kMaxParseTreeDepth) {
       throw NestingTooDeepException(
-          "Query is nested too deeply: {} levels, where at most {} are supported.", depth, kMaxNestingDepth);
+          "Query is nested too deeply: {} levels, where at most {} are supported.", depth, kMaxParseTreeDepth);
     }
   }
 
