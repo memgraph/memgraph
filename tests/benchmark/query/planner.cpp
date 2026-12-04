@@ -154,7 +154,7 @@ static void BM_PlanAndEstimateIndexedMatchingWithCachedCounts(benchmark::State &
   std::tie(label, prop) = CreateIndexedVertices(index_count, vertex_count, db.get());
   auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
-  auto vertex_counts = memgraph::query::plan::VertexCountCache(&dba, /*snapshot_stable_runs=*/false);
+  auto vertex_counts = memgraph::query::plan::VertexCountCache(&dba);
   memgraph::query::Parameters parameters;
   while (state.KeepRunning()) {
     state.PauseTiming();
