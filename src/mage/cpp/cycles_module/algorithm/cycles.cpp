@@ -162,20 +162,47 @@ void CombineCycles(std::uint32_t mask, const std::vector<std::vector<std::uint64
 }
 
 /// Every cycle is some combination of the graph's independent cycles, and the
-/// search tries all of them, so the work doubles with each independent cycle the
-/// graph has. Past this many there is no answering: a counter of combinations
-/// cannot even hold the number of them, and a search that stops part way gives
-/// a partial answer that reads exactly like a complete one.
+/// search tries all of them, so the number of combinations doubles with each
+/// independent cycle the graph has. Past this many a counter of combinations
+/// cannot hold the number of them.
 constexpr std::size_t kMostIndependentCyclesWeCanCombine = 32;
+
+/// How far the search is willing to walk, counted in edges stepped over. A
+/// search that stops part way gives a partial answer that reads exactly like a
+/// complete one, so what cannot be walked has to be refused instead, and the
+/// walk has to be measured before it starts rather than abandoned during it.
+constexpr std::uint64_t kFurthestWeWalk = std::uint64_t{1} << 29;
 
 void GetCyclesFromFundamentals(const std::vector<std::vector<uint64_t>> &fundamental_cycles,
                                const mg_graph::GraphView<> &graph, std::vector<std::vector<mg_graph::Node<>>> *cycles) {
+  if (fundamental_cycles.empty()) {
+    return;
+  }
   if (fundamental_cycles.size() >= kMostIndependentCyclesWeCanCombine) {
     throw std::runtime_error(
         "The graph has " + std::to_string(fundamental_cycles.size()) +
         " independent cycles, and every combination of them is what this procedure goes through, so it can manage " +
         std::to_string(kMostIndependentCyclesWeCanCombine - 1) + " at most.");
   }
+
+  // Each combination walks the cycles it selects, and each cycle is selected by
+  // half of them, which is what makes the whole walk measurable up front. Two
+  // graphs with the same number of independent cycles are nowhere near the same
+  // amount of walking when one of them has long cycles.
+  std::uint64_t edges_in_the_cycles = 0;
+  for (const auto &cycle : fundamental_cycles) {
+    edges_in_the_cycles += cycle.size() - 1;
+  }
+  const std::uint64_t combinations_selecting_a_given_cycle = std::uint64_t{1} << (fundamental_cycles.size() - 1);
+  if (edges_in_the_cycles > kFurthestWeWalk / combinations_selecting_a_given_cycle) {
+    throw std::runtime_error(
+        "Going through every combination of this graph's " + std::to_string(fundamental_cycles.size()) +
+        " independent cycles means stepping over " + std::to_string(edges_in_the_cycles) + " edges " +
+        std::to_string(combinations_selecting_a_given_cycle) + " times over, which is further than this procedure " +
+        "walks. Its cycles are too long to combine this many of, so either fewer of them or shorter ones can be " +
+        "answered for.");
+  }
+
   const std::uint64_t size = std::uint64_t{1} << fundamental_cycles.size();
   for (std::uint64_t mask = 1; mask < size; ++mask) {
     CombineCycles(static_cast<std::uint32_t>(mask), fundamental_cycles, graph, cycles);

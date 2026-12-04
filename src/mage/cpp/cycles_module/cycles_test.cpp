@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <random>
 #include <ranges>
 #include <stdexcept>
@@ -295,6 +296,48 @@ TEST(Cycles, SaysSoRatherThanAnsweringPartlyWhenThereAreTooManyToWalk) {
     edges.emplace_back(chord * 7 % kNodes, (chord * 7 + 500) % kNodes);
   }
   auto graph = mg_generate::BuildGraph(kNodes, edges, mg_graph::GraphType::kUndirectedGraph);
+
+  EXPECT_THROW(cycles_alg::GetCycles(*graph), std::runtime_error);
+}
+
+namespace {
+
+/// A hub joined to every node of a path. Every independent cycle is a triangle,
+/// so the walk of each combination is as short as a walk can be, and the cycles
+/// are the pairs of path nodes: one for every way of choosing two.
+std::unique_ptr<mg_graph::Graph<>> Fan(std::uint64_t triangles) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  for (std::uint64_t i = 1; i <= triangles + 1; ++i) edges.emplace_back(0, i);
+  for (std::uint64_t i = 1; i <= triangles; ++i) edges.emplace_back(i, i + 1);
+  return mg_generate::BuildGraph(triangles + 2, edges, mg_graph::GraphType::kUndirectedGraph);
+}
+
+std::unique_ptr<mg_graph::Graph<>> RingWithChords(std::uint64_t ring, std::uint64_t chords) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  for (std::uint64_t i = 0; i < ring; ++i) edges.emplace_back(i, (i + 1) % ring);
+  for (std::uint64_t chord = 0; chord < chords; ++chord) edges.emplace_back(chord, ring / 2 + chord);
+  return mg_generate::BuildGraph(ring, edges, mg_graph::GraphType::kUndirectedGraph);
+}
+
+constexpr std::uint64_t kSameNumberOfIndependentCycles = 16;
+
+}  // namespace
+
+TEST(Cycles, WalksEveryCombinationWhenTheCyclesToCombineAreShort) {
+  auto graph = Fan(kSameNumberOfIndependentCycles);
+
+  const auto cycles = cycles_alg::GetCycles(*graph);
+
+  const auto path_nodes = kSameNumberOfIndependentCycles + 1;
+  EXPECT_EQ(cycles.size(), path_nodes * (path_nodes - 1) / 2);
+}
+
+TEST(Cycles, SaysSoWhenTheSameNumberOfCyclesAreTooLongToCombine) {
+  // This graph has exactly as many independent cycles as the fan above, which
+  // answers, and each one runs most of the way round the ring. What decides
+  // whether the combinations can be walked is how far walking them goes, so
+  // the number of cycles on its own cannot say.
+  auto graph = RingWithChords(5000, kSameNumberOfIndependentCycles - 1);
 
   EXPECT_THROW(cycles_alg::GetCycles(*graph), std::runtime_error);
 }
