@@ -181,5 +181,19 @@ def test_non_existing_file_err_msg(memgraph):
         assert str(e) == "CSV file not found: nonexisting"
 
 
+def test_non_string_path_parameter_is_a_type_error(memgraph):
+    # The path is read from the parameter without a type check, so a non-string
+    # leaves it unset and the clause reports whichever path the uninitialised
+    # bytes spell. LOAD JSONL and LOAD PARQUET reject the same value by type.
+    URI = "bolt://localhost:7687"
+    AUTH = ("", "")
+
+    with GraphDatabase.driver(URI, auth=AUTH) as client:
+        with client.session(database="memgraph") as session:
+            with pytest.raises(Exception) as info:
+                list(session.run("LOAD CSV FROM $file WITH HEADER AS row RETURN row", file=123))
+            assert "TypedValue is of type 'int', not 'string'" in str(info.value)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))

@@ -10042,7 +10042,11 @@ class LoadCsvCursor : public Cursor {
     ctx.evaluation_context = *eval_context;
     auto evaluator = ExpressionEvaluator{&frame, ctx, storage::View::OLD};
 
-    auto maybe_file = ToOptionalString(&evaluator, self_->file_);
+    // The path is required, so a value of the wrong type is a type error rather than an absent
+    // setting: ToOptionalString cannot tell the two apart, and reading an absent path yields
+    // whatever the uninitialised bytes hold. ValueString names the type it got instead.
+    auto evaluated_file = self_->file_->Accept(evaluator);
+    auto const file = std::string{evaluated_file.ValueString()};
     auto maybe_delim = ToOptionalString(&evaluator, self_->delimiter_);
     auto maybe_quote = ToOptionalString(&evaluator, self_->quote_);
 
@@ -10063,14 +10067,12 @@ class LoadCsvCursor : public Cursor {
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
     std::optional<utils::S3Config> s3_config;
-    if (s3_matcher(*maybe_file)) {
+    if (s3_matcher(file)) {
       s3_config.emplace(utils::S3Config::Build(std::move(*maybe_config_map), BuildRunTimeS3Config()));
     }
 
-    // No need to check if maybe_file is std::nullopt, as the parser makes sure
-    // we can't get a nullptr for the 'file_' member in the LoadCsv clause.
     return csv::Reader(
-        csv::CsvSource::Create(std::string{*maybe_file}, std::move(s3_config)),
+        csv::CsvSource::Create(file, std::move(s3_config)),
         csv::Reader::Config(self_->with_header_, self_->ignore_bad_, std::move(maybe_delim), std::move(maybe_quote)),
         eval_context->memory);
   }
