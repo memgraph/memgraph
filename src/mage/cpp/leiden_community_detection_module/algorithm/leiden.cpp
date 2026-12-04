@@ -471,6 +471,9 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
   }
 
   for (const auto &[from, targets] : weight_between) {
+    // How many neighbours this node ends up with is already known, so its
+    // adjacency is sized once rather than grown by doubling.
+    aggregated_graph.adjacency_list[from].reserve(targets.size());
     for (const auto &[to, total_weight] : targets) {
       aggregated_graph.AddEdge(from, to, total_weight);
     }
@@ -558,6 +561,11 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   boost::unordered_map<std::pair<std::uint64_t, std::uint64_t>, bool> edge_exists;
   edge_exists.reserve(memgraph_graph.Edges().size());
 
+  // The view knows each node's degree, so the graph Leiden reads into sizes
+  // every adjacency before it starts filling them.
+  for (const auto &node : memgraph_graph.Nodes()) {
+    graph.adjacency_list[node.id].reserve(memgraph_graph.Neighbours(node.id).size());
+  }
   for (const auto &[id, from, to] : memgraph_graph.Edges()) {
     const auto edge_weight = memgraph_graph.IsWeighted() ? memgraph_graph.GetWeight(id)
                                                          : 1.0;  // Make it positive and cast to Double, fixed to 1.0
