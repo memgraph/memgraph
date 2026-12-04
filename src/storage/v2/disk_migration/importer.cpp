@@ -16,14 +16,19 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "kvstore/kvstore.hpp"
 #include "storage/v2/commit_args.hpp"
 #include "storage/v2/database_protector.hpp"
+#include "storage/v2/disk/durable_metadata.hpp"
 #include "storage/v2/disk/rocksdb_storage.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/indices/property_path.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_store.hpp"
 #include "storage/v2/view.hpp"
@@ -57,7 +62,7 @@ class PersistedNames {
   explicit PersistedNames(const std::filesystem::path &id_to_name_directory) : store_{id_to_name_directory} {}
 
   std::string operator[](std::string_view id) const {
-    auto name = store_.Get(id);
+    auto name = TryGet(id);
     if (!name) {
       throw utils::BasicException(
           "Cannot migrate the on-disk database: its name mapping has no entry for id '{}'. The data directory is "
@@ -66,6 +71,8 @@ class PersistedNames {
     }
     return *std::move(name);
   }
+
+  std::optional<std::string> TryGet(std::string_view id) const { return store_.Get(id); }
 
  private:
   kvstore::KVStore store_;
@@ -155,6 +162,81 @@ std::string_view EdgePropertyBuffer(std::string_view value) {
   return value.substr(pos);
 }
 
+/// Recreates the indexes and constraints the on-disk database recorded.
+///
+/// Each one needs its own unique-access transaction, and all of them run after the data so the
+/// constraints are validated once against the finished graph rather than row by row.
+void ImportSchema(const Config &config, InMemoryStorage &storage, const PersistedNames &names) {
+  const DurableMetadata metadata{config};
+
+  const auto in_own_transaction = [&storage](auto &&define) {
+    auto accessor = storage.UniqueAccess();
+    define(*accessor);
+    if (!accessor->PrepareForCommitPhase(CommitArgs::make_main(std::make_unique<NoOpProtector>())).has_value()) {
+      throw utils::BasicException("Cannot migrate the on-disk database: a schema definition failed to commit.");
+    }
+  };
+
+  const auto fail = [](std::string_view what) {
+    throw utils::BasicException("Cannot migrate the on-disk database: failed to recreate {}.", what);
+  };
+
+  for (const auto &label : metadata.LoadLabelIndexInfoIfExists().value_or(std::vector<std::string>{})) {
+    in_own_transaction([&](Storage::Accessor &acc) {
+      if (!acc.CreateIndex(acc.NameToLabel(names[label])).has_value()) fail("a label index");
+    });
+  }
+
+  // Stored as "<label id>,<property id>", but the on-disk mode wrote this entry by reading the
+  // wrong member of a union: the property of a label-property index was taken from storage holding
+  // a vector of property paths, so the recorded id is the low bytes of a heap pointer. The real
+  // property was never written down, which leaves these index definitions unrecoverable. The data
+  // they indexed is unaffected, so each one is reported and skipped rather than failing the
+  // migration over derived state the operator can rebuild with one statement.
+  for (const auto &entry : metadata.LoadLabelPropertyIndexInfoIfExists().value_or(std::vector<std::string>{})) {
+    const auto parts = utils::Split(entry, ",");
+    const auto label = parts.size() == 2 ? names.TryGet(parts[0]) : std::nullopt;
+    const auto property = parts.size() == 2 ? names.TryGet(parts[1]) : std::nullopt;
+    if (!label || !property) {
+      spdlog::warn(
+          "Migrating the on-disk database: dropping a label-property index, whose definition the on-disk storage mode "
+          "did not record (entry '{}'){}. Recreate it with CREATE INDEX ON :Label(property).",
+          entry,
+          label ? fmt::format(" on label '{}'", *label) : "");
+      continue;
+    }
+    in_own_transaction([&](Storage::Accessor &acc) {
+      if (!acc.CreateIndex(acc.NameToLabel(*label), {PropertyPath{acc.NameToProperty(*property)}}).has_value()) {
+        fail("a label-property index");
+      }
+    });
+  }
+
+  for (const auto &entry : metadata.LoadExistenceConstraintInfoIfExists().value_or(std::vector<std::string>{})) {
+    const auto parts = utils::Split(entry, ",");
+    in_own_transaction([&](Storage::Accessor &acc) {
+      if (!acc.CreateExistenceConstraint(acc.NameToLabel(names[parts.at(0)]), acc.NameToProperty(names[parts.at(1)]))
+               .has_value()) {
+        fail("an existence constraint");
+      }
+    });
+  }
+
+  // Stored as "<label id>,<property id>,..." for however many properties the constraint spans.
+  for (const auto &entry : metadata.LoadUniqueConstraintInfoIfExists().value_or(std::vector<std::string>{})) {
+    const auto parts = utils::Split(entry, ",");
+    in_own_transaction([&](Storage::Accessor &acc) {
+      std::set<PropertyId> properties;
+      for (const auto &property : std::span{parts}.subspan(1)) {
+        properties.insert(acc.NameToProperty(names[property]));
+      }
+      if (!acc.CreateUniqueConstraint(acc.NameToLabel(names[parts.at(0)]), properties).has_value()) {
+        fail("a unique constraint");
+      }
+    });
+  }
+}
+
 }  // namespace
 
 bool HasOnDiskGraph(const Config &config) { return utils::DirExists(config.disk.main_storage_directory); }
@@ -226,6 +308,9 @@ ImportedGraph Import(const Config &config, InMemoryStorage &storage) {
   if (!accessor->PrepareForCommitPhase(CommitArgs::make_main(std::make_unique<NoOpProtector>())).has_value()) {
     throw utils::BasicException("Cannot migrate the on-disk database: the import transaction failed to commit.");
   }
+  accessor.reset();
+
+  ImportSchema(config, storage, names);
   return imported;
 }
 
