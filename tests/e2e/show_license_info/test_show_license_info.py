@@ -46,7 +46,7 @@ def test_show_license_info(memgraph):
     assert {row["license info"] for row in results} == expected_keys
 
     # Memgraph reads the organisation name from this variable, so compare against it rather than a fixed name.
-    assert get_license_info_by_key(results, "organization_name") == os.environ["MEMGRAPH_ORGANIZATION_NAME"]
+    assert get_license_info_by_key(results, "organization_name") == os.environ.get("MEMGRAPH_ORGANIZATION_NAME")
     assert get_license_info_by_key(results, "is_valid") is True
     assert get_license_info_by_key(results, "status") == "You are running a valid Memgraph Enterprise License."
 

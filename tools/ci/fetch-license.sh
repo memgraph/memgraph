@@ -21,12 +21,15 @@ if [[ -z "${GITHUB_ENV:-}" ]]; then
   exit 1
 fi
 
-payload=$(printf '{"organizationName":"CI - %s"}' "$(hostname)")
+# json.dumps escapes the hostname, so quotes or backslashes in it cannot break the body.
+payload=$(python3 -c 'import json, socket; print(json.dumps({"organizationName": "CI - " + socket.gethostname()}))')
+# The Authorization header is passed on stdin (-H @-) so the token never appears in curl's argv.
+# <<< is handled by bash itself, so no other process sees the token either.
 response=$(curl -sS --fail --retry 3 --retry-delay 5 --max-time 30 \
   -X POST "$CI_LICENSE_API_ENDPOINT" \
-  -H "Authorization: Bearer $CI_LICENSE_API_KEY" \
+  -H @- \
   -H "Content-Type: application/json" \
-  -d "$payload")
+  -d "$payload" <<<"Authorization: Bearer $CI_LICENSE_API_KEY")
 
 # One field per line: licenseKey, organizationName, expirationDate.
 if ! fields=$(python3 -c '
