@@ -44,6 +44,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_properties_indices_info.hpp"
 #include "storage/v2/indices/label_property_index_stats.hpp"
+#include "utils/on_scope_exit.hpp"
 
 import memgraph.utils.fnv;
 
@@ -433,7 +434,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // See if it might be better to do ScanAllBy<Index> of the destination and
   // then do ExpandVariable to existing.
   bool PostVisit(ExpandVariable &expand) override {
-    prev_ops_.pop_back();
+    // Popped last, so ExpansionMeetsNode finds this expand while its destination is costed.
+    utils::OnScopeExit const pop{[this] { prev_ops_.pop_back(); }};
     if (expand.common_.existing_node) {
       return true;
     }
@@ -445,7 +447,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         return false;
       }
 
-      auto destination_result = FindBestScanByIndex(dst_scan, std::nullopt, /*expansion_end=*/true);
+      auto destination_result = FindBestScanByIndex(dst_scan);
       // If it has an index check that its not a point index
       bool destination_has_index =
           destination_result.has_value() ? HasIndexedSource(destination_result->operator_) : false;
@@ -464,8 +466,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         }
       }
     } else {
-      auto [indexed_scan, _] =
-          GenScanByIndex(dst_scan, FLAGS_query_vertex_count_to_expand_existing, /*expansion_end=*/true);
+      auto [indexed_scan, _] = GenScanByIndex(dst_scan, FLAGS_query_vertex_count_to_expand_existing);
       if (indexed_scan) {
         expand.set_input(std::move(indexed_scan));
         expand.common_.existing_node = true;
@@ -1540,18 +1541,19 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   };
 
   // Beside a label disjunction an unhinted seek can be vetoed; a seek that is not must beat the scan without it.
-  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const ScanWithoutSeek &scan, bool at_expansion) {
+  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const ScanWithoutSeek &scan, bool meets_expansion) {
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, GetLabel(seek.label), seek.properties) ? 1 : 0;
-    if (seek_hints == 0 && SeekIsVetoed(seek, at_expansion)) return false;
+    if (seek_hints == 0 && SeekIsVetoed(seek, meets_expansion)) return false;
     return SeekCostsLess(seek, seek_hints, scan);
   }
 
   // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
   // A parallel IN seek builds index chunks and hands them to every worker once per list element.
-  bool SeekIsVetoed(const LabelPropertyIndex &seek, bool at_expansion) const {
-    return at_expansion || (seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &f) {
-                              return f.property_filter->type_ == PropertyFilter::Type::IN;
-                            }));
+  bool SeekIsVetoed(const LabelPropertyIndex &seek, bool meets_expansion) const {
+    return meets_expansion ||
+           (seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &f) {
+              return f.property_filter->type_ == PropertyFilter::Type::IN;
+            }));
   }
 
   // Whether the seek costs less than the scan without it, or ties and narrows the index. More hints win first,
@@ -1898,8 +1900,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Returns the operator and metadata about what needs to be erased.
   // This works because all filters are stored globally during the Previsit(Filter)
   std::optional<ScanByIndexResult> FindBestScanByIndex(const ScanAll &scan,
-                                                       const std::optional<int64_t> &max_vertex_count = std::nullopt,
-                                                       bool expansion_end = false) {
+                                                       const std::optional<int64_t> &max_vertex_count = std::nullopt) {
     auto input = scan.input();
     const auto &node_symbol = scan.output_symbol_;
     const auto &view = scan.view_;
@@ -2080,7 +2081,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
                               .vertex_prop_count = vertex_prop_result
                                                        ? std::optional{vertex_prop_result->estimated_count}
                                                        : std::nullopt},
-              expansion_end || ExpansionMeetsNode(node_symbol))))) {
+              ExpansionMeetsNode(node_symbol))))) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
@@ -2261,9 +2262,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     bool has_in_filter = false;
   };
 
-  GenScanResult GenScanByIndex(const ScanAll &scan, const std::optional<int64_t> &max_vertex_count = std::nullopt,
-                               bool expansion_end = false) {
-    auto result = FindBestScanByIndex(scan, max_vertex_count, expansion_end);
+  GenScanResult GenScanByIndex(const ScanAll &scan, const std::optional<int64_t> &max_vertex_count = std::nullopt) {
+    auto result = FindBestScanByIndex(scan, max_vertex_count);
     if (!result) {
       return {};
     }
