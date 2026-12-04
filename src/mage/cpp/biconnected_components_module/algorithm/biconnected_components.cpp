@@ -35,7 +35,6 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   bcc_utility::NodeState *state;
   std::stack<mg_graph::Edge<>> *edge_stack;
   std::vector<std::vector<mg_graph::Edge<>>> *bcc_edges;
-  std::vector<std::unordered_set<std::uint64_t>> *bcc_nodes;
   std::unordered_set<std::uint64_t> *articulation_points;
   const mg_graph::GraphView<> *graph;
 
@@ -63,7 +62,6 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   void OnFinishComponent(std::uint64_t /*root*/) {
     if (edge_stack->empty()) return;
     bcc_edges->emplace_back();
-    bcc_nodes->emplace_back();
     while (!edge_stack->empty()) Take();
   }
 
@@ -78,7 +76,6 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
 
     articulation_points->insert(node_id);
     bcc_edges->emplace_back();
-    bcc_nodes->emplace_back();
     const auto boundary = neighbour.edge_id;
     while (edge_stack->top().id != boundary) {
       Take();
@@ -90,15 +87,12 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   /// Moves the edge on top of the stack into the component being closed off.
   void Take() {
     bcc_edges->back().push_back(edge_stack->top());
-    bcc_nodes->back().insert(edge_stack->top().from);
-    bcc_nodes->back().insert(edge_stack->top().to);
     edge_stack->pop();
   }
 };
 
 std::vector<std::vector<mg_graph::Edge<>>> bcc_algorithm::GetBiconnectedComponents(
-    const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points,
-    std::vector<std::unordered_set<std::uint64_t>> &bcc_nodes) {
+    const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points) {
   bcc_utility::NodeState state(graph.Nodes().size());
   std::vector<std::vector<mg_graph::Edge<>>> bcc_edges;
   std::stack<mg_graph::Edge<>> edge_stack;
@@ -106,7 +100,6 @@ std::vector<std::vector<mg_graph::Edge<>>> bcc_algorithm::GetBiconnectedComponen
   ComponentFinder finder{.state = &state,
                          .edge_stack = &edge_stack,
                          .bcc_edges = &bcc_edges,
-                         .bcc_nodes = &bcc_nodes,
                          .articulation_points = &articulation_points,
                          .graph = &graph,
                          .children = std::vector<std::uint64_t>(graph.Nodes().size(), 0),
