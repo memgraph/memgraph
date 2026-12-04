@@ -6989,8 +6989,13 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
   }
 #endif
 
-  if (current_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL ||
-      requested_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
+  // Refused ahead of SwitchMemoryDevice, whose in-memory-to-disk arm would otherwise report an
+  // exclusive-access or non-empty-database failure for a mode that can no longer be entered at all.
+  if (requested_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
+    throw OnDiskStorageModeRemovedException();
+  }
+
+  if (current_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
     callback = SwitchMemoryDevice(current_mode, requested_mode, db_acc).fn;
   } else {
     // TODO: this needs to be filtered to just db_acc->storage()

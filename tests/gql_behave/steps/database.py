@@ -30,16 +30,12 @@ def query(q, context, params={}):
     results_list = []
 
     parallel_execution = getattr(context.config, "parallel_execution", False)
-    storage_mode = getattr(context.config, "storage_mode", None)
 
-    is_on_disk = storage_mode == "ON_DISK_TRANSACTIONAL"
-
-    # Add USING PARALLEL EXECUTION to data queries (those with RETURN) when flag is set
-    # and storage mode is not ON_DISK_TRANSACTIONAL.
+    # Add USING PARALLEL EXECUTION to data queries (those with RETURN) when the flag is set.
     # Per the grammar, the directive lives inside cypherQuery, which EXPLAIN/PROFILE wrap
     # (explainQuery: EXPLAIN cypherQuery), so for those it must go *after* the keyword, e.g.
     # "EXPLAIN USING PARALLEL EXECUTION RETURN 1" -- not before, which is a parse error.
-    if parallel_execution and not is_on_disk:
+    if parallel_execution:
         if "RETURN" in q.upper():
             # Split off a leading EXPLAIN/PROFILE keyword (the directive goes after it).
             match = re.match(r"(?is)^(\s*(?:EXPLAIN|PROFILE)\s+)(.*)$", q)

@@ -173,6 +173,20 @@ TEST_F(StorageModeMultiTxTest, ModeSwitchActiveTransaction) {
   }
 }
 
+TEST_F(StorageModeMultiTxTest, SwitchToOnDiskIsRefusedAsRemoved) {
+  ASSERT_THROW(main_interpreter.Interpret("STORAGE MODE ON_DISK_TRANSACTIONAL"),
+               memgraph::query::OnDiskStorageModeRemovedException);
+  EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
+}
+
+// The refusal must not depend on the emptiness gate that used to guard the switch.
+TEST_F(StorageModeMultiTxTest, SwitchToOnDiskIsRefusedWithDataPresent) {
+  main_interpreter.Interpret("CREATE ();");
+  ASSERT_THROW(main_interpreter.Interpret("STORAGE MODE ON_DISK_TRANSACTIONAL"),
+               memgraph::query::OnDiskStorageModeRemovedException);
+  EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
+}
+
 TEST_F(StorageModeMultiTxTest, ErrorChangeIsolationLevel) {
   ASSERT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
   main_interpreter.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
