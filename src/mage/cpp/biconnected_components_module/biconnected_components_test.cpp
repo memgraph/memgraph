@@ -334,7 +334,6 @@ TEST(BCC, ArticulationPointsAgreeWithRemovingEachNode) {
   // it out leaves the rest in more pieces. Small enough graphs to afford it,
   // enough of them to cover trees, cycles, and graphs with cut vertices.
   for (unsigned seed = 1; seed <= 40; ++seed) {
-    std::mt19937 rng(seed);
     const std::size_t nodes = 6 + (seed % 20);
     const std::size_t edges = nodes + (seed % 11);
     const auto graph = mg_generate::GenRandomGraph(nodes, edges);
@@ -371,6 +370,8 @@ TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
 
 /// Runs the search on a path and exits, so a stack overflow shows up as the
 /// child's signal rather than as a crash of the test suite.
+namespace {
+
 [[noreturn]] void RunOnALongPath(std::size_t nodes) {
   std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
   edges.reserve(nodes - 1);
@@ -383,6 +384,8 @@ TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
   const auto components = bcc_algorithm::GetBiconnectedComponents(*graph, articulation_points, bcc_nodes);
   std::exit(components.size() == nodes - 1 ? 0 : 2);
 }
+
+}  // namespace
 
 TEST(BCC, SurvivesALongPath) { EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), ""); }
 

@@ -103,6 +103,7 @@ TEST(GraphView, IdsMapBothWaysForNonContiguousMemgraphIds) {
   }
 
   std::vector<std::uint64_t> inner_ids;
+  inner_ids.reserve(memgraph_ids.size());
   for (const auto memgraph_id : memgraph_ids) inner_ids.push_back(graph->GetInnerNodeId(memgraph_id));
   std::ranges::sort(inner_ids);
   EXPECT_EQ(inner_ids, (std::vector<std::uint64_t>{0, 1, 2})) << "inner ids must be a permutation of [0, n)";

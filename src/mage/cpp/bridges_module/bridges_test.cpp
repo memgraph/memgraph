@@ -221,6 +221,8 @@ TEST(Bridges, Performance) {
 
 /// Runs the search on a path and exits, so a stack overflow shows up as the
 /// child's signal rather than as a crash of the test suite.
+namespace {
+
 [[noreturn]] void RunOnALongPath(std::size_t nodes) {
   std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
   edges.reserve(nodes - 1);
@@ -231,6 +233,8 @@ TEST(Bridges, Performance) {
   // Every edge of a path is a bridge.
   std::exit(bridges.size() == nodes - 1 ? 0 : 2);
 }
+
+}  // namespace
 
 TEST(Bridges, SurvivesALongPath) { EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), ""); }
 

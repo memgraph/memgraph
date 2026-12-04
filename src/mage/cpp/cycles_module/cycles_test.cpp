@@ -291,9 +291,10 @@ TEST(Cycles, SaysSoRatherThanAnsweringPartlyWhenThereAreTooManyToWalk) {
   // complete one, which is worse than being told.
   constexpr std::uint64_t kNodes = 1000;
   std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  edges.reserve(kNodes + 200);
   for (std::uint64_t i = 0; i < kNodes; ++i) edges.emplace_back(i, (i + 1) % kNodes);
   for (std::uint64_t chord = 0; chord < 200; ++chord) {
-    edges.emplace_back(chord * 7 % kNodes, (chord * 7 + 500) % kNodes);
+    edges.emplace_back((chord * 7) % kNodes, ((chord * 7) + 500) % kNodes);
   }
   auto graph = mg_generate::BuildGraph(kNodes, edges, mg_graph::GraphType::kUndirectedGraph);
 
@@ -314,8 +315,9 @@ std::unique_ptr<mg_graph::Graph<>> Fan(std::uint64_t triangles) {
 
 std::unique_ptr<mg_graph::Graph<>> RingWithChords(std::uint64_t ring, std::uint64_t chords) {
   std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  edges.reserve(ring + chords);
   for (std::uint64_t i = 0; i < ring; ++i) edges.emplace_back(i, (i + 1) % ring);
-  for (std::uint64_t chord = 0; chord < chords; ++chord) edges.emplace_back(chord, ring / 2 + chord);
+  for (std::uint64_t chord = 0; chord < chords; ++chord) edges.emplace_back(chord, (ring / 2) + chord);
   return mg_generate::BuildGraph(ring, edges, mg_graph::GraphType::kUndirectedGraph);
 }
 

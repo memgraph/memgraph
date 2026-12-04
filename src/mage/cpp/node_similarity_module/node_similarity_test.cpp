@@ -98,6 +98,7 @@ TEST(AllPairsSimilarity, TopKKeepsEachNodesBestPartners) {
 
   const auto pairs = node_similarity_alg::AllPairsSimilarity(*graph, Similarity::kJaccard, 0.0, 1);
   std::vector<std::pair<std::uint64_t, std::uint64_t>> kept;
+  kept.reserve(pairs.size());
   for (const auto &pair : pairs) kept.emplace_back(pair.first, pair.second);
   std::ranges::sort(kept);
 
