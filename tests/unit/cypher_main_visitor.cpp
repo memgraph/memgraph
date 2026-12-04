@@ -9,8 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <pthread.h>
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <optional>
@@ -376,6 +378,75 @@ TEST_P(CypherMainVisitorTest, SyntaxExceptionOnTrailingText) {
   ASSERT_THROW(ast_generator.ParseQuery("RETURN 2 + 2 mirko"), SyntaxException);
 }
 
+namespace {
+// Runs `work` on a thread with the given stack size and returns what it threw,
+// so that a guard reading the stack it has can be given two different stacks.
+std::string ThrownOnStackOf(size_t stack_bytes, std::function<void()> work) {
+  struct Job {
+    std::function<void()> *work;
+    std::string thrown;
+  } job{&work, ""};
+
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, stack_bytes);
+
+  pthread_t tid{};
+  auto *entry = +[](void *arg) -> void * {
+    auto *j = static_cast<Job *>(arg);
+    try {
+      (*j->work)();
+    } catch (const std::exception &e) {
+      j->thrown = e.what();
+    }
+    return nullptr;
+  };
+  EXPECT_EQ(pthread_create(&tid, &attr, entry, &job), 0);
+  pthread_join(tid, nullptr);
+  pthread_attr_destroy(&attr);
+  return job.thrown;
+}
+
+std::string NestedParens(size_t depth) {
+  return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
+}
+
+std::string NestedCase(size_t depth) {
+  std::string inner = "1";
+  for (size_t i = 0; i < depth; ++i) inner = "CASE WHEN true THEN " + inner + " END";
+  return "RETURN " + inner + " AS v";
+}
+
+void ParseAndBuild(const std::string &query) {
+  ::frontend::opencypher::Parser parser(query);
+  AstStorage storage;
+  Parameters parameters;
+  ParsingContext context;
+  CypherMainVisitor visitor(context, &storage, &parameters);
+  visitor.visit(parser.tree());
+}
+}  // namespace
+
+TEST(CypherMainVisitorStack, DepthAllowedFollowsTheStackAvailable) {
+  // The nesting a thread can take depends on the stack that thread has, so the same query is
+  // refused on a small stack and parsed on the usual one. A limit counting the query instead has
+  // to answer both the same way, and is therefore wrong on one of them.
+  auto const query = NestedParens(1000);
+
+  EXPECT_THAT(ThrownOnStackOf(512 * 1024, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+  EXPECT_EQ(ThrownOnStackOf(8 * 1024 * 1024, [&] { ParseAndBuild(query); }), "");
+}
+
+TEST(CypherMainVisitorStack, NestingThatCostsNoBracketsIsBoundedToo) {
+  // CASE nests without a bracket, so counting the query text cannot see it at all, and a level of
+  // it costs few tree levels but large frames, so counting tree levels passes nesting that the
+  // stack cannot take. The stack left is the one measure that holds for both shapes.
+  auto const query = NestedCase(400);
+
+  EXPECT_THAT(ThrownOnStackOf(512 * 1024, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+  EXPECT_EQ(ThrownOnStackOf(8 * 1024 * 1024, [&] { ParseAndBuild(query); }), "");
+}
+
 TEST_P(CypherMainVisitorTest, NestingTooDeep) {
   auto &ast_generator = *GetParam();
   auto nested_parens = [](size_t depth) {
@@ -398,7 +469,7 @@ TEST_P(CypherMainVisitorTest, NestingTooDeepForTheParserItself) {
 
 TEST_P(CypherMainVisitorTest, BracketsInsideAStringAreNotNesting) {
   auto &ast_generator = *GetParam();
-  // Counting brackets in the text would otherwise refuse a query for the contents of a literal.
+  // A literal's contents are not nesting, however much of a bracket they hold.
   auto const query = "RETURN '" + std::string(2000, '(') + "' AS v";
   ASSERT_NO_THROW(ast_generator.ParseQuery(query));
 }
