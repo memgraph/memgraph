@@ -9,6 +9,8 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <limits>
+
 #include <mg_traverse.hpp>
 
 #include "biconnected_components.hpp"
@@ -36,10 +38,16 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   std::stack<mg_graph::Edge<>> *edge_stack;
   std::vector<std::vector<mg_graph::Edge<>>> *bcc_edges;
   std::unordered_set<std::uint64_t> *articulation_points;
+  std::vector<std::vector<std::uint64_t>> *bcc_nodes;
   const mg_graph::GraphView<> *graph;
 
   std::vector<std::uint64_t> children;
   std::vector<char> is_root;
+
+  /// Which component each node was last put into, so a node joins the one being
+  /// closed off at most once. Every edge of a component names both its ends, so
+  /// without this each node would be named as many times as it has edges there.
+  std::vector<std::uint64_t> in_component;
 
   void OnEnter(std::uint64_t node_id, std::uint64_t parent_id) {
     state->Update(node_id);
@@ -62,6 +70,7 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   void OnFinishComponent(std::uint64_t /*root*/) {
     if (edge_stack->empty()) return;
     bcc_edges->emplace_back();
+    bcc_nodes->emplace_back();
     while (!edge_stack->empty()) Take();
   }
 
@@ -76,6 +85,7 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
 
     articulation_points->insert(node_id);
     bcc_edges->emplace_back();
+    bcc_nodes->emplace_back();
     const auto boundary = neighbour.edge_id;
     while (edge_stack->top().id != boundary) {
       Take();
@@ -84,26 +94,40 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   }
 
  private:
+  /// Puts a node in the component being closed off, unless it is there already.
+  void Name(std::uint64_t node_id) {
+    const auto component = bcc_nodes->size() - 1;
+    if (in_component[node_id] == component) return;
+    in_component[node_id] = component;
+    bcc_nodes->back().push_back(node_id);
+  }
+
   /// Moves the edge on top of the stack into the component being closed off.
   void Take() {
     bcc_edges->back().push_back(edge_stack->top());
+    Name(edge_stack->top().from);
+    Name(edge_stack->top().to);
     edge_stack->pop();
   }
 };
 
 std::vector<std::vector<mg_graph::Edge<>>> bcc_algorithm::GetBiconnectedComponents(
-    const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points) {
+    const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points,
+    std::vector<std::vector<std::uint64_t>> &bcc_nodes) {
   bcc_utility::NodeState state(graph.Nodes().size());
   std::vector<std::vector<mg_graph::Edge<>>> bcc_edges;
   std::stack<mg_graph::Edge<>> edge_stack;
 
-  ComponentFinder finder{.state = &state,
-                         .edge_stack = &edge_stack,
-                         .bcc_edges = &bcc_edges,
-                         .articulation_points = &articulation_points,
-                         .graph = &graph,
-                         .children = std::vector<std::uint64_t>(graph.Nodes().size(), 0),
-                         .is_root = std::vector<char>(graph.Nodes().size(), 0)};
+  ComponentFinder finder{
+      .state = &state,
+      .edge_stack = &edge_stack,
+      .bcc_edges = &bcc_edges,
+      .articulation_points = &articulation_points,
+      .bcc_nodes = &bcc_nodes,
+      .graph = &graph,
+      .children = std::vector<std::uint64_t>(graph.Nodes().size(), 0),
+      .is_root = std::vector<char>(graph.Nodes().size(), 0),
+      .in_component = std::vector<std::uint64_t>(graph.Nodes().size(), std::numeric_limits<std::uint64_t>::max())};
   mg_traverse::DepthFirst(graph, finder);
   return bcc_edges;
 }

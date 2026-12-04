@@ -87,7 +87,7 @@ bool OnlineBC::Connected(const mg_graph::GraphView<> &graph) {
 std::tuple<std::unordered_set<std::uint64_t>, std::unordered_set<std::uint64_t>> OnlineBC::IsolateAffectedBCC(
     const mg_graph::GraphView<> &graph, const std::pair<std::uint64_t, std::uint64_t> updated_edge) {
   std::unordered_set<std::uint64_t> articulation_points_by_bcc;
-  std::vector<std::unordered_set<std::uint64_t>> nodes_by_bcc;
+  std::vector<std::vector<std::uint64_t>> nodes_by_bcc;
   const auto edges_by_bcc = bcc_algorithm::GetBiconnectedComponents(graph, articulation_points_by_bcc, nodes_by_bcc);
 
   std::unordered_set<std::uint64_t> affected_bcc_nodes;
@@ -484,7 +484,7 @@ std::unordered_map<std::uint64_t, double> OnlineBC::EdgeUpdate(
       (operation == Operation::CREATE_EDGE) ? current_graph : prior_graph;
 
   std::unordered_set<std::uint64_t> articulation_points_by_bcc;
-  std::vector<std::unordered_set<std::uint64_t>> nodes_by_bcc;
+  std::vector<std::vector<std::uint64_t>> nodes_by_bcc;
   std::vector<std::vector<mg_graph::Edge<>>> edges_by_bcc;
   edges_by_bcc =
       bcc_algorithm::GetBiconnectedComponents(graph_with_updated_edge, articulation_points_by_bcc, nodes_by_bcc);
