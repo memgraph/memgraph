@@ -1509,7 +1509,8 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
 
   std::shared_ptr<LogicalOperator> input_;
   StorageProperty property_;
-  /// The node or relationship written to.
+  /// The node or relationship written to: `n` in `SET n.key = v` or `SET n[key] = v`.
+  /// The left-hand side (`n.key`, `n[key]`) is split into `subject_` and `property_`.
   Expression *subject_{nullptr};
   Expression *rhs_{nullptr};
 
@@ -1693,7 +1694,8 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
 
   std::shared_ptr<LogicalOperator> input_;
   StorageProperty property_;
-  /// The node or relationship written to.
+  /// The node or relationship written to: `n` in `REMOVE n.key` or `REMOVE n[key]`.
+  /// The removed item (`n.key`, `n[key]`) is split into `subject_` and `property_`.
   Expression *subject_{nullptr};
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
