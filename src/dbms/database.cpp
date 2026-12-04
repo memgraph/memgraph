@@ -28,6 +28,8 @@
 #include "query/trigger.hpp"
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/disk/storage.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
@@ -183,8 +185,7 @@ Database::Database(storage::Config config)
     db_total_memory_tracker_.SetHardLimit(0);
   }
 
-  if (config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL || config.force_on_disk ||
-      utils::DirExists(config.disk.main_storage_directory)) {
+  if (config.force_on_disk) {
     config.salient.storage_mode = memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
     storage_ = std::make_unique<storage::DiskStorage>(std::move(config),
                                                       std::move(invalidator),
@@ -193,12 +194,33 @@ Database::Database(storage::Config config)
                                                       db_arena_.get(),
                                                       &db_embedding_memory_tracker_);
   } else {
+    // A data directory written by the withdrawn on-disk mode is carried into memory. The mode is
+    // also taken from the persisted per-database config, which a database registered before the
+    // withdrawal still records.
+    const bool migrate = storage::disk_migration::HasOnDiskGraph(config);
+    config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
+    const auto on_disk_config = config;
+
     storage_ = dbms::CreateInMemoryStorage(std::move(config),
                                            std::move(invalidator),
                                            metrics_.handles(),
                                            database_protector_factory,
                                            db_arena_.get(),
                                            &db_embedding_memory_tracker_);
+
+    if (migrate) {
+      auto &in_memory = static_cast<storage::InMemoryStorage &>(*storage_);
+      const auto imported = storage::disk_migration::Import(on_disk_config, in_memory);
+      const auto archive = storage::disk_migration::Archive(on_disk_config);
+      spdlog::warn(
+          "Database '{}' held data written by the on-disk storage mode, which has been removed. Its {} vertices and "
+          "{} edges now live in memory and are served as IN_MEMORY_TRANSACTIONAL. The original files have been kept, "
+          "unread, at '{}'.",
+          in_memory.name(),
+          imported.vertices,
+          imported.edges,
+          archive.string());
+    }
   }
 
   // Recovery adopts the uuid of the snapshot or WAL it recovered from, which need not be the one the
