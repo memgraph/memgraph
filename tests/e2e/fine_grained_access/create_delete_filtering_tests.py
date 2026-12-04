@@ -669,7 +669,7 @@ def test_repeated_label_name_matches_exactly_deny(switch):
 
 @pytest.mark.parametrize("switch", [False, True])
 def test_repeated_label_name_matches_exactly_grant(switch):
-    _, cursor = exactly_rule_connections(
+    admin, cursor = exactly_rule_connections(
         switch, "GRANT CREATE ON NODES CONTAINING LABELS :B, :C MATCHING EXACTLY TO user;"
     )
     static_denied = error_of(cursor, "CREATE (n:B);")
@@ -677,6 +677,23 @@ def test_repeated_label_name_matches_exactly_grant(switch):
     assert error_of(cursor, "WITH {k: ['B', 'B']} AS m CREATE (n:m.k);") == static_denied
     assert error_of(cursor, "CREATE (n:B:C);") == "<no error>"
     assert error_of(cursor, "WITH {k: ['C', 'B', 'C']} AS m CREATE (n:m.k);") == "<no error>"
+    labels = common.execute_and_fetch_all(admin, "MATCH (n:B) RETURN labels(n);")
+    assert sorted(sorted(row[0]) for row in labels) == [["B", "C"], ["B", "C"]]
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_repeated_label_name_matches_exactly_property_deny(switch):
+    admin, cursor = exactly_rule_connections(
+        switch,
+        "GRANT CREATE, READ, UPDATE, DELETE ON NODES CONTAINING LABELS * TO user;",
+        "GRANT SET PROPERTY {*} ON NODES CONTAINING LABELS * TO user;",
+        "DENY SET PROPERTY {p} ON NODES CONTAINING LABELS :A MATCHING EXACTLY TO user;",
+    )
+    static_create = error_of(cursor, "CREATE (n:A {p: 7});")
+    assert "SET PROPERTY" in static_create
+    assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k {p: 7});") == static_create
+    assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k {q: 7});") == "<no error>"
+    assert common.execute_and_fetch_all(admin, "MATCH (n:A) RETURN properties(n);") == [({"q": 7},)]
 
 
 if __name__ == "__main__":
