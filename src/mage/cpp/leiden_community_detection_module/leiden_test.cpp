@@ -53,6 +53,17 @@ std::unique_ptr<mg_graph::Graph<>> TwoGroups() {
       mg_graph::GraphType::kUndirectedGraph);
 }
 
+TEST(Leiden, HasNothingToSayAboutAGraphWithNoNodes) {
+  // An answer of no communities means the graph had no nodes, which is what
+  // lets a caller report no rows for it rather than a failure. Any other graph
+  // has at least one node and so at least one community.
+  const auto graph = mg_generate::BuildGraph(0, {}, mg_graph::GraphType::kUndirectedGraph);
+
+  const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+  EXPECT_TRUE(hierarchy.empty());
+}
+
 TEST(Leiden, GivesEachNodeOfAGraphWithNoEdgesItsOwnCommunity) {
   // Nothing joins these nodes, so the only grouping there is puts each on its
   // own. Answering for none of them leaves the caller with an error over a
