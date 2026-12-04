@@ -44,7 +44,6 @@ class TransactionQueueMultipleTest : public ::testing::Test {
         memgraph::storage::Config config{};
         config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
         return config;
       }()  // iile
   };

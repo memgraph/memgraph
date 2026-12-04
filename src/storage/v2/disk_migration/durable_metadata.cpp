@@ -38,14 +38,13 @@ constexpr const char *kUniqueConstraintsStr = "unique_constraints";
 
 namespace memgraph::storage {
 
-DurableMetadata::DurableMetadata(const Config &config)
-    : durability_kvstore_(kvstore::KVStore(config.disk.durability_directory)), config_(config) {
-  MG_ASSERT(utils::DirExists(config_.disk.durability_directory),
-            "Durability directory for saving disk metadata does not exist.");
+DurableMetadata::DurableMetadata(const std::filesystem::path &durability_directory)
+    : durability_kvstore_(kvstore::KVStore(durability_directory)) {
+  MG_ASSERT(utils::DirExists(durability_directory), "Durability directory for saving disk metadata does not exist.");
 }
 
 DurableMetadata::DurableMetadata(DurableMetadata &&other) noexcept
-    : durability_kvstore_(std::move(other.durability_kvstore_)), config_(std::move(other.config_)) {}
+    : durability_kvstore_(std::move(other.durability_kvstore_)) {}
 
 void DurableMetadata::UpdateMetaData(uint64_t timestamp, uint64_t vertex_count, uint64_t edge_count) {
   durability_kvstore_.Put(kLastTransactionStartTimeStamp, std::to_string(timestamp));

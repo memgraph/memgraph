@@ -44,7 +44,6 @@ namespace {
 memgraph::storage::Config MakeConfig(const std::filesystem::path &dir) {
   memgraph::storage::Config config{};
   config.durability.storage_directory = dir;
-  config.disk.main_storage_directory = dir / "disk";
   config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
   return config;
 }

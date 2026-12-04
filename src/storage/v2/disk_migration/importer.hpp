@@ -15,8 +15,6 @@
 #include <filesystem>
 #include <string_view>
 
-#include "storage/v2/config.hpp"
-
 namespace memgraph::storage {
 class InMemoryStorage;
 }  // namespace memgraph::storage
@@ -24,6 +22,10 @@ class InMemoryStorage;
 // Reads a graph left behind by the withdrawn on-disk storage mode so it can be served from memory.
 // Read-only: the RocksDB directories are never written to, and the caller archives them once the
 // import succeeds.
+//
+// Every function here takes the database's data directory. The on-disk mode kept its directories
+// directly inside it under fixed names, so they are derived rather than configured, and no caller
+// can point a migration at data the database does not own.
 namespace memgraph::storage::disk_migration {
 
 struct ImportedGraph {
@@ -31,8 +33,8 @@ struct ImportedGraph {
   uint64_t edges{0};
 };
 
-/// Whether the directories named by `config` hold an on-disk graph at all.
-bool HasOnDiskGraph(const Config &config);
+/// Whether `data_directory` holds an on-disk graph at all.
+bool HasOnDiskGraph(const std::filesystem::path &data_directory);
 
 /// Replays that graph into `storage`, preserving vertex and edge gids.
 ///
@@ -40,7 +42,7 @@ bool HasOnDiskGraph(const Config &config);
 /// encoding were handed out by a mapper private to that database, and mean nothing to `storage`.
 ///
 /// @throw utils::BasicException if the on-disk data cannot be read.
-ImportedGraph Import(const Config &config, InMemoryStorage &storage);
+ImportedGraph Import(const std::filesystem::path &data_directory, InMemoryStorage &storage);
 
 /// Moves the imported RocksDB directories under `kArchiveDirectory` inside the data directory and
 /// answers where they went.
@@ -49,7 +51,7 @@ ImportedGraph Import(const Config &config, InMemoryStorage &storage);
 /// any more. Moving them also stops the next startup finding a graph it would import a second time.
 ///
 /// @throw utils::BasicException if a directory cannot be moved.
-std::filesystem::path Archive(const Config &config);
+std::filesystem::path Archive(const std::filesystem::path &data_directory);
 
 constexpr std::string_view kArchiveDirectory = "migrated_on_disk_storage";
 

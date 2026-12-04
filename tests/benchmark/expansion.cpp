@@ -40,7 +40,6 @@ class ExpansionBenchFixture : public benchmark::Fixture {
     repl_state.emplace(std::nullopt);  // No need for a storage directory, since we are not replicating or restoring
     memgraph::storage::Config config{};
     config.durability.storage_directory = data_directory;
-    config.disk.main_storage_directory = data_directory / "disk";
     db_gk.emplace(std::move(config));
     auto db_acc_opt = db_gk->access();
     MG_ASSERT(db_acc_opt, "Failed to access db");
@@ -193,7 +192,6 @@ class HighDegreeExpansionFixture : public benchmark::Fixture {
     repl_state.emplace(std::nullopt);
     memgraph::storage::Config config{};
     config.durability.storage_directory = data_directory;
-    config.disk.main_storage_directory = data_directory / "disk";
     db_gk.emplace(std::move(config));
     auto db_acc_opt = db_gk->access();
     MG_ASSERT(db_acc_opt, "Failed to access db");
@@ -325,7 +323,6 @@ class KShortestBenchFixture : public benchmark::Fixture {
     repl_state.emplace(std::nullopt);
     memgraph::storage::Config config{};
     config.durability.storage_directory = data_directory;
-    config.disk.main_storage_directory = data_directory / "disk";
     db_gk.emplace(std::move(config));
     auto db_acc_opt = db_gk->access();
     MG_ASSERT(db_acc_opt, "Failed to access db");

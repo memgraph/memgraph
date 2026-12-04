@@ -1889,7 +1889,6 @@ TEST(TriggerDefiner, EachExecutionGetsOwnCreatorCopy) {
   }};
   memgraph::storage::Config config;
   config.durability.storage_directory = data_directory;
-  config.disk.main_storage_directory = data_directory / "disk";
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt);

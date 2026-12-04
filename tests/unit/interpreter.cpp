@@ -91,7 +91,6 @@ class InterpreterTest : public ::testing::Test {
         memgraph::storage::Config config{};
         config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
         return config;
       }()  // iile
   };
@@ -2704,7 +2703,6 @@ TYPED_TEST(InterpreterTest, AllowLoadCsvConfig) {
 
     config2.salient.name = memgraph::dbms::kDefaultDB;
     config2.durability.storage_directory = directory_manager.Path();
-    config2.disk.main_storage_directory = config2.durability.storage_directory / "disk";
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state2{
         memgraph::storage::ReplicationStateRootPath(config2)};
