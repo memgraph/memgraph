@@ -51,6 +51,43 @@ that kill the server cannot affect any other result.
 | 4551 | pymgclient holds the GIL across blocking I/O | no `Py_BEGIN_ALLOW_THREADS` anywhere |
 | 4462 | pymgclient has no point case, and its error path asserts the wrong status | `glue.c:527`, `connection-int.c:189` |
 
+## Cross-checked against Neo4j
+
+Run against Neo4j 2026.06.0 community on the same data, for the cases whose
+syntax exists in both engines.
+
+| Case | Memgraph | Neo4j | |
+| --- | --- | --- | --- |
+| 5484 unsorted collect | `[3,4,5,3,4,5,3,4,5]` | `[3,3,3,4,4,4,5,5,5]` | differ |
+| 5483 `DISTINCT COUNT {}` | 3 | 4 | differ |
+| 5483 plain `COUNT {}` | 4 | 4 | agree |
+| 5377 named-path predicate in `WHERE` | 1 row | 0 rows | differ |
+| 5377 same in `RETURN` | 0, 0 | 0, 0 | agree |
+| 4545 simplified `MATCH` form | planner error | plans, no rows | differ |
+| 4757 `round(2.5), round(3.5)` | rejected | `3.0, 4.0` | differ |
+| 4738 datetime overflow | `-1` | `65535` | differ |
+| 4755 `INT64_MIN / -1` | SIGFPE | `-9223372036854775808` | differ |
+| 4755 `INT64_MIN % -1` | SIGFPE | `0` | differ |
+| 5399 undirected self-loop, no edge index | once | once | agree |
+
+Two results are worth keeping in mind. Neo4j does not reject an out-of-range
+year either; it returns the arithmetically correct 65535 where Memgraph wraps to
+-1, so 4738 is about the wrapping rather than about the missing validation.
+And Neo4j wraps `INT64_MIN / -1` to `INT64_MIN` rather than erroring, so a
+wrapping result is defensible for 4755; crashing is not.
+
+**Not cross-checkable.** 5489, 5462, 5439, 5463, 5438, 5400 and 5485 all use
+`*BFS`, `*WSHORTEST` or `*ALLSHORTEST` with inline filter and weight lambdas,
+which has no Neo4j equivalent. Rewriting them into plain Cypher would decide the
+expected answer by assumption, so for these the oracle is that **Memgraph
+contradicts itself**: the same query with `DISTINCT` removed, or under a plain
+`*` expansion, or with one endpoint bound instead of the other, answers
+correctly. Each such case in the suite is paired with that control.
+
+The 5399 row only establishes the expected answer, since Neo4j has no edge-type
+index to compare against; the deviation is Memgraph's indexed plan, which
+returns the self-loop twice.
+
 ## Which cases differ from the reported ones
 
 Most reproductions are the reported query, because it was already small. These
