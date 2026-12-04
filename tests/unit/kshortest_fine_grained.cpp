@@ -17,9 +17,7 @@
 #include <unordered_map>
 
 #include "auth/models.hpp"
-#include "disk_test_utils.hpp"
 #include "license/license.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 #include <gtest/gtest.h>

@@ -10,7 +10,6 @@
 // licenses/APL.txt.
 
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query_plan_common.hpp"
 
@@ -40,7 +39,6 @@
 #include "query/plan/operator.hpp"
 #include "query/virtual_edge.hpp"
 #include "query/virtual_node.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/synchronized.hpp"
@@ -162,9 +160,6 @@ TYPED_TEST(MatchReturnFixture, ScanAllByIdString) {
 }
 
 TYPED_TEST(MatchReturnFixture, ScanAllByEdgeIdString) {
-  if (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Id based edge lookup is not implemented for on-disk storage";
-  }
   auto v1 = this->dba.InsertVertex();
   auto v2 = this->dba.InsertVertex();
   auto edge = this->dba.InsertEdge(&v1, &v2, this->dba.NameToEdgeType("Type"));

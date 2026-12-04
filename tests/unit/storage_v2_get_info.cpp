@@ -83,8 +83,7 @@ class InfoTest : public testing::Test {
 
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> storage;
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage> ? StorageMode::ON_DISK_TRANSACTIONAL
-                                                            : StorageMode::IN_MEMORY_TRANSACTIONAL};
+  StorageMode mode{StorageMode::IN_MEMORY_TRANSACTIONAL};
 };
 
 using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
@@ -95,8 +94,6 @@ TYPED_TEST_SUITE(InfoTest, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(InfoTest, InfoCheck) {
-  constexpr bool is_using_disk_storage = std::is_same_v<TypeParam, memgraph::storage::DiskStorage>;
-
   auto lbl = this->storage->NameToLabel("label");
   auto lbl2 = this->storage->NameToLabel("abc");
   auto lbl3 = this->storage->NameToLabel("3");
@@ -149,24 +146,22 @@ TYPED_TEST(InfoTest, InfoCheck) {
     ASSERT_TRUE(acc->CreateIndex(lbl, {prop2}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  if constexpr (!is_using_disk_storage) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      ASSERT_TRUE(acc->CreateIndex(lbl, {prop, prop2}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
-    {
-      auto acc = this->CreateIndexAccessor();
-      ASSERT_TRUE(acc->CreateIndex(lbl, {prop2, prop}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
+  {
+    auto acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(acc->CreateIndex(lbl, {prop, prop2}).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  {
+    auto acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(acc->CreateIndex(lbl, {prop2, prop}).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
     auto acc = this->DropIndexAccessor();
     ASSERT_TRUE(acc->DropIndex(lbl, {prop}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  if constexpr (!is_using_disk_storage) {
+  {
     auto acc = this->DropIndexAccessor();
     ASSERT_TRUE(acc->DropIndex(lbl, {prop, prop2}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
@@ -206,7 +201,7 @@ TYPED_TEST(InfoTest, InfoCheck) {
   ASSERT_GT(info.disk_usage, 100);  // 1MB < > 100B
   ASSERT_LT(info.disk_usage, 1'000'000);
   ASSERT_EQ(info.label_indices, 1);
-  ASSERT_EQ(info.label_property_indices, is_using_disk_storage ? 1 : 2);
+  ASSERT_EQ(info.label_property_indices, 2);
   ASSERT_EQ(info.text_indices, 0);
   ASSERT_EQ(info.existence_constraints, 0);
   ASSERT_EQ(info.unique_constraints, 2);
