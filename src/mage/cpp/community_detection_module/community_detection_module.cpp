@@ -80,6 +80,9 @@ void LouvainCommunityDetection(mgp_list *args, mgp_graph *memgraph_graph, mgp_re
     return;
   }
   auto *grappolo_graph = static_cast<louvain_alg::GrappoloGraph *>(malloc(sizeof(louvain_alg::GrappoloGraph)));
+  if (grappolo_graph == nullptr) {
+    throw mg_exception::NotEnoughMemoryException();
+  }
   louvain_alg::GetGrappoloSuitableGraph(*grappolo_graph, static_cast<int>(num_threads), louvain_graph);
   const auto communities = louvain_alg::GrappoloCommunityDetection(*grappolo_graph,
                                                                    memgraph_graph,
