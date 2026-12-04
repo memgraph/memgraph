@@ -42,6 +42,8 @@ class PruningBFSRewriteTest : public ::testing::Test {
   /// Knobs the tests vary; defaults describe a plan the rewrite accepts.
   Expression *lower_bound = nullptr;
   bool deduplicates = true;
+  EdgeAtom::Direction direction = EdgeAtom::Direction::OUT;
+  Expression *filter_expression = nullptr;
 
   /// Once -> ScanAll -> ExpandVariable -> `above` -> Distinct -> Produce, where
   /// `above` is built from the expansion by the caller.
@@ -53,13 +55,13 @@ class PruningBFSRewriteTest : public ::testing::Test {
                                               target_sym,
                                               edge_sym,
                                               EdgeAtom::Type::DEPTH_FIRST,
-                                              EdgeAtom::Direction::OUT,
+                                              direction,
                                               std::vector<memgraph::storage::EdgeTypeId>{},
                                               false,
                                               lower_bound,
                                               nullptr,
                                               false,
-                                              ExpansionLambda{inner_edge_sym, inner_node_sym, nullptr},
+                                              ExpansionLambda{inner_edge_sym, inner_node_sym, filter_expression},
                                               std::nullopt,
                                               std::nullopt,
                                               nullptr);
@@ -92,6 +94,13 @@ class PruningBFSRewriteTest : public ::testing::Test {
   /// stripping produces for a written-out bound. Its value is out of the plan's
   /// reach, but it reads no symbol, so the cursor can settle it.
   Expression *SuppliedBound() { return storage.Create<ParameterLookup>(0); }
+
+  /// A lambda predicate over the vertex an expansion arrives at, reading nothing outside the
+  /// lambda, so that what the rewrite makes of it turns on the expansion's direction alone.
+  Expression *ArrivalPredicate() {
+    auto *inner_node = storage.Create<Identifier>("inner_node")->MapTo(inner_node_sym);
+    return storage.Create<PropertyLookup>(inner_node, storage.GetPropertyIx("open"));
+  }
 
   /// A bound read from the row being expanded, which no plan can settle.
   Expression *BoundFromTheRow() {
@@ -223,6 +232,25 @@ TEST_F(PruningBFSRewriteTest, LeavesAnExpansionWhoseBoundIsANonTrivialExpression
 }
 
 TEST_F(PruningBFSRewriteTest, MarksAnExpansionWithNoBoundAtAll) {
+  auto const type = RewrittenType([](auto input) { return input; });
+  EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
+}
+
+TEST_F(PruningBFSRewriteTest, LeavesAnUndirectedExpansionWithAFilterLambda) {
+  direction = EdgeAtom::Direction::BOTH;
+  filter_expression = ArrivalPredicate();
+  auto const type = RewrittenType([](auto input) { return input; });
+  EXPECT_EQ(type, EdgeAtom::Type::DEPTH_FIRST);
+}
+
+TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWithNoFilterLambda) {
+  direction = EdgeAtom::Direction::BOTH;
+  auto const type = RewrittenType([](auto input) { return input; });
+  EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
+}
+
+TEST_F(PruningBFSRewriteTest, MarksADirectedExpansionWithAFilterLambda) {
+  filter_expression = ArrivalPredicate();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }

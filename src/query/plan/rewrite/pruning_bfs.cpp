@@ -237,6 +237,12 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
     // ConstExternalPropertyValue's reach; anything else is left as depth-first.
     if (!BoundIsResolvable(op.lower_bound_)) return true;
 
+    // Crossing edges either way, the cursor settles the source over a walk that doubles back along
+    // the branch it met, and a filter lambda decides arrivals that walk makes but the forward
+    // search never did. Following edges one way doubles back along nothing, so the lambda costs a
+    // directed expansion nothing.
+    if (op.filter_lambda_.expression && op.common_.direction == EdgeAtom::Direction::BOTH) return true;
+
     op.type_ = EdgeAtom::Type::PRUNING_BFS;
     return true;
   }
