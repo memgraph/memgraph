@@ -1376,102 +1376,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
   }
 }
 
-// A reader that rejects a stale entry after a long walk caches its own values for the vertex, so
-// the vertex's other entries, whatever their values, are answered without walking the chain again.
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(IndexTest, LabelPropertyIndexRejectedEntryCachesTheReadersValues) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "DiskStorage keeps no delta-chain cache";
-  }
-
-  // Own storage without GC: a GC cycle would drop the stale entries this test reads.
-  auto config = this->config_;
-  config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
-  auto storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
-
-  LabelId label;
-  PropertyId fixed;
-  PropertyId moving;
-  {
-    auto acc = storage->Access(memgraph::storage::WRITE);
-    label = acc->NameToLabel("L");
-    fixed = acc->NameToProperty("fixed");
-    moving = acc->NameToProperty("moving");
-  }
-  // `moving` is named second but leads the composite index, so its index order differs from id order.
-  auto const single = std::array{PropertyPath{moving}};
-  auto const composite = std::array{PropertyPath{moving}, PropertyPath{fixed}};
-  for (auto const &paths :
-       {PropertiesPaths{PropertyPath{moving}}, PropertiesPaths{PropertyPath{moving}, PropertyPath{fixed}}}) {
-    auto acc = storage->ReadOnlyAccess();
-    ASSERT_NO_ERROR(acc->CreateIndex(label, paths));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-  }
-
-  auto const set_moving = [&](Gid gid, int64_t value) {
-    auto acc = storage->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid, View::OLD);
-    ASSERT_TRUE(vertex.has_value());
-    ASSERT_NO_ERROR(vertex->SetProperty(moving, PropertyValue(value)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-  };
-
-  Gid gid;
-  Vertex *vertex = nullptr;
-  {
-    auto acc = storage->Access(memgraph::storage::WRITE);
-    auto created = acc->CreateVertex();
-    ASSERT_NO_ERROR(created.AddLabel(label));
-    ASSERT_NO_ERROR(created.SetProperty(fixed, PropertyValue(7)));
-    ASSERT_NO_ERROR(created.SetProperty(moving, PropertyValue(1)));
-    gid = created.Gid();
-    vertex = created.vertex_;
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-  }
-  // Two stale entries, moving = 1 and 2, below the value 3 the readers see.
-  set_moving(gid, 2);
-  set_moving(gid, 3);
-
-  auto single_reader = storage->Access(memgraph::storage::READ);
-  auto composite_reader = storage->Access(memgraph::storage::READ);
-  single_reader->GetTransaction()->EnableDeltaChainCache();
-  composite_reader->GetTransaction()->EnableDeltaChainCache();
-
-  // Enough commits after the readers start for their walks to reach the cache threshold.
-  for (auto i = uint64_t{0}; i != FLAGS_delta_chain_cache_threshold; ++i) {
-    set_moving(gid, static_cast<int64_t>(100 + i));
-  }
-
-  auto const count = [](auto &&iterable) {
-    auto n = 0;
-    for (auto it = iterable.begin(); it != iterable.end(); ++it) ++n;
-    return n;
-  };
-  auto const stale = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(1)),
-                                                 memgraph::utils::MakeBoundInclusive(PropertyValue(2)));
-  auto const seen = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(3)),
-                                                memgraph::utils::MakeBoundInclusive(PropertyValue(3)));
-
-  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
-  auto const &single_cache = single_reader->GetTransaction()->manyDeltasCache;
-  auto const single_cached = single_cache.GetProperty(View::OLD, vertex, moving);
-  ASSERT_TRUE(single_cached.has_value());
-  EXPECT_EQ(single_cached->get(), PropertyValue(3));
-  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{seen}, View::OLD)), 1);
-  EXPECT_EQ(count(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
-
-  auto const any = PropertyValueRange::IsNotNull();
-  EXPECT_EQ(count(composite_reader->Vertices(label, composite, std::array{stale, any}, View::OLD)), 0);
-  auto const &composite_cache = composite_reader->GetTransaction()->manyDeltasCache;
-  auto const moving_cached = composite_cache.GetProperty(View::OLD, vertex, moving);
-  auto const fixed_cached = composite_cache.GetProperty(View::OLD, vertex, fixed);
-  ASSERT_TRUE(moving_cached.has_value());
-  ASSERT_TRUE(fixed_cached.has_value());
-  EXPECT_EQ(moving_cached->get(), PropertyValue(3));
-  EXPECT_EQ(fixed_cached->get(), PropertyValue(7));
-  EXPECT_EQ(count(composite_reader->Vertices(label, composite, std::array{seen, any}, View::OLD)), 1);
-}
-
 namespace {
 // An index keeps one entry per write of a key, so a vertex that left a value many times has a run
 // of entries there that differ only in timestamp. kRunLength sizes that run.
@@ -1493,10 +1397,9 @@ std::unique_ptr<Storage> StorageWithoutGc() {
   return std::make_unique<InMemoryStorage>(config);
 }
 
-template <typename TCreate>
-void MakeIndex(Storage &storage, TCreate const &create) {
+void MakeIndex(Storage &storage, LabelId label, PropertiesPaths paths) {
   auto acc = storage.ReadOnlyAccess();
-  ASSERT_TRUE(create(*acc).has_value());
+  ASSERT_NO_ERROR(acc->CreateIndex(label, std::move(paths)));
   ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
 }
 
@@ -1571,6 +1474,88 @@ auto LabelPropertyRange(Storage::Accessor &reader, LabelId label, PropertyId pro
 }
 }  // namespace
 
+// A reader that rejects a stale entry after a long walk caches its own values for the vertex, so
+// the vertex's other entries, whatever their values, are answered without walking the chain again.
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TYPED_TEST(IndexTest, LabelPropertyIndexRejectedEntryCachesTheReadersValues) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "DiskStorage keeps no delta-chain cache";
+  }
+
+  // Own storage without GC: a GC cycle would drop the stale entries this test reads.
+  auto config = this->config_;
+  config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
+  auto storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+
+  LabelId label;
+  PropertyId fixed;
+  PropertyId moving;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    label = acc->NameToLabel("L");
+    fixed = acc->NameToProperty("fixed");
+    moving = acc->NameToProperty("moving");
+  }
+  // `moving` is named second but leads the composite index, so its index order differs from id order.
+  auto const single = std::array{PropertyPath{moving}};
+  auto const composite = std::array{PropertyPath{moving}, PropertyPath{fixed}};
+  MakeIndex(*storage, label, {PropertyPath{moving}});
+  MakeIndex(*storage, label, {PropertyPath{moving}, PropertyPath{fixed}});
+  auto const set_moving = [&](Gid gid, int64_t value) {
+    SetVertexProperty(*storage, gid, moving, PropertyValue(value));
+  };
+
+  Gid gid;
+  Vertex *vertex = nullptr;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto created = acc->CreateVertex();
+    ASSERT_NO_ERROR(created.AddLabel(label));
+    ASSERT_NO_ERROR(created.SetProperty(fixed, PropertyValue(7)));
+    ASSERT_NO_ERROR(created.SetProperty(moving, PropertyValue(1)));
+    gid = created.Gid();
+    vertex = created.vertex_;
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  // Two stale entries, moving = 1 and 2, below the value 3 the readers see.
+  set_moving(gid, 2);
+  set_moving(gid, 3);
+
+  auto single_reader = storage->Access(memgraph::storage::READ);
+  auto composite_reader = storage->Access(memgraph::storage::READ);
+  single_reader->GetTransaction()->EnableDeltaChainCache();
+  composite_reader->GetTransaction()->EnableDeltaChainCache();
+
+  // Enough commits after the readers start for their walks to reach the cache threshold.
+  for (auto i = uint64_t{0}; i != FLAGS_delta_chain_cache_threshold; ++i) {
+    set_moving(gid, static_cast<int64_t>(100 + i));
+  }
+
+  auto const stale = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(1)),
+                                                 memgraph::utils::MakeBoundInclusive(PropertyValue(2)));
+  auto const seen = PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(3)),
+                                                memgraph::utils::MakeBoundInclusive(PropertyValue(3)));
+
+  EXPECT_EQ(CountRows(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
+  auto const &single_cache = single_reader->GetTransaction()->manyDeltasCache;
+  auto const single_cached = single_cache.GetProperty(View::OLD, vertex, moving);
+  ASSERT_TRUE(single_cached.has_value());
+  EXPECT_EQ(single_cached->get(), PropertyValue(3));
+  EXPECT_EQ(CountRows(single_reader->Vertices(label, single, std::array{seen}, View::OLD)), 1);
+  EXPECT_EQ(CountRows(single_reader->Vertices(label, single, std::array{stale}, View::OLD)), 0);
+
+  auto const any = PropertyValueRange::IsNotNull();
+  EXPECT_EQ(CountRows(composite_reader->Vertices(label, composite, std::array{stale, any}, View::OLD)), 0);
+  auto const &composite_cache = composite_reader->GetTransaction()->manyDeltasCache;
+  auto const moving_cached = composite_cache.GetProperty(View::OLD, vertex, moving);
+  auto const fixed_cached = composite_cache.GetProperty(View::OLD, vertex, fixed);
+  ASSERT_TRUE(moving_cached.has_value());
+  ASSERT_TRUE(fixed_cached.has_value());
+  EXPECT_EQ(moving_cached->get(), PropertyValue(3));
+  EXPECT_EQ(fixed_cached->get(), PropertyValue(7));
+  EXPECT_EQ(CountRows(composite_reader->Vertices(label, composite, std::array{seen, any}, View::OLD)), 1);
+}
+
 // A reader checks a run of entries that differ only in timestamp once, not once per entry:
 // a seek over a value a vertex left kRunLength times costs about as much as one it left once.
 TEST(LabelPropertyIndexRejectedRun, ASeekWalksTheChainOncePerRejectedRun) {
@@ -1580,7 +1565,7 @@ TEST(LabelPropertyIndexRejectedRun, ASeekWalksTheChainOncePerRejectedRun) {
   auto const prop = acc->NameToProperty("prop");
   acc.reset();
   auto const gids = CreateLabelledVertices(*storage, label, prop, 2);
-  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  MakeIndex(*storage, label, {PropertyPath{prop}});
   auto const set = [&](Gid gid, int64_t value) { SetVertexProperty(*storage, gid, prop, PropertyValue(value)); };
   auto reader = RunsThenChains(*storage, set, gids[0], gids[1]);
 
@@ -1606,7 +1591,7 @@ TEST(LabelPropertyIndexRejectedRun, ACachingReaderWalksAVertexOnceAcrossDistinct
   Gid const hot = gids[0];
   Gid const unlabelled = gids[1];
   Gid const cold = gids[2];
-  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  MakeIndex(*storage, label, {PropertyPath{prop}});
   for (int i = 0; i < kDistinctValues; ++i) {
     SetVertexProperty(*storage, hot, prop, PropertyValue(1000 + i));
     SetVertexProperty(*storage, unlabelled, prop, PropertyValue(2000 + i));
@@ -1658,7 +1643,7 @@ TEST(LabelPropertyIndexRejectedRun, ARangeChecksAVertexAgainAtItsNextValue) {
   auto const label = acc->NameToLabel("label");
   auto const prop = acc->NameToProperty("prop");
   acc.reset();
-  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  MakeIndex(*storage, label, {PropertyPath{prop}});
   auto const gid = CreateLabelledVertices(*storage, label, prop, 1)[0];
   SetVertexProperty(*storage, gid, prop, PropertyValue(1));
   SetVertexProperty(*storage, gid, prop, PropertyValue(2));
@@ -1691,7 +1676,7 @@ TEST(LabelPropertyIndexRejectedRun, ZonesAtOneInstantAndOffsetAreSeparateRuns) {
   auto const label = acc->NameToLabel("label");
   auto const prop = acc->NameToProperty("prop");
   acc.reset();
-  MakeIndex(*storage, [&](auto &index_acc) { return index_acc.CreateIndex(label, {PropertyPath{prop}}); });
+  MakeIndex(*storage, label, {PropertyPath{prop}});
   auto const gid = CreateLabelledVertices(*storage, label, prop, 1)[0];
   SetVertexProperty(*storage, gid, prop, berlin);
   SetVertexProperty(*storage, gid, prop, paris);
