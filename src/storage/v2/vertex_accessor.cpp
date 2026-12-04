@@ -57,12 +57,12 @@ struct EdgeReplayScan {
   bool replays_edges{false};
 };
 
-// What the replay for (transaction, delta, view) will do: how many deltas it applies, and whether any is an edge
-// delta of direction `dir`.
+// What the replay for (transaction, delta, coordinate) will do: how many deltas it applies, and whether any is an
+// edge delta of direction `dir`.
 template <EdgeDirection dir>
-EdgeReplayScan ScanEdgeReplay(Transaction const *transaction, Delta const *delta, View view) {
+EdgeReplayScan ScanEdgeReplay(Transaction const *transaction, Delta const *delta, BeforeCommand coordinate) {
   bool replays = false;
-  auto const n_applied = ApplyDeltasForRead(transaction, delta, view, [&replays](const Delta &d) {
+  auto const n_applied = ApplyDeltasForRead(transaction, delta, coordinate, [&replays](const Delta &d) {
     if constexpr (dir == EdgeDirection::IN) {
       replays |= d.action == Delta::Action::ADD_IN_EDGE || d.action == Delta::Action::REMOVE_IN_EDGE;
     } else {
@@ -142,7 +142,7 @@ class VertexReadLock {
 }  // namespace
 
 namespace detail {
-std::pair<bool, bool> IsVisible(Vertex const *vertex, Transaction const *transaction, View view) {
+std::pair<bool, bool> IsVisible(Vertex const *vertex, Transaction const *transaction, BeforeCommand coordinate) {
   bool exists = true;
   bool deleted = false;
   Delta *delta = nullptr;
@@ -162,12 +162,12 @@ std::pair<bool, bool> IsVisible(Vertex const *vertex, Transaction const *transac
 
     if (useCache) {
       auto const &cache = transaction->manyDeltasCache;
-      auto existsRes = cache.GetExists(view, vertex);
-      auto deletedRes = cache.GetDeleted(view, vertex);
+      auto existsRes = cache.GetExists(coordinate, vertex);
+      auto deletedRes = cache.GetDeleted(coordinate, vertex);
       if (existsRes && deletedRes) return {*existsRes, *deletedRes};
     }
 
-    auto const n_processed = ApplyDeltasForRead(transaction, delta, view, [&](const Delta &delta) {
+    auto const n_processed = ApplyDeltasForRead(transaction, delta, coordinate, [&](const Delta &delta) {
       // clang-format off
       DeltaDispatch(delta, utils::ChainedOverloaded{
           Deleted_ActionMethod(deleted),
@@ -178,8 +178,8 @@ std::pair<bool, bool> IsVisible(Vertex const *vertex, Transaction const *transac
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction->manyDeltasCache;
-      cache.StoreExists(view, vertex, exists);
-      cache.StoreDeleted(view, vertex, deleted);
+      cache.StoreExists(coordinate, vertex, exists);
+      cache.StoreDeleted(coordinate, vertex, deleted);
     }
   }
 
@@ -188,21 +188,21 @@ std::pair<bool, bool> IsVisible(Vertex const *vertex, Transaction const *transac
 }  // namespace detail
 
 std::optional<VertexAccessor> VertexAccessor::Create(Vertex *vertex, Storage *storage, Transaction *transaction,
-                                                     View view) {
-  if (const auto [exists, deleted] = detail::IsVisible(vertex, transaction, view); !exists || deleted) {
+                                                     BeforeCommand coordinate) {
+  if (const auto [exists, deleted] = detail::IsVisible(vertex, transaction, coordinate); !exists || deleted) {
     return std::nullopt;
   }
 
   return VertexAccessor{vertex, storage, transaction};
 }
 
-bool VertexAccessor::IsVisible(const Vertex *vertex, const Transaction *transaction, View view) {
-  const auto [exists, deleted] = detail::IsVisible(vertex, transaction, view);
+bool VertexAccessor::IsVisible(const Vertex *vertex, const Transaction *transaction, BeforeCommand coordinate) {
+  const auto [exists, deleted] = detail::IsVisible(vertex, transaction, coordinate);
   return exists && !deleted;
 }
 
-bool VertexAccessor::IsVisible(View view) const {
-  const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, view);
+bool VertexAccessor::IsVisible(BeforeCommand coordinate) const {
+  const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, coordinate);
   return exists && (for_deleted_ || !deleted);
 }
 
@@ -343,7 +343,7 @@ Result<bool> VertexAccessor::RemoveLabel(LabelId label) {
   return true;
 }
 
-Result<bool> VertexAccessor::HasLabel(LabelId label, View view) const {
+Result<bool> VertexAccessor::HasLabel(LabelId label, BeforeCommand coordinate) const {
   bool exists = true;
   bool deleted = false;
   bool has_label = false;
@@ -364,11 +364,12 @@ Result<bool> VertexAccessor::HasLabel(LabelId label, View view) const {
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resLabel = cache.GetHasLabel(view, vertex_, label); resLabel) return {resLabel.value()};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resLabel = cache.GetHasLabel(coordinate, vertex_, label); resLabel) return {resLabel.value()};
     }
 
-    auto const n_processed = ApplyDeltasForRead(transaction_, delta, view, [&, label](const Delta &delta) {
+    auto const n_processed = ApplyDeltasForRead(transaction_, delta, coordinate, [&, label](const Delta &delta) {
       // clang-format off
       DeltaDispatch(delta, utils::ChainedOverloaded{
         Deleted_ActionMethod(deleted),
@@ -380,9 +381,9 @@ Result<bool> VertexAccessor::HasLabel(LabelId label, View view) const {
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      cache.StoreHasLabel(view, vertex_, label, has_label);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      cache.StoreHasLabel(coordinate, vertex_, label, has_label);
     }
   }
 
@@ -391,7 +392,7 @@ Result<bool> VertexAccessor::HasLabel(LabelId label, View view) const {
   return has_label;
 }
 
-Result<bool> VertexAccessor::HasAnyLabel(View view) const {
+Result<bool> VertexAccessor::HasAnyLabel(BeforeCommand coordinate) const {
   bool deleted = false;
   bool has_any_label = false;
   Delta const *delta = nullptr;
@@ -406,7 +407,7 @@ Result<bool> VertexAccessor::HasAnyLabel(View view) const {
   // A delta adds or removes one named label, so which labels survive it decides whether any does: there is
   // no answer short of the set itself.
   if (delta && transaction_->isolation_level != IsolationLevel::READ_UNCOMMITTED) {
-    auto labels = Labels(view);
+    auto labels = Labels(coordinate);
     if (!labels) return std::unexpected{labels.error()};
     return !labels->empty();
   }
@@ -415,7 +416,7 @@ Result<bool> VertexAccessor::HasAnyLabel(View view) const {
   return has_any_label;
 }
 
-Result<VertexKey> VertexAccessor::Labels(View view) const {
+Result<VertexKey> VertexAccessor::Labels(BeforeCommand coordinate) const {
   bool exists = true;
   bool deleted = false;
   VertexKey labels;
@@ -436,11 +437,12 @@ Result<VertexKey> VertexAccessor::Labels(View view) const {
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resLabels = cache.GetLabels(view, vertex_); resLabels) return {*resLabels};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resLabels = cache.GetLabels(coordinate, vertex_); resLabels) return {*resLabels};
     }
 
-    auto const n_processed = ApplyDeltasForRead(transaction_, delta, view, [&](const Delta &delta) {
+    auto const n_processed = ApplyDeltasForRead(transaction_, delta, coordinate, [&](const Delta &delta) {
       // clang-format off
       DeltaDispatch(delta, utils::ChainedOverloaded{
         Deleted_ActionMethod(deleted),
@@ -452,9 +454,9 @@ Result<VertexKey> VertexAccessor::Labels(View view) const {
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      cache.StoreLabels(view, vertex_, labels);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      cache.StoreLabels(coordinate, vertex_, labels);
     }
   }
 
@@ -736,7 +738,8 @@ Result<std::map<PropertyId, PropertyValue>> VertexAccessor::ClearProperties() {
 }
 
 template <bool kCompact, typename OnLocked>
-Result<PropertyValue> VertexAccessor::GetPropertyImpl(PropertyId property, View view, OnLocked &&on_locked) const {
+Result<PropertyValue> VertexAccessor::GetPropertyImpl(PropertyId property, BeforeCommand coordinate,
+                                                      OnLocked &&on_locked) const {
   constexpr bool kHook = !std::is_null_pointer_v<std::remove_cvref_t<OnLocked>>;
   static_assert(kCompact || !kHook);
   bool exists = true;
@@ -768,12 +771,13 @@ Result<PropertyValue> VertexAccessor::GetPropertyImpl(PropertyId property, View 
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resProperty = cache.GetProperty(view, vertex_, property); resProperty) return {*resProperty};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resProperty = cache.GetProperty(coordinate, vertex_, property); resProperty) return {*resProperty};
     }
 
     auto const n_processed =
-        ApplyDeltasForRead(transaction_, delta, view, [&exists, &deleted, &value, property](const Delta &delta) {
+        ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &value, property](const Delta &delta) {
           // clang-format off
           DeltaDispatch(delta, utils::ChainedOverloaded{
             Deleted_ActionMethod(deleted),
@@ -785,10 +789,10 @@ Result<PropertyValue> VertexAccessor::GetPropertyImpl(PropertyId property, View 
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
       // Embeddings are not cached: it would pin O(dim) floats per vertex for the whole transaction.
-      if (!(kCompact && value.IsVectorIndexId())) cache.StoreProperty(view, vertex_, property, value);
+      if (!(kCompact && value.IsVectorIndexId())) cache.StoreProperty(coordinate, vertex_, property, value);
     }
   }
 
@@ -798,55 +802,28 @@ Result<PropertyValue> VertexAccessor::GetPropertyImpl(PropertyId property, View 
 }
 
 Result<PropertyValue> VertexAccessor::GetProperty(PropertyId property, View view) const {
-  return GetPropertyImpl<false>(property, view, nullptr);
+  return GetPropertyImpl<false>(property, CoordinateOf(transaction_, view), nullptr);
 }
 
 Result<PropertyValue> VertexAccessor::GetProperty(PropertyId property, BeforeCommand coordinate) const {
-  bool exists = true;
-  bool deleted = false;
-  Delta *delta = nullptr;
-  VertexReadLock read_lock{vertex_};
-  auto value = [&]() -> PropertyValue {
-    auto const guard = read_lock.AcquireLock();
-    deleted = vertex_->deleted();
-    delta = vertex_->delta();
-    return vertex_->properties.GetProperty(
-        property,
-        IndexedPropertyDecoder<Vertex>{
-            .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = vertex_});
-  }();
-
-  if (delta && transaction_->isolation_level != IsolationLevel::READ_UNCOMMITTED) [[unlikely]] {
-    ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &value, property](const Delta &delta) {
-      // clang-format off
-      DeltaDispatch(delta, utils::ChainedOverloaded{
-        Deleted_ActionMethod(deleted),
-        Exists_ActionMethod(exists),
-        PropertyValue_ActionMethod(value, property)
-      });
-      // clang-format on
-    });
-  }
-
-  if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
-  if (!for_deleted_ && deleted) return std::unexpected{Error::DELETED_OBJECT};
-  return std::move(value);
+  return GetPropertyImpl<false>(property, coordinate, nullptr);
 }
 
 Result<PropertyValue> VertexAccessor::GetPropertyCompact(PropertyId property, View view) const {
-  return GetPropertyImpl<true>(property, view, nullptr);
+  return GetPropertyImpl<true>(property, CoordinateOf(transaction_, view), nullptr);
 }
 
 bool VertexAccessor::GetVectorInto(PropertyId property, View view, std::vector<float> &out) const {
   // Only the live ref (empty list) may read the index, which is correct only for the live value; delta refs carry
   // their own floats. The index is read speculatively under the vertex lock and kept only if the live ref survives.
   bool live_read_ok = false;
-  const auto maybe_value = GetPropertyImpl<true>(property, view, [&](const PropertyValue &raw) {
-    if (!raw.IsVectorIndexId() || !raw.ValueVectorIndexList().empty()) return;
-    const auto &ids = raw.ValueVectorIndexIds();
-    if (ids.empty()) return;
-    live_read_ok = storage_->indices_.vector_index_.GetVectorInto(vertex_, ids[0], out);
-  });
+  const auto maybe_value =
+      GetPropertyImpl<true>(property, CoordinateOf(transaction_, view), [&](const PropertyValue &raw) {
+        if (!raw.IsVectorIndexId() || !raw.ValueVectorIndexList().empty()) return;
+        const auto &ids = raw.ValueVectorIndexIds();
+        if (ids.empty()) return;
+        live_read_ok = storage_->indices_.vector_index_.GetVectorInto(vertex_, ids[0], out);
+      });
   if (!maybe_value) return false;
   if (maybe_value->IsVectorIndexId()) {
     if (const auto &floats = maybe_value->ValueVectorIndexList(); !floats.empty()) {
@@ -884,7 +861,7 @@ Result<uint64_t> VertexAccessor::GetPropertySize(PropertyId property, View view)
 };
 
 template <bool kCompact>
-Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesImpl(View view) const {
+Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesImpl(BeforeCommand coordinate) const {
   bool exists = true;
   bool deleted = false;
   std::map<PropertyId, PropertyValue> properties;
@@ -910,12 +887,13 @@ Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesImpl(View 
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resProperties = cache.GetProperties(view, vertex_); resProperties) return {*resProperties};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resProperties = cache.GetProperties(coordinate, vertex_); resProperties) return {*resProperties};
     }
 
     auto const n_processed =
-        ApplyDeltasForRead(transaction_, delta, view, [&exists, &deleted, &properties](const Delta &delta) {
+        ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &properties](const Delta &delta) {
           // clang-format off
           DeltaDispatch(delta, utils::ChainedOverloaded{
             Deleted_ActionMethod(deleted),
@@ -927,15 +905,15 @@ Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesImpl(View 
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
       if constexpr (kCompact) {
         // A cached entry fixes one mode (floats vs. index ids) and would hand the wrong form to a read in the other.
         const bool has_embedding =
             std::ranges::any_of(properties, [](const auto &kv) { return kv.second.IsVectorIndexId(); });
-        if (!has_embedding) cache.StoreProperties(view, vertex_, properties);
+        if (!has_embedding) cache.StoreProperties(coordinate, vertex_, properties);
       } else {
-        cache.StoreProperties(view, vertex_, properties);
+        cache.StoreProperties(coordinate, vertex_, properties);
       }
     }
   }
@@ -945,12 +923,41 @@ Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesImpl(View 
   return std::move(properties);
 }
 
+// The view spellings name one of the two coordinates adjacent to the transaction's command. Every
+// read below resolves the view once and then works only in coordinates.
+std::optional<VertexAccessor> VertexAccessor::Create(Vertex *vertex, Storage *storage, Transaction *transaction,
+                                                     View view) {
+  return Create(vertex, storage, transaction, CoordinateOf(transaction, view));
+}
+
+bool VertexAccessor::IsVisible(const Vertex *vertex, const Transaction *transaction, View view) {
+  return IsVisible(vertex, transaction, CoordinateOf(transaction, view));
+}
+
+bool VertexAccessor::IsVisible(View view) const { return IsVisible(CoordinateOf(transaction_, view)); }
+
+Result<bool> VertexAccessor::HasLabel(LabelId label, View view) const {
+  return HasLabel(label, CoordinateOf(transaction_, view));
+}
+
+Result<bool> VertexAccessor::HasAnyLabel(View view) const { return HasAnyLabel(CoordinateOf(transaction_, view)); }
+
+Result<VertexKey> VertexAccessor::Labels(View view) const { return Labels(CoordinateOf(transaction_, view)); }
+
+Result<size_t> VertexAccessor::InDegree(View view) const { return InDegree(CoordinateOf(transaction_, view)); }
+
+Result<size_t> VertexAccessor::OutDegree(View view) const { return OutDegree(CoordinateOf(transaction_, view)); }
+
 Result<std::map<PropertyId, PropertyValue>> VertexAccessor::Properties(View view) const {
-  return PropertiesImpl<false>(view);
+  return Properties(CoordinateOf(transaction_, view));
+}
+
+Result<std::map<PropertyId, PropertyValue>> VertexAccessor::Properties(BeforeCommand coordinate) const {
+  return PropertiesImpl<false>(coordinate);
 }
 
 Result<std::map<PropertyId, PropertyValue>> VertexAccessor::PropertiesCompact(View view) const {
-  return PropertiesImpl<true>(view);
+  return PropertiesImpl<true>(CoordinateOf(transaction_, view));
 }
 
 std::vector<PropertyId> VertexAccessor::VectorIndexedProperties(std::span<LabelId const> labels) const {
@@ -959,7 +966,7 @@ std::vector<PropertyId> VertexAccessor::VectorIndexedProperties(std::span<LabelI
 
 template <EmbeddingRead kEmbeddings>
 Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
-                                                std::span<PropertyValue> out, View view) const {
+                                                std::span<PropertyValue> out, BeforeCommand coordinate) const {
   MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
   MG_ASSERT(std::ranges::all_of(ordered_properties.paths(), [](PropertyPath const &path) { return path.size() == 1; }),
             "Replaying a property delta over a set of paths handles only single-property paths");
@@ -989,11 +996,12 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
     }
 
     auto const n_processed =
-        ApplyDeltasForRead(transaction_, delta, view, [&exists, &deleted, paths, out](const Delta &delta) {
+        ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, paths, out](const Delta &delta) {
           // clang-format off
           DeltaDispatch(delta, utils::ChainedOverloaded{
             Deleted_ActionMethod(deleted),
@@ -1005,8 +1013,8 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
     }
   }
 
@@ -1017,11 +1025,24 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
 
 // Two ways to treat an embedding and no others, so callers in other translation units get both from
 // here rather than the body.
+template <EmbeddingRead kEmbeddings>
+Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
+                                                std::span<PropertyValue> out, View view) const {
+  return ReadPropertyValues<kEmbeddings>(ordered_properties, out, CoordinateOf(transaction_, view));
+}
+
 template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Value>(OrderedPropertyPaths const &,
                                                                                std::span<PropertyValue>, View) const;
 template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
                                                                                    std::span<PropertyValue>,
                                                                                    View) const;
+
+template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Value>(OrderedPropertyPaths const &,
+                                                                               std::span<PropertyValue>,
+                                                                               BeforeCommand) const;
+template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
+                                                                                   std::span<PropertyValue>,
+                                                                                   BeforeCommand) const;
 
 auto VertexAccessor::BuildResultOutEdges(edge_store const &out_edges) const {
   auto ret = std::vector<EdgeAccessor>{};
@@ -1083,7 +1104,7 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
   /// in memory storage should be checked only if something exists before loading from the disk.
   if (transaction_->IsDiskStorage()) [[unlikely]] {
     auto *disk_storage = static_cast<DiskStorage *>(storage_);
-    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, view);
+    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, CoordinateOf(transaction_, view));
     if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
     if (deleted) return std::unexpected{Error::DELETED_OBJECT};
     bool const edges_modified_in_tx = !vertex_->in_edges.empty();
@@ -1103,6 +1124,7 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
   auto in_edges = edge_store{};
   Delta *delta = nullptr;
   bool defer_hops = false;
+  auto const coordinate = CoordinateOf(transaction_, view);
   std::size_t replayed_n = 0;
   // The full replayed list, when the many-deltas cache already holds it.
   Edges const *cached_full = nullptr;
@@ -1120,11 +1142,13 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
       // it or it is worth caching.
       auto const cacheable = delta && transaction_->UseCache();
       if (cacheable) {
-        if (auto const hit = transaction_->manyDeltasCache.GetInEdges(view, vertex_, nullptr, kNoEdgeTypes); hit)
+        if (auto const hit = transaction_->manyDeltasCache.GetInEdges(
+                CoordinateOf(transaction_, view), vertex_, nullptr, kNoEdgeTypes);
+            hit)
           cached_full = &hit->get();
       }
       if (!cached_full) {
-        auto const scan = ScanEdgeReplay<EdgeDirection::IN>(transaction_, delta, view);
+        auto const scan = ScanEdgeReplay<EdgeDirection::IN>(transaction_, delta, CoordinateOf(transaction_, view));
         defer_hops = scan.replays_edges || (cacheable && scan.n_applied >= FLAGS_delta_chain_cache_threshold);
       }
     }
@@ -1147,18 +1171,19 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
       if (cached_full) {
         // The entry is the full list, so charging the budget over it counts what the live list would have.
         // Its replay, which would have set these, is skipped.
-        deleted = cache.GetDeleted(view, vertex_).value_or(false);
+        deleted = cache.GetDeleted(coordinate, vertex_).value_or(false);
         if (edge_types.empty() && !destination) {
           expanded_count = HandleExpansionsWithoutEdgeTypes(in_edges, *cached_full, hops_limit);
         } else {
           expanded_count = HandleExpansionsWithEdgeTypes(in_edges, *cached_full, edge_types, destination, hops_limit);
         }
       } else if (!hops_used) {
-        if (auto resInEdges = cache.GetInEdges(view, vertex_, destination_vertex, edge_types); resInEdges)
+        if (auto resInEdges = cache.GetInEdges(coordinate, vertex_, destination_vertex, edge_types); resInEdges)
           return EdgesVertexAccessorResult{
               .edges = ExpandedEdges{*resInEdges, vertex_, storage_, transaction_, EdgeDirection::IN},
               .expanded_count = expanded_count};
@@ -1183,9 +1208,9 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
 
     if (useCache && !cached_full && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      if (!defer_hops) cache.StoreInEdges(view, vertex_, destination_vertex, edge_types, in_edges);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      if (!defer_hops) cache.StoreInEdges(coordinate, vertex_, destination_vertex, edge_types, in_edges);
     }
     replayed_n = n_processed;
   }
@@ -1203,7 +1228,8 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
       expanded_count = HandleExpansionsWithEdgeTypes(projected, in_edges, edge_types, destination, hops_limit);
     }
     if (transaction_->UseCache() && replayed_n >= FLAGS_delta_chain_cache_threshold) {
-      transaction_->manyDeltasCache.StoreInEdges(view, vertex_, nullptr, {}, std::move(in_edges));
+      transaction_->manyDeltasCache.StoreInEdges(
+          CoordinateOf(transaction_, view), vertex_, nullptr, {}, std::move(in_edges));
     }
     in_edges = std::move(projected);
   }
@@ -1228,7 +1254,7 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
   std::vector<EdgeAccessor> disk_edges{};
   if (transaction_->IsDiskStorage()) [[unlikely]] {
     auto *disk_storage = static_cast<DiskStorage *>(storage_);
-    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, view);
+    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, CoordinateOf(transaction_, view));
     if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
     if (deleted) return std::unexpected{Error::DELETED_OBJECT};
     bool edges_modified_in_tx = !vertex_->out_edges.empty();
@@ -1248,6 +1274,7 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
   bool deleted = false;
   auto out_edges = edge_store{};
   Delta *delta = nullptr;
+  auto const coordinate = CoordinateOf(transaction_, view);
   bool defer_hops = false;
   std::size_t replayed_n = 0;
   // The full replayed list, when the many-deltas cache already holds it.
@@ -1266,11 +1293,13 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
       // it or it is worth caching.
       auto const cacheable = delta && transaction_->UseCache();
       if (cacheable) {
-        if (auto const hit = transaction_->manyDeltasCache.GetOutEdges(view, vertex_, nullptr, kNoEdgeTypes); hit)
+        if (auto const hit = transaction_->manyDeltasCache.GetOutEdges(
+                CoordinateOf(transaction_, view), vertex_, nullptr, kNoEdgeTypes);
+            hit)
           cached_full = &hit->get();
       }
       if (!cached_full) {
-        auto const scan = ScanEdgeReplay<EdgeDirection::OUT>(transaction_, delta, view);
+        auto const scan = ScanEdgeReplay<EdgeDirection::OUT>(transaction_, delta, CoordinateOf(transaction_, view));
         defer_hops = scan.replays_edges || (cacheable && scan.n_applied >= FLAGS_delta_chain_cache_threshold);
       }
     }
@@ -1294,18 +1323,19 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
       if (cached_full) {
         // The entry is the full list, so charging the budget over it counts what the live list would have.
         // Its replay, which would have set these, is skipped.
-        deleted = cache.GetDeleted(view, vertex_).value_or(false);
+        deleted = cache.GetDeleted(coordinate, vertex_).value_or(false);
         if (edge_types.empty() && !destination) {
           expanded_count = HandleExpansionsWithoutEdgeTypes(out_edges, *cached_full, hops_limit);
         } else {
           expanded_count = HandleExpansionsWithEdgeTypes(out_edges, *cached_full, edge_types, destination, hops_limit);
         }
       } else if (!hops_used) {
-        if (auto resOutEdges = cache.GetOutEdges(view, vertex_, dst_vertex, edge_types); resOutEdges)
+        if (auto resOutEdges = cache.GetOutEdges(coordinate, vertex_, dst_vertex, edge_types); resOutEdges)
           return EdgesVertexAccessorResult{
               .edges = ExpandedEdges{*resOutEdges, vertex_, storage_, transaction_, EdgeDirection::OUT},
               .expanded_count = expanded_count};
@@ -1330,9 +1360,9 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
 
     if (useCache && !cached_full && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      if (!defer_hops) cache.StoreOutEdges(view, vertex_, dst_vertex, edge_types, out_edges);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      if (!defer_hops) cache.StoreOutEdges(coordinate, vertex_, dst_vertex, edge_types, out_edges);
     }
     replayed_n = n_processed;
   }
@@ -1350,7 +1380,8 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
       expanded_count = HandleExpansionsWithEdgeTypes(projected, out_edges, edge_types, destination, hops_limit);
     }
     if (transaction_->UseCache() && replayed_n >= FLAGS_delta_chain_cache_threshold) {
-      transaction_->manyDeltasCache.StoreOutEdges(view, vertex_, nullptr, {}, std::move(out_edges));
+      transaction_->manyDeltasCache.StoreOutEdges(
+          CoordinateOf(transaction_, view), vertex_, nullptr, {}, std::move(out_edges));
     }
     out_edges = std::move(projected);
   }
@@ -1365,10 +1396,10 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
       .expanded_count = expanded_count};
 }
 
-Result<size_t> VertexAccessor::InDegree(View view) const {
+Result<size_t> VertexAccessor::InDegree(BeforeCommand coordinate) const {
   std::vector<EdgeAccessor> disk_edges{};
   if (transaction_->IsDiskStorage()) {
-    auto res = InEdges(view);
+    auto res = InEdges(ViewOf(transaction_, coordinate));
     if (res) {
       return res->edges.size();
     }
@@ -1395,12 +1426,13 @@ Result<size_t> VertexAccessor::InDegree(View view) const {
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resInDegree = cache.GetInDegree(view, vertex_); resInDegree) return {*resInDegree};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resInDegree = cache.GetInDegree(coordinate, vertex_); resInDegree) return {*resInDegree};
     }
 
     auto const n_processed =
-        ApplyDeltasForRead(transaction_, delta, view, [&exists, &deleted, &degree](const Delta &delta) {
+        ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &degree](const Delta &delta) {
           // clang-format off
           DeltaDispatch(delta, utils::ChainedOverloaded{
             Deleted_ActionMethod(deleted),
@@ -1412,9 +1444,9 @@ Result<size_t> VertexAccessor::InDegree(View view) const {
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      cache.StoreInDegree(view, vertex_, degree);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      cache.StoreInDegree(coordinate, vertex_, degree);
     }
   }
 
@@ -1423,9 +1455,9 @@ Result<size_t> VertexAccessor::InDegree(View view) const {
   return degree;
 }
 
-Result<size_t> VertexAccessor::OutDegree(View view) const {
+Result<size_t> VertexAccessor::OutDegree(BeforeCommand coordinate) const {
   if (transaction_->IsDiskStorage()) {
-    auto res = OutEdges(view);
+    auto res = OutEdges(ViewOf(transaction_, coordinate));
     if (res) {
       return res->edges.size();
     }
@@ -1452,12 +1484,13 @@ Result<size_t> VertexAccessor::OutDegree(View view) const {
     auto const useCache = transaction_->UseCache();
     if (useCache) {
       auto const &cache = transaction_->manyDeltasCache;
-      if (auto resError = HasError(view, cache, vertex_, for_deleted_); resError) return std::unexpected{*resError};
-      if (auto resOutDegree = cache.GetOutDegree(view, vertex_); resOutDegree) return {*resOutDegree};
+      if (auto resError = HasError(coordinate, cache, vertex_, for_deleted_); resError)
+        return std::unexpected{*resError};
+      if (auto resOutDegree = cache.GetOutDegree(coordinate, vertex_); resOutDegree) return {*resOutDegree};
     }
 
     auto const n_processed =
-        ApplyDeltasForRead(transaction_, delta, view, [&exists, &deleted, &degree](const Delta &delta) {
+        ApplyDeltasForRead(transaction_, delta, coordinate, [&exists, &deleted, &degree](const Delta &delta) {
           // clang-format off
           DeltaDispatch(delta, utils::ChainedOverloaded{
             Deleted_ActionMethod(deleted),
@@ -1469,9 +1502,9 @@ Result<size_t> VertexAccessor::OutDegree(View view) const {
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction_->manyDeltasCache;
-      cache.StoreExists(view, vertex_, exists);
-      cache.StoreDeleted(view, vertex_, deleted);
-      cache.StoreOutDegree(view, vertex_, degree);
+      cache.StoreExists(coordinate, vertex_, exists);
+      cache.StoreDeleted(coordinate, vertex_, deleted);
+      cache.StoreOutDegree(coordinate, vertex_, degree);
     }
   }
 
