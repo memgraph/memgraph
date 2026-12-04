@@ -60,6 +60,11 @@ class DiskStorage final : public Storage {
     explicit DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                           utils::ResourceLockGuard guard);
 
+    /// A borrower; see Storage::Accessor::BorrowHold.
+    DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
+    void BeginDiskTransaction(DiskStorage *storage);
+
    public:
     DiskAccessor(const DiskAccessor &) = delete;
     DiskAccessor &operator=(const DiskAccessor &) = delete;
@@ -69,6 +74,10 @@ class DiskStorage final : public Storage {
 
     ~DiskAccessor() override;
 
+   protected:
+    void EndTransaction() override;
+
+   public:
     VertexAccessor CreateVertex() override;
 
     std::optional<VertexAccessor> FindVertex(Gid gid, View view) override;
@@ -335,7 +344,8 @@ class DiskStorage final : public Storage {
     std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) override;
 
     // NOLINTNEXTLINE(google-default-arguments)
-    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) override;
+    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                 std::function<void()> const &after_commit) override;
 
     void UpdateObjectsCountOnAbort();
 
@@ -647,6 +657,9 @@ class DiskStorage final : public Storage {
   DurableMetadata *GetDurableMetadata() { return &durable_metadata_; }
 
  private:
+  std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
+                                         std::optional<IsolationLevel> override_isolation_level) override;
+
   void LoadPersistingMetadataInfo();
 
   uint64_t GetDiskSpaceUsage() const;

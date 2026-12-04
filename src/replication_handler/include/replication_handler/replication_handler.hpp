@@ -18,6 +18,7 @@
 
 #include "dbms/dbms_handler.hpp"
 #include "flags/experimental.hpp"
+#include "metrics/replication_health.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "parameters/parameters.hpp"
 #include "replication/include/replication/state.hpp"
@@ -106,7 +107,7 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
     return DbInfo{{dbms_handler.Get()->config().salient}, system.LastCommittedSystemTimestamp(), {}};
   });
   try {
-    metrics::ScopedHistogramTimer const timer{metrics::Metrics().global.system_recovery_rpc_seconds};
+    metrics::ScopedHistogramTimer const timer{client.metrics_.handles().system_recovery_rpc_seconds.get()};
     auto const params_snapshot = parameters.GetSnapshotForRecovery();
 #ifdef MG_ENTERPRISE
     auth::Auth::Config auth_config;
@@ -214,8 +215,12 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
   auto GetRole() const -> replication_coordination_glue::ReplicationRole override;
   bool IsMain() const override;
   bool IsReplica() const override;
+  bool IsMainWriteable() const override;
 
   auto ShowReplicas() const -> std::expected<query::ReplicasInfos, query::ShowReplicaError> override;
+
+  // Empty when the replication state, the dbms handler, or a replica's state is locked.
+  auto GetReplicationHealth() const -> std::optional<metrics::ReplicationHealth>;
 
   auto GetReplState() const { return repl_state_.ReadLock(); }
 

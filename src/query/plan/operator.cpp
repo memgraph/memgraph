@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/plan/operator.hpp"
+#include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
 #include "query/relations/comparability.hpp"
@@ -68,6 +69,7 @@
 #include "query/procedure/module.hpp"
 #include "query/trigger_context.hpp"
 #include "query/typed_value.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_iterator.hpp"
 #include "storage/v2/property_value.hpp"
@@ -539,6 +541,14 @@ void HandlePeriodicCommitError(const storage::StorageManipulationError &error) {
         }
       },
       error);
+}
+
+void CommitBatch(ExecutionContext &context) {
+  auto const commit_result = context.commit_batch ? context.commit_batch(context.commit_args())
+                                                  : context.db_accessor->PeriodicCommit(context.commit_args());
+  if (!commit_result) {
+    HandlePeriodicCommitError(commit_result.error());
+  }
 }
 
 // Custom equality function for a vector of typed values.
@@ -5863,12 +5873,15 @@ void Produce::ProduceCursor::Shutdown() { input_cursor_->Shutdown(); }
 void Produce::ProduceCursor::Reset() { input_cursor_->Reset(); }
 
 CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
-                                 std::vector<CachedProperty> cached_properties)
-    : CacheProperties(input, std::vector<CachedPropertyGroup>{
-                                 CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}}) {}
+                                 std::vector<CachedProperty> cached_properties, storage::View view)
+    : CacheProperties(
+          input,
+          std::vector<CachedPropertyGroup>{CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}},
+          view) {}
 
-CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups)
-    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)) {}
+CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups,
+                                 storage::View view)
+    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)), view_(view) {}
 
 ACCEPT_WITH_INPUT(CacheProperties)
 
@@ -5896,6 +5909,7 @@ std::unique_ptr<LogicalOperator> CacheProperties::Clone(AstStorage *storage) con
   auto object = std::make_unique<CacheProperties>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->groups_ = groups_;
+  object->view_ = view_;
   return object;
 }
 
@@ -5941,8 +5955,10 @@ auto CacheProperties::CachePropertiesCursor::AnyPropertyReadable(CachedPropertyG
   }
 
   // A vertex's permissions are decided from its labels, and reading those takes the record's lock,
-  // so the whole group is decided from one read of them.
-  auto const labels = input.ValueVertex().Labels(storage::View::NEW);
+  // so the whole group is decided from one read of them. Read at the view the values are, because a
+  // command that writes labels leaves the two views naming different permissions and the lookups
+  // this answers for would have used this one.
+  auto const labels = input.ValueVertex().Labels(self_.view_);
   if (!labels) return false;
   return mark([&](storage::PropertyId property) { return PropertyReadAllowed(checker, *labels, property); });
 }
@@ -6003,28 +6019,65 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     }
 #endif
 
-    // NEW so that the row sees writes made earlier in this same transaction, as a
-    // property lookup evaluated at this point would.
-    auto const read =
-        reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues(group.ordered(), slots, storage::View::NEW)
-                       : input_value.ValueEdge().impl_.ReadPropertyValues(group.ordered(), slots, storage::View::NEW);
-    if (!read) ThrowPropertyReadError(read.error());
+    // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
+    // leave it the same reference. A slot is read where that lookup's value would have been, and a
+    // row may hold it to the end of the query, so reading coordinates here holds every row's at once
+    // where a reference holds none.
+    //
+    // One answer governs both the read and what the slots are then written as. A slot read as a
+    // reference has to be written as one, and no slot can be asked which read produced it, so the
+    // two cannot be decided separately.
+    auto const of_the_record = [&](auto &&with) {
+      return reads_a_vertex ? with(input_value.ValueVertex().impl_) : with(input_value.ValueEdge().impl_);
+    };
 
-    for (std::size_t slot = 0; slot != slots.size(); ++slot) {
-      auto const &cached = group.property_at_slot(slot);
-      auto &value = slots[slot];
-#ifdef MG_ENTERPRISE
-      // Decided above, before the record was read.
-      if (!value.IsNull() && !allowed_by_slot_[slot]) {
-        value = storage::PropertyValue{};
+    auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
+      auto const read_at = [&](storage::View view) {
+        return of_the_record([&](auto const &accessor) {
+          return accessor.template ReadPropertyValues<kEmbeddings>(group.ordered(), slots, view);
+        });
+      };
+
+      auto read = read_at(self_.view_);
+      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+        // A record this command created is absent at the older view, and the lookups this stands in
+        // for answer such a record by reading it again at the newer one. Answering the same way
+        // keeps the pass from refusing a query that would otherwise return a row. A reference is
+        // still made at the view the lookup would have made it at, below.
+        read = read_at(storage::View::NEW);
       }
+      if (!read) ThrowPropertyReadError(read.error());
+
+      for (std::size_t slot = 0; slot != slots.size(); ++slot) {
+        auto const &cached = group.property_at_slot(slot);
+        auto &value = slots[slot];
+#ifdef MG_ENTERPRISE
+        // Decided above, before the record was read.
+        if (!value.IsNull() && !allowed_by_slot_[slot]) {
+          value = storage::PropertyValue{};
+        }
 #endif
-      if (value.IsNull()) {
-        frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
-      } else {
+        if (value.IsNull()) {
+          frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
+          continue;
+        }
+        if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
+          if (value.IsVectorIndexId()) {
+            auto const ref = of_the_record(
+                [&](auto const &accessor) { return VectorRefValue{accessor, cached.property_id, self_.view_}; });
+            frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
+            continue;
+          }
+        }
         frame_writer.Write(cached.output_symbol,
                            TypedValue(std::move(value), name_id_mapper, context.evaluation_context.memory));
       }
+    };
+
+    if (context.evaluation_context.lazy_vector_refs) {
+      fill_the_row.operator()<storage::EmbeddingRead::Reference>();
+    } else {
+      fill_the_row.operator()<storage::EmbeddingRead::Value>();
     }
   }
   return true;
@@ -6226,13 +6279,21 @@ SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageP
 
 SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                          PropertyLookup *lhs, Expression *rhs)
-    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {}
+    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {
+  property_ix_ = lhs->property_;
+}
 
 namespace {
 /// Clones the key expression of `n[key]`; a property id is copied.
 StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
   if (const auto *key = std::get_if<Expression *>(&property)) return *key ? (*key)->Clone(storage) : *key;
   return property;
+}
+
+/// Interns the name again in the destination storage, because an index only names a property there.
+std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &property_ix, AstStorage *storage) {
+  if (!property_ix) return std::nullopt;
+  return storage->GetPropertyIx(property_ix->name);
 }
 
 /// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
@@ -6270,6 +6331,7 @@ std::unique_ptr<LogicalOperator> SetProperty::Clone(AstStorage *storage) const {
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->property_ = CloneProperty(property_, storage);
   object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   object->rhs_ = rhs_ ? rhs_->Clone(storage) : nullptr;
   return object;
 }
@@ -6643,18 +6705,19 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
     }
   };
 
+  // Every read in this function wants property ids alone, so the values it gets back go unread.
   switch (rhs.type()) {
     case TypedValue::Type::Map:
       check_map_keys(rhs.ValueMap());
       break;
     case TypedValue::Type::Vertex: {
-      auto maybe_props = rhs.ValueVertex().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueVertex().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
     }
     case TypedValue::Type::Edge: {
-      auto maybe_props = rhs.ValueEdge().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueEdge().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
@@ -6664,7 +6727,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
   }
 
   if (op == SetProperties::Op::REPLACE) {
-    auto maybe_existing = record.Properties(storage::View::NEW);
+    auto maybe_existing = record.PropertiesCompact(storage::View::NEW);
     if (!maybe_existing) throw QueryRuntimeException("Unexpected error when checking property permissions.");
     for (auto const &[prop_id, _] : *maybe_existing) {
       check_prop(prop_id);
@@ -7011,7 +7074,9 @@ RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, St
 
 RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                                PropertyLookup *lhs)
-    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {}
+    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {
+  property_ix_ = lhs->property_;
+}
 
 ACCEPT_WITH_INPUT(RemoveProperty)
 
@@ -7031,6 +7096,7 @@ std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) cons
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->property_ = CloneProperty(property_, storage);
   object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   return object;
 }
 
@@ -7971,9 +8037,6 @@ class AggregateCursor : public Cursor {
   void ProcessOne(const Frame &frame, ExpressionEvaluator *evaluator) {
     // Preallocated group_by, since most of the time the aggregation key won't be unique
     reused_group_by_.clear();
-    // This evaluator spans every input row, and a row can carry a record an earlier operator has since
-    // written to. Naming the record an entry was read from does not catch that.
-    evaluator->ResetPropertyLookupCache();
 
     // An aggregation with no grouping key has exactly one group, so holding it spares every row
     // after the first a hash and a probe that can have only one answer. The held group keeps its
@@ -9762,6 +9825,7 @@ class CallProcedureCursor : public Cursor {
 
       if (result_.error_msg) {
         memgraph::utils::MemoryTracker::OutOfMemoryExceptionBlocker blocker;
+        ThrowIfAborting(context.stopping_context);
         throw QueryRuntimeException("{}: {}", self_->procedure_name_, *result_.error_msg);
       }
 
@@ -11079,18 +11143,13 @@ class PeriodicCommitCursor : public Cursor {
     bool const pull_value = input_cursor_->Pull(frame, context);
 
     pulled_++;
-    std::expected<void, storage::StorageManipulationError> commit_result;
     if (pulled_ >= commit_frequency_) {
       // do periodic commit since we pulled that many times
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
+      CommitBatch(context);
       pulled_ = 0;
     } else if (!pull_value && pulled_ > 0) {
       // do periodic commit for the rest of pulled items
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-    }
-
-    if (!commit_result) {
-      HandlePeriodicCommitError(commit_result.error());
+      CommitBatch(context);
     }
 
     return pull_value;
@@ -11189,10 +11248,7 @@ class PeriodicSubqueryCursor : public Cursor {
         } else {
           if (pulled_ > 0) {
             // do periodic commit for the rest of pulled items
-            const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-            if (!commit_result) {
-              HandlePeriodicCommitError(commit_result.error());
-            }
+            CommitBatch(context);
           }
           return false;
         }
@@ -11205,10 +11261,7 @@ class PeriodicSubqueryCursor : public Cursor {
 
       if (pulled_ >= commit_frequency_) {
         // do periodic commit since we pulled that many times
-        const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-        if (!commit_result) {
-          HandlePeriodicCommitError(commit_result.error());
-        }
+        CommitBatch(context);
         pulled_ = 0;
       }
 

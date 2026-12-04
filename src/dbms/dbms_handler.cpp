@@ -25,12 +25,12 @@
 #include "dbms/constants.hpp"
 #include "dbms/global.hpp"
 #include "dbms/rpc.hpp"
-#include "license/license.hpp"
 #include "memory/global_memory_control.hpp"  // memory::PurgeUnusedMemory (synchronous reclaim on suspend)
 #include "query/db_accessor.hpp"
 #include "query/exceptions.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/storage_mode.hpp"
 #include "utils/enum.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
@@ -45,6 +45,11 @@ namespace memgraph::dbms {
 
 namespace {
 #ifdef MG_ENTERPRISE
+void RefreshSnapshotSchedule(DatabaseAccess &db) {
+  if (db->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
+  static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
+}
+
 constexpr std::string_view kDBPrefix = "database:";  // Key prefix for database durability
 constexpr std::string_view kUuidKey = "uuid";        // JSON key for a durable entry's tenant uuid
 constexpr std::string_view kRelDirKey = "rel_dir";   // JSON key for a durable entry's relative data dir
@@ -75,6 +80,35 @@ void RestoreReplication(replication::RoleMainData &mainData, DatabaseAccess db_a
     spdlog::info("Replica {} restored for {}.", instance_client.name_, db_acc->name());
   }
   spdlog::info("Replication role restored to MAIN.");
+}
+
+// Seconds elapsed since `start_steady_ms`, a steady_clock reading in milliseconds.
+double SecondsSince(int64_t start_steady_ms) {
+  auto const now_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+  return static_cast<double>(now_ms - start_steady_ms) / 1000.0;
+}
+
+metrics::StorageSnapshot MetricsSnapshot(Database &db) {
+  auto const info = db.storage()->GetBaseInfo();
+  metrics::StorageSnapshot snapshot{.vertex_count = info.vertex_count,
+                                    .edge_count = info.edge_count,
+                                    .disk_usage = info.disk_usage,
+                                    .db_memory_tracked = db.DbMemoryUsage(),
+                                    .db_peak_memory_tracked = db.DbPeakMemoryUsage(),
+                                    .db_storage_memory_tracked = db.DbStorageMemoryUsage(),
+                                    .db_embedding_memory_tracked = db.DbEmbeddingMemoryUsage(),
+                                    .db_query_memory_tracked = db.DbQueryMemoryUsage()};
+  if (auto const *mem = dynamic_cast<storage::InMemoryStorage const *>(db.storage())) {
+    if (auto const progress = mem->TryGetSnapshotProgress(); progress && progress->start_steady_ms > 0) {
+      snapshot.snapshot_running_seconds = SecondsSince(progress->start_steady_ms);
+    }
+    if (auto const gc = mem->TryGetGcRunInfo(); gc && gc->start_steady_ms > 0) {
+      snapshot.gc_running_seconds = SecondsSince(gc->start_steady_ms);
+    }
+  }
+  return snapshot;
 }
 }  // namespace
 
@@ -799,6 +833,7 @@ DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, system
 
   if (new_db) {  // Success
     if (ttl_user_check_) (*new_db)->storage()->ttl_.SetUserCheck(ttl_user_check_);
+    RefreshSnapshotSchedule(*new_db);
     // Save delta
     UpdateDurability(storage_config);
     if (txn) {
@@ -938,43 +973,20 @@ std::optional<memgraph::metrics::StorageSnapshot> DbmsHandler::TryGetStorageSnap
   try {
     auto rd = std::shared_lock{lock_};
     auto db = Get_(uuid);
-    auto const info = db->storage()->GetBaseInfo();
-    return memgraph::metrics::StorageSnapshot{.vertex_count = info.vertex_count,
-                                              .edge_count = info.edge_count,
-                                              .disk_usage = info.disk_usage,
-                                              .db_memory_tracked = db->DbMemoryUsage(),
-                                              .db_peak_memory_tracked = db->DbPeakMemoryUsage(),
-                                              .db_storage_memory_tracked = db->DbStorageMemoryUsage(),
-                                              .db_embedding_memory_tracked = db->DbEmbeddingMemoryUsage(),
-                                              .db_query_memory_tracked = db->DbQueryMemoryUsage()};
+    return MetricsSnapshot(*db.get());
   } catch (UnknownDatabaseException const &) {
     return std::nullopt;
   }
 #else
   auto db_opt = db_gatekeeper_.access();
   if (!db_opt) return std::nullopt;
-  auto const info = (*db_opt)->storage()->GetBaseInfo();
-  return memgraph::metrics::StorageSnapshot{.vertex_count = info.vertex_count,
-                                            .edge_count = info.edge_count,
-                                            .disk_usage = info.disk_usage,
-                                            .db_memory_tracked = (*db_opt)->DbMemoryUsage(),
-                                            .db_peak_memory_tracked = (*db_opt)->DbPeakMemoryUsage(),
-                                            .db_storage_memory_tracked = (*db_opt)->DbStorageMemoryUsage(),
-                                            .db_embedding_memory_tracked = (*db_opt)->DbEmbeddingMemoryUsage(),
-                                            .db_query_memory_tracked = (*db_opt)->DbQueryMemoryUsage()};
+  return MetricsSnapshot(*db_opt->get());
 #endif
 }
 
 void DbmsHandler::RecoverStorageReplication(DatabaseAccess db_acc, replication::RoleMainData &role_main_data) {
-  auto const is_enterprise = license::global_license_checker.IsEnterpriseValidFast();
-  if (is_enterprise || db_acc->name() == dbms::kDefaultDB) {
-    // Handle global replication state
-    spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
-    // RECOVER REPLICA CONNECTIONS
-    memgraph::dbms::RestoreReplication(role_main_data, db_acc);
-  } else if (!role_main_data.registered_replicas_.empty()) {
-    spdlog::warn("Multi-tenant replication is currently not supported!");
-  }
+  spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
+  memgraph::dbms::RestoreReplication(role_main_data, db_acc);
 }
 
 void DbmsHandler::RestoreTriggers(query::InterpreterContext *ic) {
@@ -1469,12 +1481,13 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
     // `fresh` destructs: ~Gatekeeper waits for count == 0, so an outstanding `acc` would self-deadlock
     // the fresh gatekeeper's destruction.
     try {
-      storage::Config cfg = default_config_;
+      storage::Config cfg = CurrentDefaultConfig();
       cfg.salient = salient;
       cfg.durability.recover_on_startup = true;
       storage::UpdatePaths(cfg, default_config_.durability.storage_directory / rel_dir);
       auto fresh = db_handler_.BuildDetached(std::move(cfg));  // Database ctor recovers from disk
       DatabaseAccess acc = fresh.access().value();             // fresh gk is HOT => has_value
+      RefreshSnapshotSchedule(acc);
       // Roll a failed pre-publish rebuild back to COLD (retriable). CRITICAL ORDERING: fully tear down
       // `fresh` (its InMemoryStorage closes WAL/snapshot fds; ~Database -> RemoveDatabase deregisters the
       // uuid-keyed prometheus metrics) BEFORE abort_resume() releases the single-flight RESUMING token.

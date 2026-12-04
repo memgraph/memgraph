@@ -12,11 +12,15 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
+#include <boost/unordered/unordered_flat_set.hpp>
 #include <nlohmann/json_fwd.hpp>
 
 #include "common_function_signatures.hpp"
@@ -29,6 +33,7 @@
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/description_store.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/edge_ref.hpp"
 #include "storage/v2/edges_chunked_iterable.hpp"
 #include "storage/v2/edges_iterable.hpp"
 #include "storage/v2/id_types.hpp"
@@ -227,10 +232,13 @@ struct ColdTenantRecovery {
 nlohmann::json ToJson(const StorageInfo &info);
 
 struct EdgeInfoForDeletion {
-  std::unordered_set<Gid> partial_src_edge_ids{};
-  std::unordered_set<Gid> partial_dest_edge_ids{};
-  std::unordered_set<Vertex *> partial_src_vertices{};
-  std::unordered_set<Vertex *> partial_dest_vertices{};
+  // Edges are identified by the EdgeRef an adjacency entry already holds, so matching an entry never reads the
+  // Edge object; on a dense vertex that read would be a cache miss for every entry scanned.
+  boost::unordered_flat_set<EdgeRef> partial_src_edges{};
+  boost::unordered_flat_set<EdgeRef> partial_dest_edges{};
+  // How many of those edges each vertex holds in the matching direction, so its scan can stop once all are found.
+  std::unordered_map<Vertex *, size_t> partial_src_vertices{};
+  std::unordered_map<Vertex *, size_t> partial_dest_vertices{};
 };
 
 struct TTLReplicationArgs {
@@ -255,6 +263,12 @@ struct PlanInvalidatorDefault : public PlanInvalidator {
 using PlanInvalidatorPtr = std::unique_ptr<PlanInvalidator>;
 
 class Accessor;
+
+/// The hold a borrowing accessor is built on, still owned by its lender. The borrower takes it only once it is
+/// fully constructed, so a borrower that fails to construct leaves the hold with the lender.
+struct LentHold {
+  utils::ResourceLockGuard &guard;
+};
 
 /// What a drop does when the index it names is not there.
 ///
@@ -515,6 +529,11 @@ class Storage {
   auto get_database_protector_factory() const -> std::function<std::unique_ptr<DatabaseProtector>()> {
     return database_protector_factory_;
   }
+
+ private:
+  /// An accessor on a hold the caller already owns; it acquires nothing. Used by Accessor::BorrowHold.
+  virtual std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
+                                                 std::optional<IsolationLevel> override_isolation_level) = 0;
 };
 
 inline std::ostream &operator<<(std::ostream &os, StorageAccessType type) {
@@ -555,6 +574,10 @@ class Accessor {
   /// them before acquiring could build a transaction against a mode that has since changed.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, utils::ResourceLockGuard guard);
 
+  /// Builds a borrower on its lender's hold, read under while the lender still owns it. The most-derived
+  /// constructor takes the hold with TakeHold() as its last step.
+  Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
   Accessor &operator=(Accessor &&other) = delete;
@@ -581,6 +604,23 @@ class Accessor {
   /// twice: once by the callee, again when this accessor is destroyed. What the callee requires of
   /// the hold is the callee's to check.
   auto ReleaseGuard() -> utils::ResourceLockGuard { return std::move(guard_); }
+
+  /// Hands the hold a BorrowHold() accessor borrowed back to its lender, after ending the borrower's
+  /// transaction, which needs the hold.
+  struct ReturnHold {
+    Accessor *lender;
+    void operator()(Accessor *borrower) const;
+  };
+
+  using BorrowedAccessor = std::unique_ptr<Accessor, ReturnHold>;
+
+  /// A second accessor, with a transaction of its own, on this accessor's hold of main_lock_.
+  ///
+  /// A thread that holds main_lock_ must not take a second hold: the lock admits a waiting UNIQUE
+  /// before new shared holds, and that UNIQUE waits for the first hold, so neither ever moves.
+  /// Borrowing keeps a single hold. This accessor holds nothing until the borrowed one is destroyed,
+  /// and must not be used until then.
+  auto BorrowHold(std::optional<IsolationLevel> override_isolation_level = {}) -> BorrowedAccessor;
 
   virtual VertexAccessor CreateVertex() = 0;
 
@@ -806,8 +846,11 @@ class Accessor {
   // NOLINTNEXTLINE(google-default-arguments)
   virtual std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) = 0;
 
+  // Commits the transaction and continues in a new one. after_commit runs once the batch is committed, while
+  // what it committed (including deleted objects) is still readable.
   // NOLINTNEXTLINE(google-default-arguments)
-  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) = 0;
+  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                       std::function<void()> const &after_commit) = 0;
 
   virtual void Abort() = 0;
 
@@ -1394,6 +1437,12 @@ class Accessor {
   virtual storage::ttl::TtlInfo GetTtlConfig() const = 0;
 #endif
  protected:
+  /// Ends the transaction as destruction does: aborts it if still active, then finalizes it.
+  /// Ending it again does nothing.
+  virtual void EndTransaction() = 0;
+
+  void TakeHold(LentHold hold) noexcept;
+
   Storage *storage_;
   /// One guard for all four ways to hold main_lock_. The mode is mutable state, not a property of
   /// this type: a READ_ONLY hold downgrades to READ, and ReleaseUniqueGuard() leaves nothing held.

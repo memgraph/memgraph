@@ -13,7 +13,7 @@
 
 # mgagent (Memgraph Agent) package, from Memgraph's download site. Bumping
 # MGAGENT_VERSION is all an upgrade needs.
-ARG MGAGENT_VERSION=v0.2.0
+ARG MGAGENT_VERSION=v0.2.2
 ARG MGAGENT_BASE_URL=https://download.memgraph.com/memgraph-agent/${MGAGENT_VERSION}
 # Selects the per-arch stage below. Defaults to TARGETARCH, but package_docker
 # passes --build-arg TARGETARCH="" (so the package mount paths resolve), so it
@@ -120,7 +120,7 @@ RUN --mount=type=secret,id=ubuntu_sources,target=/ubuntu.sources,required=false 
     /openssl/libssl3t64*.deb \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt-get install -y \
-    libcurl4 libseccomp2 python3 python3-pip libpython3.12 libatomic1 adduser ca-certificates \
+    libcurl4 libseccomp2 python3 python3-pip python3-venv libpython3.12 libatomic1 adduser ca-certificates \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt install -y libxmlsec1 && \
   groupadd -g 103 memgraph && \
@@ -149,7 +149,8 @@ RUN --mount=type=bind,from=mgagent,source=/memgraph-agent.deb,target=/memgraph-a
   if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
     echo "path-include=/usr/share/doc/memgraph-agent/*" >> /etc/dpkg/dpkg.cfg.d/excludes; \
   fi && \
-  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb
+  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb && \
+  install -d -o memgraph -g memgraph -m 0755 /home/memgraph/.mgagent
 
 # Memgraph listens for Bolt Protocol on this port by default.
 EXPOSE 7687
@@ -168,7 +169,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-base --chown=memgraph:memgraph /home/memgraph/.local /home/memgraph/.local
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []
@@ -385,7 +386,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-fips /usr/local/lib/python3.12/dist-packages /usr/local/lib/python3.12/dist-packages
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []

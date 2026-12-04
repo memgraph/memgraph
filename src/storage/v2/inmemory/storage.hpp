@@ -114,7 +114,8 @@ class InMemoryStorage final : public Storage {
     AbortSnapshot,
     AlreadyRunning,
     NothingNewToWrite,
-    NoSpaceLeft
+    NoSpaceLeft,
+    RenameFailed
   };
 
   static const char *CreateSnapshotErrorToString(CreateSnapshotError error) {
@@ -130,6 +131,8 @@ class InMemoryStorage final : public Storage {
         return "Nothing has been written since the last snapshot";
       case NoSpaceLeft:
         return "Not enough disk space to write the snapshot";
+      case RenameFailed:
+        return "Couldn't rename the complete snapshot to its final name";
       default:
         return "Unknown error";
     }
@@ -181,6 +184,9 @@ class InMemoryStorage final : public Storage {
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                               utils::ResourceLockGuard guard);
 
+    /// A borrower; see Storage::Accessor::BorrowHold.
+    InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
     std::expected<void, ConstraintViolation> ExistenceConstraintsViolation() const;
 
     std::expected<void, ConstraintViolation> UniqueConstraintsViolation() const;
@@ -211,6 +217,10 @@ class InMemoryStorage final : public Storage {
 
     ~InMemoryAccessor() override;
 
+   protected:
+    void EndTransaction() override;
+
+   public:
     /// @throw std::bad_alloc
     VertexAccessor CreateVertex() override;
 
@@ -475,7 +485,8 @@ class InMemoryStorage final : public Storage {
     // NOLINTNEXTLINE(google-default-arguments)
     std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) override;
 
-    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) override;
+    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                 std::function<void()> const &after_commit) override;
 
     // `on_progress` is reported per delta undone. An interrupted 2PC leaves a transaction whose abort is
     // O(deltas), and on a replica that runs inside an RPC handler whose peer is timing it.
@@ -850,6 +861,11 @@ class InMemoryStorage final : public Storage {
 
   void FreeMemory(utils::ResourceLockGuard main_guard, bool periodic) override;
 
+ private:
+  std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
+                                         std::optional<IsolationLevel> override_isolation_level) override;
+
+ public:
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
   utils::FileRetainer::FileLockerAccessor::ret_type LockPath();
   utils::FileRetainer::FileLockerAccessor::ret_type UnlockPath();
@@ -886,6 +902,9 @@ class InMemoryStorage final : public Storage {
 
   void CreateSnapshotHandler(
       std::function<std::expected<void, InMemoryStorage::CreateSnapshotError>(std::string_view)> cb);
+
+  // The schedule in effect can change while the storage is built, after its configuration was copied.
+  void RefreshSnapshotSchedule();
 
   Transaction CreateTransaction(IsolationLevel isolation_level, StorageMode storage_mode) override;
 

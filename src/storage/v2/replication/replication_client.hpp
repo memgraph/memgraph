@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include "metrics/metric_handles.hpp"
+#include "metrics/prometheus_metrics.hpp"
 #include "replication/replication_client.hpp"
 #include "rpc/client.hpp"
 #include "storage/v2/access_type.hpp"
@@ -29,8 +31,13 @@
 #include <concepts>
 #include <expected>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
+
+namespace memgraph::metrics {
+struct ReplicationFailureCounters;
+}  // namespace memgraph::metrics
 
 namespace memgraph::memory {
 class ArenaPool;
@@ -69,7 +76,7 @@ class ReplicaStream {
   void AppendTransactionEnd(uint64_t final_commit_timestamp);
 
   /// @throw rpc::RpcFailedException
-  replication::PrepareCommitRes Finalize();
+  replication::PrepareCommitRes Finalize(metrics::HistogramHandle const &latency);
 
   bool IsDefunct() const { return stream_.IsDefunct(); }
 
@@ -109,7 +116,7 @@ class ReplicationStorageClient {
   ReplicationStorageClient(ReplicationStorageClient &&) noexcept = delete;
   ReplicationStorageClient &operator=(ReplicationStorageClient &&) noexcept = delete;
 
-  ~ReplicationStorageClient() = default;
+  ~ReplicationStorageClient();
 
   auto Mode() const -> replication_coordination_glue::ReplicationMode { return client_.mode_; }
 
@@ -138,6 +145,15 @@ class ReplicationStorageClient {
   }
 
   auto State() const -> replication::ReplicaState { return *replica_state_.Lock(); }
+
+  // Throws utils::TryLockException when the state is locked.
+  auto TryState() const -> std::optional<replication::ReplicaState> {
+    try {
+      return *replica_state_.TryLock();
+    } catch (utils::TryLockException const &) {
+      return std::nullopt;
+    }
+  }
 
   auto GetTimestampInfo(Storage const *storage) const -> TimestampInfo;
 
@@ -289,6 +305,9 @@ class ReplicationStorageClient {
   void TryCheckReplicaStateSync(Storage *main_storage, DatabaseProtector const &protector);
 
   ::memgraph::replication::ReplicationClient &client_;
+  // The database's replication failure counters, holding this replica's series from Start until destruction.
+  // A copy, because Storage destroys its metric handles before its replication clients.
+  std::unique_ptr<metrics::ReplicationFailureCounters> failure_counters_;
   mutable utils::Synchronized<replication::ReplicaState, utils::SpinLock> replica_state_{
       replication::ReplicaState::MAYBE_BEHIND};
   mutable std::atomic<CommitTsInfo> commit_ts_info_;
@@ -300,6 +319,7 @@ class ReplicationStorageClient {
   // accumulates duplicate checks faster than it can drain them across many databases.
   mutable std::atomic<bool> check_queued_{false};
   const utils::UUID main_uuid_;
+  metrics::PrometheusMetrics::ReplicaDatabaseRegistration recovery_metrics_;
 };
 
 }  // namespace memgraph::storage

@@ -365,10 +365,40 @@ void ProjectWithLookupsInsideAMap(benchmark::State &state) {
            "RETURN i.value AS v, i.quantity AS q, {category: i.category, region: i.region} AS m");
 }
 
+// Every lookup inside a map literal, which the pass does not enter, so each reads the record for
+// itself.
+void ProjectAMapOfFourProperties(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i:Item) "
+           "RETURN {category: i.category, region: i.region, value: i.value, quantity: i.quantity} AS m");
+}
+
+// One property named twice inside a map literal, so the record is read twice for it with nothing
+// able to make that once.
+void ProjectAMapNamingOnePropertyTwice(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i:Item) "
+           "RETURN {first: i.value, second: i.value} AS m");
+}
+
+// What a projection pays for naming one property twice.
+void ProjectOnePropertyTwice(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i:Item) RETURN i.value AS v, i.value AS w");
+}
+
 // The control for the projection: one lookup, so there is nothing to read in one pass and nothing to
 // save. A change that reads a row's properties together must leave this where it is.
 void ProjectOneProperty(benchmark::State &state) {
   RunQuery(state, "MATCH (:Hub)-[:HAS]->(i:Item) RETURN i.value AS v");
+}
+
+// The same three-property projection, reading the properties a record holds last rather than
+// first. One pass walks to the furthest of them where three lookups each walk from the start, so
+// this is where reading them together has the most to win.
+void ProjectThreeLatePropertiesInTheRecord(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i:Item) "
+           "RETURN i.ts AS t, i.active AS a, i.quantity AS q");
 }
 
 // Lookups spread over two symbols, which the rewrite is not allowed to merge: they are reads of
@@ -487,6 +517,34 @@ void CollectDistinct(benchmark::State &state) {
 
 // --------------------------------------------------------------------------- no expansion ----
 
+// What a predicate costs, by how many times it names one property. `quantity` runs 1 to 100, so
+// every predicate here holds for every row and they differ only in how many reads they make. No
+// label on the item, because a label test would stand in front of the lookups.
+void FilterOnePropertyOnce(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 RETURN count(*) AS n");
+}
+
+void FilterOnePropertyTwice(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.quantity < 101 RETURN count(*) AS n");
+}
+
+void FilterOnePropertyThreeTimes(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.quantity < 101 AND i.quantity <> 0 "
+           "RETURN count(*) AS n");
+}
+
+// The predicate earns a pass, and what it read is what the row then asks for, so the aggregation
+// has somewhere to read it from other than the record.
+void FilterOnePropertyTwiceThenReadItAgain(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.quantity < 101 RETURN sum(i.quantity) AS n");
+}
+
+// Two properties read once each, which a filter keeps no value from, so there is nothing to remove.
+void FilterTwoPropertiesOnceEach(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.bucket > -1 RETURN count(*) AS n");
+}
+
 // Every item by label, touching no edge at all. The other engine answers this from a count store in
 // about a millisecond, which is a difference in metadata bookkeeping rather than in aggregation, so
 // it is here as a floor rather than as a comparison.
@@ -567,6 +625,90 @@ void TwoHopPathAggregate(benchmark::State &state) {
            "ORDER BY paths DESC");
 }
 
+// ------------------------------------------------------- ordering and writing, which no pass reaches ----
+
+// What an ordering costs by how many times its key names one property. Nothing hangs a pass for an
+// ordering, so the second read is paid per row and the gap between these two is what hanging one
+// there would be worth.
+void OrderByOnePropertyOnce(benchmark::State &state) {
+  RunQuery(state, "MATCH (:Hub)-[:HAS]->(i) WITH i ORDER BY i.quantity LIMIT 100000000 RETURN count(*) AS n");
+}
+
+void OrderByOnePropertyTwice(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i) WITH i ORDER BY i.quantity + i.quantity LIMIT 100000000 RETURN count(*) AS n");
+}
+
+// The projection ahead of the ordering earns a pass of its own, which says whether what a pass
+// leaves in a row survives an ordering standing above it.
+void OrderByWhatAProjectionRead(benchmark::State &state) {
+  RunQuery(state,
+           "MATCH (:Hub)-[:HAS]->(i) WITH i.quantity AS q, i.value AS v ORDER BY q LIMIT 100000000 "
+           "RETURN count(*) AS n");
+}
+
+/// How many rows the writing cases below take, which is what their per-row cost is divided by.
+constexpr int64_t kWrittenRows = 20'000;
+
+/// A write's cost per row. The transaction is thrown away each time, so one iteration cannot decide
+/// what the next one reads, and both arms pay the same for that.
+void RunWriteQuery(benchmark::State &state, std::string const &query) {
+  auto const &graph = TheGraph();
+  auto planning_dba = graph.db->Access(ms::READ);
+  mq::DbAccessor dba_for_planning(planning_dba.get());
+
+  mq::AstStorage ast;
+  mq::Parameters parameters;
+  auto *cypher_query = ParseCypherQuery(query, &ast);
+  auto symbol_table = mq::MakeSymbolTable(cypher_query);
+  auto planning_context = mq::plan::MakePlanningContext(&ast, &symbol_table, cypher_query, &dba_for_planning);
+  auto plan_and_cost = mq::plan::MakeLogicalPlan(&planning_context, parameters, false);
+
+  memgraph::utils::MonotonicBufferResource per_pull_memory{mq::kExecutionMemoryBlockSize};
+  mq::EvaluationContext evaluation_context{&per_pull_memory};
+  evaluation_context.properties = mq::NamesToProperties(ast.properties_, &dba_for_planning);
+  evaluation_context.labels = mq::NamesToLabels(ast.labels_, &dba_for_planning);
+
+  int64_t rows = 0;
+  for (auto _ : state) {
+    auto storage_dba = graph.db->Access(ms::WRITE);
+    mq::DbAccessor dba(storage_dba.get());
+    mq::ExecutionContext execution_context{.db_accessor = &dba,
+                                           .symbol_table = symbol_table,
+                                           .evaluation_context = evaluation_context,
+                                           .metric_handles = &BenchmarkMetricHandles()};
+    memgraph::utils::MonotonicBufferResource memory{mq::kExecutionMemoryBlockSize};
+    mq::Frame frame(symbol_table.max_position(), &memory);
+    auto cursor = plan_and_cost.plan->MakeCursor(&memory, BenchmarkMetricHandles());
+    while (cursor->Pull(frame, execution_context)) {
+      ++rows;
+      per_pull_memory.Release();
+    }
+    storage_dba->Abort();
+  }
+  state.SetItemsProcessed(state.iterations() * kWrittenRows);
+  state.counters["out_rows"] = static_cast<double>(rows) / static_cast<double>(state.iterations());
+}
+
+// What a write's right-hand side costs by how many times it names one property. A write is not an
+// operator a pass is hung for either, so the second read is paid per row, and these two differ by
+// what hanging one there would save. Bounded by a limit, because every row here writes.
+void SetFromOnePropertyOnce(benchmark::State &state) {
+  RunWriteQuery(state, "MATCH (:Hub)-[:HAS]->(i) WITH i LIMIT 20000 SET i.derived = i.quantity");
+}
+
+void SetFromOnePropertyTwice(benchmark::State &state) {
+  RunWriteQuery(state, "MATCH (:Hub)-[:HAS]->(i) WITH i LIMIT 20000 SET i.derived = i.quantity + i.quantity");
+}
+
+// A predicate ahead of the write earns a pass, and the write reads the record again rather than the
+// slot it filled, so this is what reading that slot instead would save.
+void SetWhatAPredicateAlreadyRead(benchmark::State &state) {
+  RunWriteQuery(state,
+                "MATCH (:Hub)-[:HAS]->(i) WHERE i.quantity > 0 AND i.quantity < 101 WITH i LIMIT 20000 "
+                "SET i.derived = i.quantity");
+}
+
 constexpr auto kUnit = benchmark::kMillisecond;
 
 BENCHMARK(CountNoGroupKey)->Unit(kUnit);
@@ -578,6 +720,9 @@ BENCHMARK(SumAvgNumeric)->Unit(kUnit);
 BENCHMARK(ProjectThreeProperties)->Unit(kUnit);
 BENCHMARK(ProjectWithLookupsBehindADisjunction)->Unit(kUnit);
 BENCHMARK(ProjectWithLookupsInsideAMap)->Unit(kUnit);
+BENCHMARK(ProjectAMapOfFourProperties)->Unit(kUnit);
+BENCHMARK(ProjectAMapNamingOnePropertyTwice)->Unit(kUnit);
+BENCHMARK(ProjectOnePropertyTwice)->Unit(kUnit);
 BENCHMARK(ProjectOneProperty)->Unit(kUnit);
 BENCHMARK(ProjectAcrossTwoSymbols)->Unit(kUnit);
 BENCHMARK(GroupBySingleKey)->Unit(kUnit);
@@ -592,6 +737,11 @@ BENCHMARK(EdgePropertyAggregate)->Unit(kUnit);
 BENCHMARK(CollectListOfMaps)->Unit(kUnit);
 BENCHMARK(CollectDistinct)->Unit(kUnit);
 BENCHMARK(CountAllItems)->Unit(kUnit);
+BENCHMARK(FilterOnePropertyOnce)->Unit(kUnit);
+BENCHMARK(FilterOnePropertyTwice)->Unit(kUnit);
+BENCHMARK(FilterOnePropertyThreeTimes)->Unit(kUnit);
+BENCHMARK(FilterOnePropertyTwiceThenReadItAgain)->Unit(kUnit);
+BENCHMARK(FilterTwoPropertiesOnceEach)->Unit(kUnit);
 BENCHMARK(GroupByBucketRegion)->Unit(kUnit);
 BENCHMARK(GroupByCategoryBucket)->Unit(kUnit);
 BENCHMARK(VarLengthPaths)->Unit(kUnit);
@@ -600,6 +750,14 @@ BENCHMARK(ShortestPath)->Unit(kUnit);
 BENCHMARK(WeightedShortestPath)->Unit(kUnit);
 BENCHMARK(PathAggregation)->Unit(kUnit);
 BENCHMARK(TwoHopPathAggregate)->Unit(kUnit);
+
+BENCHMARK(ProjectThreeLatePropertiesInTheRecord)->Unit(kUnit);
+BENCHMARK(OrderByOnePropertyOnce)->Unit(kUnit);
+BENCHMARK(OrderByOnePropertyTwice)->Unit(kUnit);
+BENCHMARK(OrderByWhatAProjectionRead)->Unit(kUnit);
+BENCHMARK(SetFromOnePropertyOnce)->Unit(kUnit);
+BENCHMARK(SetFromOnePropertyTwice)->Unit(kUnit);
+BENCHMARK(SetWhatAPredicateAlreadyRead)->Unit(kUnit);
 
 }  // namespace
 

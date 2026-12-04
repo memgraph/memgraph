@@ -2039,10 +2039,13 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
   auto *single_query = storage_->Create<SingleQuery>();
+  // Parsed as `WITH *`; kept so that refusals name the clause.
+  std::vector<Clause const *> order_skip_limit_clauses;
   for (auto *child : ctx->clause()) {
     antlrcpp::Any got = child->accept(this);
     if (got.type() == typeid(Clause *)) {
       single_query->clauses_.push_back(std::any_cast<Clause *>(got));
+      if (child->orderSkipLimit()) order_skip_limit_clauses.push_back(single_query->clauses_.back());
     } else {
       auto child_clauses = std::any_cast<std::vector<Clause *>>(got);
       single_query->clauses_.insert(single_query->clauses_.end(), child_clauses.begin(), child_clauses.end());
@@ -2142,14 +2145,20 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       }
       has_return = true;
     } else if (utils::IsSubtype(clause_type, With::kType)) {
+      bool const is_order_skip_limit = std::ranges::contains(order_skip_limit_clauses, clause);
       if (has_return) {
-        throw SemanticException("RETURN can't be put before WITH.");
+        throw SemanticException(is_order_skip_limit ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
+                                                    : "RETURN can't be put before WITH.");
       }
-      check_write_procedure("WITH");
+      check_write_procedure(is_order_skip_limit ? "ORDER BY, SKIP and LIMIT" : "WITH");
       has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");
     }
+  }
+  // Not left to the check below: it accepts `CALL { CREATE (:T) } ORDER BY a`, since the CALL counts as an update.
+  if (ctx->clause().back()->orderSkipLimit() && !parsing_subquery_body_) {
+    throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
   bool is_standalone_call_procedure = has_call_procedure && single_query->clauses_.size() == 1U;
   if (!has_update && !subquery_has_update && !has_return && !is_standalone_call_procedure && !parsing_subquery_body_) {
@@ -2222,6 +2231,13 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
   }
   if (ctx->callSubquery()) {
     return static_cast<Clause *>(std::any_cast<CallSubquery *>(ctx->callSubquery()->accept(this)));
+  }
+  if (ctx->orderSkipLimit()) {
+    // A standalone ORDER BY, SKIP or LIMIT is `WITH *` with them; `*` needs no `ReferToProjectedItems`.
+    auto *with = storage_->Create<With>();
+    with->body_ = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+    with->body_.all_identifiers = true;
+    return static_cast<Clause *>(with);
   }
   // TODO: implement other clauses.
   throw utils::NotYetImplemented("clause '{}'", ctx->getText());
@@ -2554,6 +2570,9 @@ antlrcpp::Any CypherMainVisitor::visitGrantPrivilege(MemgraphCypher::GrantPrivil
 antlrcpp::Any CypherMainVisitor::visitDenyPrivilege(MemgraphCypher::DenyPrivilegeContext *ctx) {
   auto *auth = storage_->Create<AuthQuery>();
   auth->action_ = AuthQuery::Action::DENY_PRIVILEGE;
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
   std::tie(auth->user_or_role_, auth->entity_type_) =
       std::any_cast<std::pair<std::string, AuthQuery::UserOrRoleType>>(ctx->target->accept(this));
   if (ctx->systemPrivileges) {
@@ -2762,13 +2781,17 @@ antlrcpp::Any CypherMainVisitor::visitGrantPropertyPermission(MemgraphCypher::Gr
 }
 
 antlrcpp::Any CypherMainVisitor::visitDenyPropertyPermission(MemgraphCypher::DenyPropertyPermissionContext *ctx) {
-  return BuildPropertyPermissionQuery(storage_,
-                                      AuthQuery::Action::DENY_PROPERTY_PERMISSION,
-                                      ctx->permTypes,
-                                      ctx->propList,
-                                      ctx->entityTypeSpec(),
-                                      ctx->target,
-                                      this);
+  auto *auth = BuildPropertyPermissionQuery(storage_,
+                                            AuthQuery::Action::DENY_PROPERTY_PERMISSION,
+                                            ctx->permTypes,
+                                            ctx->propList,
+                                            ctx->entityTypeSpec(),
+                                            ctx->target,
+                                            this);
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
+  return auth;
 }
 
 antlrcpp::Any CypherMainVisitor::visitRevokePropertyPermission(MemgraphCypher::RevokePropertyPermissionContext *ctx) {
@@ -3101,11 +3124,21 @@ antlrcpp::Any CypherMainVisitor::visitCypherReturn(MemgraphCypher::CypherReturnC
 
 antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) {
   ReturnBody body;
+  if (ctx->orderSkipLimit()) {
+    body = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+  }
+  std::tie(body.all_identifiers, body.named_expressions) =
+      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
+  return body;
+}
+
+antlrcpp::Any CypherMainVisitor::visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) {
+  ReturnBody body;
   if (ctx->order()) {
     body.order_by = std::any_cast<std::vector<SortItem>>(ctx->order()->accept(this));
   }
   if (ctx->skip()) {
-    body.skip = static_cast<Expression *>(std::any_cast<Expression *>(ctx->skip()->accept(this)));
+    body.skip = std::any_cast<Expression *>(ctx->skip()->accept(this));
   }
   if (ctx->limit()) {
     if (ctx->limit()->expression()) {
@@ -3114,8 +3147,6 @@ antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyConte
       body.limit = std::any_cast<ParameterLookup *>(ctx->limit()->accept(this));
     }
   }
-  std::tie(body.all_identifiers, body.named_expressions) =
-      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
   return body;
 }
 

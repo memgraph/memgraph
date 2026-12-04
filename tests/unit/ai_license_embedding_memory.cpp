@@ -14,27 +14,35 @@
 
 #include <gtest/gtest.h>
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <latch>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "cache_properties_flag_guard.hpp"
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
+#include "flags/general.hpp"
 #include "interpreter_faker.hpp"
 #include "license/license.hpp"
 #include "memory/db_arena.hpp"
 #include "memory/global_memory_control.hpp"
 #include "query/db_accessor.hpp"
+#include "query/embedding_reads.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/typed_value.hpp"
 #include "replication/state.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
@@ -68,6 +76,7 @@ memgraph::storage::Config MakeConfig(
     memgraph::storage::StorageMode mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
   memgraph::storage::Config config{};
   config.transaction.isolation_level = isolation;
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.salient.storage_mode = mode;
   config.durability.storage_directory = dir;
   config.disk.main_storage_directory = dir / "disk";
@@ -275,7 +284,101 @@ TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_OrderByBoundedThroughInterpret
   EXPECT_THROW(env.faker.Interpret("MATCH (n) RETURN n.emb"), memgraph::utils::OutOfMemoryException);
 }
 
+// Reading a set of properties in one pass must write what a lookup would have written, so an
+// embedding stays a reference. Ordering retains every row, so materialising turns a hold of one
+// reference per row into one of dim floats per row, which the cap refuses.
+TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_OnePassLeavesTheEmbeddingAReference) {
+  QueryEnv env{data_dir_, "t8", kNumVerticesBig, kDimBig};
+
+  const int64_t retained_bytes = static_cast<int64_t>(kNumVerticesBig) * kDimBig * sizeof(float);
+  const int64_t headroom = 8 * kOneMiB;
+  Stabilize(env.db.get());
+  const int64_t limit = Graph() + headroom;
+  ASSERT_GT(retained_bytes, headroom + 2 * kOneMiB)
+      << "materialising every embedding must exceed the cap, so a failure here is the cap and not slack";
+
+  memgraph::license::global_license_checker.EnableTesting(memgraph::license::LicenseType::AI_PLATFORM, limit);
+  memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler enabler;
+
+  // Two properties are what earn the pass for a value a projection keeps. Ordering on the absent
+  // one retains every row without ever comparing an embedding, so what is held is the only thing
+  // the pass changes.
+  auto stream =
+      env.faker.Interpret("MATCH (n) WITH n.emb AS e, n.rank AS r ORDER BY r LIMIT 1000000 RETURN count(e) AS c");
+  ASSERT_EQ(stream.GetResults().size(), 1u);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), kNumVerticesBig)
+      << "every row was ordered and counted without exceeding the AI graph cap";
+}
+
+// Every row's map is retained, so an embedding each row holds as a reference costs one reference and
+// an embedding each row materialises costs its floats, which the cap refuses.
+TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_PropertiesAndValuesHoldAReferencePerRow) {
+  QueryEnv env{data_dir_, "t23", kNumVerticesBig, kDimBig};
+
+  const int64_t retained_bytes = static_cast<int64_t>(kNumVerticesBig) * kDimBig * sizeof(float);
+  const int64_t headroom = 8 * kOneMiB;
+  Stabilize(env.db.get());
+  const int64_t limit = Graph() + headroom;
+  ASSERT_GT(retained_bytes, headroom + 2 * kOneMiB)
+      << "materialising every embedding must exceed the cap, so a failure here is the cap and not slack";
+
+  memgraph::license::global_license_checker.EnableTesting(memgraph::license::LicenseType::AI_PLATFORM, limit);
+  memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler enabler;
+
+  // Both functions read every property of a record, so each is held under the same cap as the other.
+  for (const char *expr : {"properties(n)", "values(n)"}) {
+    SCOPED_TRACE(expr);
+    // Ordering on the record's id retains every row without reading an embedding to compare, and the
+    // limit keeps the ordering from being optimised away.
+    auto stream = env.faker.Interpret(std::string("MATCH (n) WITH ") + expr +
+                                      " AS held, id(n) AS i ORDER BY i LIMIT 1000000 RETURN count(held) AS c");
+    ASSERT_EQ(stream.GetResults().size(), 1u);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), kNumVerticesBig)
+        << "every row held what it read without exceeding the AI graph cap";
+  }
+}
+
 #endif  // USE_JEMALLOC
+
+// A pass answers what the lookups it replaced answered, embedding included, whichever plan runs.
+TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDid) {
+  constexpr int kDim = 8;
+  QueryEnv env{data_dir_, "t13", 14, kDim};
+
+  // The alias differs per arm because one interpreter caches a plan under the query's text, so
+  // arms spelled the same way would both run whichever plan was planned first.
+  const auto query = [](std::string_view alias) {
+    return fmt::format("MATCH (n) WITH n.emb AS {0}, n.rank AS r RETURN {0} AS e ORDER BY e", alias);
+  };
+
+  struct Arm {
+    std::vector<std::vector<double>> rows;
+    bool planned_a_pass;
+  };
+
+  auto run = [&](bool pass, std::string_view alias) {
+    CachePropertiesFlagGuard const guard{pass};
+    const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
+    bool planned_a_pass = false;
+    for (const auto &row : plan.GetResults()) {
+      if (std::string_view{row[0].ValueString()}.find("CacheProperties") != std::string_view::npos) {
+        planned_a_pass = true;
+      }
+    }
+    return Arm{EmbeddingRows(env.faker.Interpret(query(alias))), planned_a_pass};
+  };
+
+  const auto with_pass = run(true, "a");
+  const auto without_pass = run(false, "b");
+
+  // Without this the two arms could run one plan and agree about nothing.
+  ASSERT_TRUE(with_pass.planned_a_pass) << "the arm that should read the properties in one pass did not";
+  ASSERT_FALSE(without_pass.planned_a_pass) << "the arm that should read them one at a time did not";
+
+  ASSERT_EQ(with_pass.rows.size(), 14u);
+  for (const auto &row : with_pass.rows) ASSERT_EQ(row.size(), static_cast<size_t>(kDim));
+  EXPECT_EQ(with_pass.rows, without_pass.rows);
+}
 
 // An UNCOMMITTED SET already updated usearch; a reader (both views, and the writer's own OLD view) must still get
 // the committed floats from the delta chain, also after the writer aborts.
@@ -337,6 +440,49 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WritePlansStayEager) {
     QueryEnv env{data_dir_, "t13_" + std::to_string(case_no++), kCount, kSmallDim};
     auto stream = env.faker.Interpret(query);
     EXPECT_EQ(EmbeddingRows(stream), originals) << query;
+  }
+}
+
+// The three conditions that let an embedding stay a reference, each asked of the one question that
+// decides it. The queries elsewhere in this file reach the same answer by running a plan; this holds
+// the answer itself, so a change to any one term shows up without a plan to read it through.
+TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WhatLetsAnEmbeddingStayAReference) {
+  using memgraph::query::EmbeddingsMayStayReferences;
+  using RWType = memgraph::query::plan::ReadWriteTypeChecker::RWType;
+
+  QueryEnv env{data_dir_, "t14b", 4, 8};
+
+  {
+    auto acc = env.db->Access();
+    memgraph::query::DbAccessor dba{acc.get()};
+    ASSERT_TRUE(dba.CanHoldLazyVectorRefs()) << "this fixture is meant to allow references";
+
+    EXPECT_TRUE(EmbeddingsMayStayReferences(RWType::R, &dba));
+
+    // A plan that writes resolves a reference after the write, which answers with what the write
+    // left rather than what the read would have seen.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::W, &dba));
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::RW, &dba));
+
+    // A plan is this only when no operator in it reads, as in `RETURN 1`, so there is no record a
+    // reference could be resolved against.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::NONE, &dba));
+
+    // Nothing to resolve a reference against.
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::R, nullptr));
+  }
+
+  // The index a reference would name is gone, so there is nothing left to read one from. Dropping it
+  // needs every reader closed, which is why each accessor above has already gone out of scope.
+  {
+    auto unique_acc = env.db->UniqueAccess();
+    ASSERT_TRUE(unique_acc->DropVectorIndex("emb_index").has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  {
+    auto acc = env.db->Access();
+    memgraph::query::DbAccessor dba{acc.get()};
+    EXPECT_FALSE(EmbeddingsMayStayReferences(RWType::R, &dba));
   }
 }
 
@@ -590,6 +736,20 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_PropertiesAndValuesStayListIdentical
   }
 }
 
+// keys(n) names a record's properties, so a property whose value lives in a vector index is named
+// like any other. The name is all the function reads, which is what lets it read the record without
+// rebuilding an embedding it never returns.
+TEST_F(AiLicenseEmbeddingTest, KeysNamesAnIndexBackedProperty) {
+  QueryEnv env{data_dir_, "t22", 1, 8};
+  env.faker.Interpret("MATCH (n:Doc) SET n.title = 'a'");
+
+  auto stream = env.faker.Interpret("MATCH (n:Doc) UNWIND keys(n) AS k RETURN k ORDER BY k");
+
+  std::vector<std::string> named;
+  for (const auto &row : stream.GetResults()) named.push_back(row[0].ValueString());
+  EXPECT_EQ(named, (std::vector<std::string>{"emb", "title"}));
+}
+
 TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_EdgeEmbeddingReadsThroughIndex) {
   QueryEnv env{data_dir_, "t21", 1, 4};
   env.faker.Interpret(
@@ -607,6 +767,51 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_EdgeEmbeddingReadsThroughIndex) {
   auto stream = env.faker.Interpret("MATCH ()-[r:E]->() RETURN r.emb[0] AS x ORDER BY x");
   ASSERT_EQ(stream.GetResults().size(), 3u);
   for (size_t i = 0; i < 3; ++i) EXPECT_EQ(stream.GetResults()[i][0].ValueDouble(), static_cast<double>(i) + 1.0);
+}
+
+// A pass reads a relationship's record as it reads a node's, so an edge holding an embedding
+// answers what its lookups did whichever plan runs.
+TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDidForAnEdge) {
+  QueryEnv env{data_dir_, "t22", 1, 4};
+  env.faker.Interpret(
+      "CREATE (:X)-[:E {emb: [3.0, 13.0, 23.0, 33.0], tag: 3}]->(:X), "
+      "(:X)-[:E {emb: [1.0, 11.0, 21.0, 31.0], tag: 1}]->(:X), "
+      "(:X)-[:E {emb: [2.0, 12.0, 22.0, 32.0], tag: 2}]->(:X)");
+  env.faker.Interpret(R"(CREATE VECTOR EDGE INDEX edge_emb ON :E(emb) WITH CONFIG {"dimension": 4, "capacity": 10})");
+
+  // Two properties of one relationship, which is what earns the projection a pass. The alias
+  // differs per arm because one interpreter caches a plan under the query's text.
+  const auto query = [](std::string_view alias) {
+    return fmt::format("MATCH ()-[r:E]->() WITH r.emb AS {0}, r.tag AS t RETURN {0} AS e ORDER BY t", alias);
+  };
+
+  struct Arm {
+    std::vector<std::vector<double>> rows;
+    bool planned_a_pass;
+  };
+
+  auto run = [&](bool pass, std::string_view alias) {
+    CachePropertiesFlagGuard const guard{pass};
+    const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
+    bool planned_a_pass = false;
+    for (const auto &row : plan.GetResults()) {
+      if (std::string_view{row[0].ValueString()}.find("CacheProperties") != std::string_view::npos) {
+        planned_a_pass = true;
+      }
+    }
+    return Arm{EmbeddingRows(env.faker.Interpret(query(alias))), planned_a_pass};
+  };
+
+  const auto with_pass = run(true, "a");
+  const auto without_pass = run(false, "b");
+
+  ASSERT_TRUE(with_pass.planned_a_pass) << "the arm that should read the properties in one pass did not";
+  ASSERT_FALSE(without_pass.planned_a_pass) << "the arm that should read them one at a time did not";
+
+  const std::vector<std::vector<double>> expected = {
+      {1.0, 11.0, 21.0, 31.0}, {2.0, 12.0, 22.0, 32.0}, {3.0, 13.0, 23.0, 33.0}};
+  EXPECT_EQ(with_pass.rows, expected);
+  EXPECT_EQ(with_pass.rows, without_pass.rows);
 }
 
 // For TSan: parallel plans materializing shared lazy refs, and readers holding lazy refs across sort/dedup

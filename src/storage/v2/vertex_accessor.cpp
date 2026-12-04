@@ -925,10 +925,11 @@ std::vector<PropertyId> VertexAccessor::VectorIndexedProperties(std::span<LabelI
   return transaction_->active_indices_->vector_->IndexedProperties(labels);
 }
 
+template <EmbeddingRead kEmbeddings>
 Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &ordered_properties,
                                                 std::span<PropertyValue> out, View view) const {
   MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
-  MG_ASSERT(std::ranges::all_of(ordered_properties.paths(), [](PropertyPath const &path) { return path.size() == 1; }),
+  MG_ASSERT(ordered_properties.every_path_names_one_property(),
             "Replaying a property delta over a set of paths handles only single-property paths");
   auto const paths = ordered_properties.paths();
   bool exists = true;
@@ -939,10 +940,14 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
     auto const guard = read_lock.AcquireLock();
     deleted = vertex_->deleted();
     vertex_->properties.ExtractPropertyValuesMissingAsNull(ordered_properties, out);
-    // Reading one property at a time decodes, so reading a set of them has to as well.
-    auto const decoder = IndexedPropertyDecoder<Vertex>{
-        .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = vertex_};
-    for (auto &value : out) decoder.DecodeProperty(value);
+    // Reading one property at a time decodes, so reading a set of them has to as well. The index is
+    // read here, under the lock, because only the live value may be read from it: a value a delta
+    // carries below brings its own floats.
+    if constexpr (kEmbeddings == EmbeddingRead::Value) {
+      auto const decoder = IndexedPropertyDecoder<Vertex>{
+          .indices = &storage_->indices_, .name_id_mapper = storage_->name_id_mapper_.get(), .entity = vertex_};
+      for (auto &value : out) decoder.DecodeProperty(value);
+    }
     delta = vertex_->delta();
   }
 
@@ -977,6 +982,14 @@ Result<void> VertexAccessor::ReadPropertyValues(OrderedPropertyPaths const &orde
   if (!for_deleted_ && deleted) return std::unexpected{Error::DELETED_OBJECT};
   return {};
 }
+
+// Two ways to treat an embedding and no others, so callers in other translation units get both from
+// here rather than the body.
+template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Value>(OrderedPropertyPaths const &,
+                                                                               std::span<PropertyValue>, View) const;
+template Result<void> VertexAccessor::ReadPropertyValues<EmbeddingRead::Reference>(OrderedPropertyPaths const &,
+                                                                                   std::span<PropertyValue>,
+                                                                                   View) const;
 
 auto VertexAccessor::BuildResultOutEdges(edge_store const &out_edges) const {
   auto ret = std::vector<EdgeAccessor>{};

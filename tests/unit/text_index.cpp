@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 #include <sys/types.h>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -403,6 +404,26 @@ TEST_F(TextIndexTest, FuzzySearchToleratesSingleEdit) {
         test_index.data(), "data.title:memgraph", text_search_mode::SPECIFIED_PROPERTIES, fuzzy_config);
     EXPECT_EQ(fuzzy.size(), 2);
   }
+}
+
+TEST_F(TextIndexTest, PhrasePrefixAndSlopApplyToANamedProperty) {
+  this->CreateIndex();
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    this->CreateVertex(acc.get(), "big bad wolf", "");
+    this->CreateVertex(acc.get(), "big bad world", "");
+    this->CreateVertex(acc.get(), "big brave wolf", "");
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  auto acc = this->storage->Access(memgraph::storage::WRITE);
+  auto const search = [&](std::string const &query) {
+    return acc->TextIndexSearch(test_index.data(), query, text_search_mode::SPECIFIED_PROPERTIES, default_config)
+        .size();
+  };
+  EXPECT_EQ(search(R"(data.title:"big bad wo"*)"), 2);
+  EXPECT_EQ(search(R"(data.title:"big wolf")"), 0);
+  EXPECT_EQ(search(R"(data.title:"big wolf"~1)"), 2);
+  EXPECT_THROW(search(R"(data.title:"wo"*)"), memgraph::storage::TextSearchException);
 }
 
 TEST_F(TextIndexTest, FuzzySearchAllProperties) {

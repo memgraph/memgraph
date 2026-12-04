@@ -10,6 +10,7 @@
 # licenses/APL.txt.
 
 import sys
+import time
 
 import pytest
 from common import connect, execute_and_fetch_all, memgraph
@@ -24,7 +25,11 @@ def test_all_show_metrics_info_values_are_present(memgraph):
         # General (alphabetical)
         {"name": "AverageDegree", "type": "General", "metric type": "Gauge"},
         {"name": "EdgeCount", "type": "General", "metric type": "Gauge"},
+        {"name": "ProcessStartTime", "type": "General", "metric type": "Gauge"},
         {"name": "VertexCount", "type": "General", "metric type": "Gauge"},
+        {"name": "WorkerQueueLength", "type": "General", "metric type": "Gauge"},
+        {"name": "Workers", "type": "General", "metric type": "Gauge"},
+        {"name": "WorkersBusy", "type": "General", "metric type": "Gauge"},
         # HighAvailability counters (alphabetical)
         {"name": "BecomeLeaderSuccess", "type": "HighAvailability", "metric type": "Counter"},
         {"name": "DemoteInstance", "type": "HighAvailability", "metric type": "Counter"},
@@ -218,6 +223,15 @@ def test_all_show_metrics_info_values_are_present(memgraph):
         {"name": "UnionOperator", "type": "Operator", "metric type": "Counter"},
         {"name": "UnwindOperator", "type": "Operator", "metric type": "Counter"},
         # Query
+        {"name": "QueryDurationAborted_us_50p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationAborted_us_90p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationAborted_us_99p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationFailure_us_50p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationFailure_us_90p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationFailure_us_99p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationSuccess_us_50p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationSuccess_us_90p", "type": "Query", "metric type": "Histogram"},
+        {"name": "QueryDurationSuccess_us_99p", "type": "Query", "metric type": "Histogram"},
         {"name": "QueryExecutionLatency_us_50p", "type": "Query", "metric type": "Histogram"},
         {"name": "QueryExecutionLatency_us_90p", "type": "Query", "metric type": "Histogram"},
         {"name": "QueryExecutionLatency_us_99p", "type": "Query", "metric type": "Histogram"},
@@ -235,6 +249,8 @@ def test_all_show_metrics_info_values_are_present(memgraph):
         {"name": "ActiveTCPSessions", "type": "Session", "metric type": "Gauge"},
         {"name": "ActiveWebSocketSessions", "type": "Session", "metric type": "Gauge"},
         # Snapshot
+        {"name": "SnapshotFailuresNoSpace", "type": "Snapshot", "metric type": "Counter"},
+        {"name": "SnapshotFailuresWriteError", "type": "Snapshot", "metric type": "Counter"},
         {"name": "SnapshotCreationLatency_us_50p", "type": "Snapshot", "metric type": "Histogram"},
         {"name": "SnapshotCreationLatency_us_90p", "type": "Snapshot", "metric type": "Histogram"},
         {"name": "SnapshotCreationLatency_us_99p", "type": "Snapshot", "metric type": "Histogram"},
@@ -249,16 +265,31 @@ def test_all_show_metrics_info_values_are_present(memgraph):
         # TTL
         {"name": "DeletedEdges", "type": "TTL", "metric type": "Counter"},
         {"name": "DeletedNodes", "type": "TTL", "metric type": "Counter"},
-        # Transaction (counters alphabetical, then Gauge)
+        # Transaction (counters alphabetical, then Gauge, then Histogram)
+        {"name": "AbortedQueriesMemoryLimit", "type": "Transaction", "metric type": "Counter"},
+        {"name": "AbortedQueriesShutdown", "type": "Transaction", "metric type": "Counter"},
+        {"name": "AbortedQueriesTerminated", "type": "Transaction", "metric type": "Counter"},
+        {"name": "AbortedQueriesTimeout", "type": "Transaction", "metric type": "Counter"},
         {"name": "CommitedTransactions", "type": "Transaction", "metric type": "Counter"},
         {"name": "FailedPrepare", "type": "Transaction", "metric type": "Counter"},
         {"name": "FailedPull", "type": "Transaction", "metric type": "Counter"},
         {"name": "FailedQuery", "type": "Transaction", "metric type": "Counter"},
+        {"name": "ReplicationFailuresAborted", "type": "Transaction", "metric type": "Counter"},
+        {"name": "ReplicationFailuresCommitted", "type": "Transaction", "metric type": "Counter"},
         {"name": "RolledBackTransactions", "type": "Transaction", "metric type": "Counter"},
         {"name": "SuccessfulQuery", "type": "Transaction", "metric type": "Counter"},
         {"name": "TransientErrors", "type": "Transaction", "metric type": "Counter"},
         {"name": "WriteWriteConflicts", "type": "Transaction", "metric type": "Counter"},
         {"name": "ActiveTransactions", "type": "Transaction", "metric type": "Gauge"},
+        {"name": "CommitLatency_us_50p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "CommitLatency_us_90p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "CommitLatency_us_99p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "CommitLockWaitLatency_us_50p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "CommitLockWaitLatency_us_90p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "CommitLockWaitLatency_us_99p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "TransactionBeginLatency_us_50p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "TransactionBeginLatency_us_90p", "type": "Transaction", "metric type": "Histogram"},
+        {"name": "TransactionBeginLatency_us_99p", "type": "Transaction", "metric type": "Histogram"},
         # Trigger
         {"name": "TriggersCreated", "type": "Trigger", "metric type": "Counter"},
         {"name": "TriggersExecuted", "type": "Trigger", "metric type": "Counter"},
@@ -391,6 +422,28 @@ def test_general_gauges_reflect_graph_state(memgraph):
 def test_query_execution_latency_histogram_has_observations(memgraph):
     memgraph.execute("MATCH (n) RETURN n")
     assert get_metric_value(memgraph, "QueryExecutionLatency_us_50p") > 0
+
+
+def test_query_duration_histogram_has_observations(memgraph):
+    memgraph.execute("MATCH (n) RETURN n")
+    assert get_metric_value(memgraph, "QueryDurationSuccess_us_50p") > 0
+
+
+def test_query_duration_failure_observed_on_parse_error(memgraph):
+    with pytest.raises(Exception):
+        memgraph.execute("METCH (n) RETURN n")
+    assert get_metric_value(memgraph, "QueryDurationFailure_us_50p") > 0
+
+
+def test_process_and_worker_gauges_are_reported(memgraph):
+    assert 0 < get_metric_value(memgraph, "ProcessStartTime") <= time.time()
+    assert get_metric_value(memgraph, "Workers") >= 1
+
+
+def test_transaction_latency_histograms_have_observations(memgraph):
+    memgraph.execute("CREATE (:Node)")
+    for name in ("TransactionBeginLatency", "CommitLockWaitLatency", "CommitLatency"):
+        assert get_metric_value(memgraph, f"{name}_us_50p") > 0
 
 
 def test_session_metrics_reflect_active_connection(memgraph):

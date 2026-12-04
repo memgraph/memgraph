@@ -71,6 +71,7 @@
 #include "memory/global_memory_control.hpp"
 #include "memory/query_memory_control.hpp"
 #include "metrics/prometheus_metrics.hpp"
+#include "metrics/scoped_histogram_timer.hpp"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
 #include "query/auth_query_handler.hpp"
@@ -81,6 +82,7 @@
 #include "query/cypher_query_interpreter.hpp"
 #include "query/dependant_symbol_visitor.hpp"
 #include "query/dump.hpp"
+#include "query/embedding_reads.hpp"
 #include "query/exceptions.hpp"
 #include "query/frame_change_caching.hpp"
 #include "query/frontend/ast/ast.hpp"
@@ -111,6 +113,7 @@
 #include "query/typed_value.hpp"
 #include "replication/config.hpp"
 #include "replication/state.hpp"
+#include "replication_coordination_glue/mode.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/constraints/constraint_violation.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
@@ -123,6 +126,7 @@
 #include "storage/v2/indices/vector_index_utils.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
+#include "storage/v2/replication/enums.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_error.hpp"
 #include "storage/v2/storage_mode.hpp"
@@ -212,6 +216,7 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
     throw DatabaseContextRequiredException("Database required for the transaction setup.");
   }
   auto &db_acc = *db_acc_;
+  metrics::ScopedHistogramTimer const begin_timer{db_acc->metric_handles()->transaction_begin_seconds.histogram};
   const memory::DbArenaScope db_arena_scope{db_acc.get()};
   const auto timeout = memgraph::flags::run_time::GetStorageAccessTimeoutSec();
   switch (acc_type) {
@@ -459,6 +464,8 @@ class ReplQueryHandler {
     }
     throw QueryRuntimeException("Couldn't show replication role - invalid role set!");
   }
+
+  bool IsMainWriteable() const { return handler_->IsMainWriteable(); }
 
   /// @throw QueryRuntimeException if an error ocurred.
   void RegisterReplica(const std::string &name, const std::string &socket_address,
@@ -1410,6 +1417,8 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                                     : auth::MatchingMode::ANY;
   auto property_permission_types = auth_query->property_permission_types_;
 #endif
+  auto const deny_strength = auth_query->deny_strength_ == AuthQuery::DenyStrength::WEAK ? auth::DenyStrength::WEAK
+                                                                                         : auth::DenyStrength::STRONG;
   auto password = EvaluateOptionalExpression(auth_query->password_, evaluator);
 
   auto oldPassword = EvaluateOptionalExpression(auth_query->old_password_, evaluator);
@@ -1846,6 +1855,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
       callback.fn = [auth,
                      user_or_role,
                      privileges,
+                     deny_strength,
                      entity_type,
                      interpreter = &interpreter
 #ifdef MG_ENTERPRISE
@@ -1864,6 +1874,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                             edge_type_privileges
 #endif
                             ,
+                            deny_strength,
                             entity_type,
                             interpreter->auth_transaction_ptr(),
                             interpreter->system_transaction_ptr());
@@ -2228,6 +2239,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                      property_entity_kind,
                      property_matching_mode,
                      property_permission_types,
+                     deny_strength,
                      entity_type,
                      interpreter = &interpreter] {
         auto *auth_tx = interpreter->auth_transaction_ptr();
@@ -2254,6 +2266,7 @@ Callback HandleAuthQuery(AuthQuery *auth_query, InterpreterContext *interpreter_
                                            property_matching_mode,
                                            entity_type,
                                            perm_type,
+                                           deny_strength,
                                            auth_tx,
                                            system_tx);
               break;
@@ -2394,15 +2407,15 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
   Callback callback;
   switch (repl_query->action_) {
     case ReplicationInfoQuery::Action::SHOW_REPLICATION_ROLE: {
-      callback.header = {"replication role"};
+      callback.header = {"replication role", "writeable"};
       callback.fn = [handler = ReplQueryHandler{replication_query_handler}] {
         const auto mode = handler.ShowReplicationRole();
         switch (mode) {
           case ReplicationQuery::ReplicationRole::MAIN: {
-            return std::vector<std::vector<TypedValue>>{{TypedValue("main")}};
+            return std::vector<std::vector<TypedValue>>{{TypedValue("main"), TypedValue(handler.IsMainWriteable())}};
           }
           case ReplicationQuery::ReplicationRole::REPLICA: {
-            return std::vector<std::vector<TypedValue>>{{TypedValue("replica")}};
+            return std::vector<std::vector<TypedValue>>{{TypedValue("replica"), TypedValue(false)}};
           }
         }
       };
@@ -2411,7 +2424,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
     case ReplicationInfoQuery::Action::SHOW_REPLICAS: {
       bool full_info = false;
 #ifdef MG_ENTERPRISE
-      full_info = license::global_license_checker.IsEnterpriseValidFast();
+      full_info = true;
 #endif
 
       callback.header = {"name", "socket_address", "sync_mode", "system_info", "data_info"};
@@ -2419,16 +2432,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
       callback.fn =
           [handler = ReplQueryHandler{replication_query_handler}, replica_nfields = callback.header.size(), full_info] {
             auto const sync_mode_to_tv = [](replication_coordination_glue::ReplicationMode sync_mode) {
-              using namespace std::string_view_literals;
-              switch (sync_mode) {
-                using enum replication_coordination_glue::ReplicationMode;
-                case SYNC:
-                  return TypedValue{"sync"sv};
-                case ASYNC:
-                  return TypedValue{"async"sv};
-                case STRICT_SYNC:
-                  return TypedValue{"strict_sync"sv};
-              }
+              return TypedValue{replication_coordination_glue::ReplicationModeName(sync_mode)};
             };
 
             auto const replica_sys_state_to_tv = [](replication::ReplicationClient::State state) {
@@ -2454,20 +2458,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
             };
 
             auto const replica_state_to_tv = [](memgraph::storage::replication::ReplicaState state) {
-              using namespace std::string_view_literals;
-              switch (state) {
-                using enum memgraph::storage::replication::ReplicaState;
-                case READY:
-                  return TypedValue{"ready"sv};
-                case REPLICATING:
-                  return TypedValue{"replicating"sv};
-                case RECOVERY:
-                  return TypedValue{"recovery"sv};
-                case MAYBE_BEHIND:
-                  return TypedValue{"invalid"sv};
-                case DIVERGED_FROM_MAIN:
-                  return TypedValue{"diverged"sv};
-              }
+              return TypedValue{memgraph::storage::replication::ReplicaStatusName(state)};
             };
 
             auto const info_to_tv = [&](ReplicaInfoState orig) {
@@ -3474,6 +3465,54 @@ Callback HandleSettingQuery(SettingQuery *setting_query, const Parameters &param
 
 #ifdef MG_ENTERPRISE
 namespace {
+// Whether a tenant without a valid license accepts the query before it is planned: one that leaves the tenant's data
+// and durable state alone, reads them, or copies them out. Each accepted kind is named, so a new kind of query is
+// refused until it is added. A Cypher, PROFILE or EXPLAIN query is accepted here and refused after planning if the
+// planner types it as a write.
+bool AllowedOnUnlicensedTenant(Query *query) {
+  if (auto const *parameter_query = utils::Downcast<ParameterQuery>(query)) {
+    switch (parameter_query->action_) {
+      case ParameterQuery::Action::SHOW_PARAMETERS:
+        return true;
+      case ParameterQuery::Action::SET_PARAMETER:
+      case ParameterQuery::Action::UNSET_PARAMETER:
+        return parameter_query->is_global_scope_;
+      case ParameterQuery::Action::DELETE_ALL_PARAMETERS:
+        break;
+    }
+    return false;
+  }
+  if (auto const *isolation_level_query = utils::Downcast<IsolationLevelQuery>(query)) {
+    return isolation_level_query->isolation_level_scope_ != IsolationLevelQuery::IsolationLevelScope::GLOBAL;
+  }
+  if (auto const *trigger_query = utils::Downcast<TriggerQuery>(query)) {
+    return trigger_query->action_ == TriggerQuery::Action::SHOW_TRIGGERS;
+  }
+  if (auto const *stream_query = utils::Downcast<StreamQuery>(query)) {
+    return stream_query->action_ == StreamQuery::Action::SHOW_STREAMS;
+  }
+  if (auto const *description_query = utils::Downcast<DescriptionQuery>(query)) {
+    return description_query->action_ == DescriptionQuery::Action::SHOW_ALL;
+  }
+  return utils::Downcast<CypherQuery>(query) || utils::Downcast<ProfileQuery>(query) ||
+         utils::Downcast<ExplainQuery>(query) || utils::Downcast<DatabaseInfoQuery>(query) ||
+         utils::Downcast<ShowEnumsQuery>(query) || utils::Downcast<ShowSnapshotsQuery>(query) ||
+         utils::Downcast<ShowNextSnapshotQuery>(query) || utils::Downcast<CreateSnapshotQuery>(query) ||
+         utils::Downcast<DumpQuery>(query) || utils::Downcast<ShowSchemaInfoQuery>(query) ||
+         utils::Downcast<CoordinatorQuery>(query) || utils::Downcast<FreeMemoryQuery>(query) ||
+         utils::Downcast<LockPathQuery>(query) || utils::Downcast<MultiDatabaseQuery>(query) ||
+         utils::Downcast<ReloadSSLQuery>(query) || utils::Downcast<ReplicationInfoQuery>(query) ||
+         utils::Downcast<ReplicationQuery>(query) || utils::Downcast<SessionQuery>(query) ||
+         utils::Downcast<SessionSettingQuery>(query) || utils::Downcast<SessionTraceQuery>(query) ||
+         utils::Downcast<SettingQuery>(query) || utils::Downcast<ShowConfigQuery>(query) ||
+         utils::Downcast<ShowDatabaseQuery>(query) || utils::Downcast<ShowDatabasesQuery>(query) ||
+         utils::Downcast<ShowMemoryInfoQuery>(query) || utils::Downcast<ShowQueryCallableMappingsQuery>(query) ||
+         utils::Downcast<SystemInfoQuery>(query) || utils::Downcast<TransactionQueueQuery>(query) ||
+         utils::Downcast<UseDatabaseQuery>(query) || utils::Downcast<VersionQuery>(query) ||
+         utils::Downcast<AuthQuery>(query) || utils::Downcast<UserProfileQuery>(query) ||
+         utils::Downcast<TenantProfileQuery>(query);
+}
+
 // Whether an unlicensed instance in FIPS mode accepts the query: SHOW LICENSE INFO, so a client can tell why it is
 // refused, SHOW DATABASE SETTINGS, and setting one of the two settings that license it, so that a license delivered
 // over Bolt can still reach it and a client can read before it writes.
@@ -3597,6 +3636,13 @@ Callback HandleParameterQuery(ParameterQuery *parameter_query, const Parameters 
       return callback;
     }
     case ParameterQuery::Action::DELETE_ALL_PARAMETERS: {
+#ifdef MG_ENTERPRISE
+      if (!license::global_license_checker.IsEnterpriseValidFast() && interpreter_context->dbms_handler->Count() > 1) {
+        throw QueryException(
+            "DELETE ALL PARAMETERS would also delete the parameters of databases that are read-only without a valid "
+            "license. Unset parameters one at a time, or check your license status by running SHOW LICENSE INFO.");
+      }
+#endif
       callback.fn = [parameters = interpreter_context->parameters, interpreter]() {
         MG_ASSERT(interpreter->system_transaction_, "System transaction is not available");
         if (!parameters->DeleteAllParameters(interpreter->system_transaction_ptr())) {
@@ -3686,6 +3732,11 @@ struct PullPlan {
 #endif
   }
 
+  void CommitBatchesWith(
+      std::function<std::expected<void, storage::StorageManipulationError>(storage::CommitArgs)> commit_batch) {
+    ctx_.commit_batch = std::move(commit_batch);
+  }
+
   PullPlan(const PullPlan &) = delete;
   PullPlan(PullPlan &&) = delete;
   PullPlan &operator=(const PullPlan &) = delete;
@@ -3761,8 +3812,7 @@ PullPlan::PullPlan(const std::shared_ptr<PlanWrapper> plan, const Parameters &pa
   ctx_.symbol_table = plan->symbol_table();
   ctx_.evaluation_context.timestamp = QueryTimestamp();
   ctx_.evaluation_context.parameters = parameters;
-  ctx_.evaluation_context.lazy_vector_refs =
-      dba != nullptr && plan->rw_type() == plan::ReadWriteTypeChecker::RWType::R && dba->CanHoldLazyVectorRefs();
+  ctx_.evaluation_context.lazy_vector_refs = EmbeddingsMayStayReferences(plan->rw_type(), dba);
   // Nothing a plan without an accessor can evaluate resolves an id, so there is nothing to resolve.
   if (dba != nullptr) {
     ctx_.evaluation_context.properties = NamesToProperties(plan->ast_storage().properties_, dba);
@@ -4064,6 +4114,116 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 }
 
 namespace {
+[[nodiscard]] AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                                 TriggerContext original_trigger_context,
+                                                 std::shared_ptr<QueryUserOrRole> triggering_user,
+                                                 storage::Storage::Accessor &user_transaction,
+                                                 StoppingContext const &stopping);
+
+void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
+                             std::atomic<TransactionStatus> *transaction_status,
+                             std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                             TriggerContext const &trigger_context) {
+  auto *db = current_db.db_acc_->get();
+  for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
+    QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
+    current_db.db_transactional_accessor_->AdvanceCommand();
+    try {
+      auto is_main = interpreter_context->repl_state->ReadLock()->IsMain();
+      trigger.Execute(&*current_db.execution_db_accessor_,
+                      *current_db.db_acc_,
+                      execution_memory.resource(),
+                      flags::run_time::GetExecutionTimeout(),
+                      &interpreter_context->is_shutting_down,
+                      transaction_status,
+                      trigger_context,
+                      is_main,
+                      user_or_role,
+                      interpreter_context->auth_checker);
+    } catch (const utils::BasicException &e) {
+      auto message =
+          fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
+      // Preserve the retryability of the original failure: a retryable exception (serialization
+      // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
+      if (dynamic_cast<const utils::RetryableException *>(&e)) {
+        throw RetryBasicException(std::move(message));
+      }
+      throw utils::BasicException(std::move(message));
+    }
+  }
+}
+
+auto DescribeStop(AbortReason reason) -> std::string_view {
+  switch (reason) {
+    case AbortReason::TERMINATED:
+      return "the transaction was terminated";
+    case AbortReason::SHUTDOWN:
+      return "the database started shutting down";
+    case AbortReason::TIMEOUT:
+      return "the transaction timed out";
+    default:
+      return "the transaction was asked to stop";
+  }
+}
+
+// Set on a thread while it runs AFTER COMMIT triggers, which hold after_commit_triggers_mutex_. A trigger can run a
+// query of its own on the same thread (a procedure calling mgp_execute_query), and that query's batches must not run
+// the triggers inline, since that would wait for the mutex this thread already holds.
+thread_local bool running_after_commit_triggers = false;
+
+// Commits one batch of a periodic commit with the triggers seeing only that batch's changes, so their memory
+// follows the batch size rather than the query size. BEFORE COMMIT triggers run inside the batch. AFTER COMMIT
+// triggers run once it is committed and before the next batch starts, while what it deleted is still readable.
+std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &current_db,
+                                                                   InterpreterContext *interpreter_context,
+                                                                   StoppingContext const &stopping,
+                                                                   std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                                                                   storage::CommitArgs commit_args) {
+  if (running_after_commit_triggers) {
+    // The batch's changes stay in the collector, for the query's own commit to run the triggers over.
+    return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args));
+  }
+  auto *db = current_db.db_acc_->get();
+  auto &collector = current_db.trigger_context_collector_;
+  auto trigger_context = std::move(*collector).TransformToTriggerContext();
+  collector.emplace(db->trigger_store()->GetEventTypes());
+
+  RunTriggersBeforeCommit(current_db, interpreter_context, stopping.transaction_status, user_or_role, trigger_context);
+
+  // Runs between the batch's commit and the start of the next batch, where storage forbids a throw: the batch is
+  // already committed, so a failing trigger must not fail the query, and nothing may leave this callback.
+  auto stopped = AbortReason::NO_ABORT;
+  auto const run_after_commit_triggers = [&] {
+    if (db->trigger_store()->AfterCommitTriggers().size() == 0) return;
+    try {
+      stopped = RunTriggersAfterCommit(*current_db.db_acc_,
+                                       interpreter_context,
+                                       std::move(trigger_context),
+                                       user_or_role ? user_or_role->clone() : nullptr,
+                                       *current_db.db_transactional_accessor_,
+                                       stopping);
+    } catch (const std::exception &e) {
+      // The failure is often the memory limit, which logging it must not hit again.
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit: {}", e.what());
+    } catch (...) {
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit with an unknown error");
+    }
+  };
+  auto result = current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
+  // The next batch has started, so the query can fail now. Left to the query's next abort check instead, a stop
+  // during the last batch's triggers would go unreported. Not retryable: the batches so far are committed, and
+  // running the query again would apply them again.
+  if (stopped != AbortReason::NO_ABORT) {
+    throw PeriodicCommitException(
+        "PeriodicCommit stopped: {} before the AFTER COMMIT triggers of a committed batch all ran. The batches "
+        "committed so far are kept.",
+        DescribeStop(stopped));
+  }
+  return result;
+}
+
 #ifdef MG_ENTERPRISE
 std::optional<size_t> EvaluateParallelExecution(CypherQuery *cypher_query,
                                                 PrimitiveLiteralExpressionEvaluator &evaluator, uint64_t num_workers) {
@@ -4242,6 +4402,8 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
   auto *trigger_context_collector =
       current_db.trigger_context_collector_ ? &*current_db.trigger_context_collector_ : nullptr;
   auto *db_arena_pool = &current_db.db_acc_->get()->Arena();
+  auto batch_stopping_context = stopping_context;
+  auto batch_user_or_role = user_or_role;
   auto pull_plan = std::make_shared<PullPlan>(plan,
                                               parsed_query.parameters,
                                               is_profile_query,
@@ -4266,6 +4428,14 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
                                               user_resource
 #endif
   );
+  if (trigger_context_collector) {
+    pull_plan->CommitBatchesWith([&current_db,
+                                  interpreter_context,
+                                  stopping = std::move(batch_stopping_context),
+                                  user_or_role = std::move(batch_user_or_role)](storage::CommitArgs commit_args) {
+      return CommitBatch(current_db, interpreter_context, stopping, user_or_role, std::move(commit_args));
+    });
+  }
   // The one way a client can tell; such a query is otherwise reported like any other.
   if (skipped_transaction) summary->insert_or_assign("graph_free", true);
 
@@ -6930,8 +7100,9 @@ PreparedQuery PrepareCreateSnapshotQuery(ParsedQuery parsed_query, bool in_expli
         case storage::InMemoryStorage::CreateSnapshotError::AbortSnapshot:
           throw RetryBasicException("Failed to create snapshot. {}.",
                                     storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
-        // NoSpaceLeft: a full disk persists until an operator frees space, so retrying cannot succeed.
+        // NoSpaceLeft and RenameFailed persist until an operator fixes the cause, so retrying cannot succeed.
         case storage::InMemoryStorage::CreateSnapshotError::NoSpaceLeft:
+        case storage::InMemoryStorage::CreateSnapshotError::RenameFailed:
           throw utils::BasicException("Failed to create snapshot. {}.",
                                       storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
         case storage::InMemoryStorage::CreateSnapshotError::AlreadyRunning:
@@ -8157,6 +8328,8 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
         }
         auto const global = metrics::Metrics().GetGlobalMetricsInfo();
         metric_rows.insert(metric_rows.end(), global.begin(), global.end());
+        auto const process = metrics::Metrics().GetProcessMetricsInfo();
+        metric_rows.insert(metric_rows.end(), process.begin(), process.end());
         std::vector<std::vector<TypedValue>> results;
         results.reserve(metric_rows.size());
         for (auto const &m : metric_rows) {
@@ -8267,10 +8440,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       if (info_query->database_) {
         if (auto cold = dbms_handler->GetColdShowInfo(*info_query->database_)) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
           handler = [db_name,
                      cold = std::move(*cold)]() -> std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult> {
             const auto &s = cold.stats;
@@ -8310,10 +8479,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       auto resolve_database = [&]() -> std::optional<dbms::DatabaseAccess> {
         if (info_query->database_) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
 #ifdef MG_ENTERPRISE
           auto db = dbms_handler->Get(db_name);
 #else
@@ -8496,7 +8661,8 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
         }
         return std::nullopt;
       },
-      .rw_type = RWType::NONE};
+      .rw_type = RWType::NONE,
+      .db = info_query->database_};
 }
 
 PreparedQuery PrepareConstraintQuery(ParsedQuery parsed_query, bool in_explicit_transaction,
@@ -9160,12 +9326,6 @@ PreparedQuery PrepareUseDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curre
                                       InterpreterContext *interpreter_context,
                                       std::optional<std::function<void(std::string_view)>> on_change_cb) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryException(
-        "Trying to use enterprise feature without a valid license. Check your license status by running SHOW LICENSE "
-        "INFO.");
-  }
-
   auto *query = utils::Downcast<UseDatabaseQuery>(parsed_query.query);
   auto *db_handler = interpreter_context->dbms_handler;
 
@@ -9216,12 +9376,6 @@ PreparedQuery PrepareUseDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curre
 
 PreparedQuery PrepareShowDatabaseQuery(ParsedQuery parsed_query, CurrentDB &current_db) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryException(
-        "Trying to use enterprise feature without a valid license. Check your license status by running SHOW LICENSE "
-        "INFO.");
-  }
-
   return PreparedQuery{
       .header = {"Current"},
       .privileges = std::move(parsed_query.required_privileges),
@@ -9252,11 +9406,6 @@ PreparedQuery PrepareShowDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curr
 PreparedQuery PrepareShowDatabasesQuery(ParsedQuery parsed_query, InterpreterContext *interpreter_context,
                                         std::shared_ptr<QueryUserOrRole> user_or_role) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryRuntimeException(
-        license::LicenseCheckErrorToString(license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-  }
-
   auto *db_handler = interpreter_context->dbms_handler;
   AuthQueryHandler *auth = interpreter_context->auth;
 
@@ -9321,13 +9470,14 @@ PreparedQuery PrepareShowDatabasesQuery(ParsedQuery parsed_query, InterpreterCon
       // User has a subset of accessible dbs; this is synched with the SessionContextHandler
       const auto &db_priv =
           auth->GetDatabasePrivileges(user_or_role->username().value(), user_or_role->rolenames(), nullptr);
-      const auto &allowed = db_priv[0][0];
-      const auto &denied = db_priv[0][1].ValueList();
-      if (allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
+      if (db_priv.empty()) {
+        gen_status(std::vector<TypedValue>{}, std::vector<TypedValue>{});
+      } else if (const auto &allowed = db_priv[0][0];
+                 allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
         // All databases are allowed
-        gen_status(std::move(all_names), denied);
+        gen_status(std::move(all_names), db_priv[0][1].ValueList());
       } else {
-        gen_status(allowed.ValueList(), denied);
+        gen_status(allowed.ValueList(), db_priv[0][1].ValueList());
       }
     }
 
@@ -10646,13 +10796,13 @@ Interpreter::ParseRes Interpreter::Parse(const std::string &query_string, UserPa
     return TransactionQuery::ROLLBACK;
   }
 
+  const utils::Timer parsing_timer;
   try {
     if (!in_explicit_transaction_) {
       // BEGIN has a different execution path; for implicit transaction start the timer as soon as possible
       current_timeout_deadline_ = CreateTimeoutDeadline(extras, interpreter_context_->config);
     }
     // NOTE: query_string is not BEGIN, COMMIT or ROLLBACK
-    const utils::Timer parsing_timer;
     memgraph::logging::EmitSessionTraceEvent("Query parsing started.");
     std::string database_uuid;
     if (current_db_.db_acc_) database_uuid = std::string{current_db_.db_acc_->get()->uuid()};
@@ -10675,9 +10825,46 @@ Interpreter::ParseRes Interpreter::Parse(const std::string &query_string, UserPa
       h->failed_query.Increment();
     else
       metrics::Metrics().global.failed_query->Increment();
+    ObserveQueryDuration(parsing_timer.Elapsed().count(), metrics::QueryOutcome::FAILURE);
     AbortCommand({});
     throw;
   }
+}
+
+void Interpreter::ObserveQueryDuration(double seconds, metrics::QueryOutcome outcome) {
+  auto const index = std::to_underlying(outcome);
+  if (auto *h = current_db_.db_acc_ ? (*current_db_.db_acc_)->metric_handles() : nullptr)
+    h->query_duration_seconds[index].Observe(seconds);
+  else
+    metrics::Metrics().global.query_duration_seconds[index].Observe(seconds);
+}
+
+bool Interpreter::CountAbortedQuery(utils::BasicException const &e) {
+  auto const reason = std::invoke([&e]() -> std::optional<metrics::AbortedQueryReason> {
+    if (dynamic_cast<utils::OutOfMemoryException const *>(&e)) return metrics::AbortedQueryReason::MEMORY_LIMIT;
+    auto const *abort = dynamic_cast<HintedAbortError const *>(&e);
+    if (!abort) return std::nullopt;
+    switch (abort->Reason()) {
+      case AbortReason::TIMEOUT:
+        return metrics::AbortedQueryReason::TIMEOUT;
+      case AbortReason::TERMINATED:
+        return metrics::AbortedQueryReason::TERMINATED;
+      case AbortReason::SHUTDOWN:
+        return metrics::AbortedQueryReason::SHUTDOWN;
+      case AbortReason::NO_ABORT:
+      case AbortReason::EXCEPTION:
+        return std::nullopt;
+    }
+    std::unreachable();
+  });
+  if (!reason) return false;
+
+  auto const index = std::to_underlying(*reason);
+  if (auto *h = current_db_.db_acc_ ? (*current_db_.db_acc_)->metric_handles() : nullptr)
+    h->aborted_queries[index].Increment();
+  else
+    metrics::Metrics().global.aborted_queries[index].Increment();
+  return true;
 }
 
 Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParameters_fn params_getter,
@@ -10705,6 +10892,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
   MG_ASSERT(std::holds_alternative<ParseInfo>(parse_res), "Unkown ParseRes type");
 
   auto &parse_info = std::get<ParseInfo>(parse_res);
+  utils::Timer const prepare_timer;
+  auto const query_seconds = [&] { return parse_info.parsing_time + prepare_timer.Elapsed().count(); };
   auto &parsed_query = parse_info.parsed_query;
 
   // SHOW TRANSACTIONS lists this text. A statement that sets a password is rebuilt from its parsed fields, so no
@@ -10813,6 +11002,18 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     query_execution->summary["parsing_time"] = parse_info.parsing_time;
     query_execution->query_string = parse_info.parsed_query.query_string;
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
+
+#ifdef MG_ENTERPRISE
+    // Without a license, databases other than the default are read-only. A query the allowlist refuses, a Cypher
+    // query with a writing clause, or a schema.assert call is refused before it waits for storage access; any other
+    // write, such as a call to a writing procedure, is refused once planning has typed it.
+    bool const on_unlicensed_tenant = !license::global_license_checker.IsEnterpriseValidFast() && current_db_.db_acc_ &&
+                                      current_db_.db_acc_->get()->name() != dbms::kDefaultDB;
+    if (on_unlicensed_tenant && (!AllowedOnUnlicensedTenant(parsed_query.query) || !parsed_query.is_cypher_read ||
+                                 parsed_query.using_schema_assert)) {
+      throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
+    }
+#endif
 
     // The first statement fixes the transaction's mode, and the two are mutually exclusive: an auth transaction
     // releases the accessor BEGIN opened (see PrepareAuthQuery), so a later data query would have none to run
@@ -11329,6 +11530,11 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       }
 #endif
     }
+#ifdef MG_ENTERPRISE
+    if (on_unlicensed_tenant && IsQueryWrite(rw_type)) {
+      throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
+    }
+#endif
 
     // Set the target db to the current db (some queries have different target from the current db)
     if (!query_execution->prepared_query->db) {
@@ -11342,6 +11548,7 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
 
     // prepare is done, move system txn guard to be owned by interpreter
     system_transaction_ = std::move(system_transaction);
+    query_execution->server_seconds = query_seconds();
     return {.headers = query_execution->prepared_query->header,
             .privileges = query_execution->prepared_query->privileges,
             .qid = qid,
@@ -11360,6 +11567,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       h->failed_prepare.Increment();
     else
       metrics::Metrics().global.failed_prepare->Increment();
+    ObserveQueryDuration(query_seconds(),
+                         CountAbortedQuery(e) ? metrics::QueryOutcome::ABORTED : metrics::QueryOutcome::FAILURE);
     AbortCommand(query_execution_ptr);
     throw;
   }
@@ -11555,14 +11764,42 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
   return storage::CommitArgs::make_replica_read();
 }
 
-void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user) {
+// The user transaction is committed but not yet finalized, which keeps what it deleted readable. Each trigger
+// runs in a transaction of its own on the user transaction's hold of the storage lock, borrowed rather than
+// taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
+// `stopping` is what the run stops on: the query's own status, deadline and shutdown for a batch of a periodic
+// commit, or the database's after-commit status for a run on the trigger pool. Returns why the run stopped short,
+// for the caller to fail with: it cannot throw that itself, since it runs where a throw is forbidden. A run that
+// finished every trigger did not stop short, however late it finished.
+AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                   TriggerContext original_trigger_context,
+                                   std::shared_ptr<QueryUserOrRole> triggering_user,
+                                   storage::Storage::Accessor &user_transaction, StoppingContext const &stopping) {
+  // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
+  // waiting for it cannot close a cycle with a pending UNIQUE. Waiting can take as long as another run, so it
+  // gives up once this run is asked to stop.
+  constexpr auto kStopCheckInterval = std::chrono::milliseconds{10};
+  std::unique_lock one_run_at_a_time{db_acc->after_commit_triggers_mutex(), std::defer_lock};
+  while (!one_run_at_a_time.try_lock_for(kStopCheckInterval)) {
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
+      spdlog::warn("AFTER COMMIT triggers on database '{}' were stopped while waiting for another run", db_acc->name());
+      return reason;
+    }
+  }
+  running_after_commit_triggers = true;
+  utils::OnScopeExit const leave_trigger_run{[] { running_after_commit_triggers = false; }};
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
+    if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
+      spdlog::warn(
+          "AFTER COMMIT triggers on database '{}' were stopped before trigger '{}'", db_acc->name(), trigger.Name());
+      return reason;
+    }
     QueryAllocator execution_memory{db_acc->DbQueryMemoryTracker()};
 
     // create a new transaction for each trigger
-    auto tx_acc = db_acc->Access(memgraph::storage::WRITE);
+    auto tx_acc = user_transaction.BorrowHold();
     DbAccessor db_accessor{tx_acc.get()};
     // Runs a plan that revisits vertices, on a transaction only this thread reads.
     db_accessor.EnableDeltaChainCache();
@@ -11578,14 +11815,23 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
                       execution_memory.resource(),
                       flags::run_time::GetExecutionTimeout(),
                       &interpreter_context->is_shutting_down,
-                      /* transaction_status = */ db_acc->after_commit_trigger_status(),
+                      stopping.transaction_status,
                       trigger_context,
                       is_main,
                       triggering_user,
                       interpreter_context->auth_checker);
     } catch (const utils::BasicException &exception) {
-      spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
-      db_accessor.Abort();
+      {
+        // A refusal partway through undoing the deltas would leave them half undone, to be aborted again. The
+        // failure is often the memory limit, which logging it must not hit again either.
+        utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+        spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
+        db_accessor.Abort();
+      }
+      // Cut short because the run was asked to stop, rather than by the trigger's own timeout or error.
+      if (dynamic_cast<HintedAbortError const *>(&exception) != nullptr) {
+        if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) return reason;
+      }
       continue;
     }
 
@@ -11661,6 +11907,7 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
           error);
     }
   }
+  return AbortReason::NO_ABORT;
 }
 }  // namespace
 
@@ -11935,33 +12182,7 @@ void Interpreter::Commit() {
   }
 
   if (trigger_context) {
-    // Run the triggers
-    for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
-      QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
-      AdvanceCommand();
-      try {
-        auto is_main = interpreter_context_->repl_state->ReadLock()->IsMain();
-        trigger.Execute(&*current_db_.execution_db_accessor_,
-                        *current_db_.db_acc_,
-                        execution_memory.resource(),
-                        flags::run_time::GetExecutionTimeout(),
-                        &interpreter_context_->is_shutting_down,
-                        &transaction_status_,
-                        *trigger_context,
-                        is_main,
-                        user_or_role_,
-                        interpreter_context_->auth_checker);
-      } catch (const utils::BasicException &e) {
-        auto message =
-            fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
-        // Preserve the retryability of the original failure: a retryable exception (serialization
-        // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
-        if (dynamic_cast<const utils::RetryableException *>(&e)) {
-          throw RetryBasicException(std::move(message));
-        }
-        throw utils::BasicException(std::move(message));
-      }
-    }
+    RunTriggersBeforeCommit(current_db_, interpreter_context_, &transaction_status_, user_or_role_, *trigger_context);
     SPDLOG_DEBUG("Finished executing before commit triggers");
   }
 
@@ -12058,8 +12279,12 @@ void Interpreter::Commit() {
                    trigger_context = std::move(*trigger_context),
                    triggering_user =
                        user_or_role_ ? user_or_role_->clone() : nullptr /* deep copy (otherwise not thread safe) */,
-                   user_transaction = std::move(current_db_.db_transactional_accessor_)]() {
-        RunTriggersAfterCommit(db_acc, interpreter_context, trigger_context, triggering_user);
+                   user_transaction = std::move(current_db_.db_transactional_accessor_),
+                   stopping = StoppingContext{.transaction_status = db->after_commit_trigger_status(),
+                                              .is_shutting_down = &interpreter_context_->is_shutting_down}]() {
+        // Nothing waits on a run on the pool for it to report that it stopped.
+        std::ignore = RunTriggersAfterCommit(
+            db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction, stopping);
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)
       });

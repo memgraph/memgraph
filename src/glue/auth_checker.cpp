@@ -197,11 +197,6 @@ bool AuthChecker::CanImpersonate(const memgraph::auth::User &user, const memgrap
   return user.CanImpersonate(target, db_name);
 }
 
-bool AuthChecker::CanImpersonate(const memgraph::auth::Role &role, const memgraph::auth::User &target,
-                                 std::optional<std::string_view> db_name) {
-  return role.CanImpersonate(target, db_name);
-}
-
 bool AuthChecker::CanImpersonate(const memgraph::auth::Roles &roles, const memgraph::auth::User &target,
                                  std::optional<std::string_view> db_name) {
   return roles.CanImpersonate(target, db_name);
@@ -292,7 +287,7 @@ bool FineGrainedAuthChecker::HasAllGlobalPrivilegesOnVertices() const {
   }
   auto const &permissions = GetCachedLabelPermissions();
   auto const &global_grants = permissions.GetGlobalGrants();
-  auto const &global_denies = permissions.GetGlobalDenies();
+  auto const &global_denies = permissions.GetGlobalStrongDenies();
   return global_grants.has_value() &&
          static_cast<memgraph::auth::FineGrainedPermission>(global_grants.value()) ==
              memgraph::auth::kAllLabelPermissions &&
@@ -305,7 +300,7 @@ bool FineGrainedAuthChecker::HasAllGlobalPrivilegesOnEdges() const {
   }
   auto const &permissions = GetCachedEdgePermissions();
   auto const &global_grants = permissions.GetGlobalGrants();
-  auto const &global_denies = permissions.GetGlobalDenies();
+  auto const &global_denies = permissions.GetGlobalStrongDenies();
   return global_grants.has_value() &&
          static_cast<memgraph::auth::FineGrainedPermission>(global_grants.value()) ==
              memgraph::auth::kAllEdgeTypePermissions &&

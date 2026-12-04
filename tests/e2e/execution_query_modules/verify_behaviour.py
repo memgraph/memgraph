@@ -183,5 +183,26 @@ def test_fetch_results_with_result_count_on_multitenancy(connection):
     execute_and_fetch_all(cursor, f"DROP DATABASE mg2;")
 
 
+# An AFTER COMMIT trigger can run a batched query of its own through a procedure, on the thread that holds the
+# database's trigger lock. That query's batches must not run the triggers inline, or they wait for that lock forever.
+def test_batched_query_from_after_commit_trigger_completes(connection):
+    cursor = connection.cursor()
+    nested = "USING PERIODIC COMMIT 2 UNWIND range(1, 5) AS i CREATE (:Inner)"
+    execute_and_fetch_all(
+        cursor,
+        "CREATE TRIGGER nested_batches ON () CREATE AFTER COMMIT EXECUTE "
+        "UNWIND createdVertices AS created WITH created WHERE created:Outer "
+        f"CALL execution_module.execute_fetch_result_count('{nested}') YIELD output "
+        "CREATE (:TriggerRan)",
+    )
+    try:
+        execute_and_fetch_all(cursor, "USING PERIODIC COMMIT 1 UNWIND range(1, 1) AS i CREATE (:Outer)")
+
+        assert has_one_result_row(cursor, "MATCH (n:TriggerRan) RETURN n")
+        assert has_n_result_row(cursor, "MATCH (n:Inner) RETURN n", 5)
+    finally:
+        execute_and_fetch_all(cursor, "DROP TRIGGER nested_batches")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))

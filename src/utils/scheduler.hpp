@@ -22,6 +22,14 @@
 
 namespace memgraph::utils {
 
+// The first start + k * pause that is not before now.
+inline auto NextDue(std::chrono::system_clock::time_point start, std::chrono::milliseconds pause,
+                    std::chrono::system_clock::time_point now) -> std::chrono::system_clock::time_point {
+  if (start >= now) return start;
+  auto const behind = now - start;
+  return start + (behind / pause + (behind % pause != std::chrono::system_clock::duration::zero())) * pause;
+}
+
 struct SchedulerInterval {
   SchedulerInterval() = default;
 
@@ -51,6 +59,10 @@ struct SchedulerInterval {
   std::variant<PeriodStartTime, std::string> period_or_cron{};
 
   explicit operator bool() const;
+
+  // A cron schedule as a period: the shortest gap its seconds, minutes, or hours allow, else a day, starting at its
+  // next fire after `now`. A cron that never fires has no period.
+  SchedulerInterval AsPeriod(std::chrono::system_clock::time_point now) const;
 
   void Execute(auto &&overloaded) const {
     std::visit(utils::Overloaded([&overloaded](PeriodStartTime pst) { overloaded(pst.period, pst.start_time); },

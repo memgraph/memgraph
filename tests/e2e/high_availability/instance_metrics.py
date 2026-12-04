@@ -12,6 +12,7 @@
 import os
 import re
 import sys
+import time
 import urllib.request
 from functools import partial
 
@@ -133,6 +134,8 @@ EXPECTED_INSTANCES = [
     ("instance_3", "localhost:7687", "", "localhost:10013", "up", "main"),
 ]
 UUID_LABEL = re.compile(r'uuid="([^"]*)"')
+RAFT_GAUGE = re.compile(r"^memgraph_raft_(\w+) (\S+)$", re.MULTILINE)
+REPLICATION_ROLE = re.compile(r'^memgraph_replication_role\{role="(\w+)"\} (\S+)$', re.MULTILINE)
 
 
 def scrape_metrics(port: int = 9095):
@@ -163,6 +166,27 @@ def show_instances_count():
     return float(match.group(1))
 
 
+def replication_roles(instances=INSTANCES):
+    """The replication role each data instance reports about itself."""
+    roles = {}
+    for instance in instances:
+        for role, value in REPLICATION_ROLE.findall(scrape_metrics(INSTANCE_METRICS_PORTS[instance])):
+            if float(value) == 1:
+                roles[instance] = role
+    return roles
+
+
+def gauge_value(instance, name):
+    match = re.search(rf"^{name} (\S+)$", scrape_metrics(INSTANCE_METRICS_PORTS[instance]), re.MULTILINE)
+    return float(match.group(1)) if match else None
+
+
+def state_check_count(instance):
+    pattern = rf'^memgraph_state_check_rpc_seconds_count\{{mg_instance="{instance}"\}} (\S+)$'
+    match = re.search(pattern, scrape_metrics(), re.MULTILINE)
+    return float(match.group(1)) if match else 0.0
+
+
 def test_instance_metrics_present(test_name):
     cursor = setup_test(test_name)
 
@@ -173,8 +197,24 @@ def test_instance_metrics_present(test_name):
         assert f'memgraph_instance_up{{mg_instance="{instance}"}}' in metrics
         assert f'memgraph_instance_is_main{{mg_instance="{instance}"}}' in metrics
         assert f'memgraph_instance_last_response_seconds{{mg_instance="{instance}"}}' in metrics
+        mg_sleep_and_assert_eval_function(lambda c: c > 0, partial(state_check_count, instance))
 
     assert 'memgraph_instance_is_leader{mg_instance="coordinator_1"}' in metrics
+
+
+def test_state_check_series_survive_a_cluster_reset(test_name):
+    cursor = setup_test(test_name)
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+    for instance in INSTANCES:
+        mg_sleep_and_assert_eval_function(lambda c: c > 0, partial(state_check_count, instance))
+    before = {instance: state_check_count(instance) for instance in INSTANCES}
+
+    execute_and_fetch_all(cursor, "FORCE RESET CLUSTER STATE;")
+
+    for _ in range(15):
+        for instance in INSTANCES:
+            assert state_check_count(instance) >= before[instance], f"{instance}'s state-check series was reset"
+        time.sleep(0.2)
 
 
 def test_show_instances_counter_counts_only_queries(test_name):
@@ -207,6 +247,57 @@ def test_default_db_uuid_label_agrees_across_instances(test_name):
     # The entry id keys the families internally and must never reach a scrape.
     for port in INSTANCE_METRICS_PORTS.values():
         assert "mgentry" not in scrape_metrics(port)
+
+
+def test_coordinator_reports_raft_progress(test_name):
+    cursor = setup_test(test_name)
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+
+    raft = {name: float(value) for name, value in RAFT_GAUGE.findall(scrape_metrics())}
+
+    assert raft.get("has_leader") == 1
+    assert raft.get("term", 0) >= 1
+    # A single coordinator has no followers to report.
+    assert not re.search(r"^memgraph_raft_follower_", scrape_metrics(), re.MULTILINE)
+    for port in INSTANCE_METRICS_PORTS.values():
+        assert not re.search(r"^memgraph_raft_(term|has_leader|follower_)", scrape_metrics(port), re.MULTILINE)
+
+
+# Each data instance reports its own role, so the gauges follow a failover without asking the coordinator.
+def test_replication_role_follows_failover(test_name):
+    instances = get_memgraph_instances_description(test_name)
+    interactive_mg_runner.start_all(instances, keep_directories=False)
+    cursor = connect(host="localhost", port=7690).cursor()
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+    assert replication_roles() == {"instance_1": "replica", "instance_2": "replica", "instance_3": "main"}
+
+    interactive_mg_runner.kill(instances, "instance_3")
+    survivors = ["instance_1", "instance_2"]
+    mg_sleep_and_assert(["main", "replica"], lambda: sorted(replication_roles(survivors).values()))
+    new_main = next(instance for instance, role in replication_roles(survivors).items() if role == "main")
+
+    interactive_mg_runner.start(instances, "instance_3")
+    mg_sleep_and_assert(
+        ("up", "replica"), lambda: next(row[4:] for row in show_instances(cursor) if row[0] == "instance_3")
+    )
+    assert replication_roles(["instance_3"]) == {"instance_3": "replica"}
+    mg_sleep_and_assert(1.0, partial(gauge_value, new_main, "memgraph_accepts_writes"))
+
+
+# A main restarted while no coordinator is up keeps writes disabled, and its gauges say so.
+def test_main_without_a_coordinator_does_not_accept_writes(test_name):
+    instances = get_memgraph_instances_description(test_name)
+    interactive_mg_runner.start_all(instances, keep_directories=False)
+    cursor = connect(host="localhost", port=7690).cursor()
+    mg_sleep_and_assert(EXPECTED_INSTANCES, partial(show_instances, cursor))
+    mg_sleep_and_assert(1.0, partial(gauge_value, "instance_3", "memgraph_accepts_writes"))
+
+    interactive_mg_runner.kill(instances, "coordinator_1")
+    interactive_mg_runner.kill(instances, "instance_3")
+    interactive_mg_runner.start(instances, "instance_3")
+
+    mg_sleep_and_assert({"instance_3": "main"}, partial(replication_roles, ["instance_3"]))
+    assert gauge_value("instance_3", "memgraph_accepts_writes") == 0.0
 
 
 if __name__ == "__main__":

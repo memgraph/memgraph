@@ -35,6 +35,7 @@
 #include "communication/v2/server.hpp"
 #include "communication/websocket/server.hpp"
 #include "coordination/coordinator_state.hpp"
+#include "coordination/raft_status.hpp"
 #include "dbms/constants.hpp"
 #include "dbms/dbms_handler.hpp"
 #include "dbms/inmemory/two_pc_commit_cache.hpp"
@@ -84,6 +85,7 @@
 #include "utils/file.hpp"
 #include "utils/logging.hpp"
 #include "utils/nofile_limit.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/page_cache_releaser.hpp"
 #include "utils/readable_size.hpp"
 #include "utils/resource_monitoring.hpp"
@@ -301,6 +303,10 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   auto const mg_db_repl_tmp = data_directory / memgraph::storage::durability::kReplicationTmpDirectory;
   spdlog::trace("Deleting dir: {}", mg_db_repl_tmp);
   memgraph::utils::DeleteDir(mg_db_repl_tmp);
+  // A snapshot is written under a temporary name and renamed once complete; a crash mid-write leaves the temporary
+  // file behind.
+  memgraph::storage::durability::DeleteInterruptedSnapshotFiles(data_directory /
+                                                                memgraph::storage::durability::kSnapshotDirectory);
   // Optionally clean .old directories if flag set to false
   if (!FLAGS_storage_backup_dir_enabled) {
     // Delete .old for snapshots of the default db
@@ -318,6 +324,8 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   for (auto const &db : std::filesystem::directory_iterator(dbs, ec)) {
     memgraph::utils::DeleteDir(db.path() / "tmp");
     memgraph::utils::DeleteDir(db.path() / memgraph::storage::durability::kReplicationTmpDirectory);
+    memgraph::storage::durability::DeleteInterruptedSnapshotFiles(db.path() /
+                                                                  memgraph::storage::durability::kSnapshotDirectory);
     if (!FLAGS_storage_backup_dir_enabled) {
       auto const db_snp_old = db.path() / "snapshots" / ".old";
       auto const db_wal_old = db.path() / "wal" / ".old";
@@ -332,6 +340,8 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  // Unhandled exception handler init.
+  std::set_terminate(&memgraph::utils::TerminateHandler);
   memgraph::memory::SetHooks();
   memgraph::memory::EnableBackgroundThreads();
   google::SetUsageMessage("Memgraph database server");
@@ -409,9 +419,6 @@ int main(int argc, char **argv) {
   // inherits the blocked mask.  The main thread will consume them
   // synchronously via sigwait() later.
   BlockShutdownSignals();
-
-  // Unhandled exception handler init.
-  std::set_terminate(&memgraph::utils::TerminateHandler);
 
 #ifdef MG_ENTERPRISE
   memgraph::flags::SetFinalCoordinationSetup();
@@ -513,7 +520,7 @@ int main(int argc, char **argv) {
   }
   std::cout << "You are running Memgraph v" << gflags::VersionString() << std::endl;
   std::cout << "To get started with Memgraph, visit https://memgr.ph/start" << std::endl;
-  std::cout << MgAgentStartupMessage() << '\n';
+  std::cout << MgAgentStartupMessage() << '\n' << std::flush;
 
   // Logged as an error as well as printed: once the process reaches the limit, the allocator can no longer return
   // memory to the OS and resident memory only grows, and the log is what reaches log collectors.
@@ -524,14 +531,14 @@ int main(int argc, char **argv) {
           fmt::format("Max virtual memory areas vm.max_map_count {} is too low, increase to at least {}",
                       vm_max_map_count.value(),
                       kMgVmMaxMapCount);
-      std::cout << message << '\n';
+      std::cout << message << '\n' << std::flush;
       spdlog::error("{}", message);
     }
   } else {
     auto const message =
         fmt::format("Can't get info on vm.max_map_count, check whether it is too low, vm.max_map_count is at least {}",
                     kMgVmMaxMapCount);
-    std::cout << message << '\n';
+    std::cout << message << '\n' << std::flush;
     spdlog::warn("{}", message);
   }
 
@@ -561,7 +568,6 @@ int main(int argc, char **argv) {
   }
 
   auto data_directory = std::filesystem::path(FLAGS_data_directory);
-  CleanDataDir(data_directory);
   memgraph::flags::CleanLogsDir();
 
   memgraph::utils::EnsureDirOrDie(data_directory);
@@ -584,6 +590,9 @@ int main(int argc, char **argv) {
             FLAGS_data_dir_lock_acquisition_timeout_sec);
 
   spdlog::trace("Successfully acquired lock on data directory");
+  // Only once the lock is held, so a second process started on the same directory can't delete files the running
+  // instance is still writing.
+  CleanDataDir(data_directory);
 
   const auto memory_limit = memgraph::flags::GetMemoryLimit();
   // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
@@ -603,6 +612,8 @@ int main(int argc, char **argv) {
   }
 
   memgraph::license::global_license_checker.StartBackgroundLicenseChecker(settings);
+  // Stopped before the globals its validity listeners use are destroyed.
+  memgraph::utils::OnScopeExit const stop_license_checker{[] { memgraph::license::global_license_checker.Finalize(); }};
 
 #ifdef MG_ENTERPRISE
   // FIPS mode engages much earlier (it has to precede the first SSL context and
@@ -1069,6 +1080,11 @@ int main(int argc, char **argv) {
         if (!coordinator_state || !coordinator_state->IsCoordinator()) return {};
         return coordinator_state->ShowInstances().value_or(std::vector<memgraph::coordination::InstanceStatus>{});
       });
+  memgraph::metrics::Metrics().SetRaftStatusResolver(
+      [&coordinator_state]() -> std::optional<memgraph::coordination::RaftStatus> {
+        if (!coordinator_state || !coordinator_state->IsCoordinator()) return std::nullopt;
+        return coordinator_state->GetRaftStatus();
+      });
 #endif
 
   // singleton replication state
@@ -1104,6 +1120,8 @@ int main(int argc, char **argv) {
 #else
     replication_handler.emplace(*repl_state, *dbms_handler, system, *parameters);
 #endif
+    memgraph::metrics::Metrics().SetReplicationHealthResolver(
+        [&replication_handler] { return replication_handler->GetReplicationHealth(); });
     db_acc.emplace(dbms_handler->Get());
   }
 
@@ -1129,6 +1147,11 @@ int main(int argc, char **argv) {
                          []() {});
 #endif
     io_n_threads = 1U;
+    memgraph::metrics::Metrics().SetWorkerPoolResolver([&worker_pool_] {
+      return memgraph::metrics::WorkerPoolStats{.workers = worker_pool_->GetNumMixedWorkers(),
+                                                .busy = worker_pool_->GetNumBusyMixedWorkers(),
+                                                .queued = worker_pool_->GetNumQueuedTasks()};
+    });
   }
 
   // Used by interpreter context
@@ -1160,6 +1183,11 @@ int main(int argc, char **argv) {
       worker_pool_ ? &*worker_pool_ : nullptr);
 
   auto &interpreter_context_ = memgraph::query::InterpreterContextHolder::GetInstance();
+  memgraph::metrics::Metrics().SetTransactionAgeResolver([&interpreter_context_] {
+    return interpreter_context_.interpreters.WithLock([](auto const &interpreters) {
+      return memgraph::query::InterpreterContext::LongestTransactionSeconds(interpreters);
+    });
+  });
   if (!is_coordinator_instance) {
     MG_ASSERT(db_acc.has_value(), "Failed to access the main database");
 
@@ -1399,7 +1427,13 @@ int main(int argc, char **argv) {
     spdlog::trace("Shutting down websocket server");
     websocket_server.Shutdown();
 #ifdef MG_ENTERPRISE
-    std::visit([](auto &s) { s.Shutdown(); }, metrics_server);
+    // A scrape reads the coordinator, so the metrics server must finish its running scrape before the reset below.
+    std::visit(
+        [](auto &s) {
+          s.Shutdown();
+          s.AwaitShutdown();
+        },
+        metrics_server);
     if (coordinator_state && coordinator_state->IsCoordinator()) {
       // Coordinator instance destruction will handle the complete shutdown
       coordinator_state.reset();
@@ -1458,9 +1492,6 @@ int main(int argc, char **argv) {
   interpreter_context_.UnregisterDropDrainHook();
   websocket_server.AwaitShutdown();
   memgraph::memory::UnsetHooks();
-#ifdef MG_ENTERPRISE
-  std::visit([](auto &s) { s.AwaitShutdown(); }, metrics_server);
-#endif
 
   if (!is_coordinator_instance) {
     try {

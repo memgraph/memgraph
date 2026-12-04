@@ -87,6 +87,12 @@ auto SymbolGenerator::GetOrCreateSymbol(const std::string &name, bool user_decla
   return CreateSymbol(name, user_declared, type);
 }
 
+auto SymbolGenerator::TypeProjectedBy(NamedExpression const &named_expr) const -> Symbol::Type {
+  auto const *identifier = utils::Downcast<Identifier>(named_expr.expression_);
+  if (identifier == nullptr || identifier->symbol_pos_ < 0) return Symbol::Type::ANY;
+  return symbol_table_->at(*identifier).type();
+}
+
 void SymbolGenerator::VisitReturnBody(ReturnBody &body, Where *where) {
   for (auto &expr : body.named_expressions) {
     expr->Accept(*this);
@@ -95,8 +101,6 @@ void SymbolGenerator::VisitReturnBody(ReturnBody &body, Where *where) {
   // in expressions push/pop scopes, which can cause vector reallocation and
   // invalidate references. Indices remain valid across reallocation.
   auto const scope_idx = scopes_.size() - 1;
-
-  SetEvaluationModeOnPropertyLookups(body);
 
   std::vector<Symbol> user_symbols;
   if (body.all_identifiers) {
@@ -133,9 +137,7 @@ void SymbolGenerator::VisitReturnBody(ReturnBody &body, Where *where) {
     if (!new_names.insert(name).second) {
       throw SemanticException("Multiple results with the same name '{}' are not allowed.", name);
     }
-    // An improvement would be to infer the type of the expression, so that the
-    // new symbol would have a more specific type.
-    named_expr->MapTo(CreateSymbol(name, true, Symbol::Type::ANY, named_expr->token_position_));
+    named_expr->MapTo(CreateSymbol(name, true, TypeProjectedBy(*named_expr), named_expr->token_position_));
   }
   // Scoped `CALL (v1, v2, ...) { ... }` imports survive WITH/RETURN narrowing
   // inside the subquery body. Re-inject any that weren't explicitly redeclared
@@ -689,11 +691,6 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
 
   RecordSubqueryReference(symbol);
   ident.MapTo(symbol);
-  return true;
-}
-
-bool SymbolGenerator::PreVisit(MapLiteral &map_literal) {
-  SetEvaluationModeOnPropertyLookups(map_literal);
   return true;
 }
 
@@ -1252,34 +1249,6 @@ bool SymbolGenerator::ConsumePredefinedIdentifier(const std::string &name) {
   identifier->MapTo(CreateSymbol(identifier->name_, identifier->user_declared_));
   predefined_identifiers_.erase(it);
   return true;
-}
-
-void PropertyLookupEvaluationModeVisitor::Visit(PropertyLookup &property_lookup) {
-  if (property_lookup.expression_->GetTypeInfo() != Identifier::kType) {
-    return;
-  }
-
-  auto identifier_symbol = static_cast<Identifier *>(property_lookup.expression_)->name_;
-
-  switch (phase_) {
-    case Phase::GATHER: {
-      if (!property_lookup_counts_by_symbol.contains(identifier_symbol)) {
-        property_lookup_counts_by_symbol[identifier_symbol] = 0;
-      }
-
-      property_lookup_counts_by_symbol[identifier_symbol]++;
-
-      return;
-    }
-    case Phase::ASSIGN: {
-      if (property_lookup_counts_by_symbol.contains(identifier_symbol) &&
-          property_lookup_counts_by_symbol[identifier_symbol] > 1) {
-        property_lookup.evaluation_mode_ = PropertyLookup::EvaluationMode::GET_ALL_PROPERTIES;
-      }
-
-      return;
-    }
-  }
 }
 
 void PropertyLookupBaseIdentifierVisitor::Visit(PropertyLookup &property_lookup) {

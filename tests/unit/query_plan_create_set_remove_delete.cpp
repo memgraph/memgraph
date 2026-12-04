@@ -31,10 +31,14 @@
 #include "query_plan_common.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/vertex_accessor.hpp"
+
+#include "dbms/constants.hpp"
+#include "tests/test_commit_args_helper.hpp"
 
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
@@ -3167,6 +3171,132 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesUpdateDeniedSourcePrope
   auto it = maybe_props->find(this->entity_prop);
   ASSERT_NE(it, maybe_props->end());
   EXPECT_EQ(it->second.ValueInt(), 2);
+}
+
+// The store holds an indexed property as its index ids rather than as the vector, so a record
+// holding one is the case where naming a record's properties could come back without it. A write
+// denied that property must still be refused. Only in-memory storage keeps a vector index.
+class SetPropertiesIndexedPropertyFixture : public testing::Test {
+ public:
+  static constexpr std::string_view kIndexedLabel = "Doc";
+  static constexpr std::string_view kOtherLabel = "Other";
+  static constexpr std::string_view kIndexedProp = "emb";
+  static constexpr std::uint16_t kDimension = 4;
+
+  // A user's permissions are resolved against the database the accessor names, so a nameless one
+  // leaves the user holding access to nothing and every read denied.
+  memgraph::storage::Config config{.salient = {.name = std::string{memgraph::dbms::kDefaultDB}}};
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+  AstStorage storage;
+  SymbolTable symbol_table;
+
+  void SetUp() override {
+    memgraph::license::global_license_checker.EnableTesting();
+    auto unique_acc = db->UniqueAccess();
+    auto const spec = memgraph::storage::VectorIndexSpec{
+        .index_name = "emb_index",
+        .label_filter =
+            memgraph::storage::VectorLabelFilter{.mode = memgraph::storage::VectorMatchMode::SINGLE,
+                                                 .ids = {unique_acc->NameToLabel(std::string{kIndexedLabel})}},
+        .property = unique_acc->NameToProperty(std::string{kIndexedProp}),
+        .metric_kind = unum::usearch::metric_kind_t::cos_k,
+        .dimension = kDimension,
+        .resize_coefficient = 2,
+        .capacity = 16,
+        .scalar_kind = unum::usearch::scalar_kind_t::f32_k};
+    ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  // Every label is readable and writable and no property is writable, so a refusal is a property
+  // having been named by a read of a record's properties rather than anything about its labels. The
+  // records below hold one property between them, which is the indexed one.
+  static memgraph::auth::User MakeUserDeniedEveryPropertyWrite() {
+    memgraph::auth::User user{"denied_property_writes"};
+    user.fine_grained_access_handler().label_permissions().GrantGlobal(
+        static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
+                                                           memgraph::auth::FineGrainedPermission::READ));
+    user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
+    return user;
+  }
+
+  static memgraph::storage::PropertyValue MakeEmbedding() {
+    std::vector<double> embedding(kDimension, 0.5);
+    return memgraph::storage::PropertyValue(embedding);
+  }
+
+  // The index takes an embedding as the write committing it lands, and the store holds the index ids
+  // in its place from then on. A plan reading an uncommitted write would read a plain list instead,
+  // which is the case these tests are not about.
+  void WriteAndCommit(auto const &write) {
+    auto acc = db->Access(memgraph::storage::WRITE);
+    memgraph::query::DbAccessor dba{acc.get()};
+    write(dba);
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+};
+
+TEST_F(SetPropertiesIndexedPropertyFixture, SetPropertiesFromRecordChecksTheIndexedProperty) {
+  // MATCH (n:Other), (m:Doc) SET n = m, and the same with SET n += m. The source holds the indexed
+  // property and n holds nothing, so a refusal is the read of the source.
+  WriteAndCommit([&](memgraph::query::DbAccessor &writer) {
+    auto src = writer.InsertVertex();
+    ASSERT_TRUE(src.AddLabel(writer.NameToLabel(std::string{kIndexedLabel})).has_value());
+    ASSERT_TRUE(src.SetProperty(writer.NameToProperty(std::string{kIndexedProp}), MakeEmbedding()).has_value());
+
+    auto dst = writer.InsertVertex();
+    ASSERT_TRUE(dst.AddLabel(writer.NameToLabel(std::string{kOtherLabel})).has_value());
+  });
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+
+  for (auto const op : {plan::SetProperties::Op::REPLACE, plan::SetProperties::Op::UPDATE}) {
+    SCOPED_TRACE(op == plan::SetProperties::Op::REPLACE ? "SET n = m" : "SET n += m");
+
+    auto scan_n = MakeScanAll(storage, symbol_table, "n");
+    std::vector<LabelIx> n_labels{storage.GetLabelIx(std::string{kOtherLabel})};
+    auto *n_filter_expr = storage.Create<LabelsTest>(scan_n.node_->identifier_, n_labels);
+    auto n_filter =
+        std::make_shared<Filter>(scan_n.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, n_filter_expr);
+
+    auto scan_m = MakeScanAll(storage, symbol_table, "m", n_filter);
+    std::vector<LabelIx> m_labels{storage.GetLabelIx(std::string{kIndexedLabel})};
+    auto *m_filter_expr = storage.Create<LabelsTest>(scan_m.node_->identifier_, m_labels);
+    auto m_filter =
+        std::make_shared<Filter>(scan_m.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, m_filter_expr);
+
+    auto *m_ident = IDENT("m")->MapTo(scan_m.sym_);
+    auto set_props = std::make_shared<plan::SetProperties>(m_filter, scan_n.sym_, m_ident, op);
+
+    auto user = MakeUserDeniedEveryPropertyWrite();
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+    EXPECT_THROW(PullAll(*set_props, &context), QueryRuntimeException);
+  }
+}
+
+TEST_F(SetPropertiesIndexedPropertyFixture, ReplacePropertiesChecksTheIndexedPropertyAlreadyHeld) {
+  // MATCH (n:Doc) SET n = {}. The map names nothing, so a refusal is the read of what n already
+  // holds, which is the indexed property.
+  WriteAndCommit([&](memgraph::query::DbAccessor &writer) {
+    auto vertex = writer.InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(writer.NameToLabel(std::string{kIndexedLabel})).has_value());
+    ASSERT_TRUE(vertex.SetProperty(writer.NameToProperty(std::string{kIndexedProp}), MakeEmbedding()).has_value());
+  });
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+
+  auto scan_n = MakeScanAll(storage, symbol_table, "n");
+  auto *rhs = storage.Create<MapLiteral>();
+  auto set_props =
+      std::make_shared<plan::SetProperties>(scan_n.op_, scan_n.sym_, rhs, plan::SetProperties::Op::REPLACE);
+
+  auto user = MakeUserDeniedEveryPropertyWrite();
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+  EXPECT_THROW(PullAll(*set_props, &context), QueryRuntimeException);
 }
 #endif
 

@@ -201,6 +201,11 @@ add_unit_test(query_plan_edge_cases
     LINK_TARGETS mg-communication mg-query disk_test_utils
 )
 
+add_unit_test(query_plan_pass_oracle
+    SOURCES query_plan_pass_oracle.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query disk_test_utils
+)
+
 add_unit_test(query_plan_match_filter_return
     SOURCES query_plan_match_filter_return.cpp
     LINK_TARGETS mg-query mg-glue disk_test_utils
@@ -214,6 +219,11 @@ add_unit_test(query_plan_operator_to_string
 
 add_unit_test(query_plan_read_write_typecheck
     SOURCES query_plan_read_write_typecheck.cpp ${CMAKE_SOURCE_DIR}/src/query/plan/read_write_type_checker.cpp
+    LINK_TARGETS mg-query disk_test_utils
+)
+
+add_unit_test(query_plan_property_writes
+    SOURCES query_plan_property_writes.cpp
     LINK_TARGETS mg-query disk_test_utils
 )
 
@@ -345,6 +355,12 @@ add_unit_test(query_procedure_mgp_type
 
 add_unit_test(query_procedure_mgp_module
     SOURCES query_procedure_mgp_module.cpp
+    LINK_TARGETS mg-query
+    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/include
+)
+
+add_unit_test(query_procedure_mgp_value
+    SOURCES query_procedure_mgp_value.cpp
     LINK_TARGETS mg-query
     INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/include
 )
@@ -1381,7 +1397,7 @@ add_unit_test(counter
 
 add_unit_test(prometheus_metrics
     SOURCES prometheus_metrics.cpp
-    LINK_TARGETS mg-metrics mg-dbms disk_test_utils
+    LINK_TARGETS mg-metrics mg-dbms mg-license disk_test_utils
 )
 
 # Test coordination
@@ -1572,6 +1588,11 @@ add_unit_test(safe_hardware_concurrency
 add_unit_test(logging
     SOURCES logging.cpp
     LINK_TARGETS gflags mg-flags
+)
+
+add_unit_test(utils_terminate_handler
+    SOURCES utils_terminate_handler.cpp
+    LINK_TARGETS mg-utils
 )
 
 add_unit_test(utils_queued_byte_source

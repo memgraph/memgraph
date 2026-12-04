@@ -199,8 +199,9 @@ class TriggerContext {
   // to the sent DbAccessor so they can be used safely)
   void AdaptForAccessor(DbAccessor *accessor);
 
-  // Get TypedValue for the identifier defined with tag
-  TypedValue GetTypedValue(TriggerIdentifierTag tag, DbAccessor *dba) const;
+  // Get TypedValue for the identifier defined with tag, allocating the list from memory
+  TypedValue GetTypedValue(TriggerIdentifierTag tag, DbAccessor *dba,
+                           utils::MemoryResource *memory = utils::NewDeleteResource()) const;
   bool ShouldEventTrigger(TriggerEventType) const;
 
  private:

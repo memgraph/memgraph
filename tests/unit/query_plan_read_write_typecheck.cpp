@@ -72,12 +72,15 @@ TYPED_TEST(ReadWriteTypeCheckTest, NONEOps) {
 TYPED_TEST(ReadWriteTypeCheckTest, ReadingAlreadyProducedRecordsIsNoReadOfItsOwn) {
   std::shared_ptr<LogicalOperator> once = std::make_shared<Once>();
   std::shared_ptr<LogicalOperator> cache = std::make_shared<CacheProperties>(
-      once, this->GetSymbol("n"), std::vector<memgraph::query::plan::CachedProperty>{});
+      once, this->GetSymbol("n"), std::vector<memgraph::query::plan::CachedProperty>{}, memgraph::storage::View::NEW);
   this->CheckPlanType(cache.get(), RWType::NONE);
 
   std::shared_ptr<LogicalOperator> create_node = std::make_shared<CreateNode>(once, NodeCreationInfo());
-  std::shared_ptr<LogicalOperator> over_a_write = std::make_shared<CacheProperties>(
-      create_node, this->GetSymbol("n"), std::vector<memgraph::query::plan::CachedProperty>{});
+  std::shared_ptr<LogicalOperator> over_a_write =
+      std::make_shared<CacheProperties>(create_node,
+                                        this->GetSymbol("n"),
+                                        std::vector<memgraph::query::plan::CachedProperty>{},
+                                        memgraph::storage::View::NEW);
   this->CheckPlanType(over_a_write.get(), RWType::W);
 }
 
@@ -381,6 +384,30 @@ TYPED_TEST(ReadWriteTypeCheckTest, Conditional) {
       std::vector<Symbol>{y});
   this->CheckPlanType(reading.get(), RWType::R);
   EXPECT_TRUE(PlanRequiresStorageAccess(*reading));
+}
+
+// A scan of the graph is a read whichever index serves it, the two a point index serves included.
+// The answer decides the type a client is told the query has and whether a plan may leave a value it
+// only reads unmaterialised, so a scan the classification passes over is reported as doing neither.
+TYPED_TEST(ReadWriteTypeCheckTest, AScanAPointIndexServesReads) {
+  auto const label = this->dba.NameToLabel("L");
+  auto const property = this->dba.NameToProperty("p");
+
+  std::shared_ptr<LogicalOperator> by_distance =
+      std::make_shared<ScanAllByPointDistance>(std::make_shared<Once>(),
+                                               this->GetSymbol("n"),
+                                               label,
+                                               property,
+                                               LITERAL(1),
+                                               LITERAL(2),
+                                               memgraph::storage::PointDistanceCondition::INSIDE);
+  this->CheckPlanType(by_distance.get(), RWType::R);
+  EXPECT_TRUE(PlanRequiresStorageAccess(*by_distance));
+
+  std::shared_ptr<LogicalOperator> within_bbox = std::make_shared<ScanAllByPointWithinbbox>(
+      std::make_shared<Once>(), this->GetSymbol("m"), label, property, LITERAL(1), LITERAL(2), LITERAL(true));
+  this->CheckPlanType(within_bbox.get(), RWType::R);
+  EXPECT_TRUE(PlanRequiresStorageAccess(*within_bbox));
 }
 
 TYPED_TEST(ReadWriteTypeCheckTest, CheckUpdateType) {

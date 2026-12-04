@@ -105,8 +105,9 @@ void EnsureNecessaryWalFilesExist(const std::filesystem::path &wal_directory, co
 
 /// Why `CreateSnapshot` didn't create a snapshot. Either way no partial snapshot is left behind.
 enum class SnapshotCreationError : uint8_t {
-  kAborted,      ///< Aborted, or a snapshot file couldn't be opened or written.
-  kNoSpaceLeft,  ///< The disk ran out of space or quota.
+  kAborted,       ///< Aborted, or a snapshot file couldn't be opened or written.
+  kNoSpaceLeft,   ///< The disk ran out of space or quota.
+  kRenameFailed,  ///< The complete snapshot couldn't be renamed from its temporary name to its final name.
 };
 
 std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
