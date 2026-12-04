@@ -6226,10 +6226,10 @@ StorageProperty CloneProperty(const StorageProperty &property, AstStorage *stora
   return property;
 }
 
-/// The id this row writes: the static id, or `n[key]` evaluated now (type checked before the null skip,
-/// emptiness after). Empty for a null subject, or an unstored key when `intern` is false.
+/// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
+/// (type checked before the null skip, emptiness after). Empty only for a null subject.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
-                                                 ExpressionEvaluator &evaluator, DbAccessor &dba, bool intern,
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
                                                  PropertyKeyIds &key_ids) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
@@ -6240,8 +6240,8 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
   if (const auto it = key_ids.find(name); it != key_ids.end()) return it->second;  // skips the name-id mapper
-  auto id = intern ? std::optional{dba.NameToProperty(name)} : dba.NameToPropertyIfExists(name);
-  if (id) key_ids.emplace(name, *id);
+  const auto id = dba.NameToProperty(name);
+  key_ids.emplace(name, id);
   return id;
 }
 }  // namespace
@@ -6305,8 +6305,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id =
-      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
@@ -7063,10 +7062,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  // Intern the key only when the fine-grained checks need its id; the static spelling interns at plan time.
-  const bool fine_grained = FineGrainedChecksActive(context);
-  const auto maybe_property_id =
-      PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/fine_grained, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
 
   auto throw_remove_error = [&context](storage::Error error) {
     switch (error) {
@@ -7084,12 +7080,6 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         throw QueryRuntimeException("Unexpected error when removing property.");
     }
   };
-  // A key no element has: write nothing, but storage raises a write's errors. Relies on InitProperties
-  // running SetProperty's pre-write checks (lock, PrepareForWrite, deleted, edge properties on).
-  auto check_writable = [&throw_remove_error](auto *record) {
-    std::map<storage::PropertyId, storage::PropertyValue> none;
-    if (auto res = record->InitProperties(none); !res) throw_remove_error(res.error());
-  };
   auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
     auto maybe_old_value = record->RemoveProperty(property);
     if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
@@ -7104,12 +7094,8 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
-      if (!maybe_property_id) {
-        check_writable(&lhs.ValueVertex());
-        break;
-      }
 #ifdef MG_ENTERPRISE
-      if (fine_grained) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -7127,12 +7113,8 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
       break;
     case TypedValue::Type::Edge:
-      if (!maybe_property_id) {
-        check_writable(&lhs.ValueEdge());
-        break;
-      }
 #ifdef MG_ENTERPRISE
-      if (fine_grained) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(

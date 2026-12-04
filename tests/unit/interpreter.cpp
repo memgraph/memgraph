@@ -3632,23 +3632,7 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
   EXPECT_TRUE(stream.GetResults()[0][0].ValueList().empty());
 }
 
-// A REMOVE of a key no element ever had removes nothing and does not add the name to the database.
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyDoesNotInternIt) {
-  this->Interpret("CREATE (:A {a: 1})");
-  auto property_exists = [this](std::string_view name) {
-    return this->db->storage()->NameToPropertyIfExists(name).has_value();
-  };
-  this->Interpret("MATCH (n:A) REMOVE n['neverStored']");
-  EXPECT_FALSE(property_exists("neverStored"));
-  this->Interpret("MATCH (n:A) WITH n, 'setOnce' AS k SET n[k] = 2");
-  EXPECT_TRUE(property_exists("setOnce"));
-  auto stream = this->Interpret("MATCH (n:A) RETURN n.setOnce AS v, n.a AS a");
-  ASSERT_EQ(stream.GetResults().size(), 1U);
-  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 2);
-  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);  // the miss left the other properties
-}
-
-// A REMOVE of a never-stored key writes nothing, but raises the errors the static spelling raises.
+// A REMOVE of a never-stored key raises the errors the static spelling raises.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
   auto error_of = [this](const std::string &query) -> std::string {
     try {
@@ -3665,12 +3649,9 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
   ASSERT_NE(static_edge, "<no error>");
   EXPECT_EQ(error_of("CREATE (n:D) WITH n DELETE n WITH n REMOVE n['neverV'] RETURN 1"), static_vertex);
   EXPECT_EQ(error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r['neverE'] RETURN 1"), static_edge);
-  EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverV").has_value());
-  EXPECT_FALSE(this->db->storage()->NameToPropertyIfExists("neverE").has_value());
 }
 
-// With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does. It writes no delta,
-// so unlike the static spelling it does not block a writer that comes after it.
+// With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyConflictsWithAConcurrentWriter) {
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
     GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";

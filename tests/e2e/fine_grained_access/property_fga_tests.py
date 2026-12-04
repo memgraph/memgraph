@@ -260,7 +260,7 @@ def test_remove_never_stored_dynamic_key_denied_like_static():
         admin, "DENY SET PROPERTY {neverStoredFga} ON NODES CONTAINING LABELS :Employee TO user;"
     )
     try:
-        # Dynamic first: the static spelling interns the name at plan time, which hides the restricted-intern path.
+        # Dynamic first, so the name is new when it runs: the static spelling interns it at plan time.
         with pytest.raises(
             Exception, match="Removing node property failed: missing SET PROPERTY permission"
         ) as dynamic_error:

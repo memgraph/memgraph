@@ -1506,7 +1506,6 @@ TYPED_TEST(QueryPlanTest, RemoveNeverStoredDynamicKeyWithEdgePropertiesOff) {
   } catch (const QueryRuntimeException &e) {
     EXPECT_STREQ(e.what(), "Can't remove property because properties on edges are disabled.");
   }
-  EXPECT_FALSE(dba.NameToPropertyIfExists("neverOffE").has_value());
 }
 
 // A rewrite that removes the root operator clones the plan: the clone keeps the dynamic key and its subject.
