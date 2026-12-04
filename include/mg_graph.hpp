@@ -52,7 +52,7 @@ struct Indexes {
 enum class Weighted : std::uint8_t { kNo, kYes };
 
 /// Graph representation.
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 class Graph : public GraphView<TSize> {
   using typename GraphView<TSize>::TNode;
   using typename GraphView<TSize>::TEdge;
@@ -225,8 +225,9 @@ class Graph : public GraphView<TSize> {
       return std::nullopt;
     }
 
+    RequireRoomFor(nodes_.size());
     const bool was_built = built_;
-    auto id = nodes_.size();
+    auto id = static_cast<TSize>(nodes_.size());
     nodes_.push_back({id});
 
     inner_to_memgraph_id_.push_back(memgraph_id);
@@ -266,7 +267,8 @@ class Graph : public GraphView<TSize> {
     auto from = *fromOpt;
     auto to = *toOpt;
 
-    auto id = edges_.size();
+    RequireRoomFor(edges_.size());
+    auto id = static_cast<TSize>(edges_.size());
     inner_to_memgraph_edge_id_.push_back(edge_id);
 
     const bool was_built = built_;
@@ -541,6 +543,15 @@ class Graph : public GraphView<TSize> {
   }
 
  private:
+  /// The view numbers its own nodes and edges in TSize. One more than this type
+  /// can count cannot be numbered, and the number would start again from zero,
+  /// so the builder is told rather than given a view that quietly collides.
+  static void RequireRoomFor(std::size_t count) {
+    if (count >= std::numeric_limits<TSize>::max()) {
+      throw mg_exception::OutOfRangeException();
+    }
+  }
+
   /// A reader asking a question the view was not asked to look up gets told,
   /// rather than an answer from an array nothing filled.
   static void RequireIndex(bool present) {
