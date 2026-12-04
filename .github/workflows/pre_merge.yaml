@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check PR labels and release note
-        uses: memgraph/pr-checker@da54725ddda7d36e74941f7732f90a0b37010012  # v1.2.0
+        uses: memgraph/pr-checker@496565f7ab7ffd09d639827ce3bbbbb84a5beeea  # v1.3.0
         with:
           github-token: ${{ github.token }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
