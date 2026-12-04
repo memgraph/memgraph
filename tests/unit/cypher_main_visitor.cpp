@@ -376,6 +376,43 @@ TEST_P(CypherMainVisitorTest, SyntaxExceptionOnTrailingText) {
   ASSERT_THROW(ast_generator.ParseQuery("RETURN 2 + 2 mirko"), SyntaxException);
 }
 
+TEST_P(CypherMainVisitorTest, NestingTooDeep) {
+  auto &ast_generator = *GetParam();
+  auto nested_parens = [](size_t depth) {
+    return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
+  };
+
+  // Building the AST recurses once per level, so a query nested past what the stack can hold has to
+  // be refused instead of walked. Nesting a query reaches still parses.
+  ASSERT_NO_THROW(ast_generator.ParseQuery(nested_parens(50)));
+  ASSERT_THROW(ast_generator.ParseQuery(nested_parens(4000)), NestingTooDeepException);
+}
+
+TEST_P(CypherMainVisitorTest, NestingTooDeepForTheParserItself) {
+  auto &ast_generator = *GetParam();
+  // Past a certain depth the parser exhausts the stack while building the tree, so this depth is
+  // refused from the query text before parsing starts rather than from the tree afterwards.
+  auto const depth = 10000;
+  auto const query = "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
+  ASSERT_THROW(ast_generator.ParseQuery(query), NestingTooDeepException);
+}
+
+TEST_P(CypherMainVisitorTest, BracketsInsideAStringAreNotNesting) {
+  auto &ast_generator = *GetParam();
+  // Counting brackets in the text would otherwise refuse a query for the contents of a literal.
+  auto const query = "RETURN '" + std::string(2000, '(') + "' AS v";
+  ASSERT_NO_THROW(ast_generator.ParseQuery(query));
+}
+
+TEST_P(CypherMainVisitorTest, LongOperatorChainIsNotNesting) {
+  auto &ast_generator = *GetParam();
+  // A chain this long is one tree level holding many children. Were the depth limit counting
+  // operands, the shape generated queries actually get long in would be refused.
+  std::string chain = "RETURN 1";
+  for (size_t i = 0; i < 4000; ++i) chain += " OR 1";
+  ASSERT_NO_THROW(ast_generator.ParseQuery(chain));
+}
+
 TEST_P(CypherMainVisitorTest, PropertyLookup) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN n.x"));
