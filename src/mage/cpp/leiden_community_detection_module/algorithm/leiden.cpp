@@ -600,7 +600,6 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   Partitions partitions;
   Dendrogram intermediary_communities;  // level -> community_ids
   intermediary_communities.emplace_back();
-  intermediary_communities[0].reserve(memgraph_graph.Nodes().size());
   std::uint64_t level = 0;
   double sum_of_weights = 0.0;
   // Which edges have been taken already. Membership is the whole question, so
