@@ -7052,6 +7052,8 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
   const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
   auto throw_remove_error = [&context](storage::Error error) {
     switch (error) {
@@ -7093,12 +7095,12 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, *maybe_property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex(), *maybe_property_id);
+      remove_prop(&lhs.ValueVertex(), property_id);
 
       break;
     case TypedValue::Type::Edge:
@@ -7110,13 +7112,12 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), *maybe_property_id, AuthQuery::PropertyPermissionType::WRITE))
-            [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge(), *maybe_property_id);
+      remove_prop(&lhs.ValueEdge(), property_id);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
