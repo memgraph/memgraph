@@ -42,6 +42,45 @@ namespace memgraph::storage::disk_migration {
 
 namespace {
 
+/// The directories the on-disk storage mode kept, all directly inside a database's data directory.
+class OnDiskDirectories {
+ public:
+  explicit OnDiskDirectories(std::filesystem::path data_directory) : root_{std::move(data_directory)} {}
+
+  auto MainStorage() const -> std::filesystem::path { return root_ / kMainStorage; }
+
+  auto Wal() const -> std::filesystem::path { return root_ / kWal; }
+
+  auto Durability() const -> std::filesystem::path { return root_ / kDurability; }
+
+  auto IdNameMapper() const -> std::filesystem::path { return root_ / kIdNameMapper; }
+
+  /// Every directory the mode owned. The migration reads four of them and archives all eight,
+  /// because leaving any behind would leave the operator half a database.
+  auto All() const -> std::vector<std::filesystem::path> {
+    return {MainStorage(),
+            root_ / kLabelIndex,
+            root_ / kLabelPropertyIndex,
+            root_ / kUniqueConstraints,
+            root_ / kNameIdMapper,
+            IdNameMapper(),
+            Durability(),
+            Wal()};
+  }
+
+ private:
+  static constexpr std::string_view kMainStorage = "rocksdb_main_storage";
+  static constexpr std::string_view kLabelIndex = "rocksdb_label_index";
+  static constexpr std::string_view kLabelPropertyIndex = "rocksdb_label_property_index";
+  static constexpr std::string_view kUniqueConstraints = "rocksdb_unique_constraints";
+  static constexpr std::string_view kNameIdMapper = "rocksdb_name_id_mapper";
+  static constexpr std::string_view kIdNameMapper = "rocksdb_id_name_mapper";
+  static constexpr std::string_view kDurability = "rocksdb_durability";
+  static constexpr std::string_view kWal = "rocksdb_wal";
+
+  std::filesystem::path root_;
+};
+
 constexpr const char *kVertexHandle = "vertex";
 constexpr const char *kEdgeHandle = "edge";
 constexpr const char *kDefaultHandle = "default";
@@ -86,12 +125,12 @@ class PersistedNames {
 /// to replay the WAL itself to be trusted. Nothing is written back.
 class OnDiskDatabase {
  public:
-  explicit OnDiskDatabase(const Config &config) {
+  explicit OnDiskDatabase(const OnDiskDirectories &directories) : main_storage_{directories.MainStorage()} {
     kvstore_.options_.create_if_missing = false;
     kvstore_.options_.comparator = new ComparatorWithU64TsImpl();
     kvstore_.options_.compression = rocksdb::kNoCompression;
     kvstore_.options_.wal_recovery_mode = rocksdb::WALRecoveryMode::kPointInTimeRecovery;
-    kvstore_.options_.wal_dir = config.disk.wal_directory;
+    kvstore_.options_.wal_dir = directories.Wal();
     kvstore_.options_.wal_compression = rocksdb::kNoCompression;
 
     std::vector<rocksdb::ColumnFamilyDescriptor> families;
@@ -99,16 +138,11 @@ class OnDiskDatabase {
       families.emplace_back(name, kvstore_.options_);
     }
 
-    const auto status = rocksdb::TransactionDB::Open(kvstore_.options_,
-                                                     rocksdb::TransactionDBOptions(),
-                                                     config.disk.main_storage_directory,
-                                                     families,
-                                                     &handles_,
-                                                     &kvstore_.db_);
+    const auto status = rocksdb::TransactionDB::Open(
+        kvstore_.options_, rocksdb::TransactionDBOptions(), main_storage_, families, &handles_, &kvstore_.db_);
     if (!status.ok()) {
-      throw utils::BasicException("Cannot migrate the on-disk database at '{}': {}",
-                                  config.disk.main_storage_directory.string(),
-                                  status.ToString());
+      throw utils::BasicException(
+          "Cannot migrate the on-disk database at '{}': {}", main_storage_.string(), status.ToString());
     }
   }
 
@@ -142,6 +176,7 @@ class OnDiskDatabase {
   static constexpr size_t kEdges = 1;
 
  private:
+  std::filesystem::path main_storage_;
   RocksDBStorage kvstore_;
   std::vector<rocksdb::ColumnFamilyHandle *> handles_;
 };
@@ -166,8 +201,8 @@ std::string_view EdgePropertyBuffer(std::string_view value) {
 ///
 /// Each one needs its own unique-access transaction, and all of them run after the data so the
 /// constraints are validated once against the finished graph rather than row by row.
-void ImportSchema(const Config &config, InMemoryStorage &storage, const PersistedNames &names) {
-  const DurableMetadata metadata{config};
+void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage, const PersistedNames &names) {
+  const DurableMetadata metadata{directories.Durability()};
 
   const auto in_own_transaction = [&storage](auto &&define) {
     auto accessor = storage.UniqueAccess();
@@ -239,22 +274,12 @@ void ImportSchema(const Config &config, InMemoryStorage &storage, const Persiste
 
 }  // namespace
 
-bool HasOnDiskGraph(const Config &config) {
-  const auto &directory = config.disk.main_storage_directory;
-  if (!utils::DirExists(directory)) return false;
-
-  // Only a directory inside this database's own data directory is its data. The on-disk paths
-  // default to locations relative to the working directory, so a config that set a data directory
-  // without re-rooting them still names whatever that working directory holds, which belongs to no
-  // database. Migrating it would move another process's files and import a graph nobody asked for.
-  const auto root = std::filesystem::weakly_canonical(std::filesystem::absolute(config.durability.storage_directory));
-  const auto relative =
-      std::filesystem::relative(std::filesystem::weakly_canonical(std::filesystem::absolute(directory)), root);
-  return !relative.empty() && relative.native()[0] != '.';
+bool HasOnDiskGraph(const std::filesystem::path &data_directory) {
+  return utils::DirExists(OnDiskDirectories{data_directory}.MainStorage());
 }
 
-std::filesystem::path Archive(const Config &config) {
-  const auto archive = config.durability.storage_directory / kArchiveDirectory;
+std::filesystem::path Archive(const std::filesystem::path &data_directory) {
+  const auto archive = data_directory / kArchiveDirectory;
   std::error_code error;
   std::filesystem::create_directories(archive, error);
   if (error) {
@@ -262,14 +287,7 @@ std::filesystem::path Archive(const Config &config) {
         "Cannot archive the migrated on-disk database at '{}': {}", archive.string(), error.message());
   }
 
-  for (const auto &directory : {config.disk.main_storage_directory,
-                                config.disk.label_index_directory,
-                                config.disk.label_property_index_directory,
-                                config.disk.unique_constraints_directory,
-                                config.disk.name_id_mapper_directory,
-                                config.disk.id_name_mapper_directory,
-                                config.disk.durability_directory,
-                                config.disk.wal_directory}) {
+  for (const auto &directory : OnDiskDirectories{data_directory}.All()) {
     if (!utils::DirExists(directory)) continue;
     std::filesystem::rename(directory, archive / directory.filename(), error);
     if (error) {
@@ -280,9 +298,10 @@ std::filesystem::path Archive(const Config &config) {
   return archive;
 }
 
-ImportedGraph Import(const Config &config, InMemoryStorage &storage) {
-  const OnDiskDatabase on_disk{config};
-  const PersistedNames names{config.disk.id_name_mapper_directory};
+ImportedGraph Import(const std::filesystem::path &data_directory, InMemoryStorage &storage) {
+  const OnDiskDirectories directories{data_directory};
+  const OnDiskDatabase on_disk{directories};
+  const PersistedNames names{directories.IdNameMapper()};
 
   ImportedGraph imported;
 
@@ -349,7 +368,7 @@ ImportedGraph Import(const Config &config, InMemoryStorage &storage) {
   }
   accessor.reset();
 
-  ImportSchema(config, storage, names);
+  ImportSchema(directories, storage, names);
   return imported;
 }
 

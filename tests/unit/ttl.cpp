@@ -183,7 +183,6 @@ class TTLFixture : public ::testing::Test {
         memgraph::storage::Config config{};
         config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory_;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
         config.salient.items.properties_on_edges = PropOnEdge::value;
         return config;
       }()  // iile

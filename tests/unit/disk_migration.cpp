@@ -30,29 +30,22 @@ using memgraph::storage::Gid;
 using memgraph::storage::PropertyValue;
 using memgraph::storage::View;
 
-// The on-disk directories default to paths relative to the working directory. A config whose paths
-// were never re-rooted under its own data directory therefore names whatever the working directory
-// happens to hold, which belongs to no database and must not be migrated into this one.
-TEST(OnDiskGraphDetection, SeesOnlyADirectoryInsideItsOwnDataDirectory) {
+// The on-disk directories are derived from the data directory rather than configured, so the
+// detection can only ever look inside the directory it is given: a RocksDB directory of the same
+// name elsewhere belongs to another database and is unreachable from here.
+TEST(OnDiskGraphDetection, LooksOnlyInsideTheGivenDataDirectory) {
   const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_detection";
   const auto elsewhere = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_detection_elsewhere";
   std::filesystem::remove_all(root);
   std::filesystem::remove_all(elsewhere);
+  std::filesystem::create_directories(root);
 
-  // Shaped like a real database's config: the disk paths re-rooted under the data directory.
-  memgraph::storage::Config contained{};
-  memgraph::storage::UpdatePaths(contained, root);
-  std::filesystem::create_directories(contained.disk.main_storage_directory);
-  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(contained));
+  std::filesystem::create_directories(elsewhere / "rocksdb_main_storage");
+  EXPECT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(root))
+      << "another directory's on-disk data is not this database's";
 
-  // A config whose data directory was set but whose disk paths were left behind, so they name a
-  // directory this database does not own.
-  memgraph::storage::Config stray{};
-  stray.durability.storage_directory = root;
-  stray.disk.main_storage_directory = elsewhere / "rocksdb_main_storage";
-  std::filesystem::create_directories(stray.disk.main_storage_directory);
-  EXPECT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(stray))
-      << "a directory outside the data directory is not this database's data";
+  std::filesystem::create_directories(root / "rocksdb_main_storage");
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root));
 
   std::filesystem::remove_all(root);
   std::filesystem::remove_all(elsewhere);
@@ -67,29 +60,26 @@ class FrozenFixtureTest : public ::testing::Test {
       std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_frozen";
 
   // Copied before use: opening the database recovers its WAL, which writes to the directory.
-  memgraph::storage::Config ConfigOverACopyOfTheFixture() {
+  std::filesystem::path DataDirectoryHoldingACopyOfTheFixture() {
     const std::filesystem::path fixture{TEST_FIXTURE_DIR};
     std::filesystem::remove_all(working_directory);
     std::filesystem::create_directories(working_directory);
     std::filesystem::copy(fixture, working_directory, std::filesystem::copy_options::recursive);
-
-    memgraph::storage::Config config{};
-    memgraph::storage::UpdatePaths(config, working_directory);
-    return config;
+    return working_directory;
   }
 
   void TearDown() override { std::filesystem::remove_all(working_directory); }
 };
 
 TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
-  const auto config = ConfigOverACopyOfTheFixture();
-  ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(config));
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+  ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory));
 
   memgraph::storage::Config in_memory_config{};
   in_memory_config.durability.storage_directory = working_directory / "in_memory";
   memgraph::storage::InMemoryStorage mem{in_memory_config};
 
-  const auto imported = memgraph::storage::disk_migration::Import(config, mem);
+  const auto imported = memgraph::storage::disk_migration::Import(data_directory, mem);
   EXPECT_EQ(imported.vertices, 3);
   EXPECT_EQ(imported.edges, 2);
 
@@ -168,10 +158,12 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
 }
 
 TEST_F(FrozenFixtureTest, ADatabaseOpeningOverItMigratesAndArchivesIt) {
-  const auto config = ConfigOverACopyOfTheFixture();
-  const auto main_storage_directory = config.disk.main_storage_directory;
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+  const auto main_storage_directory = data_directory / "rocksdb_main_storage";
   ASSERT_TRUE(std::filesystem::exists(main_storage_directory));
 
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());
@@ -190,8 +182,7 @@ TEST_F(FrozenFixtureTest, ADatabaseOpeningOverItMigratesAndArchivesIt) {
 
   EXPECT_FALSE(std::filesystem::exists(main_storage_directory))
       << "the migrated directory must not be left where it would be migrated again";
-  EXPECT_TRUE(std::filesystem::exists(config.durability.storage_directory /
-                                      memgraph::storage::disk_migration::kArchiveDirectory /
+  EXPECT_TRUE(std::filesystem::exists(data_directory / memgraph::storage::disk_migration::kArchiveDirectory /
                                       main_storage_directory.filename()))
       << "the original data must be archived, not deleted";
 }

@@ -417,7 +417,6 @@ class DumpTest : public ::testing::Test {
         memgraph::storage::Config config{};
         config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
         return config;
       }()  // iile
   };
@@ -1489,7 +1488,6 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
 
   config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s1";
-  config.disk.main_storage_directory = config.durability.storage_directory / "disk";
   auto clean_up_s1 =
       memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
@@ -1689,7 +1687,6 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
   memgraph::storage::Config config{};
   config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s2";
-  config.disk.main_storage_directory = config.durability.storage_directory / "disk";
   auto clean_up_s2 =
       memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 

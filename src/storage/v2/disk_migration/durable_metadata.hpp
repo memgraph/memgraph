@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -14,8 +14,8 @@
 #include <cstdint>
 #include <set>
 
+#include <filesystem>
 #include "kvstore/kvstore.hpp"
-#include "storage/v2/config.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/text_index_utils.hpp"
 
@@ -23,7 +23,7 @@ namespace memgraph::storage {
 
 class DurableMetadata {
  public:
-  explicit DurableMetadata(const Config &config);
+  explicit DurableMetadata(const std::filesystem::path &durability_directory);
 
   DurableMetadata(const DurableMetadata &) = delete;
   DurableMetadata &operator=(const DurableMetadata &) = delete;
@@ -66,7 +66,6 @@ class DurableMetadata {
   std::optional<std::vector<std::string>> LoadInfoFromAuxiliaryStorages(const std::string &property) const;
 
   kvstore::KVStore durability_kvstore_;
-  Config config_;
 };
 
 }  // namespace memgraph::storage

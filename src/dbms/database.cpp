@@ -188,9 +188,9 @@ Database::Database(storage::Config config)
     // A data directory written by the withdrawn on-disk mode is carried into memory. The mode is
     // also taken from the persisted per-database config, which a database registered before the
     // withdrawal still records.
-    const bool migrate = storage::disk_migration::HasOnDiskGraph(config);
+    const auto data_directory = config.durability.storage_directory;
+    const bool migrate = storage::disk_migration::HasOnDiskGraph(data_directory);
     config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
-    const auto on_disk_config = config;
 
     storage_ = dbms::CreateInMemoryStorage(std::move(config),
                                            std::move(invalidator),
@@ -201,8 +201,8 @@ Database::Database(storage::Config config)
 
     if (migrate) {
       auto &in_memory = static_cast<storage::InMemoryStorage &>(*storage_);
-      const auto imported = storage::disk_migration::Import(on_disk_config, in_memory);
-      const auto archive = storage::disk_migration::Archive(on_disk_config);
+      const auto imported = storage::disk_migration::Import(data_directory, in_memory);
+      const auto archive = storage::disk_migration::Archive(data_directory);
       spdlog::warn(
           "Database '{}' held data written by the on-disk storage mode, which has been removed. Its {} vertices and "
           "{} edges now live in memory and are served as IN_MEMORY_TRANSACTIONAL. The original files have been kept, "

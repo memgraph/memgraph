@@ -1062,23 +1062,11 @@ class DbmsHandler {
       std::filesystem::create_directory(main_dir);
     }
 
-    // Force link on-disk directories
-    const auto conf = db_handler_.GetConfig(kDefaultDB);
-    MG_ASSERT(conf, "No configuration for the default database.");
-    const auto &tmp_conf = conf->disk;
-    std::vector<std::filesystem::path> to_link{
-        tmp_conf.main_storage_directory,
-        tmp_conf.label_index_directory,
-        tmp_conf.label_property_index_directory,
-        tmp_conf.unique_constraints_directory,
-        tmp_conf.name_id_mapper_directory,
-        tmp_conf.id_name_mapper_directory,
-        tmp_conf.durability_directory,
-        tmp_conf.wal_directory,
-    };
-
-    // Add in-memory paths
+    // Every directory the default database owns gets a symlink, which covers a data directory left
+    // by the withdrawn on-disk storage mode: those directories were named explicitly here only so
+    // that they could be linked before they existed, and nothing creates them any more.
     // Some directories are redundant (skip those)
+    std::vector<std::filesystem::path> to_link;
     using namespace std::string_view_literals;
     constexpr std::array<std::string_view, 5> skip{
         "audit_log"sv, "auth"sv, "databases"sv, "internal_modules"sv, "settings"sv};

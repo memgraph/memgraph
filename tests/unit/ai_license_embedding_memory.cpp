@@ -79,7 +79,6 @@ memgraph::storage::Config MakeConfig(
   config.salient.name = memgraph::dbms::kDefaultDB;
   config.salient.storage_mode = mode;
   config.durability.storage_directory = dir;
-  config.disk.main_storage_directory = dir / "disk";
   config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
   return config;
 }
