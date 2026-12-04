@@ -29,8 +29,6 @@
 
 #include "data_structures/graph_view.hpp"
 #include "leiden.hpp"
-
-#include <random>
 #include "leiden_utils/leiden_utils.hpp"
 
 namespace leiden_alg {
@@ -41,7 +39,7 @@ const double MAX_DOUBLE = std::numeric_limits<double>::max();
 /// Moves each node to whichever neighbouring community it gains most by
 /// joining, visiting nodes in a random order. Returns how many communities were
 /// left empty, which is what decides whether the search has settled.
-std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double resolution_parameter,
+std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double /*resolution_parameter*/,
                             std::mt19937 &rng) {
   const auto community_count = partitions.communities.size();
   std::vector<double> edge_weights_per_community(community_count, 0.0);
@@ -97,14 +95,14 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
     // count the node itself.
     const auto node_weight = graph.GetNodeWeight(node_id);
     const auto current_delta = static_cast<double>(edge_weights_per_community[best_community]) -
-                               gamma * node_weight * (community_weight[best_community] - node_weight);
+                               (gamma * node_weight * (community_weight[best_community] - node_weight));
     auto best_delta = current_delta;
     for (std::uint64_t i = 0; i < number_of_neighbor_communities; i++) {
       const auto community_id_of_neighbor = neighbor_communities[i];
 
       if (community_id_of_neighbor != best_community) {
         const auto delta = edge_weights_per_community[community_id_of_neighbor] -
-                           gamma * node_weight * community_weight[community_id_of_neighbor];
+                           (gamma * node_weight * community_weight[community_id_of_neighbor]);
         if (delta > best_delta) {
           best_delta = delta;
           best_community = community_id_of_neighbor;
@@ -181,7 +179,7 @@ struct RefineScratch {
 /// Counts the communities left empty, which is what decides whether the search
 /// has settled.
 void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const Partitions &original_partitions,
-                      std::uint64_t subset, double gamma, double theta, double resolution_parameter,
+                      std::uint64_t subset, double gamma, double theta, double /*resolution_parameter*/,
                       std::uint64_t &number_of_empty_communities, std::mt19937 &rng, RefineScratch &scratch) {
   auto &external_edge_weight = scratch.external_edge_weight;
   auto &neighbor_communities = scratch.neighbor_communities;
@@ -256,7 +254,7 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
           }
           const auto right_term = gamma * neighbor_community_weight * (subset_weight - neighbor_community_weight);
           if (external_edge_weight[neighbor_community] >= right_term) {
-            const auto delta = edge_weights[neighbor_community] - gamma * node_weight * neighbor_community_weight;
+            const auto delta = edge_weights[neighbor_community] - (gamma * node_weight * neighbor_community_weight);
             candidate_delta[j] = delta;
 
             if (delta > max_delta) {

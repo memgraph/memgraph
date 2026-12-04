@@ -34,19 +34,19 @@ void NodeState::Update(std::uint64_t node_id) {
 /// An edge is a bridge when nothing below it reaches back past the node it
 /// hangs from, and when it is the only edge joining the two: a second edge
 /// between the same pair is a way back, so neither is a bridge.
-struct BridgeFinder : mg_traverse::DepthFirstVisitor {
+struct BridgeFinder {
   NodeState *state;
   std::vector<mg_graph::Edge<>> *bridges;
   const mg_graph::GraphView<> *graph;
 
-  void OnEnter(std::uint64_t node_id, std::uint64_t /*parent_id*/) { state->Update(node_id); }
+  void OnEnter(std::uint64_t node_id, std::uint64_t /*parent_id*/) const { state->Update(node_id); }
 
-  void OnSkip(std::uint64_t node_id, std::uint64_t parent_id, const mg_graph::Neighbour<> &neighbour) {
+  void OnSkip(std::uint64_t node_id, std::uint64_t parent_id, const mg_graph::Neighbour<> &neighbour) const {
     if (neighbour.node_id == parent_id) return;
     state->low_link[node_id] = std::min(state->low_link[node_id], state->discovery[neighbour.node_id]);
   }
 
-  void OnReturn(std::uint64_t node_id, const mg_graph::Neighbour<> &neighbour) {
+  void OnReturn(std::uint64_t node_id, const mg_graph::Neighbour<> &neighbour) const {
     const auto child = neighbour.node_id;
     state->low_link[node_id] = std::min(state->low_link[node_id], state->low_link[child]);
 

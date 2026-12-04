@@ -24,7 +24,7 @@
 namespace {
 
 /// Records what the walk reported, so a test can assert the sequence.
-struct Recorder : mg_traverse::DepthFirstVisitor {
+struct Recorder {
   std::vector<std::string> events;
 
   void OnEnter(std::uint64_t node, std::uint64_t parent) {
@@ -47,7 +47,7 @@ struct Recorder : mg_traverse::DepthFirstVisitor {
 };
 
 /// Counts how many nodes the walk entered.
-struct Counter : mg_traverse::DepthFirstVisitor {
+struct Counter {
   std::uint64_t entered = 0;
 
   void OnEnter(std::uint64_t /*node*/, std::uint64_t /*parent*/) { ++entered; }

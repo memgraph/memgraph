@@ -33,7 +33,9 @@ void bcc_utility::NodeState::Update(std::uint64_t node_id) {
 /// A node closes off a component when a child of it cannot reach back past it.
 /// The root is the exception: it closes one off only once it has more than one
 /// child, since a root with a single child is not holding two pieces apart.
-struct ComponentFinder : mg_traverse::DepthFirstVisitor {
+namespace {
+
+struct ComponentFinder {
   bcc_utility::NodeState *state;
   std::stack<mg_graph::Edge<>> *edge_stack;
   std::vector<std::vector<mg_graph::Edge<>>> *bcc_edges;
@@ -51,10 +53,10 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
 
   void OnEnter(std::uint64_t node_id, std::uint64_t parent_id) {
     state->Update(node_id);
-    is_root[node_id] = node_id == parent_id;
+    is_root[node_id] = static_cast<char>(node_id == parent_id);
   }
 
-  void OnSkip(std::uint64_t node_id, std::uint64_t parent_id, const mg_graph::Neighbour<> &neighbour) {
+  void OnSkip(std::uint64_t node_id, std::uint64_t parent_id, const mg_graph::Neighbour<> &neighbour) const {
     if (neighbour.node_id == parent_id) return;
     state->low_link[node_id] = std::min(state->low_link[node_id], state->discovery[neighbour.node_id]);
     if (state->discovery[neighbour.node_id] < state->discovery[node_id]) {
@@ -103,6 +105,7 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   }
 
   /// Moves the edge on top of the stack into the component being closed off.
+  /// Not const: naming a node stamps which component it was last put into.
   void Take() {
     bcc_edges->back().push_back(edge_stack->top());
     Name(edge_stack->top().from);
@@ -110,6 +113,8 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
     edge_stack->pop();
   }
 };
+
+}  // namespace
 
 std::vector<std::vector<mg_graph::Edge<>>> bcc_algorithm::GetBiconnectedComponents(
     const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points,

@@ -28,29 +28,29 @@
 
 namespace mg_traverse {
 
-/// The four moments of the walk, each doing nothing. A visitor may derive from
-/// this and override what it needs, or provide all four itself.
-struct DepthFirstVisitor {
-  /// `parent` is the node the walk arrived from, and is `node` itself at the
-  /// root of each component.
-  void OnEnter(std::uint64_t /*node*/, std::uint64_t /*parent*/) {}
-
-  /// A neighbour the walk has already entered, including the parent it arrived
-  /// from, and including a second edge to a neighbour already reached. The walk
-  /// does not decide what that means: an algorithm that must ignore the edge it
-  /// came in on compares `neighbour.node_id` with `parent` itself.
-  void OnSkip(std::uint64_t /*node*/, std::uint64_t /*parent*/, const mg_graph::Neighbour<> & /*neighbour*/) {}
-
-  /// About to enter `neighbour`, which has not been seen.
-  void OnDescend(std::uint64_t /*node*/, const mg_graph::Neighbour<> & /*neighbour*/) {}
-
-  /// That neighbour's subtree is finished and the walk is back at `node`.
-  void OnReturn(std::uint64_t /*node*/, const mg_graph::Neighbour<> & /*neighbour*/) {}
-
-  /// Everything reachable from `root` has been entered. An algorithm that
-  /// accumulates per component closes it off here.
-  void OnFinishComponent(std::uint64_t /*root*/) {}
-};
+/// The moments of the walk a visitor may name, each optional. A visitor writes
+/// the ones it cares about and leaves out the rest, which are then not called
+/// at all. There is nothing to derive from.
+///
+/// OnEnter(node, parent)
+///   `parent` is the node the walk arrived from, and is `node` itself at the
+///   root of each component.
+///
+/// OnSkip(node, parent, neighbour)
+///   A neighbour the walk has already entered, including the parent it arrived
+///   from, and including a second edge to a neighbour already reached. The walk
+///   does not decide what that means: an algorithm that must ignore the edge it
+///   came in on compares `neighbour.node_id` with `parent` itself.
+///
+/// OnDescend(node, neighbour)
+///   About to enter `neighbour`, which has not been seen.
+///
+/// OnReturn(node, neighbour)
+///   That neighbour's subtree is finished and the walk is back at `node`.
+///
+/// OnFinishComponent(root)
+///   Everything reachable from `root` has been entered. An algorithm that
+///   accumulates per component closes it off here.
 
 namespace detail {
 
@@ -82,7 +82,7 @@ void DepthFirst(const mg_graph::GraphView<> &graph, TVisitor &visitor) {
     if (entered[start.id]) continue;
 
     entered[start.id] = true;
-    visitor.OnEnter(start.id, start.id);
+    if constexpr (requires { visitor.OnEnter(start.id, start.id); }) visitor.OnEnter(start.id, start.id);
     frames.push_back({.node_id = start.id, .parent_id = start.id});
 
     while (!frames.empty()) {
@@ -92,7 +92,9 @@ void DepthFirst(const mg_graph::GraphView<> &graph, TVisitor &visitor) {
 
       if (frame.waiting) {
         frame.waiting = false;
-        visitor.OnReturn(current, adjacency[frame.pending_neighbour]);
+        if constexpr (requires { visitor.OnReturn(current, adjacency[frame.pending_neighbour]); }) {
+          visitor.OnReturn(current, adjacency[frame.pending_neighbour]);
+        }
       }
 
       bool descended = false;
@@ -101,16 +103,20 @@ void DepthFirst(const mg_graph::GraphView<> &graph, TVisitor &visitor) {
         const auto &neighbour = adjacency[index];
 
         if (entered[neighbour.node_id]) {
-          visitor.OnSkip(current, frames.back().parent_id, neighbour);
+          if constexpr (requires { visitor.OnSkip(current, frames.back().parent_id, neighbour); }) {
+            visitor.OnSkip(current, frames.back().parent_id, neighbour);
+          }
           continue;
         }
 
         frames.back().pending_neighbour = index;
         frames.back().waiting = true;
-        visitor.OnDescend(current, neighbour);
+        if constexpr (requires { visitor.OnDescend(current, neighbour); }) visitor.OnDescend(current, neighbour);
 
         entered[neighbour.node_id] = true;
-        visitor.OnEnter(neighbour.node_id, current);
+        if constexpr (requires { visitor.OnEnter(neighbour.node_id, current); }) {
+          visitor.OnEnter(neighbour.node_id, current);
+        }
         frames.push_back({.node_id = neighbour.node_id, .parent_id = current});
         descended = true;
         break;
@@ -118,7 +124,7 @@ void DepthFirst(const mg_graph::GraphView<> &graph, TVisitor &visitor) {
 
       if (!descended) frames.pop_back();
     }
-    visitor.OnFinishComponent(start.id);
+    if constexpr (requires { visitor.OnFinishComponent(start.id); }) visitor.OnFinishComponent(start.id);
   }
 }
 
