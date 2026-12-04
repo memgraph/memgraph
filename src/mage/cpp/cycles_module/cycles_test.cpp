@@ -13,6 +13,7 @@
 #include <chrono>
 #include <random>
 #include <ranges>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 #include <mg_generate.hpp>
@@ -279,6 +280,23 @@ TEST(Cycles, SelfLoops) {
   auto graph = mg_generate::BuildGraph(4, {{0, 1}, {1, 2}, {2, 3}, {1, 1}});
   auto cycles = cycles_alg::GetCycles(*graph);
   ASSERT_TRUE(CheckCycles(cycles, {{1, 1}}));
+}
+
+TEST(Cycles, SaysSoRatherThanAnsweringPartlyWhenThereAreTooManyToWalk) {
+  // The search considers every combination of the graph's independent cycles,
+  // so the work doubles with each one the graph has. A ring with a chord across
+  // it for every other node has far more than can be walked, and the partial
+  // answer that comes of giving up part way through looks exactly like a
+  // complete one, which is worse than being told.
+  constexpr std::uint64_t kNodes = 1000;
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  for (std::uint64_t i = 0; i < kNodes; ++i) edges.emplace_back(i, (i + 1) % kNodes);
+  for (std::uint64_t chord = 0; chord < 200; ++chord) {
+    edges.emplace_back(chord * 7 % kNodes, (chord * 7 + 500) % kNodes);
+  }
+  auto graph = mg_generate::BuildGraph(kNodes, edges, mg_graph::GraphType::kUndirectedGraph);
+
+  EXPECT_THROW(cycles_alg::GetCycles(*graph), std::runtime_error);
 }
 
 int main(int argc, char **argv) {
