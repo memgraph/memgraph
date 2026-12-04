@@ -1122,6 +1122,13 @@ add_unit_test(disk_migration
     SOURCES disk_migration.cpp
     LINK_TARGETS mg::storage mg-dbms disk_test_utils
 )
+target_compile_definitions(${test_prefix}disk_migration
+    PRIVATE TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/on_disk_storage")
+
+add_unit_test(disk_fixture_generator
+    SOURCES disk_fixture_generator.cpp
+    LINK_TARGETS mg::storage disk_test_utils
+)
 
 add_unit_test(storage_v2_schema_info
     SOURCES storage_v2_schema_info.cpp
