@@ -11836,8 +11836,13 @@ AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterConte
                       triggering_user,
                       interpreter_context->auth_checker);
     } catch (const utils::BasicException &exception) {
-      spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
-      db_accessor.Abort();
+      {
+        // A refusal partway through undoing the deltas would leave them half undone, to be aborted again. The
+        // failure is often the memory limit, which logging it must not hit again either.
+        utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+        spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
+        db_accessor.Abort();
+      }
       // Cut short because the run was asked to stop, rather than by the trigger's own timeout or error.
       if (dynamic_cast<HintedAbortError const *>(&exception) != nullptr) {
         if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) return reason;
