@@ -16,6 +16,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <ranges>
 #include <unordered_map>
@@ -624,8 +625,19 @@ bool AllSingletonCommunities(const Partitions &partitions) {
 ///
 Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, double theta, double resolution_parameter,
                   std::uint64_t max_iterations, std::mt19937 &rng) {
-  if (memgraph_graph.Nodes().empty() || memgraph_graph.Edges().empty()) {
+  if (memgraph_graph.Nodes().empty()) {
     return {};
+  }
+
+  // With nothing joining the nodes there is no merge to consider, and the only
+  // grouping available puts each node on its own. The bottom level names the
+  // node and the level above names the community it belongs to, which is the
+  // shape a walk up the levels reads.
+  if (memgraph_graph.Edges().empty()) {
+    Dendrogram each_node_on_its_own(2, std::vector<std::uint64_t>(memgraph_graph.Nodes().size()));
+    std::iota(each_node_on_its_own[0].begin(), each_node_on_its_own[0].end(), 0);
+    each_node_on_its_own[1] = each_node_on_its_own[0];
+    return each_node_on_its_own;
   }
 
   Graph graph(memgraph_graph.Nodes().size());
