@@ -467,6 +467,14 @@ class StorageModeModificationInMulticommandTxException : public MulticommandTxEx
   SPECIALIZE_GET_EXCEPTION_NAME(StorageModeModificationInMulticommandTxException)
 };
 
+class OnDiskStorageModeRemovedException final : public QueryException {
+ public:
+  OnDiskStorageModeRemovedException()
+      : QueryException(
+            "The on-disk storage mode has been removed. Use IN_MEMORY_TRANSACTIONAL or IN_MEMORY_ANALYTICAL.") {}
+  SPECIALIZE_GET_EXCEPTION_NAME(OnDiskStorageModeRemovedException)
+};
+
 class EdgeImportModeModificationInMulticommandTxException : public MulticommandTxException {
  public:
   EdgeImportModeModificationInMulticommandTxException() : MulticommandTxException("Changing the edge import mode") {}

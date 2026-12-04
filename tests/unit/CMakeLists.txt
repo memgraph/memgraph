@@ -1113,6 +1113,11 @@ add_unit_test(storage_v2_storage_mode
     LINK_TARGETS mg::storage storage_test_utils mg-query mg-glue
 )
 
+add_unit_test(flags_storage_mode
+    SOURCES flags_storage_mode.cpp
+    LINK_TARGETS gflags mg-flags
+)
+
 add_unit_test(storage_v2_schema_info
     SOURCES storage_v2_schema_info.cpp
     LINK_TARGETS mg::storage storage_test_utils

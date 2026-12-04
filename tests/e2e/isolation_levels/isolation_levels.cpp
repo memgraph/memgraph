@@ -44,19 +44,6 @@ auto GetVertexCount(std::unique_ptr<mg::Client> &client) {
   return row[0].ValueInt();
 }
 
-bool IsDiskStorageMode(std::unique_ptr<mg::Client> &client) {
-  MG_ASSERT(client->Execute("SHOW STORAGE INFO ON CURRENT DATABASE"));
-  auto maybe_rows = client->FetchAll();
-  MG_ASSERT(maybe_rows, "Failed to fetch storage info");
-
-  for (auto &row : *maybe_rows) {
-    if (row[0].ValueString() == "storage_mode") {
-      return row[1].ValueString() == "ON_DISK_TRANSACTIONAL";
-    }
-  }
-  return false;
-}
-
 void CleanDatabase(std::unique_ptr<mg::Client> &client) {
   MG_ASSERT(client->Execute("MATCH (n) DETACH DELETE n;"));
   client->DiscardAll();
@@ -205,7 +192,7 @@ inline constexpr std::array isolation_levels{std::pair{"SNAPSHOT ISOLATION", &Te
                                              std::pair{"READ COMMITTED", &TestReadCommitted},
                                              std::pair{"READ UNCOMMITTED", &TestReadUncommitted}};
 
-void TestGlobalIsolationLevel(bool isDiskStorage, bool mdb = false) {
+void TestGlobalIsolationLevel(bool mdb = false) {
   spdlog::info("\n\n----Test global isolation levels----\n");
   auto first_client = GetClient();
   auto second_client = GetClient();
@@ -218,11 +205,6 @@ void TestGlobalIsolationLevel(bool isDiskStorage, bool mdb = false) {
   for (const auto &[isolation_level, verification_function] : isolation_levels) {
     spdlog::info("--------------------------");
 
-    if (isDiskStorage && strcmp(isolation_level, "SNAPSHOT ISOLATION") != 0) {
-      spdlog::info("Skipping for disk storage unsupported isolation level {}", isolation_level);
-      continue;
-    }
-
     spdlog::info("Setting global isolation level to {}", isolation_level);
     MG_ASSERT(first_client->Execute(fmt::format("SET GLOBAL TRANSACTION ISOLATION LEVEL {}", isolation_level)));
 
@@ -234,7 +216,7 @@ void TestGlobalIsolationLevel(bool isDiskStorage, bool mdb = false) {
   }
 }
 
-void TestSessionIsolationLevel(bool isDiskStorage, bool mdb = false) {
+void TestSessionIsolationLevel(bool mdb = false) {
   spdlog::info("\n\n----Test session isolation levels----\n");
 
   auto global_client = GetClient();
@@ -246,20 +228,12 @@ void TestSessionIsolationLevel(bool isDiskStorage, bool mdb = false) {
   }
 
   for (const auto &[global_isolation_level, global_verification_function] : isolation_levels) {
-    if (isDiskStorage && strcmp(global_isolation_level, "SNAPSHOT ISOLATION") != 0) {
-      spdlog::info("Skipping for disk storage unsupported global isolation level {}", global_isolation_level);
-      continue;
-    }
     spdlog::info("Setting global isolation level to {}", global_isolation_level);
     MG_ASSERT(global_client->Execute(fmt::format("SET GLOBAL TRANSACTION ISOLATION LEVEL {}", global_isolation_level)));
     global_client->DiscardAll();
 
     for (const auto &[session_isolation_level, session_verification_function] : isolation_levels) {
       spdlog::info("--------------------------");
-      if (isDiskStorage && strcmp(session_isolation_level, "SNAPSHOT ISOLATION") != 0) {
-        spdlog::info("Skipping for disk storage unsupported session isolation level {}", session_isolation_level);
-        continue;
-      }
       spdlog::info("Setting session isolation level to {}", session_isolation_level);
       MG_ASSERT(
           session_client->Execute(fmt::format("SET SESSION TRANSACTION ISOLATION LEVEL {}", session_isolation_level)));
@@ -275,7 +249,7 @@ void TestSessionIsolationLevel(bool isDiskStorage, bool mdb = false) {
 }
 
 // Priority of applying the isolation level from highest priority NEXT -> SESSION -> GLOBAL
-void TestNextIsolationLevel(bool isDiskStorage, bool mdb = false) {
+void TestNextIsolationLevel(bool mdb = false) {
   spdlog::info("\n\n----Test next isolation levels----\n");
 
   auto global_client = GetClient();
@@ -287,20 +261,12 @@ void TestNextIsolationLevel(bool isDiskStorage, bool mdb = false) {
   }
 
   for (const auto &[global_isolation_level, global_verification_function] : isolation_levels) {
-    if (isDiskStorage && strcmp(global_isolation_level, "SNAPSHOT ISOLATION") != 0) {
-      spdlog::info("Skipping for disk storage unsupported global isolation level {}", global_isolation_level);
-      continue;
-    }
     spdlog::info("Setting global isolation level to {}", global_isolation_level);
 
     MG_ASSERT(global_client->Execute(fmt::format("SET GLOBAL TRANSACTION ISOLATION LEVEL {}", global_isolation_level)));
     global_client->DiscardAll();
 
     for (const auto &[session_isolation_level, session_verification_function] : isolation_levels) {
-      if (isDiskStorage && strcmp(session_isolation_level, "SNAPSHOT ISOLATION") != 0) {
-        spdlog::info("Skipping for disk storage unsupported session isolation level {}", session_isolation_level);
-        continue;
-      }
       spdlog::info("Setting session isolation level to {}", session_isolation_level);
       MG_ASSERT(
           session_client->Execute(fmt::format("SET SESSION TRANSACTION ISOLATION LEVEL {}", session_isolation_level)));
@@ -313,11 +279,6 @@ void TestNextIsolationLevel(bool isDiskStorage, bool mdb = false) {
         spdlog::info("Verifying client which is using session isolation level");
         session_verification_function(session_client);
 
-        if (isDiskStorage && strcmp(next_isolation_level, "SNAPSHOT ISOLATION") != 0) {
-          spdlog::info("Skipping for disk storage unsupported next transaction isolation level {}",
-                       next_isolation_level);
-          continue;
-        }
         spdlog::info("Setting isolation level of the next transaction to {}", next_isolation_level);
         MG_ASSERT(global_client->Execute(fmt::format("SET NEXT TRANSACTION ISOLATION LEVEL {}", next_isolation_level)));
         global_client->DiscardAll();
@@ -349,14 +310,11 @@ int main(int argc, char **argv) {
 
   mg::Client::Init();
 
-  auto client = GetClient();
-  bool isDiskStorage = IsDiskStorageMode(client);
-  client->DiscardAll();
   bool multiDB = false;
 
-  TestGlobalIsolationLevel(isDiskStorage);
-  TestSessionIsolationLevel(isDiskStorage);
-  TestNextIsolationLevel(isDiskStorage);
+  TestGlobalIsolationLevel();
+  TestSessionIsolationLevel();
+  TestNextIsolationLevel();
 
   // MultiDB tests
   multiDB = true;
@@ -364,9 +322,9 @@ int main(int argc, char **argv) {
   spdlog::info("---- RUNNING MULTI DB ----");
   spdlog::info("--------------------------");
   SetupCleanDB();
-  TestGlobalIsolationLevel(isDiskStorage, multiDB);
-  TestSessionIsolationLevel(isDiskStorage, multiDB);
-  TestNextIsolationLevel(isDiskStorage, multiDB);
+  TestGlobalIsolationLevel(multiDB);
+  TestSessionIsolationLevel(multiDB);
+  TestNextIsolationLevel(multiDB);
 
   return 0;
 }
