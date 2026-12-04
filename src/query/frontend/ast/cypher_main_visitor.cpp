@@ -53,6 +53,7 @@
 #include "query/user_profile.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/string.hpp"
 #include "utils/typeinfo.hpp"
 
@@ -3940,6 +3941,13 @@ antlrcpp::Any CypherMainVisitor::visitVariableExpansion(MemgraphCypher::Variable
 }
 
 antlrcpp::Any CypherMainVisitor::visitExpression(MemgraphCypher::ExpressionContext *ctx) {
+  // Every level of nesting passes through here on its way down the precedence chain, so this is the
+  // one place the walk has to be stopped before the stack runs out. What a level costs differs by
+  // more than an order of magnitude between constructs, so the stack left is the only measure of
+  // how much further it can go.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   return std::any_cast<Expression *>(ctx->expression12()->accept(this));
 }
 
