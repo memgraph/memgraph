@@ -60,14 +60,6 @@ in_memory_350_MiB_limit_cluster: &in_memory_350_MiB_limit_cluster
       setup_queries: []
       validation_queries: []
 
-disk_350_MiB_limit_cluster: &disk_350_MiB_limit_cluster
-  cluster:
-    main:
-      args: *args_350_MiB_limit
-      log_file: "memory-e2e.log"
-      setup_queries: []
-      validation_queries: []
-
 args_300_MiB_limit: &args_300_MiB_limit
   - "--bolt-port"
   - *bolt_port
@@ -77,14 +69,6 @@ args_300_MiB_limit: &args_300_MiB_limit
   - "--also-log-to-stderr=true"
 
 in_memory_300_MiB_limit_cluster: &in_memory_300_MiB_limit_cluster
-  cluster:
-    main:
-      args: *args_300_MiB_limit
-      log_file: "memory-e2e.log"
-      setup_queries: []
-      validation_queries: []
-
-disk_300_MiB_limit_cluster: &disk_300_MiB_limit_cluster
   cluster:
     main:
       args: *args_300_MiB_limit
@@ -179,30 +163,15 @@ workloads:
     args: ["--bolt-port", *bolt_port]
     <<: *in_memory_300_MiB_limit_cluster
 
-  - name: "Memory control for detach delete on disk storage"
-    binary: "tests/e2e/memory/memgraph__e2e__memory__limit_delete"
-    args: ["--bolt-port", *bolt_port]
-    <<: *disk_300_MiB_limit_cluster
-
   - name: "Memory control for accumulation"
     binary: "tests/e2e/memory/memgraph__e2e__memory__limit_accumulation"
     args: ["--bolt-port", *bolt_port]
     <<: *in_memory_350_MiB_limit_cluster
 
-  - name: "Memory control for accumulation on disk storage"
-    binary: "tests/e2e/memory/memgraph__e2e__memory__limit_accumulation"
-    args: ["--bolt-port", *bolt_port]
-    <<: *disk_350_MiB_limit_cluster
-
   - name: "Memory control for edge create"
     binary: "tests/e2e/memory/memgraph__e2e__memory__limit_edge_create"
     args: ["--bolt-port", *bolt_port]
     <<: *in_memory_350_MiB_limit_cluster
-
-  - name: "Memory control for edge create on disk storage"
-    binary: "tests/e2e/memory/memgraph__e2e__memory__limit_edge_create"
-    args: ["--bolt-port", *bolt_port]
-    <<: *disk_350_MiB_limit_cluster
 
   - name: "Memory control for memory limit global thread alloc"
     binary: "tests/e2e/memory/memgraph__e2e__memory_limit_global_thread_alloc_proc"
