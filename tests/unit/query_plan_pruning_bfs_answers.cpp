@@ -13,6 +13,9 @@
 // two must name the same vertices. Only the deduplicated form is rewritten, which makes the same
 // pattern without DISTINCT the reference: whichever walk runs, the set of vertices is the query's
 // answer, and DISTINCT may not add to it.
+//
+// A filter lambda decides an arrival: an edge together with the vertex crossing it led to. The
+// same edge crossed the other way is a different arrival, which is what these tests turn on.
 
 #include <set>
 #include <string>

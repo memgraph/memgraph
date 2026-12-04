@@ -219,10 +219,7 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
   bool PreVisit(ExpandVariable &op) override {
     CollectSymbolsFromExpression(op.lower_bound_);
     CollectSymbolsFromExpression(op.upper_bound_);
-    auto const filter_symbols = SymbolsInExpression(op.filter_lambda_.expression);
-    for (auto const &sym : filter_symbols) {
-      used_symbols_.insert(sym.position());
-    }
+    CollectSymbolsFromExpression(op.filter_lambda_.expression);
     if (op.weight_lambda_) {
       CollectSymbolsFromExpression(op.weight_lambda_->expression);
     }
@@ -240,33 +237,18 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
     // ConstExternalPropertyValue's reach; anything else is left as depth-first.
     if (!BoundIsResolvable(op.lower_bound_)) return true;
 
-    // Crossing edges either way, the cursor settles the source over a walk that doubles back along
-    // the branch it met. Doubling back crosses each of that branch's edges towards the vertex at
-    // its other end, so the arrivals it makes are ones the forward search never decided, and the
-    // last of them lands on the source, which nothing decides anywhere. A predicate that reads the
-    // vertex it arrives at can tell those arrivals apart from the ones the search admitted; one
-    // that does not cannot, and holds the value the search already passed it on. Following edges
-    // one way doubles back along nothing, which leaves any predicate safe there.
-    if (op.common_.direction == EdgeAtom::Direction::BOTH &&
-        filter_symbols.contains(op.filter_lambda_.inner_node_symbol)) {
-      return true;
-    }
+    if (!FilterLambdaPermitsPruning(op, symbol_table_)) return true;
 
     op.type_ = EdgeAtom::Type::PRUNING_BFS;
     return true;
   }
 
  private:
-  /// The free symbols @p expr reads, empty when there is no expression.
-  std::unordered_set<Symbol> SymbolsInExpression(Expression *expr) const {
-    if (!expr) return {};
+  void CollectSymbolsFromExpression(Expression *expr) {
+    if (!expr) return;
     UsedSymbolsCollector collector(symbol_table_);
     expr->Accept(collector);
-    return std::move(collector.symbols_);
-  }
-
-  void CollectSymbolsFromExpression(Expression *expr) {
-    for (auto const &sym : SymbolsInExpression(expr)) {
+    for (auto const &sym : collector.symbols_) {
       used_symbols_.insert(sym.position());
     }
   }
@@ -323,6 +305,14 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
 };
 
 }  // namespace
+
+bool FilterLambdaPermitsPruning(ExpandVariable const &expansion, SymbolTable const &symbol_table) {
+  if (expansion.common_.direction != EdgeAtom::Direction::BOTH) return true;
+  if (!expansion.filter_lambda_.expression) return true;
+  UsedSymbolsCollector collector(symbol_table);
+  expansion.filter_lambda_.expression->Accept(collector);
+  return !collector.symbols_.contains(expansion.filter_lambda_.inner_node_symbol);
+}
 
 std::unique_ptr<LogicalOperator> RewriteWithPruningBFS(std::unique_ptr<LogicalOperator> root_op,
                                                        SymbolTable const *symbol_table) {

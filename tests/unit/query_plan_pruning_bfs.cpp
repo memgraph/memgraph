@@ -95,25 +95,28 @@ class PruningBFSRewriteTest : public ::testing::Test {
   /// reach, but it reads no symbol, so the cursor can settle it.
   Expression *SuppliedBound() { return storage.Create<ParameterLookup>(0); }
 
-  /// A lambda predicate over the vertex an expansion arrives at, reading nothing outside the
-  /// lambda, so that what the rewrite makes of it turns on the expansion's direction alone.
-  Expression *ArrivalPredicate() {
+  /// A lambda predicate over the vertex an edge led to, reading nothing outside the lambda, so
+  /// that what the rewrite makes of it turns on the expansion's direction alone.
+  Expression *InnerNodePredicate() {
     auto *inner_node = storage.Create<Identifier>("inner_node")->MapTo(inner_node_sym);
     return storage.Create<PropertyLookup>(inner_node, storage.GetPropertyIx("open"));
   }
 
-  /// A lambda predicate over the edge an expansion crosses, reading neither the vertex it arrives
-  /// at nor anything outside the lambda.
-  Expression *EdgePredicate() {
+  /// A lambda predicate over the edge an expansion crosses, reading neither the vertex that edge
+  /// led to nor anything outside the lambda.
+  Expression *InnerEdgePredicate() {
     auto *inner_edge = storage.Create<Identifier>("inner_edge")->MapTo(inner_edge_sym);
     return storage.Create<PropertyLookup>(inner_edge, storage.GetPropertyIx("open"));
   }
 
-  /// A bound read from the row being expanded, which no plan can settle.
-  Expression *BoundFromTheRow() {
+  /// A property of the row being expanded, which no plan can settle.
+  Expression *RowProperty() {
     auto *identifier = storage.Create<Identifier>("source")->MapTo(source_sym);
     return storage.Create<PropertyLookup>(identifier, storage.GetPropertyIx("depth"));
   }
+
+  /// A bound read from the row being expanded, which no plan can settle.
+  Expression *BoundFromTheRow() { return RowProperty(); }
 
   EdgeAtom::Type RewrittenType(
       std::function<std::shared_ptr<LogicalOperator>(std::shared_ptr<LogicalOperator>)> const &above) {
@@ -243,27 +246,27 @@ TEST_F(PruningBFSRewriteTest, MarksAnExpansionWithNoBoundAtAll) {
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
 
-TEST_F(PruningBFSRewriteTest, LeavesAnUndirectedExpansionWhoseFilterLambdaReadsTheArrivalVertex) {
+TEST_F(PruningBFSRewriteTest, LeavesAnUndirectedExpansionWhoseFilterLambdaReadsTheInnerNode) {
   direction = EdgeAtom::Direction::BOTH;
-  filter_expression = ArrivalPredicate();
+  filter_expression = InnerNodePredicate();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::DEPTH_FIRST);
 }
 
-// Doubling back pairs an edge with the vertex at its other end, which a predicate that reads no
-// vertex cannot tell apart from the pairing the search already admitted the edge on.
-TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWhoseFilterLambdaReadsOnlyTheEdge) {
+// Doubling back pairs an edge with the vertex at its other end, which a predicate reading no
+// vertex cannot tell from the pairing the search already admitted the edge on.
+TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWhoseFilterLambdaReadsOnlyTheInnerEdge) {
   direction = EdgeAtom::Direction::BOTH;
-  filter_expression = EdgePredicate();
+  filter_expression = InnerEdgePredicate();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
 
-// A predicate reading only the row the expansion starts from holds the same value at every
-// arrival, so doubling back cannot change it either.
+// A predicate reading only the row the expansion starts from holds one value throughout it, so
+// doubling back cannot change that either.
 TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWhoseFilterLambdaReadsNeitherInnerSymbol) {
   direction = EdgeAtom::Direction::BOTH;
-  filter_expression = BoundFromTheRow();
+  filter_expression = RowProperty();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
@@ -274,8 +277,9 @@ TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWithNoFilterLambda) {
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
 
-TEST_F(PruningBFSRewriteTest, MarksADirectedExpansionWithAFilterLambda) {
-  filter_expression = ArrivalPredicate();
+// Following edges one way doubles back along nothing, so the inner node costs it nothing.
+TEST_F(PruningBFSRewriteTest, MarksADirectedExpansionWhoseFilterLambdaReadsTheInnerNode) {
+  filter_expression = InnerNodePredicate();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }

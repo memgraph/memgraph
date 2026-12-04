@@ -63,7 +63,7 @@
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
-#include "query/plan/preprocess.hpp"
+#include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/scoped_profile.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/module.hpp"
@@ -3300,26 +3300,13 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
  private:
   UniqueCursorPtr Choose(Frame &frame, ExecutionContext &context) {
     if (BoundPermitsPruning(frame, context)) {
-      DMG_ASSERT(FilterLambdaSurvivesDoublingBack(context),
-                 "A pruning BFS crossing edges either way cannot decide the arrivals of a filter "
-                 "lambda that reads the vertex it arrives at.");
+      // Whoever marked this expansion owed the pruning walk a lambda it can decide.
+      DMG_ASSERT(FilterLambdaPermitsPruning(self_, context.symbol_table),
+                 "A pruning BFS crossing edges either way cannot decide a filter lambda that reads "
+                 "the vertex an edge led to.");
       return MakeUniqueCursorPtr<PruningBFSCursor>(mem_, self_, mem_, metric_handles_);
     }
     return MakeUniqueCursorPtr<ExpandVariableCursor>(mem_, self_, mem_, metric_handles_);
-  }
-
-  /// Whether PruningBFSCursor can decide every arrival of the walk it settles the source over.
-  /// That walk doubles back along the branch it met, crossing each of that branch's edges towards
-  /// the vertex at its other end, and so making arrivals the forward search never decided and one
-  /// at the source that nothing decides anywhere. A predicate reading the vertex it arrives at
-  /// could refuse one of them, which only RewriteWithPruningBFS is in a position to notice.
-  /// Evaluated only where DMG_ASSERT is live.
-  [[maybe_unused]] bool FilterLambdaSurvivesDoublingBack(ExecutionContext const &context) const {
-    if (self_.common_.direction != EdgeAtom::Direction::BOTH) return true;
-    if (!self_.filter_lambda_.expression) return true;
-    UsedSymbolsCollector collector{context.symbol_table};
-    self_.filter_lambda_.expression->Accept(collector);
-    return !collector.symbols_.contains(self_.filter_lambda_.inner_node_symbol);
   }
 
   /// A walk of at most one edge is the threshold below which a pruning BFS
