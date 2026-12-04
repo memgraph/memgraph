@@ -19,13 +19,24 @@ jobs:
   CheckPR:
     runs-on: ubuntu-latest
     steps:
-      # TEMPORARY: re-check external PR #5498 instead of this one. Remove before merging.
-      - name: Point the check at PR 5498
+      # TEMPORARY: re-check external PR #5498's release note with the pr-checker fix. Remove before merging.
+      - name: Check out pr-checker fix
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: memgraph/pr-checker
+          ref: e958bd6ede3dae8758a6ff204d3d4ebfb90033dc
+          path: pr-checker-fix
+          persist-credentials: false
+      - name: Re-check PR 5498 release note
         if: github.event_name == 'pull_request'
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SKIP_RELEASE_NOTE_LABEL: Docs unnecessary
         run: |
-          jq '.pull_request.number = 5498' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event.json"
-          cp "$RUNNER_TEMP/event.json" "$GITHUB_EVENT_PATH"
+          jq '.pull_request = {number: 5498}' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event-5498.json"
+          GITHUB_EVENT_PATH="$RUNNER_TEMP/event-5498.json" python3 pr-checker-fix/scripts/check_changelog.py
       - name: Check PR labels and release note
         uses: memgraph/pr-checker@e958bd6ede3dae8758a6ff204d3d4ebfb90033dc  # fix-team (temporary)
         with:
