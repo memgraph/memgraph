@@ -438,8 +438,15 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
   // community keeps the number of the node it grew from, so asking about a node
   // that is not one of those is how the loop below finds the communities that
   // survived.
+  //
+  // It is asked by community in one place and by node in another, and the two
+  // counts are not always the same: a partition handed straight on from the
+  // local moving holds one community per community it made, not one per node.
+  // So it is as long as the greater of the two, and a node that is not a
+  // community of its own reads the value meaning none.
   constexpr auto kNoNewCommunity = std::numeric_limits<std::uint64_t>::max();
-  std::vector<std::uint64_t> old_community_to_new_community(refined_partitions.communities.size(), kNoNewCommunity);
+  std::vector<std::uint64_t> old_community_to_new_community(
+      std::max(refined_partitions.communities.size(), graph.Size()), kNoNewCommunity);
   std::uint64_t new_community_id = 0;
   Partitions new_partitions;
   Graph aggregated_graph;
