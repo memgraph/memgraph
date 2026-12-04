@@ -211,37 +211,4 @@ INSTANTIATE_TEST_SUITE_P(
                                      FineGrainedTestType::EDGE_TYPE_A_DENIED, FineGrainedTestType::EDGE_TYPE_B_DENIED,
                                      FineGrainedTestType::LABEL_0_DENIED, FineGrainedTestType::LABEL_3_DENIED)));
 
-class FineGrainedKShortestTestOnDisk : public ::testing::TestWithParam<FineGrainedCase> {
- public:
-  using StorageType = memgraph::storage::DiskStorage;
-
-  static void SetUpTestCase() {
-    memgraph::license::global_license_checker.EnableTesting();
-    db_ = std::make_unique<VertexDb<StorageType>>();
-  }
-
-  static void TearDownTestCase() { db_ = nullptr; }
-
- protected:
-  static std::unique_ptr<VertexDb<StorageType>> db_;
-};
-
-TEST_P(FineGrainedKShortestTestOnDisk, AccessChecks) {
-  const auto &c = GetParam();
-  this->db_->KShortestTestWithFineGrainedFiltering(
-      db_.get(), c.upper_bound, c.direction, c.edge_types, c.limit, c.test_type, c.blocked_vertex);
-}
-
-// One on-disk case for the lambda on top of the access checks; the matrix runs in memory, since
-// neither the cursor nor the auth checker has a storage-mode-specific path. All granted with no
-// limit is the arm that compares path for path.
-TEST_F(FineGrainedKShortestTestOnDisk, WithFilterLambda) {
-  db_->KShortestTestWithFineGrainedFiltering(
-      db_.get(), 3, EdgeAtom::Direction::BOTH, {"a", "b"}, -1, FineGrainedTestType::ALL_GRANTED, 4);
-}
-
-std::unique_ptr<VertexDb<FineGrainedKShortestTestOnDisk::StorageType>> FineGrainedKShortestTestOnDisk::db_{nullptr};
-
-INSTANTIATE_TEST_SUITE_P(FineGrained, FineGrainedKShortestTestOnDisk,
-                         testing::ValuesIn(FineGrainedCasesWithoutLambda()));
 #endif

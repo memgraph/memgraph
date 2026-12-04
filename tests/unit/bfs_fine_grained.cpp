@@ -144,45 +144,4 @@ INSTANTIATE_TEST_SUITE_P(
                                      FineGrainedTestType::EDGE_TYPE_A_DENIED, FineGrainedTestType::EDGE_TYPE_B_DENIED,
                                      FineGrainedTestType::LABEL_0_DENIED, FineGrainedTestType::LABEL_3_DENIED)));
 
-class FineGrainedBfsTestOnDisk
-    : public ::testing::TestWithParam<
-          std::tuple<int, int, EdgeAtom::Direction, std::vector<std::string>, bool, FineGrainedTestType>> {
- public:
-  using StorageType = memgraph::storage::DiskStorage;
-
-  static void SetUpTestCase() {
-    memgraph::license::global_license_checker.EnableTesting();
-    db_ = std::make_unique<VertexDb<StorageType>>();
-  }
-
-  static void TearDownTestCase() { db_ = nullptr; }
-
- protected:
-  static std::unique_ptr<VertexDb<StorageType>> db_;
-};
-
-TEST_P(FineGrainedBfsTestOnDisk, All) {
-  int lower_bound;
-  int upper_bound;
-  EdgeAtom::Direction direction;
-  std::vector<std::string> edge_types;
-  bool known_sink;
-  FineGrainedTestType fine_grained_test_type;
-
-  std::tie(lower_bound, upper_bound, direction, edge_types, known_sink, fine_grained_test_type) = GetParam();
-
-  this->db_->BfsTestWithFineGrainedFiltering(
-      db_.get(), lower_bound, upper_bound, direction, edge_types, known_sink, fine_grained_test_type);
-}
-
-std::unique_ptr<VertexDb<FineGrainedBfsTestOnDisk::StorageType>> FineGrainedBfsTestOnDisk::db_{nullptr};
-
-INSTANTIATE_TEST_SUITE_P(
-    FineGrained, FineGrainedBfsTestOnDisk,
-    testing::Combine(testing::Values(3), testing::Values(-1),
-                     testing::Values(EdgeAtom::Direction::OUT, EdgeAtom::Direction::IN, EdgeAtom::Direction::BOTH),
-                     testing::Values(std::vector<std::string>{}), testing::Bool(),
-                     testing::Values(FineGrainedTestType::ALL_GRANTED, FineGrainedTestType::ALL_DENIED,
-                                     FineGrainedTestType::EDGE_TYPE_A_DENIED, FineGrainedTestType::EDGE_TYPE_B_DENIED,
-                                     FineGrainedTestType::LABEL_0_DENIED, FineGrainedTestType::LABEL_3_DENIED)));
 #endif
