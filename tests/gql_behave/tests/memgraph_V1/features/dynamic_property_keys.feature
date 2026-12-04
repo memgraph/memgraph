@@ -1,7 +1,6 @@
 Feature: Dynamic property keys
 
     Scenario: SET a list element's property
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -18,7 +17,6 @@ Feature: Dynamic property keys
             | 1 |
 
     Scenario: SET a relationship's property by key
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -35,7 +33,6 @@ Feature: Dynamic property keys
             | 7 |
 
     Scenario: SET n[key] to null removes only that property
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -50,7 +47,6 @@ Feature: Dynamic property keys
             | null | 'a' |
 
     Scenario: Two queries that differ only in the literal key write their own keys
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -73,7 +69,6 @@ Feature: Dynamic property keys
             | 1 | 2 |
 
     Scenario: REMOVE n[key]
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -88,7 +83,6 @@ Feature: Dynamic property keys
             | null | 'a' |
 
     Scenario: REMOVE a relationship's property by key
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -103,7 +97,6 @@ Feature: Dynamic property keys
             | null | 2 |
 
     Scenario: An empty key is an error
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
@@ -117,7 +110,6 @@ Feature: Dynamic property keys
         Then an error should be raised
 
     Scenario: An empty key on a null node does nothing
-        # Pre-flight: new
         Given an empty graph
         And having executed:
             """
