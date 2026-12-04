@@ -151,7 +151,6 @@ class Database {
    * @brief Switch storage to OnDisk
    *
    */
-  void SwitchToOnDisk();
 
   /**
    * @brief Returns the raw TriggerStore pointer

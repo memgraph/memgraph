@@ -27,7 +27,6 @@
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "storage/v2/database_protector.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
@@ -185,15 +184,7 @@ Database::Database(storage::Config config)
     db_total_memory_tracker_.SetHardLimit(0);
   }
 
-  if (config.force_on_disk) {
-    config.salient.storage_mode = memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
-    storage_ = std::make_unique<storage::DiskStorage>(std::move(config),
-                                                      std::move(invalidator),
-                                                      metrics_.handles(),
-                                                      database_protector_factory,
-                                                      db_arena_.get(),
-                                                      &db_embedding_memory_tracker_);
-  } else {
+  {
     // A data directory written by the withdrawn on-disk mode is carried into memory. The mode is
     // also taken from the persisted per-database config, which a database registered before the
     // withdrawal still records.
@@ -264,19 +255,6 @@ void Database::StopAllBackgroundTasks() {
         discarded);
   }
   storage_->StopAllBackgroundTasks();
-}
-
-void Database::SwitchToOnDisk() {
-  // Preserve the database protector factory from the previous storage
-  // This ensures consistent behavior for async operations (indexer, TTL) across storage transitions
-  auto preserved_factory = storage_->get_database_protector_factory();
-  const memory::DbArenaScope db_arena_scope{this};
-  storage_ = std::make_unique<memgraph::storage::DiskStorage>(std::move(storage_->config_),
-                                                              std::make_unique<storage::PlanInvalidatorDefault>(),
-                                                              metrics_.handles(),
-                                                              preserved_factory,
-                                                              db_arena_.get(),
-                                                              &db_embedding_memory_tracker_);
 }
 
 }  // namespace memgraph::dbms
