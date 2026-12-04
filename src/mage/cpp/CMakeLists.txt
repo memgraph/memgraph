@@ -130,6 +130,7 @@ endfunction()
 
 # Available query modules.
 add_subdirectory(graph_view_test)
+add_subdirectory(result_insertion_test)
 add_subdirectory(betweenness_centrality_module)
 add_subdirectory(biconnected_components_module)
 add_subdirectory(bipartite_matching_module)

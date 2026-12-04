@@ -323,7 +323,7 @@ inline void InsertListValueResult(mgp_result_record *record, const char *field_n
 /// @param graph
 /// @param memory
 /// @return
-inline mgp_vertex *GetNodeForInsertion(const int node_id, mgp_graph *graph, mgp_memory *memory) {
+inline mgp_vertex *GetNodeForInsertion(const std::uint64_t node_id, mgp_graph *graph, mgp_memory *memory) {
   auto *vertex = mgp::graph_get_vertex_by_id(graph, mgp_vertex_id{.as_int = static_cast<int64_t>(node_id)}, memory);
   if (!vertex && mgp::graph_is_transactional(graph)) {
     throw mg_exception::InvalidIDException();
@@ -335,8 +335,8 @@ inline mgp_vertex *GetNodeForInsertion(const int node_id, mgp_graph *graph, mgp_
 /// the node to the field field_name of the record mgp_result_record record.
 /// Returns true is insert is successful, false otherwise
 inline bool InsertNodeValueResult(mgp_graph *graph, mgp_result_record *record, const char *field_name,
-                                  const int node_id, mgp_memory *memory) {
-  auto *vertex = mgp::graph_get_vertex_by_id(graph, mgp_vertex_id{.as_int = node_id}, memory);
+                                  const std::uint64_t node_id, mgp_memory *memory) {
+  auto *vertex = mgp::graph_get_vertex_by_id(graph, mgp_vertex_id{.as_int = static_cast<int64_t>(node_id)}, memory);
   if (!vertex) {
     return false;
   }
@@ -351,12 +351,6 @@ inline void InsertRelationshipValueResult(mgp_result_record *record, const char 
   auto value = mgp::value_make_edge(edge_value);
   InsertRecord(record, field_name, value);
 }
-
-/// Inserts a relationship with its ID edge_id to create a relationship and
-/// insert the edge to the field field_name of the record mgp_result_record
-/// record.
-inline void InsertRelationshipValueResult(mgp_graph *graph, mgp_result_record *record, const char *field_name,
-                                          const int edge_id, mgp_memory *memory);
 
 /// Handles non-double weights for GetWeight().
 /// If the weight property is an integer, mgp::value_get_double() returns 0.0.
