@@ -196,21 +196,48 @@ bool IsInSingletonCommunity(const Partitions &partitions, std::uint64_t node_id)
 /// @note This function operates on a subset of nodes, updating both the partition and external edge weights to reflect
 /// the new structure.
 ///
+/// The working room one pass of refinement needs. Three of these are indexed by
+/// community, so they are as long as there are communities. The other two are
+/// indexed by how many neighbouring communities one node turned out to have,
+/// which no node can exceed its own degree, so they are as long as the largest
+/// degree in the graph rather than as long as the graph.
+struct RefineScratch {
+  std::vector<double> external_edge_weight;
+  std::vector<char> visited;
+  std::vector<double> edge_weights;
+  std::vector<std::uint64_t> neighbor_communities;
+  std::vector<double> probability_of_merging;
+
+  RefineScratch(std::size_t communities, std::size_t largest_degree)
+      : external_edge_weight(communities, 0.0),
+        visited(communities, 0),
+        edge_weights(communities, 0.0),
+        neighbor_communities(largest_degree, 0),
+        probability_of_merging(largest_degree, 0.0) {}
+};
+
 void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const Partitions &original_partitions,
                       std::uint64_t subset, double gamma, double theta, double resolution_parameter,
-                      std::uint64_t &number_of_empty_communities, std::mt19937 &rng) {
-  // TODO (DavIvek): Consider making some kind of mappings from subset to original partitions -> this vectors could be
-  // smaller external_edge_weight[i] - tracks the external edge weight between nodes in cluster i and the other clusters
-  // in the same subset
-  std::vector<double> external_edge_weight(refined_partitions.communities.size(), 0);
-  std::vector<std::uint64_t> neighbor_communities(refined_partitions.communities.size(), 0);
-  std::vector<char> visited(refined_partitions.communities.size(), false);
-  std::vector<double> edge_weights(refined_partitions.communities.size(),
-                                   0);  // edge weight from the node to the community
-  std::vector<double> probability_of_merging(refined_partitions.communities.size(), 0);
+                      std::uint64_t &number_of_empty_communities, std::mt19937 &rng, RefineScratch &scratch) {
+  auto &external_edge_weight = scratch.external_edge_weight;
+  auto &neighbor_communities = scratch.neighbor_communities;
+  auto &visited = scratch.visited;
+  auto &edge_weights = scratch.edge_weights;
+  auto &probability_of_merging = scratch.probability_of_merging;
   double subset_weight = 0;
 
   const auto &subset_community = original_partitions.communities[subset];
+
+  // The room is shared with the passes over the other subsets, so whatever this
+  // one wrote has to be put back. Every node of the subset starts as its own
+  // community, so the entries this subset can reach are those node ids and
+  // whichever communities they end up merged into.
+  const auto give_back_the_room = [&]() {
+    for (const auto &node_id : subset_community) {
+      external_edge_weight[node_id] = 0.0;
+      external_edge_weight[refined_partitions.GetCommunityForNode(node_id)] = 0.0;
+    }
+  };
 
   // at the beginning all nodes are in singleton communities
   for (const auto &node_id : subset_community) {
@@ -319,6 +346,7 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
       }
     }
   }
+  give_back_the_room();
 }
 
 ///
@@ -343,6 +371,11 @@ std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_
                                                      std::mt19937 &rng) {
   auto refined_partitions = CreateSingletonPartition(graph);
   std::uint64_t number_of_empty_communities = 0;
+
+  std::size_t largest_degree = 0;
+  for (const auto &adjacency : graph.adjacency_list) largest_degree = std::max(largest_degree, adjacency.size());
+  RefineScratch scratch(refined_partitions.communities.size(), largest_degree + 1);
+
   for (std::uint64_t i = 0; i < original_partitions.communities.size(); i++) {
     if (original_partitions.communities[i].size() > 1) {
       MergeNodesSubset(refined_partitions,
@@ -353,7 +386,8 @@ std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_
                        theta,
                        resolution_parameter,
                        number_of_empty_communities,
-                       rng);
+                       rng,
+                       scratch);
     }
   }
   return {refined_partitions, number_of_empty_communities};
