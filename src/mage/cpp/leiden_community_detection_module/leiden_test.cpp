@@ -54,9 +54,8 @@ std::unique_ptr<mg_graph::Graph<>> TwoGroups() {
 }
 
 TEST(Leiden, HasNothingToSayAboutAGraphWithNoNodes) {
-  // An answer of no communities means the graph had no nodes, which is what
-  // lets a caller report no rows for it rather than a failure. Any other graph
-  // has at least one node and so at least one community.
+  // Any graph with a node has a community, so no communities can only mean no
+  // nodes. A caller reports no rows on the strength of that.
   const auto graph = mg_generate::BuildGraph(0, {}, mg_graph::GraphType::kUndirectedGraph);
 
   const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
@@ -65,9 +64,8 @@ TEST(Leiden, HasNothingToSayAboutAGraphWithNoNodes) {
 }
 
 TEST(Leiden, GivesEachNodeOfAGraphWithNoEdgesItsOwnCommunity) {
-  // Nothing joins these nodes, so the only grouping there is puts each on its
-  // own. Answering for none of them leaves the caller with an error over a
-  // graph that has a perfectly good answer.
+  // Nothing joins these nodes, so the only grouping available puts each on its
+  // own.
   constexpr std::uint64_t kLooseNodes = 7;
   const auto graph = mg_generate::BuildGraph(kLooseNodes, {}, mg_graph::GraphType::kUndirectedGraph);
 
@@ -177,10 +175,9 @@ TEST(Leiden, APlantedPartitionIsExplainedAsWellAsTheGroupingThatBuiltIt) {
 
 TEST(Leiden, GroupsStillStandOutWhenTheyAreOnlyThinlyJoinedInside) {
   // Groups sparse enough that the quality function has to weigh a community by
-  // what its nodes stand for. Recovering them is no longer automatic, so the
-  // standard is explaining the edges nearly as well as the planting does
-  // rather than reproducing it, and a partition that falls much further short
-  // than this has collapsed groups together or broken them up.
+  // what its nodes stand for. Too sparse to recover exactly, so the standard is
+  // explaining the edges nearly as well as the planting does. Falling much
+  // further short means groups were run together or broken up.
   constexpr double kThinlyJoined = 0.08;
   constexpr double kShortfallAllowed = 0.10;
 
@@ -228,9 +225,8 @@ TEST(Leiden, TheUnitEdgeWeightIsMeasuredInDoesNotChangeTheCommunities) {
   // different unit, so it cannot change which nodes belong together. The
   // quality function compares an edge weight against a penalty, and both sides
   // have to scale with the weights for that comparison to mean the same thing.
-  // Scaling down matters as much as scaling up: it is what exposes a quantity
-  // the algorithm compares against a fixed amount rather than against the
-  // weights it was given.
+  // Scaling down matters as much as scaling up, because it is what catches a
+  // quantity compared against a fixed amount instead of against the weights.
   const auto in_grams = PlantedPartition(1.0);
   const auto expected =
       FinalCommunities(leiden_alg::GetCommunities(*in_grams, kGamma, kTheta, kResolution, kUnlimitedIterations));
@@ -246,10 +242,9 @@ TEST(Leiden, TheUnitEdgeWeightIsMeasuredInDoesNotChangeTheCommunities) {
 TEST(Leiden, AnswersAGraphThatTakesManyPassesToSettle) {
   // Sparse groups, numerous enough that the graph is still being shrunk after
   // several passes. Each pass renumbers the communities, and the numbering is
-  // asked about both by community and by node; a partition handed straight on
-  // from one pass holds one community per community rather than one per node,
-  // so the two counts part company and only a graph that goes this deep tells
-  // the difference.
+  // asked about both by community and by node. Those two counts part company
+  // once a pass hands its partition straight on, and only a graph that goes
+  // this deep reaches that.
   for (const unsigned seed : {1U, 2U, 3U, 4U, 5U}) {
     const auto graph = PlantedPartition(1.0, 0.02, seed, 10, 500);
     const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
@@ -262,13 +257,11 @@ TEST(Leiden, AnswersAGraphThatTakesManyPassesToSettle) {
 }
 
 TEST(Leiden, TheResolutionParameterHasNoBearingOnTheAnswer) {
-  // The algorithm is tuned by the resolution gamma and the randomness theta,
-  // and this third argument reaches nothing that decides a partition. It is
-  // asserted rather than left implicit because a reader passing it is entitled
-  // to know it does nothing, and because giving it back a meaning has to be a
-  // decision rather than an accident: the only one it ever had was a fixed
-  // amount an improvement had to beat, which depends on the unit edge weights
-  // are measured in.
+  // The algorithm is tuned by gamma and theta. This third argument reaches
+  // nothing that decides a partition, and anyone passing it is owed that in
+  // writing. Giving it a meaning again takes a decision, because the one it
+  // held was a fixed amount an improvement had to beat, which depends on the
+  // unit the edge weights are in.
   const auto graph = PlantedPartition(1.0);
   const auto expected =
       FinalCommunities(leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations));

@@ -232,11 +232,7 @@ TEST(Bridges, Performance) {
   std::exit(bridges.size() == nodes - 1 ? 0 : 2);
 }
 
-TEST(Bridges, SurvivesALongPath) {
-  // The depth-first search goes as deep as the graph is long, so a path is the
-  // worst case for it.
-  EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), "");
-}
+TEST(Bridges, SurvivesALongPath) { EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), ""); }
 
 int main(int argc, char **argv) {
   testing::InitGoogleTest(&argc, argv);

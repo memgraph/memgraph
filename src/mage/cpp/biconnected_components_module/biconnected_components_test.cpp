@@ -384,11 +384,7 @@ TEST(BCC, EveryEdgeLandsInExactlyOneComponent) {
   std::exit(components.size() == nodes - 1 ? 0 : 2);
 }
 
-TEST(BCC, SurvivesALongPath) {
-  // The depth-first search goes as deep as the graph is long, so a path is the
-  // worst case for it.
-  EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), "");
-}
+TEST(BCC, SurvivesALongPath) { EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), ""); }
 
 TEST(BCC, Performance) {
   auto G = mg_generate::GenRandomGraph(10000, 25000);
