@@ -95,6 +95,9 @@ target_link_libraries(mage_gtest INTERFACE GTest::gtest)
 # mg_procedure.h) plus the MAGE helper headers (mg_utils.hpp, ...).
 add_library(mg_utility INTERFACE)
 target_include_directories(mg_utility INTERFACE ${CMAKE_SOURCE_DIR}/include)
+# mg_graph.hpp keeps the map from stored node id to the view's own in an
+# open-addressing table, so every reader of the view needs Boost's headers.
+target_link_libraries(mg_utility INTERFACE Boost::headers)
 
 # Unit tests are skipped in cuGraph builds (historic behavior: GPU CI
 # images don't run them).

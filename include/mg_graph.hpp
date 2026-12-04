@@ -21,6 +21,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <boost/unordered/unordered_flat_map.hpp>
+
 #include "data_structures/graph_data.hpp"
 #include "data_structures/graph_view.hpp"
 #include "mg_exceptions.hpp"
@@ -598,7 +600,11 @@ class Graph : public GraphView<TSize> {
   std::vector<TEdge> edges_;
 
   std::vector<std::uint64_t> inner_to_memgraph_id_;
-  std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_id_;
+  /// Open addressing, so the whole table is one block rather than a node per
+  /// node of the graph. A builder resolves both endpoints of every edge
+  /// through this while the view is still filling, so it cannot be a sorted
+  /// array built at sealing the way the edge index is.
+  boost::unordered_flat_map<std::uint64_t, TSize> memgraph_to_inner_id_;
 
   std::vector<std::uint64_t> inner_to_memgraph_edge_id_;
   // Storage edge id to the view's own, sorted, produced when the view is
