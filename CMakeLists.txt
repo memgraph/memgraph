@@ -251,6 +251,10 @@ if(MG_BUILD_MEMGRAPH)
     find_package(prometheus-cpp REQUIRED)
 endif()
 
+# Strip OpenSSL APIs deprecated in 3.0 or earlier from the headers so any use
+# fails to compile instead of warning (deprecation warnings are not errors here).
+add_compile_definitions(OPENSSL_API_COMPAT=0x30000000L OPENSSL_NO_DEPRECATED)
+
 # -----------------------------------------------------------------------------
 
 # We want out of source builds, so that cmake generated files don't get mixed
