@@ -9,13 +9,18 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <filesystem>
 
+#include <iostream>
+
 #include "disk_test_utils.hpp"
+#include "kvstore/kvstore.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/disk_migration/importer.hpp"
+#include "storage/v2/indices/property_path.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
@@ -132,6 +137,70 @@ TEST_F(DiskMigrationTest, ImportsEdgesWithEndpointsTypeAndProperties) {
   auto in_edges = to->InEdges(View::NEW);
   ASSERT_TRUE(in_edges.has_value());
   EXPECT_EQ(in_edges->edges.size(), 1);
+}
+
+TEST_F(DiskMigrationTest, ImportsIndexesAndConstraints) {
+  {
+    auto disk = disk_test_utils::CreateDiskStorage(disk_config);
+    {
+      auto acc = disk->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(acc->NameToLabel("Person")).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    {
+      auto acc = disk->UniqueAccess();
+      ASSERT_TRUE(
+          acc->CreateIndex(acc->NameToLabel("City"), {memgraph::storage::PropertyPath{acc->NameToProperty("zip")}})
+              .has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    {
+      auto acc = disk->UniqueAccess();
+      ASSERT_TRUE(acc->CreateExistenceConstraint(acc->NameToLabel("Person"), acc->NameToProperty("name")).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    {
+      auto acc = disk->UniqueAccess();
+      ASSERT_TRUE(acc->CreateUniqueConstraint(acc->NameToLabel("Person"), {acc->NameToProperty("email")}).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+  }
+
+  memgraph::storage::InMemoryStorage mem{InMemoryConfig()};
+  memgraph::storage::disk_migration::Import(disk_config, mem);
+
+  auto acc = mem.Access(memgraph::storage::READ);
+  const auto indices = acc->ListAllIndices();
+  const auto constraints = acc->ListAllConstraints();
+
+  EXPECT_THAT(indices.label, ::testing::ElementsAre(acc->NameToLabel("Person")));
+
+  EXPECT_THAT(constraints.existence,
+              ::testing::ElementsAre(std::make_pair(acc->NameToLabel("Person"), acc->NameToProperty("name"))));
+  EXPECT_THAT(constraints.unique,
+              ::testing::ElementsAre(std::make_pair(
+                  acc->NameToLabel("Person"), std::set<memgraph::storage::PropertyId>{acc->NameToProperty("email")})));
+}
+
+// The on-disk mode recorded a label-property index's property by reading the wrong member of a
+// union, storing the low bytes of a heap pointer in place of the property id. The definition is
+// therefore unrecoverable, so it is dropped rather than restored under a property nobody asked for.
+TEST_F(DiskMigrationTest, DropsALabelPropertyIndexTheOnDiskModeDidNotRecord) {
+  {
+    auto disk = disk_test_utils::CreateDiskStorage(disk_config);
+    auto acc = disk->UniqueAccess();
+    ASSERT_TRUE(
+        acc->CreateIndex(acc->NameToLabel("City"), {memgraph::storage::PropertyPath{acc->NameToProperty("zip")}})
+            .has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  memgraph::storage::InMemoryStorage mem{InMemoryConfig()};
+  memgraph::storage::disk_migration::Import(disk_config, mem);
+
+  auto acc = mem.Access(memgraph::storage::READ);
+  EXPECT_TRUE(acc->ListAllIndices().label_properties.empty())
+      << "an index must not be restored on a property the on-disk mode never recorded";
 }
 
 // An edge's properties are stored after a '|' delimiter in a binary buffer that may itself contain
