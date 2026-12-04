@@ -18,20 +18,10 @@
 
 namespace memgraph::storage {
 
-Constraints::Constraints(const Config &config, StorageMode storage_mode,
-                         metrics::DatabaseMetricHandles const &metric_handles) {
-  std::invoke([this, config, storage_mode, &metric_handles]() {
-    existence_constraints_ = std::make_unique<ExistenceConstraints>(metric_handles.active_existence_constraints);
-    type_constraints_ = std::make_unique<TypeConstraints>(metric_handles.active_type_constraints);
-    switch (storage_mode) {
-      case StorageMode::IN_MEMORY_TRANSACTIONAL:
-      case StorageMode::IN_MEMORY_ANALYTICAL:
-        unique_constraints_ = std::make_unique<InMemoryUniqueConstraints>(metric_handles.active_unique_constraints);
-        break;
-      case StorageMode::N:
-        std::unreachable();
-    }
-  });
+Constraints::Constraints(metrics::DatabaseMetricHandles const &metric_handles) {
+  existence_constraints_ = std::make_unique<ExistenceConstraints>(metric_handles.active_existence_constraints);
+  type_constraints_ = std::make_unique<TypeConstraints>(metric_handles.active_type_constraints);
+  unique_constraints_ = std::make_unique<InMemoryUniqueConstraints>(metric_handles.active_unique_constraints);
   // Build composite outside the outer lock — see Indices::Indices ctor.
   auto snapshot = std::make_shared<ActiveConstraints>(existence_constraints_->GetActiveConstraints(),
                                                       unique_constraints_->GetActiveConstraints(),
