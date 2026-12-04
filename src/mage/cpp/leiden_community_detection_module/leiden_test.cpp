@@ -71,15 +71,17 @@ constexpr std::uint64_t kPlantedPerGroup = 100;
 /// Recovering this needs more than one pass: the groups are far too large for
 /// a single round of local moving to assemble, so the algorithm has to
 /// aggregate and work on the aggregated graph.
-std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight, double chance_together = 0.16, unsigned seed = 7) {
+std::unique_ptr<mg_graph::Graph<>> PlantedPartition(double weight, double chance_together = 0.16, unsigned seed = 7,
+                                                    std::uint64_t groups = kPlantedGroups,
+                                                    std::uint64_t per_group = kPlantedPerGroup) {
   std::mt19937 rng(seed);
   std::uniform_real_distribution<double> coin(0.0, 1.0);
-  const auto nodes = kPlantedGroups * kPlantedPerGroup;
+  const auto nodes = groups * per_group;
 
   std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, double>> edges;
   for (std::uint64_t u = 0; u < nodes; ++u) {
     for (std::uint64_t v = u + 1; v < nodes; ++v) {
-      const bool together = u / kPlantedPerGroup == v / kPlantedPerGroup;
+      const bool together = u / per_group == v / per_group;
       if (coin(rng) < (together ? chance_together : chance_together / 20.0)) edges.push_back({{u, v}, weight});
     }
   }
@@ -249,6 +251,24 @@ TEST(Leiden, EachLevelExplainsTheEdgesAtLeastAsWellAsTheOneBefore) {
             << "on the graph grown from seed " << seed << " with groups joined at " << chance_together << ", level "
             << level << " explains the edges worse than level " << (level - 1) << ": " << over << " against " << under;
       }
+    }
+  }
+}
+
+TEST(Leiden, AnswersAGraphThatTakesManyPassesToSettle) {
+  // Sparse groups, numerous enough that the graph is still being shrunk after
+  // several passes. Each pass renumbers the communities, and the numbering is
+  // asked about both by community and by node; a partition handed straight on
+  // from one pass holds one community per community rather than one per node,
+  // so the two counts part company and only a graph that goes this deep tells
+  // the difference.
+  for (const unsigned seed : {1U, 2U, 3U, 4U, 5U}) {
+    const auto graph = PlantedPartition(1.0, 0.02, seed, 10, 500);
+    const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+    ASSERT_EQ(hierarchy.size(), graph->Nodes().size()) << "seed " << seed;
+    for (const auto &levels : hierarchy) {
+      EXPECT_FALSE(levels.empty()) << "a node with no community in its hierarchy, seed " << seed;
     }
   }
 }

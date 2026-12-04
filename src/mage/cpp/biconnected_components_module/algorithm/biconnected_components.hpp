@@ -56,6 +56,6 @@ namespace bcc_algorithm {
 ///
 std::vector<std::vector<mg_graph::Edge<>>> GetBiconnectedComponents(
     const mg_graph::GraphView<> &graph, std::unordered_set<std::uint64_t> &articulation_points,
-    std::vector<std::unordered_set<std::uint64_t>> &bcc_nodes);
+    std::vector<std::vector<std::uint64_t>> &bcc_nodes);
 
 }  // namespace bcc_algorithm
