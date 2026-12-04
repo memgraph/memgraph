@@ -299,6 +299,26 @@ auto NotSnapshotStableKey(frontend::StrippedQuery const &stripped_query) -> fron
   return frontend::HashedString{fmt::format("{}\n-- not snapshot stable", stripped_query.stripped_query().str())};
 }
 
+namespace {
+// The plan-cache key carries what the stripped query does not: whether the plan's runners are all snapshot-stable.
+// A query planned without storage never seeks, so it keeps the plain key.
+class PlanCacheKey {
+ public:
+  PlanCacheKey(frontend::StrippedQuery const &stripped_query, DbAccessor const *db_accessor, plan::PlanRunners runners)
+      : plain_(&stripped_query.stripped_query()) {
+    if (db_accessor != nullptr && runners == plan::PlanRunners::kAnySnapshot) {
+      suffixed_.emplace(NotSnapshotStableKey(stripped_query));
+    }
+  }
+
+  auto Get() const -> frontend::HashedString const & { return suffixed_ ? *suffixed_ : *plain_; }
+
+ private:
+  frontend::HashedString const *plain_;
+  std::optional<frontend::HashedString> suffixed_;
+};
+}  // namespace
+
 std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &stripped_query, AstStorage ast_storage,
                                                CypherQuery *query, const Parameters &parameters,
                                                PlanCacheLRU *plan_cache, DbAccessor *db_accessor,
@@ -319,18 +339,12 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   // plan and reusing it for different values would be parameter sniffing / plan
   // poisoning. Do not enable v2 plan caching without first removing that fold.
   const bool use_plan_cache = plan_cache && !flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2);
-  // The key carries what the stripped query does not: whether the transactions running the plan are snapshot-stable.
-  // A query planned without storage never seeks, so it keeps the plain key.
   auto const runners = db_accessor != nullptr && db_accessor->IsSnapshotStable()
                            ? plan::PlanRunners::kSnapshotStableOnly
                            : plan::PlanRunners::kAnySnapshot;
-  std::optional<frontend::HashedString> not_snapshot_key;
-  if (db_accessor != nullptr && runners == plan::PlanRunners::kAnySnapshot) {
-    not_snapshot_key.emplace(NotSnapshotStableKey(stripped_query));
-  }
-  auto const &cache_key = not_snapshot_key ? *not_snapshot_key : stripped_query.stripped_query();
+  PlanCacheKey const cache_key{stripped_query, db_accessor, runners};
   if (use_plan_cache) {
-    auto existing_plan = plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(cache_key); });
+    auto existing_plan = plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(cache_key.Get()); });
     if (existing_plan) {
       // validate the index usage
       auto &ptr = existing_plan.value();
@@ -342,7 +356,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
       if (all_satisfied && IsFresh(ptr->ast_storage(), ptr->module_generation(), module_generation)) {
         return ptr;
       } else {
-        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(cache_key); });
+        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(cache_key.Get()); });
       }
     }
   }
@@ -352,7 +366,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   auto plan = std::make_shared<PlanWrapper>(std::move(logical_plan), module_generation);
 
   if (use_plan_cache && is_cacheable_plan) {
-    plan_cache->WithLock([&](auto &cache) { cache.put(cache_key, plan); });
+    plan_cache->WithLock([&](auto &cache) { cache.put(cache_key.Get(), plan); });
   }
 
   return plan;
