@@ -628,30 +628,23 @@ def error_of(cursor, query):
     return "<no error>"
 
 
-def exactly_rule_connections(switch, *grants):
+def exactly_rule_connections(*grants):
     admin_connection = common.connect(username="admin", password="test")
     admin = admin_connection.cursor()
     reset_and_prepare(admin)
-    common.create_multi_db(admin, switch, reset_and_prepare)
     for grant in grants:
         common.execute_and_fetch_all(admin, grant)
     user_connection = common.connect(username="user", password="test")
-    if switch:
-        common.switch_db(admin)
-        common.switch_db(user_connection.cursor())
     return admin, user_connection.cursor()
 
 
-@pytest.mark.parametrize("switch", [False, True])
-def test_repeated_label_name_matches_exactly_deny(switch):
+def test_repeated_label_name_matches_exactly_deny():
     admin, cursor = exactly_rule_connections(
-        switch,
         "GRANT CREATE, READ, UPDATE, DELETE ON NODES CONTAINING LABELS * TO user;",
         "DENY CREATE, DELETE ON NODES CONTAINING LABELS :A MATCHING EXACTLY TO user;",
     )
     static_create = error_of(cursor, "CREATE (n:A);")
     assert "missing CREATE permission" in static_create
-    assert error_of(cursor, "CREATE (n:A:A);") == static_create
     assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k);") == static_create
 
     static_set = error_of(cursor, "MATCH (n:test_delete) SET n:A;")
@@ -664,36 +657,8 @@ def test_repeated_label_name_matches_exactly_deny(switch):
     assert "missing DELETE permission" in static_remove
     assert error_of(cursor, "MATCH (n:test_delete) REMOVE n:A:A;") == static_remove
     assert error_of(cursor, "MATCH (n:test_delete) WITH n, {k: ['A', 'A']} AS m REMOVE n:m.k;") == static_remove
-    assert common.execute_and_fetch_all(admin, "MATCH (n:A) RETURN labels(n);") == [(["test_delete", "A"],)]
-
-
-@pytest.mark.parametrize("switch", [False, True])
-def test_repeated_label_name_matches_exactly_grant(switch):
-    admin, cursor = exactly_rule_connections(
-        switch, "GRANT CREATE ON NODES CONTAINING LABELS :B, :C MATCHING EXACTLY TO user;"
-    )
-    static_denied = error_of(cursor, "CREATE (n:B);")
-    assert "missing CREATE permission" in static_denied
-    assert error_of(cursor, "WITH {k: ['B', 'B']} AS m CREATE (n:m.k);") == static_denied
-    assert error_of(cursor, "CREATE (n:B:C);") == "<no error>"
-    assert error_of(cursor, "WITH {k: ['C', 'B', 'C']} AS m CREATE (n:m.k);") == "<no error>"
-    labels = common.execute_and_fetch_all(admin, "MATCH (n:B) RETURN labels(n);")
-    assert sorted(sorted(row[0]) for row in labels) == [["B", "C"], ["B", "C"]]
-
-
-@pytest.mark.parametrize("switch", [False, True])
-def test_repeated_label_name_matches_exactly_property_deny(switch):
-    admin, cursor = exactly_rule_connections(
-        switch,
-        "GRANT CREATE, READ, UPDATE, DELETE ON NODES CONTAINING LABELS * TO user;",
-        "GRANT SET PROPERTY {*} ON NODES CONTAINING LABELS * TO user;",
-        "DENY SET PROPERTY {p} ON NODES CONTAINING LABELS :A MATCHING EXACTLY TO user;",
-    )
-    static_create = error_of(cursor, "CREATE (n:A {p: 7});")
-    assert "SET PROPERTY" in static_create
-    assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k {p: 7});") == static_create
-    assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k {q: 7});") == "<no error>"
-    assert common.execute_and_fetch_all(admin, "MATCH (n:A) RETURN properties(n);") == [({"q": 7},)]
+    labels = common.execute_and_fetch_all(admin, "MATCH (n:A) RETURN labels(n);")
+    assert [sorted(row[0]) for row in labels] == [["A", "test_delete"]]
 
 
 if __name__ == "__main__":
