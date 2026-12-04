@@ -991,6 +991,19 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAC
   EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, "USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p"), 10U);
 }
 
+// A periodic subquery commits per row, so a read-only scan around it meets the same lost key.
+TYPED_TEST(InterpreterTest, LabelDisjunctionBesideAPeriodicSubquerySeesAKeyMovedByAConcurrentCommit) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  CreateLabelDisjunctionGraph(*this);
+
+  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this,
+                                     "MATCH (n:(A|B)&C) WHERE n.p > 0 CALL { WITH n RETURN n.p AS q } "
+                                     "IN TRANSACTIONS OF 1 ROWS RETURN q"),
+            10U);
+}
+
 namespace {
 template <typename TFixture>
 auto ExplainText(TFixture &fixture, std::string const &query) -> std::string {
