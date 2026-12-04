@@ -617,10 +617,22 @@ auto CoordinatorInstance::TryFailover() const -> FailoverStatus {
   main_data_instance->instance_uuid = new_main_uuid;
   main_data_instance->status = ReplicationRole::MAIN;
 
+  // A failover into another region makes that region the primary one, so the main always lives in the primary region.
+  std::optional<std::string> new_primary_region;
+  if (auto const primary_region = raft_state_->GetPrimaryRegion();
+      primary_region.has_value() && main_data_instance->config.region != primary_region) {
+    DMG_ASSERT(main_data_instance->config.region.has_value(),
+               "Instance {} has no region although a primary region is set.",
+               main_data_instance->config.instance_name);
+    new_primary_region = main_data_instance->config.region;
+    spdlog::warn("Failing over into region {}, which becomes the primary region.", *new_primary_region);
+  }
+
   // NOLINTNEXTLINE
   CoordinatorClusterStateDelta const delta_state{.data_instances_ = std::move(data_instances),
                                                  // NOLINTNEXTLINE
-                                                 .current_main_uuid_ = new_main_uuid};
+                                                 .current_main_uuid_ = new_main_uuid,
+                                                 .primary_region_ = std::move(new_primary_region)};
 
   if (!raft_state_->AppendLogAndWaitForCommit(delta_state)) {
     spdlog::error("Aborting failover. Writing to Raft failed.");
@@ -1912,25 +1924,44 @@ auto CoordinatorInstance::GetInstanceForFailover() const -> std::optional<std::s
 
   auto const max_allowed_lag = raft_state_->GetMaxFailoverReplicaLag();
 
-  for (auto const &instance : repl_instances_) {
-    auto const &instance_name = instance.InstanceName();
-
+  auto const raft_config_of = [&data_instances](std::string_view const instance_name) -> DataInstanceConfig const & {
     // Since there is only a small number of instances in the cluster, this search is cheap
-    auto const raft_instance = std::ranges::find_if(data_instances, [&instance_name](auto const &local_instance) {
+    auto const raft_instance = std::ranges::find_if(data_instances, [instance_name](auto const &local_instance) {
       return local_instance.config.instance_name == instance_name;
     });
     MG_ASSERT(raft_instance != data_instances.cend(),
               "In-memory instance not saved in the Raft. Please submit this bug since this isn't intended state.");
-    auto const &raft_config = raft_instance->config;
+    return raft_instance->config;
+  };
 
-    // In cross-region mode only primary-region instances are candidates.
-    if (primary_region.has_value() && raft_config.region != primary_region) {
-      spdlog::info("Skipping instance {} for a failover since it isn't in the primary region", instance_name);
-      continue;
+  // In cross-region mode the candidates are the primary-region instances. Only when all of them are down does the
+  // failover move to the other regions, whose replicas are ASYNC, so sync_failover_only doesn't apply to them.
+  bool const region_failover =
+      primary_region.has_value() && std::ranges::none_of(repl_instances_, [&](auto const &instance) {
+        return instance.IsAlive() && raft_config_of(instance.InstanceName()).region == primary_region;
+      });
+  if (region_failover) {
+    spdlog::warn("Every instance in the primary region {} is down, failing over into another region.", *primary_region);
+  }
+
+  for (auto const &instance : repl_instances_) {
+    auto const &instance_name = instance.InstanceName();
+    auto const &raft_config = raft_config_of(instance_name);
+
+    if (primary_region.has_value()) {
+      bool const in_primary_region = raft_config.region == primary_region;
+      if (!region_failover && !in_primary_region) {
+        spdlog::info("Skipping instance {} for a failover since it isn't in the primary region", instance_name);
+        continue;
+      }
+      if (region_failover && in_primary_region) {
+        spdlog::info("Skipping instance {} for a failover since the primary region is down", instance_name);
+        continue;
+      }
     }
 
     // If sync failover is false then ASYNC instances can also be used for failover
-    if (sync_failover_only &&
+    if (sync_failover_only && !region_failover &&
         raft_config.replication_client_info.replication_mode == replication_coordination_glue::ReplicationMode::ASYNC) {
       spdlog::info("Skipping instance {} for a failover since was registered as async replica", instance_name);
       continue;

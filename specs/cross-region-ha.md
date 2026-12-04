@@ -21,8 +21,9 @@ them, and designate a primary region. Once a primary region is set, the cluster 
 - Each instance keeps the replication mode it was registered with. Replicas inside the primary region replicate in that
   mode; replicas in other regions always replicate ASYNC, whatever their registered mode.
 - The main always lives in the primary region. The coordinator's reconciliation loop converges the cluster towards
-  that state: it bootstraps a main if there is none, fails over into the primary region if the main is elsewhere, and
-  re-applies the effective replica modes whenever they drift.
+  that state: it bootstraps a main if there is none, fails over within the primary region, fails over into another
+  region (which becomes the primary region) only when the whole primary region is down, and re-applies the effective
+  replica modes whenever they drift.
 - `SET '<region>' AS PRIMARY REGION` only writes the desired state to Raft. It is both the switch that turns a
   single-region cluster into a cross-region one and the manual disaster-recovery lever for moving to another region.
 
@@ -41,10 +42,10 @@ them, and designate a primary region. Once a primary region is set, the cluster 
    with, so that commits never wait on cross-region latency.
 7. As an operator, I want instances in the primary region to replicate in the mode I registered them with, so that I
    choose SYNC, STRICT_SYNC or ASYNC per instance exactly as in a single-region cluster.
-8. As an operator, I want failover to only ever promote an instance in the primary region, so that the cluster never
-   moves to another region without my decision.
-9. As an operator losing a whole region, I want to move the cluster to another region with one query, accepting
-   possible loss of asynchronously replicated data, so that I can recover service.
+8. As an operator, I want failover to promote an instance in the primary region whenever one is up, so that the
+   cluster only leaves the primary region when it has to.
+9. As an operator losing a whole region, I want the cluster to fail over into another region automatically, accepting
+   possible loss of asynchronously replicated data, so that service recovers without my intervention.
 10. As an operator, I want `SHOW REGION INFO` to list the regions, their instances, and which one is primary, so that I
     can verify the topology.
 11. As an operator, I want to shrink back from two regions to one, so that I can decommission a region.
@@ -130,15 +131,16 @@ Once a primary region is set, the leader's reconciliation loop (the instance suc
    Raft stores the registered mode; the coordinator applies the region rule whenever it puts a replica's info into an
    RPC.
 2. **Bootstrap.** If there is no current main, the most up-to-date alive instance in the primary region is promoted.
-3. **Main placement.** If the main is outside the primary region, the loop performs an unplanned failover restricted to
-   primary-region candidates. Data loss within the configured lag is accepted. `max_failover_replica_lag` is respected:
-   if no primary-region candidate passes it, the current main stays in place and the loop retries. The old main is
-   fenced by the existing mechanism (new main UUID in Raft, promotion, demotion of the old main on its next ping;
-   replicas reject the old UUID).
-4. **Crash failover.** Candidates are only primary-region instances. There is no automatic failover into another
-   region; if no primary-region instance can be promoted the cluster has no writable main until one recovers or the
-   operator sets another primary region. Among primary-region instances `sync_failover_only` applies as today, to the
-   registered mode.
+3. **Main placement.** If the operator sets another primary region while the main is alive outside it, the main is
+   moved into the primary region without losing acknowledged commits. The design of this planned move is deferred.
+4. **Crash failover.** While any primary-region instance is up (passes the health check), candidates are only
+   primary-region instances, with `sync_failover_only` and `max_failover_replica_lag` applied as today. If none of them
+   can be promoted the cluster waits without a writable main. Only when every primary-region instance is down does the
+   leader fail over into another region: candidates are the alive instances of all other regions, `sync_failover_only`
+   is ignored (they replicate ASYNC), `max_failover_replica_lag` still applies, and the most up-to-date one is
+   promoted. The same Raft entry sets the primary region to the new main's region. Data loss within the lag limit is
+   accepted. The old main is fenced by the existing mechanism (new main UUID in Raft, promotion, demotion of the old
+   main on its next ping; replicas reject the old UUID).
 5. **Mode convergence.** The main reports the mode of each registered replica in its `StateCheckRpc` response. If any
    reported mode differs from the effective mode, the loop re-sends `PromoteToMainRpc` to the current main with the
    same main UUID and the full effective replica list. Re-promotion tears down all replica clients under the
@@ -187,15 +189,14 @@ written by new ones.
   primary/non-empty region, last-instance rules, REGISTER without a region after the switch, SET INSTANCE TO MAIN after
   the switch).
 - E2E HA: upgrade path (label running cluster, switch while the main is already in the primary region, modes converge
-  without failover, writes keep working); fresh bootstrap via SET PRIMARY REGION; placement failover after
-  changing the primary region; crash failover stays inside the primary region; no failover when the primary region
-  has no alive instance; registered STRICT_SYNC/SYNC/ASYNC modes kept inside the primary region and ASYNC outside;
+  without failover, writes keep working); fresh bootstrap via SET PRIMARY REGION; crash failover stays inside the
+  primary region while any of its instances is up; automatic failover into another region, which becomes the primary
+  region, when the whole primary region is down; registered STRICT_SYNC/SYNC/ASYNC modes kept inside the primary region and ASYNC outside;
   `prefer_reading_from_primary_region` routing and fallback; `SHOW REGION INFO` output.
 - New coordinator settings must be registered in the e2e configuration checks.
 
 ## Out of Scope
 
-- Planned (lossless) failover between regions.
 - Client-region-aware read routing (reads preferring the client's own region).
 - Converting a cross-region cluster back to one without a primary region.
-- Automatic failover across regions.
+- Moving the main after an operator changes the primary region (needs a lossless planned failover; designed later).
