@@ -14,8 +14,8 @@
 #include "biconnected_components.hpp"
 
 bcc_utility::NodeState::NodeState(std::uint64_t number_of_nodes) {
-  discovery.reserve(number_of_nodes);
-  low_link.reserve(number_of_nodes);
+  discovery.assign(number_of_nodes, 0);
+  low_link.assign(number_of_nodes, 0);
 }
 
 void bcc_utility::NodeState::Update(std::uint64_t node_id) {
@@ -39,8 +39,8 @@ struct ComponentFinder : mg_traverse::DepthFirstVisitor {
   std::unordered_set<std::uint64_t> *articulation_points;
   const mg_graph::GraphView<> *graph;
 
-  std::unordered_map<std::uint64_t, std::uint64_t> children;
-  std::unordered_map<std::uint64_t, bool> is_root;
+  std::vector<std::uint64_t> children;
+  std::vector<char> is_root;
 
   void OnEnter(std::uint64_t node_id, std::uint64_t parent_id) {
     state->Update(node_id);
@@ -108,7 +108,9 @@ std::vector<std::vector<mg_graph::Edge<>>> bcc_algorithm::GetBiconnectedComponen
                          .bcc_edges = &bcc_edges,
                          .bcc_nodes = &bcc_nodes,
                          .articulation_points = &articulation_points,
-                         .graph = &graph};
+                         .graph = &graph,
+                         .children = std::vector<std::uint64_t>(graph.Nodes().size(), 0),
+                         .is_root = std::vector<char>(graph.Nodes().size(), 0)};
   mg_traverse::DepthFirst(graph, finder);
   return bcc_edges;
 }
