@@ -29,7 +29,7 @@ namespace mg_graph {
 // This is a template interface class with virtual functions. The warning about portability
 // is overly cautious - this is a standard C++ pattern and virtual function instantiation
 // is consistent across modern compilers for this use case.
-template <typename TSize = std::uint64_t>
+template <typename TSize = std::uint32_t>
 class GraphView {
   static_assert(std::is_unsigned_v<TSize>,
                 "mg_graph::GraphView expects the type to be an unsigned integer type\n"
