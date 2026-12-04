@@ -20,7 +20,6 @@
 #include <thread>
 
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -3158,8 +3157,7 @@ TEST(StorageAccessRaceTest, ReadsModeAndIsolationWithoutRacingTheWriter) {
 }
 
 // InMemoryStorage::TryAccess: acquire an accessor if main_lock_ admits it right now, or return
-// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's alone; DiskStorage has no
-// probe rather than a probe that always fails.
+// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's own entry point.
 class StorageTryAccessTest : public ::testing::Test {
  protected:
   memgraph::storage::InMemoryStorage store{memgraph::storage::Config{

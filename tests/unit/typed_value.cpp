@@ -23,13 +23,11 @@
 #include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
-#include "disk_test_utils.hpp"
 #include "query/db_accessor.hpp"
 #include "query/graph.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "tests/unit/typed_value_shapes.hpp"
@@ -56,8 +54,6 @@ class AllTypesFixture : public testing::Test {
   memgraph::query::DbAccessor dba{storage_dba.get()};
 
   void SetUp() override { values_ = memgraph::test::shapes::EveryTypedValueShape(&dba); }
-
-  void TearDown() override { disk_test_utils::RemoveRocksDbDirs(testSuite); }
 };
 
 using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;

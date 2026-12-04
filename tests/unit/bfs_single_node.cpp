@@ -12,8 +12,6 @@
 #include "bfs_common.hpp"
 
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 using namespace memgraph::query;

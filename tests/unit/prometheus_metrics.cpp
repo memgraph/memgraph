@@ -28,7 +28,6 @@
 
 #include "dbms/constants.hpp"
 #include "dbms/database.hpp"
-#include "disk_test_utils.hpp"
 #include "license/license.hpp"
 #include "metrics/replication_health.hpp"
 #include "metrics/scoped_gauge.hpp"
@@ -479,33 +478,6 @@ TEST(PrometheusMetrics, RemovingOneNameLeavesTheOtherRegisteredUnderThatUuid) {
   under_old_name.handles().vertex_count.Set(5.0);
   EXPECT_EQ(FindSample(pm.CollectForScrape(), "memgraph_vertex_count", "old"), 5.0);
   EXPECT_EQ(FindSample(pm.CollectForScrape(), "memgraph_vertex_count", "new"), std::nullopt);
-}
-
-TEST(DatabaseMetrics, SwitchToOnDiskUpdatesSnapshotCallback) {
-  disk_test_utils::RemoveRocksDbDirs("SwitchToOnDiskMetrics");
-  auto config = disk_test_utils::GenerateOnDiskConfig("SwitchToOnDiskMetrics");
-  config.durability.storage_directory = std::filesystem::temp_directory_path() / "mg_test_switch_to_on_disk_metrics";
-  std::filesystem::remove_all(config.durability.storage_directory);
-
-  {
-    memgraph::dbms::Database db{config};
-    memgraph::metrics::Metrics().SetStorageSnapshotResolver(
-        [&db](memgraph::utils::UUID const &uuid) -> std::optional<memgraph::metrics::StorageSnapshot> {
-          if (uuid != db.uuid()) return std::nullopt;
-          auto const info = db.storage()->GetBaseInfo();
-          return memgraph::metrics::StorageSnapshot{
-              .vertex_count = info.vertex_count, .edge_count = info.edge_count, .disk_usage = info.disk_usage};
-        });
-    memgraph::metrics::Metrics().UpdateGauges();
-
-    db.SwitchToOnDisk();
-    EXPECT_NO_FATAL_FAILURE(memgraph::metrics::Metrics().UpdateGauges());
-
-    memgraph::metrics::Metrics().SetStorageSnapshotResolver({});
-  }
-
-  std::filesystem::remove_all(config.durability.storage_directory);
-  disk_test_utils::RemoveRocksDbDirs("SwitchToOnDiskMetrics");
 }
 
 TEST(PrometheusMetrics, UpdateGaugesReturnsZeroAfterDefaultDbUuidChange) {

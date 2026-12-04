@@ -26,7 +26,6 @@
 #include "communication/result_stream_faker.hpp"
 #include "dbms/constants.hpp"
 #include "dbms/database.hpp"
-#include "disk_test_utils.hpp"
 #include "flags/experimental.hpp"
 #include "helpers/stub_property_fga_checker.hpp"
 #include "query/auth_checker.hpp"
@@ -40,7 +39,6 @@
 #include "query/trigger_context.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
@@ -432,9 +430,7 @@ class DumpTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -837,10 +833,6 @@ TYPED_TEST(DumpTest, IndicesKeys) {
 }
 
 TYPED_TEST(DumpTest, CompositeIndicesKeys) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite indices not implemented for disk storage";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -877,10 +869,6 @@ TYPED_TEST(DumpTest, CompositeIndicesKeys) {
 }
 
 TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite/nested indices not implemented for disk storage";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -1526,16 +1514,8 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s1";
   config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    config.disk = disk_test_utils::GenerateOnDiskConfig("query-dump-s1").disk;
-    config.force_on_disk = true;
-  }
-  auto clean_up_s1 = memgraph::utils::OnScopeExit{[&] {
-    if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs("query-dump-s1");
-    }
-    std::filesystem::remove_all(config.durability.storage_directory);
-  }};
+  auto clean_up_s1 =
+      memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state(
       ReplicationStateRootPath(config));
@@ -1544,9 +1524,7 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt) << "Failed to access db";
   auto &db_acc = *db_acc_opt;
-  ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+  ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
       << "Wrong storage mode!";
 
   memgraph::system::System system_state;
@@ -1736,16 +1714,8 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
   config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s2";
   config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    config.disk = disk_test_utils::GenerateOnDiskConfig("query-dump-s2").disk;
-    config.force_on_disk = true;
-  }
-  auto clean_up_s2 = memgraph::utils::OnScopeExit{[&] {
-    if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs("query-dump-s2");
-    }
-    std::filesystem::remove_all(config.durability.storage_directory);
-  }};
+  auto clean_up_s2 =
+      memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       ReplicationStateRootPath(config)};
@@ -1753,9 +1723,7 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt) << "Failed to access db";
   auto &db_acc = *db_acc_opt;
-  ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+  ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
       << "Wrong storage mode!";
 
   memgraph::system::System system_state;

@@ -22,12 +22,10 @@
 
 #include "auth_query_handler_fixture.hpp"
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "interpreter_faker.hpp"
 #include "query/context.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 /*
@@ -58,9 +56,7 @@ class TransactionQueueSimpleTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -81,10 +77,7 @@ class TransactionQueueSimpleTest : public ::testing::Test {
   };
   InterpreterFaker running_interpreter{&interpreter_context, db}, main_interpreter{&interpreter_context, db};
 
-  void TearDown() override {
-    disk_test_utils::RemoveRocksDbDirs(testSuite);
-    std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
 };
 
 using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;

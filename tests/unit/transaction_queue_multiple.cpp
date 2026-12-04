@@ -20,12 +20,10 @@
 #include "spdlog/spdlog.h"
 
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "interpreter_faker.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
 #include "storage/v2/config.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 constexpr int NUM_INTERPRETERS = 4, INSERTIONS = 4000;
@@ -59,9 +57,7 @@ class TransactionQueueMultipleTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -95,7 +91,6 @@ class TransactionQueueMultipleTest : public ::testing::Test {
     for (int i = 0; i < NUM_INTERPRETERS; ++i) {
       delete running_interpreters[i];
     }
-    disk_test_utils::RemoveRocksDbDirs(testSuite);
     std::filesystem::remove_all(data_directory);
   }
 };

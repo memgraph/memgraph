@@ -27,7 +27,6 @@
 #include "communication/bolt/v1/value.hpp"
 #include "communication/result_stream_faker.hpp"
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "flags/experimental.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "glue/communication.hpp"
@@ -106,9 +105,7 @@ class InterpreterTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -533,8 +530,7 @@ TYPED_TEST(InterpreterTest, ProcedureInsideSubqueryRunsForEveryInputRow) {
         "UNWIND [1, 2, 3] AS x CALL (x) { CALL mg.procedures() YIELD name RETURN name LIMIT 1 } RETURN x, name");
     EXPECT_EQ(stream.GetResults().size(), 3U);
   }
-  // Periodic commit is only supported on in-memory storage.
-  if constexpr (!std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+  {
     // Same restart via the periodic-commit subquery operator; it returns no rows, so check the writes.
     this->Interpret("MATCH (n) DETACH DELETE n");
     this->Interpret(
@@ -1431,9 +1427,6 @@ TYPED_TEST(InterpreterTest, EdgePropertyInListIndexedEquivalence) {
   using EPV = memgraph::storage::ExternalPropertyValue;
 
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :R(prop)");
   this->Interpret("CREATE ()-[:R {prop: 1}]->(), ()-[:R {prop: 2}]->(), ()-[:R {prop: 3}]->()");
@@ -1468,9 +1461,6 @@ TYPED_TEST(InterpreterTest, EdgePropertyInListIndexedEquivalence) {
 // being elided as already-ordered.
 TYPED_TEST(InterpreterTest, EdgePropertyInListOrderByNotElided) {
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :R(prop)");
   this->Interpret("CREATE ()-[:R {prop: 1}]->(), ()-[:R {prop: 2}]->(), ()-[:R {prop: 3}]->()");
@@ -1569,9 +1559,6 @@ TYPED_TEST(InterpreterTest, PropertyEqualityFromUnwindOrderByNotElided) {
 // whole map to a scalar and drop the real predicate); it must keep the filter.
 TYPED_TEST(InterpreterTest, EdgeNestedPropertyFilterNotIndexMisread) {
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :T(a)");
   this->Interpret("CREATE ()-[:T {a: {b: 5}}]->(), ()-[:T {a: {b: 99}}]->()");
@@ -1593,9 +1580,6 @@ TYPED_TEST(InterpreterTest, EdgeNestedPropertyFilterNotIndexMisread) {
 // A constrained suffix column (its own filter excludes NULL) is safe to eliminate.
 TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixOrderByNotElided) {
   // Composite indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE INDEX ON :L(a, b)");
   // One row leaves b missing (stored as NULL in the index).
@@ -1626,9 +1610,6 @@ TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixOrderByNotElided) {
 // gating the guard on ASC only) would return NULLs last here.
 TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixDescOrderByNotElided) {
   // Composite indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret(R"(CREATE INDEX ON :L(a, b) WITH CONFIG {"order": "DESC"})");
   // One row leaves b missing (stored as NULL in the index).
@@ -1693,12 +1674,6 @@ TYPED_TEST(InterpreterTest, EdgeIdInListEquivalence) {
   const int64_t present = ids.front();
   const int64_t missing = ids.back() + 1000;
   auto list = [](std::vector<EPV> xs) { return EPV(std::move(xs)); };
-
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    EXPECT_ANY_THROW(
-        this->Interpret("MATCH ()-[e]->() WHERE id(e) IN $ids RETURN id(e)", {{"ids", list({EPV(present)})}}));
-    return;
-  }
 
   auto matched_ids = [&](EPV ids_param) {
     auto stream =
@@ -1841,15 +1816,6 @@ TYPED_TEST(InterpreterTest, Bfs) {
   auto kResCoeff = 5;
   const auto *const kReachable = "reachable";
   const auto kId = "id";
-
-  if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-    kNumLevels = 5;
-    kNumNodesPerLevel = 20;
-    kNumEdgesPerNode = 20;
-    kNumUnreachableNodes = 200;
-    kNumUnreachableEdges = 20'000;
-    kResCoeff = 4;
-  }
 
   std::vector<std::vector<memgraph::query::VertexAccessor>> levels(kNumLevels);
   int id = 0;
@@ -2740,10 +2706,6 @@ TYPED_TEST(InterpreterTest, AllowLoadCsvConfig) {
     config2.salient.name = memgraph::dbms::kDefaultDB;
     config2.durability.storage_directory = directory_manager.Path();
     config2.disk.main_storage_directory = config2.durability.storage_directory / "disk";
-    if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-      config2.disk = disk_test_utils::GenerateOnDiskConfig(this->testSuiteCsv).disk;
-      config2.force_on_disk = true;
-    }
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state2{
         memgraph::storage::ReplicationStateRootPath(config2)};
@@ -2751,9 +2713,7 @@ TYPED_TEST(InterpreterTest, AllowLoadCsvConfig) {
     auto db_acc_opt = db_gk2.access();
     ASSERT_TRUE(db_acc_opt) << "Failed to access db2";
     auto &db_acc = *db_acc_opt;
-    ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                                 ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                 : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+    ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
         << "Wrong storage mode!";
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
@@ -3336,10 +3296,6 @@ TYPED_TEST(InterpreterTest, ShowTransactionsQueryPriorityIsHigh) {
 // (label, properties) regardless of the number of (label, properties, order)
 // entries that were deduplicated.
 TYPED_TEST(InterpreterTest, AnalyzeGraphDeduplicatesAscDescIndexes) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "DESC label-property indexes are not supported on disk storage.";
-  }
-
   this->Interpret("CREATE INDEX ON :LabelA(prop);");
   this->Interpret(R"(CREATE INDEX ON :LabelA(prop) WITH CONFIG {"order": "DESC"};)");
   this->Interpret("CREATE INDEX ON :LabelB(prop);");
@@ -3440,8 +3396,8 @@ TYPED_TEST(InterpreterTest, OptionalCallSubquery) {
         "UNION MATCH (n)-[:R]->(m) WHERE m.id = 3 RETURN m.id AS v } RETURN n.id AS nid, v");
     EXPECT_EQ(pairs(stream), (std::vector<Row>{{1, 2}, {1, 3}, {2, std::nullopt}, {3, std::nullopt}}));
   }
-  if constexpr (!std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    // `IN TRANSACTIONS` plans a different operator with the same contract. On-disk storage has no periodic commit.
+  {
+    // `IN TRANSACTIONS` plans a different operator with the same contract.
     auto stream = this->Interpret(
         "MATCH (n:P) OPTIONAL CALL (n) { MATCH (n)-[:R]->(m) RETURN m.id AS mid } IN TRANSACTIONS OF 1 ROWS "
         "RETURN n.id AS nid, mid");
@@ -3463,10 +3419,6 @@ TYPED_TEST(InterpreterTest, OptionalCallSubquery) {
 // carries, so statistics that read only map keys would report an index that holds entries as
 // holding none, and a plan would be costed against nothing.
 TYPED_TEST(InterpreterTest, AnalyzeGraphCountsWhatANestedIndexHolds) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Nested indexes are not supported on disk storage.";
-  }
-
   for (auto const year : {2021, 2022, 2023}) {
     this->Interpret(fmt::format("CREATE (:Moment {{a: date('{}-03-05')}})", year));
     this->Interpret(fmt::format("CREATE (:Keyed {{a: {{year: {}}}}})", year));
