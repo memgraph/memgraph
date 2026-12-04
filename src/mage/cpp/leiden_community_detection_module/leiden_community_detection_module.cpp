@@ -37,7 +37,7 @@ const std::uint64_t kDefaultMaxIterations = std::numeric_limits<std::uint64_t>::
 
 void InsertLeidenRecord(mgp_graph *graph, mgp_result *result, mgp_memory *memory, const std::uint64_t node_id,
                         const std::vector<std::uint64_t> &community) {
-  auto *vertex = mg_utility::GetNodeForInsertion(static_cast<int>(node_id), graph, memory);
+  auto *vertex = mg_utility::GetNodeForInsertion(node_id, graph, memory);
   if (!vertex) return;
 
   mgp_result_record *record = mgp::result_new_record(result);
