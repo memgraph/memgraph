@@ -13,7 +13,7 @@
 
 #include "flags/general.hpp"
 #include "kvstore/rocksdb_options.hpp"
-#include "utils/rocksdb_serialization.hpp"
+#include "storage/v2/disk_migration/rocksdb_serialization.hpp"
 
 namespace memgraph::storage {
 

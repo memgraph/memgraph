@@ -907,10 +907,6 @@ TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DumpTest, EdgeIndicesKeys) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Edge index not implemented for on-disk storage mode";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto u = CreateVertex(dba.get(), {}, {}, false);
@@ -964,10 +960,6 @@ TYPED_TEST(DumpTest, EdgeIndicesKeys) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DumpTest, VertexPropertyIndex) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vertex-property index not implemented for on-disk storage mode";
-  }
-
   auto const prop_id = this->db->storage()->NameToProperty("prop");
 
   {
@@ -1000,10 +992,6 @@ TYPED_TEST(DumpTest, VertexPropertyIndex) {
 }
 
 TYPED_TEST(DumpTest, PointIndices) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Point index not implemented for ondisk";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -1053,10 +1041,6 @@ TYPED_TEST(DumpTest, VectorIndices) {
   static constexpr std::size_t capacity = 10;
   static constexpr uint16_t resize_coefficient = 2;
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
-
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
 
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
@@ -1148,10 +1132,6 @@ TYPED_TEST(DumpTest, VectorEdgeIndices) {
   static constexpr std::size_t capacity = 10;
   static constexpr uint16_t resize_coefficient = 2;
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
-
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
 
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
@@ -1321,10 +1301,6 @@ TYPED_TEST(DumpTest, FloatSpelling) {
 // Vector-index floats are narrowed to the index's scalar kind, so they are spelled at that
 // type's precision (non-finite after narrowing -> expression); point coordinates likewise.
 TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
-
   const auto property = this->db->storage()->NameToProperty("v");
   const auto label32 = this->db->storage()->NameToLabel("Vec32");
   const auto label16 = this->db->storage()->NameToLabel("Vec16");
@@ -2262,10 +2238,6 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
 }
 
 TYPED_TEST(DumpTest, DumpDescriptions) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Descriptions are not implemented for on-disk";
-  }
-
   {
     auto acc = this->db->Access(memgraph::storage::WRITE);
     auto label_names = std::vector<std::string>{"Person"};
@@ -2295,10 +2267,6 @@ TYPED_TEST(DumpTest, DumpDescriptions) {
 }
 
 TYPED_TEST(DumpTest, DumpTypeConstraints) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Type constraints are not implemented for on-disk";
-  }
-
   {
     auto constraint_acc = this->CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("PERSON"),

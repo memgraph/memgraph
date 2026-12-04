@@ -17,9 +17,9 @@
 
 #include "kvstore/kvstore.hpp"
 #include "storage/v2/config.hpp"
-#include "storage/v2/disk/durable_metadata.hpp"
+#include "storage/v2/disk_migration/durable_metadata.hpp"
+#include "storage/v2/disk_migration/rocksdb_serialization.hpp"
 #include "utils/file.hpp"
-#include "utils/rocksdb_serialization.hpp"
 #include "utils/string.hpp"
 
 namespace r = ranges;

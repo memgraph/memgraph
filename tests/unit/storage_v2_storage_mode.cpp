@@ -251,8 +251,7 @@ TEST_F(StorageModeMultiTxTest, AnalyticalIndexDropAccess) {
 TEST(StorageModeJson, EncodesAsUnderlyingInteger) {
   using memgraph::storage::StorageMode;
   // to_json must emit the underlying integer, not a string (the on-disk format contract).
-  for (auto mode :
-       {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::ON_DISK_TRANSACTIONAL}) {
+  for (auto mode : {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL}) {
     nlohmann::json j = mode;
     ASSERT_TRUE(j.is_number_integer()) << "StorageMode must serialize as an integer";
     EXPECT_EQ(j.get<int>(), std::to_underlying(mode));
@@ -261,8 +260,7 @@ TEST(StorageModeJson, EncodesAsUnderlyingInteger) {
 
 TEST(StorageModeJson, RoundTrips) {
   using memgraph::storage::StorageMode;
-  for (auto mode :
-       {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::ON_DISK_TRANSACTIONAL}) {
+  for (auto mode : {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL}) {
     nlohmann::json j = mode;
     EXPECT_EQ(j.get<StorageMode>(), mode);
   }
@@ -274,7 +272,14 @@ TEST(StorageModeJson, ReadsRawIntegerFromOlderEntries) {
   // The hook must read it back identically — proving the format is unchanged.
   EXPECT_EQ(nlohmann::json(0).get<StorageMode>(), StorageMode::IN_MEMORY_ANALYTICAL);
   EXPECT_EQ(nlohmann::json(1).get<StorageMode>(), StorageMode::IN_MEMORY_TRANSACTIONAL);
-  EXPECT_EQ(nlohmann::json(2).get<StorageMode>(), StorageMode::ON_DISK_TRANSACTIONAL);
+}
+
+// A database registered while the on-disk storage mode existed recorded 2, which no longer names a
+// mode. Reading it has to land on in-memory transactional, because that is what the database now
+// is: its data was migrated when it opened.
+TEST(StorageModeJson, AnEntryWrittenForTheWithdrawnModeReadsAsInMemory) {
+  using memgraph::storage::StorageMode;
+  EXPECT_EQ(nlohmann::json(2).get<StorageMode>(), StorageMode::IN_MEMORY_TRANSACTIONAL);
 }
 
 TEST(StorageModeJson, OutOfRangeFallsBackWithoutThrowing) {

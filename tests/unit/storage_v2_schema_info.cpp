@@ -17,7 +17,6 @@
 #include <filesystem>
 
 #include "dbms/constants.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "storage/v2/property_value.hpp"

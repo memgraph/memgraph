@@ -15,7 +15,6 @@
 
 #include "dbms/constants.hpp"
 #include "dbms/inmemory/storage_helper.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/storage.hpp"

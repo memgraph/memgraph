@@ -48,8 +48,7 @@ using enum memgraph::query::HeldAccess;
 
 namespace {
 
-constexpr auto kModes = std::array{
-    StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::ON_DISK_TRANSACTIONAL};
+constexpr auto kModes = std::array{StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::IN_MEMORY_ANALYTICAL};
 
 // A kind whose policy settles the answer is asked under every input that could disturb it.
 template <typename TQuery>
@@ -201,14 +200,6 @@ TEST(QueryStorageAccess, AnalyticalIndexDdlHoldsReadOnlyEitherWay) {
   }
 }
 
-TEST(QueryStorageAccess, OnDiskIndexDdlTakesTheGraph) {
-  AstStorage storage;
-  auto *query = storage.Create<memgraph::query::IndexQuery>();
-  query->action_ = memgraph::query::IndexQuery::Action::CREATE;
-  EXPECT_EQ(RequiredStorageAccess(*query, kWrite, StorageMode::ON_DISK_TRANSACTIONAL),
-            (StorageAccessRequirement{.access = kUnique, .mode_dependent = true}));
-}
-
 TEST(QueryStorageAccess, EdgeIndexDdlFollowsTheSameRuleAsIndexDdl) {
   AstStorage storage;
   auto *create = storage.Create<memgraph::query::EdgeIndexQuery>();
@@ -219,19 +210,17 @@ TEST(QueryStorageAccess, EdgeIndexDdlFollowsTheSameRuleAsIndexDdl) {
           .access = kReadOnly, .mode_dependent = true, .isolation_override = IsolationLevel::SNAPSHOT_ISOLATION}));
   auto *drop = storage.Create<memgraph::query::EdgeIndexQuery>();
   drop->action_ = memgraph::query::EdgeIndexQuery::Action::DROP;
-  EXPECT_EQ(RequiredStorageAccess(*drop, kWrite, StorageMode::ON_DISK_TRANSACTIONAL),
-            (StorageAccessRequirement{.access = kUnique, .mode_dependent = true}));
+  EXPECT_EQ(RequiredStorageAccess(*drop, kWrite, StorageMode::IN_MEMORY_ANALYTICAL),
+            (StorageAccessRequirement{.access = kReadOnly, .mode_dependent = true}));
 }
 
-TEST(QueryStorageAccess, ConstraintDdlIsReadOnlyExceptOnDisk) {
+TEST(QueryStorageAccess, ConstraintDdlIsReadOnly) {
   AstStorage storage;
   auto *query = storage.Create<memgraph::query::ConstraintQuery>();
   EXPECT_EQ(RequiredStorageAccess(*query, kWrite, StorageMode::IN_MEMORY_TRANSACTIONAL),
             (StorageAccessRequirement{.access = kReadOnly, .mode_dependent = true}));
   EXPECT_EQ(RequiredStorageAccess(*query, kWrite, StorageMode::IN_MEMORY_ANALYTICAL),
             (StorageAccessRequirement{.access = kReadOnly, .mode_dependent = true}));
-  EXPECT_EQ(RequiredStorageAccess(*query, kWrite, StorageMode::ON_DISK_TRANSACTIONAL),
-            (StorageAccessRequirement{.access = kUnique, .mode_dependent = true}));
 }
 
 TEST(QueryStorageAccess, DdlWithoutADatabaseIsRefused) {
