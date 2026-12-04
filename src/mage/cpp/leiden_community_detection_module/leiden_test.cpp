@@ -53,6 +53,21 @@ std::unique_ptr<mg_graph::Graph<>> TwoGroups() {
       mg_graph::GraphType::kUndirectedGraph);
 }
 
+TEST(Leiden, GivesEachNodeOfAGraphWithNoEdgesItsOwnCommunity) {
+  // Nothing joins these nodes, so the only grouping there is puts each on its
+  // own. Answering for none of them leaves the caller with an error over a
+  // graph that has a perfectly good answer.
+  constexpr std::uint64_t kLooseNodes = 7;
+  const auto graph = mg_generate::BuildGraph(kLooseNodes, {}, mg_graph::GraphType::kUndirectedGraph);
+
+  const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
+
+  ASSERT_EQ(hierarchy.size(), kLooseNodes);
+  const auto communities = FinalCommunities(hierarchy);
+  const std::set<std::uint64_t> distinct(communities.begin(), communities.end());
+  EXPECT_EQ(distinct.size(), kLooseNodes);
+}
+
 TEST(Leiden, EveryNodeGetsACommunity) {
   const auto graph = TwoGroups();
   const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
