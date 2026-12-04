@@ -219,20 +219,24 @@ struct Transaction {
     return it->second;
   }
 
+  /// The one coordinate this command's writes can still change. Everything at or below the current
+  /// command names a set of deltas a later write cannot join.
+  [[nodiscard]] BeforeCommand OpenCoordinate() const noexcept { return BeforeCommand{command_id + 1}; }
+
   void UpdateOnChangeLabel(LabelId label, Vertex *vertex) {
     point_index_change_collector_.UpdateOnChangeLabel(label, vertex);
-    manyDeltasCache.Invalidate(vertex, label);
+    manyDeltasCache.Invalidate(OpenCoordinate(), vertex, label);
   }
 
   void UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value, const PropertyValue &new_value,
                            Vertex *vertex) {
     point_index_change_collector_.UpdateOnSetProperty(property, old_value, new_value, vertex);
-    manyDeltasCache.Invalidate(vertex, property);
+    manyDeltasCache.Invalidate(OpenCoordinate(), vertex, property);
   }
 
   void UpdateOnVertexDelete(Vertex *vertex) {
     point_index_change_collector_.UpdateOnVertexDelete(vertex);
-    manyDeltasCache.Invalidate(vertex);
+    manyDeltasCache.Invalidate(OpenCoordinate(), vertex);
   }
 
   // Only sound when one thread reads the transaction: manyDeltasCache is a set of unsynchronised hash

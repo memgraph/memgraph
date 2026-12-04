@@ -797,12 +797,14 @@ InMemoryStorage::InMemoryAccessor::DetachDelete(std::vector<VertexAccessor *> no
   }};
 
   for (auto const &vertex : deleted_vertices) {
-    transaction_.manyDeltasCache.Invalidate(vertex.vertex_);
+    transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), vertex.vertex_);
   }
 
   for (const auto &edge : deleted_edges) {
-    transaction_.manyDeltasCache.Invalidate(edge.from_vertex_, edge.edge_type_, EdgeDirection::OUT);
-    transaction_.manyDeltasCache.Invalidate(edge.to_vertex_, edge.edge_type_, EdgeDirection::IN);
+    transaction_.manyDeltasCache.Invalidate(
+        transaction_.OpenCoordinate(), edge.from_vertex_, edge.edge_type_, EdgeDirection::OUT);
+    transaction_.manyDeltasCache.Invalidate(
+        transaction_.OpenCoordinate(), edge.to_vertex_, edge.edge_type_, EdgeDirection::IN);
   }
 
   return maybe_result;
@@ -854,8 +856,8 @@ std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::CreateEdgeInterna
     if (to_state == DeltaChainState::NON_SEQUENTIAL) to_vertex->set_has_uncommitted_non_sequential_deltas(true);
     to_vertex->in_edges.emplace_back(edge_type, from_vertex, edge);
 
-    transaction_.manyDeltasCache.Invalidate(from_vertex, edge_type, EdgeDirection::OUT);
-    transaction_.manyDeltasCache.Invalidate(to_vertex, edge_type, EdgeDirection::IN);
+    transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), from_vertex, edge_type, EdgeDirection::OUT);
+    transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), to_vertex, edge_type, EdgeDirection::IN);
 
     // Update indices if they exist.
     Indices::UpdateOnEdgeCreation(from_vertex, to_vertex, edge, edge_type, transaction_);
