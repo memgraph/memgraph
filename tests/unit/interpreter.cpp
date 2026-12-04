@@ -3684,6 +3684,26 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyConflictsWithAConcurrentWrite
   writer.Interpret("ROLLBACK");
 }
 
+// With the REMOVE first, a never-stored-key REMOVE holds the node and the edge as the static spelling does.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
+  }
+  this->Interpret("CREATE (:A)-[:R]->()");
+  for (const auto *remove : {"MATCH (n:A)-[r:R]->() REMOVE n.staticHold, r.staticHoldE",
+                             "MATCH (n:A)-[r:R]->() REMOVE n['neverHold'], r['neverHoldE']"}) {
+    InterpreterFaker remover{&this->interpreter_context, this->db};
+    remover.Interpret("BEGIN");
+    remover.Interpret(remove);
+    EXPECT_THROW(this->Interpret("MATCH (n:A) SET n.later = 1"), memgraph::query::TransactionSerializationException)
+        << remove;
+    EXPECT_THROW(this->Interpret("MATCH ()-[r:R]->() SET r.later = 1"),
+                 memgraph::query::TransactionSerializationException)
+        << remove;
+    remover.Interpret("ROLLBACK");
+  }
+}
+
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {
   constexpr std::size_t kMaxSize = 2;
   memgraph::query::AstCache cache{kMaxSize};
