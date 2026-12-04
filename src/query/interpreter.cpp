@@ -4169,6 +4169,19 @@ void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpre
   }
 }
 
+auto DescribeStop(AbortReason reason) -> std::string_view {
+  switch (reason) {
+    case AbortReason::TERMINATED:
+      return "the transaction was terminated";
+    case AbortReason::SHUTDOWN:
+      return "the database started shutting down";
+    case AbortReason::TIMEOUT:
+      return "the transaction timed out";
+    default:
+      return "the transaction was asked to stop";
+  }
+}
+
 // Set on a thread while it runs AFTER COMMIT triggers, which hold after_commit_triggers_mutex_. A trigger can run a
 // query of its own on the same thread (a procedure calling mgp_execute_query), and that query's batches must not run
 // the triggers inline, since that would wait for the mutex this thread already holds.
@@ -4216,8 +4229,14 @@ std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &cu
   };
   auto result = current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
   // The next batch has started, so the query can fail now. Left to the query's next abort check instead, a stop
-  // during the last batch's triggers would go unreported.
-  if (stopped != AbortReason::NO_ABORT) throw HintedAbortError(stopped);
+  // during the last batch's triggers would go unreported. Not retryable: the batches so far are committed, and
+  // running the query again would apply them again.
+  if (stopped != AbortReason::NO_ABORT) {
+    throw PeriodicCommitException(
+        "PeriodicCommit stopped: {} before the AFTER COMMIT triggers of a committed batch all ran. The batches "
+        "committed so far are kept.",
+        DescribeStop(stopped));
+  }
   return result;
 }
 
@@ -11765,7 +11784,8 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
 // taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
 // `stopping` is what the run stops on: the query's own status, deadline and shutdown for a batch of a periodic
 // commit, or the database's after-commit status for a run on the trigger pool. Returns why the run stopped short,
-// for the caller to fail with: it cannot throw that itself, since it runs where a throw is forbidden.
+// for the caller to fail with: it cannot throw that itself, since it runs where a throw is forbidden. A run that
+// finished every trigger did not stop short, however late it finished.
 AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
                                    TriggerContext original_trigger_context,
                                    std::shared_ptr<QueryUserOrRole> triggering_user,
@@ -11818,6 +11838,10 @@ AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterConte
     } catch (const utils::BasicException &exception) {
       spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
       db_accessor.Abort();
+      // Cut short because the run was asked to stop, rather than by the trigger's own timeout or error.
+      if (dynamic_cast<HintedAbortError const *>(&exception) != nullptr) {
+        if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) return reason;
+      }
       continue;
     }
 
@@ -11893,8 +11917,7 @@ AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterConte
           error);
     }
   }
-  // A stop during the last trigger only aborted that trigger, so it is reported here.
-  return stopping.MustAbort();
+  return AbortReason::NO_ABORT;
 }
 }  // namespace
 
