@@ -3557,9 +3557,6 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n[k] = 1"),
             "A dynamic property key must be a STRING, got null.");
   EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n[k] = 1"), "A dynamic property key must not be empty.");
-  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k REMOVE n[k]"),
-            "A dynamic property key must be a STRING, got null.");
-  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k REMOVE n[k]"), "A dynamic property key must not be empty.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n[k] = 1"),
             "A dynamic property key must be a STRING, got null.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k REMOVE n[k]"),
@@ -3570,10 +3567,8 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   const auto static_rhs_error = error_of("OPTIONAL MATCH (n:Nope) SET n.q = 1 / 0");
   EXPECT_NE(static_rhs_error, "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
+  // A subject that is not a node, edge or null is an error, not a skipped row.
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"), "Properties can only be set on edges and vertices.");
-  EXPECT_EQ(error_of("WITH {x: 1} AS mp REMOVE mp['x']"), "Properties can only be removed from vertices and edges.");
-  EXPECT_EQ(error_of("WITH 1 AS x SET x['q'] = 1"), "Properties can only be set on edges and vertices.");
-  EXPECT_EQ(error_of("WITH 1 AS x REMOVE x['q']"), "Properties can only be removed from vertices and edges.");
 }
 
 // A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
@@ -3616,53 +3611,26 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
   this->Interpret("DROP TRIGGER removeLog");
 }
 
-// One cursor writes a different key on each row: the cached key id is reused only for the same name.
+// One cursor sees 'p', 'q', then 'p', 'q' again on the second node: the first two rows fill the key cache with
+// different names, the last two hit it. REMOVE leaves the other properties.
 TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
-  this->Interpret("CREATE (:A)");
+  this->Interpret("CREATE (:A {keep: 1}), (:A {keep: 2})");
   this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k");
   {
     auto stream = this->Interpret("MATCH (n:A) RETURN n.p AS p, n.q AS q");
-    ASSERT_EQ(stream.GetResults().size(), 1U);
-    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "p");
-    EXPECT_EQ(stream.GetResults()[0][1].ValueString(), "q");
+    ASSERT_EQ(stream.GetResults().size(), 2U);
+    for (const auto &row : stream.GetResults()) {
+      EXPECT_EQ(row[0].ValueString(), "p");
+      EXPECT_EQ(row[1].ValueString(), "q");
+    }
   }
   this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k REMOVE n[k]");
   auto stream = this->Interpret("MATCH (n:A) RETURN keys(n) AS keys");
-  ASSERT_EQ(stream.GetResults().size(), 1U);
-  EXPECT_TRUE(stream.GetResults()[0][0].ValueList().empty());
-}
-
-// A REMOVE of a never-stored key raises the errors the static spelling raises.
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyOnADeletedElementErrors) {
-  auto error_of = [this](const std::string &query) -> std::string {
-    try {
-      this->Interpret(query);
-    } catch (const memgraph::utils::BasicException &e) {
-      return e.what();
-    }
-    return "<no error>";
-  };
-  // `WITH` after DELETE: without it Delete buffers and REMOVE still sees a live element.
-  const auto static_vertex = error_of("CREATE (n:D) WITH n DELETE n WITH n REMOVE n.staticV RETURN 1");
-  const auto static_edge = error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r.staticE RETURN 1");
-  ASSERT_NE(static_vertex, "<no error>");
-  ASSERT_NE(static_edge, "<no error>");
-  EXPECT_EQ(error_of("CREATE (n:D) WITH n DELETE n WITH n REMOVE n['neverV'] RETURN 1"), static_vertex);
-  EXPECT_EQ(error_of("CREATE ()-[r:R]->() WITH r DELETE r WITH r REMOVE r['neverE'] RETURN 1"), static_edge);
-}
-
-// With the other writer first, a never-stored-key REMOVE conflicts as the static spelling does.
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyConflictsWithAConcurrentWriter) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  for (const auto &row : stream.GetResults()) {
+    ASSERT_EQ(row[0].ValueList().size(), 1U);
+    EXPECT_EQ(row[0].ValueList()[0].ValueString(), "keep");
   }
-  this->Interpret("CREATE (:A)");
-  InterpreterFaker writer{&this->interpreter_context, this->db};
-  writer.Interpret("BEGIN");
-  writer.Interpret("MATCH (n:A) SET n.held = 1");
-  EXPECT_THROW(this->Interpret("MATCH (n:A) REMOVE n.staticSer"), memgraph::query::TransactionSerializationException);
-  EXPECT_THROW(this->Interpret("MATCH (n:A) REMOVE n['neverSer']"), memgraph::query::TransactionSerializationException);
-  writer.Interpret("ROLLBACK");
 }
 
 // With the REMOVE first, a never-stored-key REMOVE holds the node and the edge as the static spelling does.

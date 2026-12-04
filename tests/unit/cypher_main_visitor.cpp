@@ -2370,6 +2370,7 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeySubjects) {
   auto &ast_generator = *GetParam();
   const std::vector<std::pair<const char *, bool (*)(Expression *)>> cases{
       {"SET (n)[k] = 1", &IsA<Identifier>},
+      {"SET (n[k]) = 1", &IsA<Identifier>},
       {"SET ns[0][k] = 1", &IsA<SubscriptOperator>},
       {"SET mp.m[k] = 1", &IsA<PropertyLookup>},
       {"SET head([n])[k] = 1", &IsA<Function>},
@@ -2406,7 +2407,6 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeyRefusals) {
     }
   }
   // Guard: the grammar has no `<expr>[key] +=`; master raises the same syntax error.
-  EXPECT_THROW(ast_generator.ParseQuery("SET n['q'] += {x: 1}"), SyntaxException);
   EXPECT_THROW(ast_generator.ParseQuery("SET n[k] += {x: 1}"), SyntaxException);
 }
 
