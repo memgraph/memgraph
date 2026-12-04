@@ -108,6 +108,21 @@ def test_pruning_bfs_undirected(memgraph):
     assert "PruningBFSExpand" in ops, f"Expected PruningBFSExpand in plan, got: {plan}"
 
 
+def test_undirected_variable_length_does_not_duplicate_self_loops(memgraph):
+    memgraph.drop_database()
+    memgraph.execute(
+        "CREATE (a:Node {id: 1}), "
+        "(a)-[:LOOP_A]->(a), "
+        "(a)-[:LOOP_B]->(a);"
+    )
+    results = list(
+        memgraph.execute_and_fetch(
+            "MATCH (a:Node)-[:LOOP_A|LOOP_B*1..1]-(b) RETURN count(*) AS count"
+        )
+    )
+    assert results == [{"count": 2}]
+
+
 # === A lower bound above one is walked depth-first ===
 
 

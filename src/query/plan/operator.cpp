@@ -2172,7 +2172,8 @@ class VertexExpansion {
  public:
   VertexExpansion() = default;
 
-  VertexExpansion(ExpandedEdges in, ExpandedEdges out) : in_(std::move(in)), out_(std::move(out)) {}
+  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops = false)
+      : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
 
   class Iterator {
    public:
@@ -2209,18 +2210,31 @@ class VertexExpansion {
 
   auto end() const -> Iterator { return Iterator{this, size()}; }
 
-  auto size() const -> std::size_t { return in_.size() + out_.size(); }
+  auto size() const -> std::size_t {
+    if (!skip_out_self_loops_) return in_.size() + out_.size();
+    return in_.size() + std::ranges::count_if(out_, [](const auto &edge) { return edge.From() != edge.To(); });
+  }
 
  private:
   /// The direction decides which end of the relationship a walk arrives at, so which of the two
   /// an offset lands in decides where it goes next.
   auto At(std::size_t index) const -> std::pair<EdgeAccessor, EdgeAtom::Direction> {
     if (index < in_.size()) return {in_[index], EdgeAtom::Direction::IN};
-    return {out_[index - in_.size()], EdgeAtom::Direction::OUT};
+    auto out_index = index - in_.size();
+    if (skip_out_self_loops_) {
+      for (std::size_t physical_index = 0; physical_index < out_.size(); ++physical_index) {
+        const auto &edge = out_[physical_index];
+        if (edge.From() == edge.To()) continue;
+        if (out_index-- == 0) return {edge, EdgeAtom::Direction::OUT};
+      }
+      DMG_ASSERT(false, "Expanded edge index is out of bounds");
+    }
+    return {out_[out_index], EdgeAtom::Direction::OUT};
   }
 
   ExpandedEdges in_;
   ExpandedEdges out_;
+  bool skip_out_self_loops_{false};
 };
 
 /// A depth-first walk holds an iterator per depth and reads each across many pulls, so a range
@@ -2245,7 +2259,7 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
     out = std::move(edges_result.edges);
   }
 
-  return VertexExpansion{std::move(in), std::move(out)};
+  return VertexExpansion{std::move(in), std::move(out), direction == EdgeAtom::Direction::BOTH};
 }
 
 }  // namespace
