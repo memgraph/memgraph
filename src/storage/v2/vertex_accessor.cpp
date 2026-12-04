@@ -15,7 +15,6 @@
 #include <ranges>
 #include "storage/v2/constraints/constraint_violation.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/edge.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
@@ -207,9 +206,6 @@ bool VertexAccessor::IsVisible(View view) const {
 }
 
 Result<bool> VertexAccessor::AddLabel(LabelId label) {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
   // This has to be called before any object gets locked
   // 1. do a optimistic shared lock
@@ -283,9 +279,6 @@ Result<bool> VertexAccessor::AddLabel(LabelId label) {
 
 // TODO: move to after update and change naming to vertex after update
 Result<bool> VertexAccessor::RemoveLabel(LabelId label) {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
   // This has to be called before any object gets locked
   // 1. do an optimistic shared lock
   // 2. lock vertex and check
@@ -464,10 +457,6 @@ Result<VertexKey> VertexAccessor::Labels(View view) const {
 }
 
 Result<PropertyValue> VertexAccessor::SetProperty(PropertyId property, const PropertyValue &value) const {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
-
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
 
   // Use converted value for vector index when applicable; otherwise use the input as-is.
@@ -549,10 +538,6 @@ Result<PropertyValue> VertexAccessor::SetProperty(PropertyId property, const Pro
 }
 
 Result<bool> VertexAccessor::InitProperties(std::map<storage::PropertyId, storage::PropertyValue> &properties) const {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
-
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
 
   if (!storage_->indices_.vector_index_.Empty()) {
@@ -617,10 +602,6 @@ Result<bool> VertexAccessor::InitProperties(std::map<storage::PropertyId, storag
 
 Result<std::vector<std::tuple<PropertyId, PropertyValue, PropertyValue>>> VertexAccessor::UpdateProperties(
     std::map<storage::PropertyId, storage::PropertyValue> &properties) const {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
-
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
 
   // If there is a vector index, we might need to convert list type properties to vector index property value types.
@@ -692,9 +673,6 @@ Result<std::vector<std::tuple<PropertyId, PropertyValue, PropertyValue>>> Vertex
 }
 
 Result<std::map<PropertyId, PropertyValue>> VertexAccessor::ClearProperties() {
-  if (transaction_->edge_import_mode_active) {
-    throw WriteVertexOperationInEdgeImportModeException();
-  }
   // This has to be called before any object gets locked
   auto schema_acc = SchemaInfoAccessor(storage_, transaction_);
   auto guard = std::unique_lock{vertex_->lock};
@@ -1009,60 +987,10 @@ auto VertexAccessor::BuildResultInEdges(edge_store const &out_edges) const {
   return ret;
 };
 
-auto VertexAccessor::BuildResultWithDisk(edge_store const &in_memory_edges, std::vector<EdgeAccessor> const &disk_edges,
-                                         View view, const std::string &mode) const {
-  /// TODO: (andi) Better mode handling
-  auto ret = std::invoke([this, &mode, &in_memory_edges]() {
-    if (mode == "OUT") {
-      return BuildResultOutEdges(in_memory_edges);
-    }
-    return BuildResultInEdges(in_memory_edges);
-  });
-  /// TODO: (andi) Maybe this check can be done in build_result without damaging anything else.
-  std::erase_if(ret, [transaction = this->transaction_, view](const EdgeAccessor &edge_acc) {
-    return !edge_acc.IsVisible(view) || !edge_acc.FromVertex().IsVisible(view) ||
-           !edge_acc.ToVertex().IsVisible(view) || transaction->edges_to_delete_.contains(edge_acc.Gid().ToString());
-  });
-  std::unordered_set<storage::Gid> in_mem_edges_set;
-  in_mem_edges_set.reserve(ret.size());
-  for (const auto &in_mem_edge_acc : ret) {
-    in_mem_edges_set.insert(in_mem_edge_acc.Gid());
-  }
-
-  for (const auto &disk_edge_acc : disk_edges) {
-    auto const edge_gid_str = disk_edge_acc.Gid().ToString();
-    if (in_mem_edges_set.contains(disk_edge_acc.Gid()) ||
-        (view == View::NEW && transaction_->edges_to_delete_.contains(edge_gid_str))) {
-      continue;
-    }
-    ret.emplace_back(disk_edge_acc);
-  }
-  return ret;
-};
-
 Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::vector<EdgeTypeId> &edge_types,
                                                           const VertexAccessor *destination,
                                                           HopsLimit *hops_limit) const {
   DMG_ASSERT(!destination || destination->transaction_ == transaction_, "Invalid accessor!");
-
-  std::vector<EdgeAccessor> disk_edges{};
-
-  /// TODO: (andi) I think that here should be another check:
-  /// in memory storage should be checked only if something exists before loading from the disk.
-  if (transaction_->IsDiskStorage()) [[unlikely]] {
-    auto *disk_storage = static_cast<DiskStorage *>(storage_);
-    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, view);
-    if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
-    if (deleted) return std::unexpected{Error::DELETED_OBJECT};
-    bool const edges_modified_in_tx = !vertex_->in_edges.empty();
-
-    disk_edges = disk_storage->InEdges(this, edge_types, destination, transaction_, view, hops_limit);
-    if (view == View::OLD && !edges_modified_in_tx) {
-      // Counted before the move, because the move leaves nothing to count.
-      auto const expanded_count = static_cast<int64_t>(disk_edges.size());
-      return EdgesVertexAccessorResult{.edges = ExpandedEdges{std::move(disk_edges)}, .expanded_count = expanded_count};
-    }
-  }
 
   auto const *destination_vertex = destination ? destination->vertex_ : nullptr;
 
@@ -1176,11 +1104,6 @@ Result<EdgesVertexAccessorResult> VertexAccessor::InEdges(View view, const std::
     in_edges = std::move(projected);
   }
 
-  if (transaction_->IsDiskStorage()) [[unlikely]] {
-    return EdgesVertexAccessorResult{.edges = ExpandedEdges{BuildResultWithDisk(in_edges, disk_edges, view, "IN")},
-                                     .expanded_count = expanded_count};
-  }
-
   return EdgesVertexAccessorResult{
       .edges = ExpandedEdges{std::move(in_edges), vertex_, storage_, transaction_, EdgeDirection::IN},
       .expanded_count = expanded_count};
@@ -1190,25 +1113,6 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
                                                            const VertexAccessor *destination,
                                                            HopsLimit *hops_limit) const {
   DMG_ASSERT(!destination || destination->transaction_ == transaction_, "Invalid accessor!");
-
-  /// TODO: (andi) I think that here should be another check:
-  /// in memory storage should be checked only if something exists before loading from the disk.
-  std::vector<EdgeAccessor> disk_edges{};
-  if (transaction_->IsDiskStorage()) [[unlikely]] {
-    auto *disk_storage = static_cast<DiskStorage *>(storage_);
-    const auto [exists, deleted] = detail::IsVisible(vertex_, transaction_, view);
-    if (!exists) return std::unexpected{Error::NONEXISTENT_OBJECT};
-    if (deleted) return std::unexpected{Error::DELETED_OBJECT};
-    bool edges_modified_in_tx = !vertex_->out_edges.empty();
-
-    disk_edges = disk_storage->OutEdges(this, edge_types, destination, transaction_, view, hops_limit);
-
-    if (view == View::OLD && !edges_modified_in_tx) {
-      // Counted before the move, because the move leaves nothing to count.
-      auto const expanded_count = static_cast<int64_t>(disk_edges.size());
-      return EdgesVertexAccessorResult{.edges = ExpandedEdges{std::move(disk_edges)}, .expanded_count = expanded_count};
-    }
-  }
 
   auto const *dst_vertex = destination ? destination->vertex_ : nullptr;
 
@@ -1323,26 +1227,12 @@ Result<EdgesVertexAccessorResult> VertexAccessor::OutEdges(View view, const std:
     out_edges = std::move(projected);
   }
 
-  if (transaction_->IsDiskStorage()) [[unlikely]] {
-    return EdgesVertexAccessorResult{.edges = ExpandedEdges{BuildResultWithDisk(out_edges, disk_edges, view, "OUT")},
-                                     .expanded_count = expanded_count};
-  }
-  /// InMemoryStorage
   return EdgesVertexAccessorResult{
       .edges = ExpandedEdges{std::move(out_edges), vertex_, storage_, transaction_, EdgeDirection::OUT},
       .expanded_count = expanded_count};
 }
 
 Result<size_t> VertexAccessor::InDegree(View view) const {
-  std::vector<EdgeAccessor> disk_edges{};
-  if (transaction_->IsDiskStorage()) {
-    auto res = InEdges(view);
-    if (res) {
-      return res->edges.size();
-    }
-    return std::unexpected{res.error()};
-  }
-
   bool exists = true;
   bool deleted = false;
   size_t degree = 0;
@@ -1392,14 +1282,6 @@ Result<size_t> VertexAccessor::InDegree(View view) const {
 }
 
 Result<size_t> VertexAccessor::OutDegree(View view) const {
-  if (transaction_->IsDiskStorage()) {
-    auto res = OutEdges(view);
-    if (res) {
-      return res->edges.size();
-    }
-    return std::unexpected{res.error()};
-  }
-
   bool exists = true;
   bool deleted = false;
   size_t degree = 0;

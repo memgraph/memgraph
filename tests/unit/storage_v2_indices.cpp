@@ -16,8 +16,6 @@
 
 #include "dbms/constants.hpp"
 #include "flags/general.hpp"
-#include "storage/v2/disk/label_index.hpp"
-#include "storage/v2/disk/label_property_index.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/index_order.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -27,7 +25,6 @@
 #include "storage_test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/ddl_abort_helpers.hpp"
-#include "utils/rocksdb_serialization.hpp"
 
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
@@ -1239,10 +1236,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(IndexTest, LabelPropertyIndexStrictInsert) {
-  if (this->storage->storage_mode_ == StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP_("Skip for ON_DISK_TRANSACTIONAL, we currently can not get the count of the index");
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());

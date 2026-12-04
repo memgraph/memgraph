@@ -75,8 +75,7 @@ struct Statistics {
   uint64_t num_edge_types;                             //!< Number of distinct edge types
   uint64_t indices;                                    //!< Sum of indices in every database
   uint64_t constraints;                                //!< Sum of constraints in every database
-  std::array<uint64_t, 3>
-      storage_modes{};  //!< Number of databases in each storage mode [IN_MEM_TX, IN_MEM_ANA, ON_DISK_TX]
+  std::array<uint64_t, 3> storage_modes{};  //!< Number of databases in each storage mode [IN_MEM_ANA, IN_MEM_TX]
   std::array<uint64_t, 3>
       isolation_levels{};     //!< Number of databases in each isolation level [SNAPSHOT, READ_COMM, READ_UNC]
   uint64_t snapshot_enabled;  //!< Number of databases with snapshots enabled

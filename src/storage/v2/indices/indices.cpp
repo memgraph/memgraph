@@ -12,12 +12,6 @@
 #include "storage/v2/indices/indices.hpp"
 
 #include "storage/v2/delta_container.hpp"
-#include "storage/v2/disk/edge_property_index.hpp"
-#include "storage/v2/disk/edge_type_index.hpp"
-#include "storage/v2/disk/edge_type_property_index.hpp"
-#include "storage/v2/disk/label_index.hpp"
-#include "storage/v2/disk/label_property_index.hpp"
-#include "storage/v2/disk/vertex_property_index.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indexed_property_decoder.hpp"
 #include "storage/v2/inmemory/edge_property_index.hpp"
@@ -165,21 +159,12 @@ Indices::Indices(const Config &config, StorageMode storage_mode, utils::MemoryTr
                active_edge_type_property_indices,
                active_edge_property_indices,
                active_vertex_property_indices]() {
-    if (storage_mode == StorageMode::IN_MEMORY_TRANSACTIONAL || storage_mode == StorageMode::IN_MEMORY_ANALYTICAL) {
-      label_index_ = std::make_unique<InMemoryLabelIndex>(active_label_indices);
-      label_property_index_ = std::make_unique<InMemoryLabelPropertyIndex>(active_label_property_indices);
-      edge_type_index_ = std::make_unique<InMemoryEdgeTypeIndex>(active_edge_type_indices);
-      edge_type_property_index_ = std::make_unique<InMemoryEdgeTypePropertyIndex>(active_edge_type_property_indices);
-      edge_property_index_ = std::make_unique<InMemoryEdgePropertyIndex>(active_edge_property_indices);
-      vertex_property_index_ = std::make_unique<InMemoryVertexPropertyIndex>(active_vertex_property_indices);
-    } else {
-      label_index_ = std::make_unique<DiskLabelIndex>(config);
-      label_property_index_ = std::make_unique<DiskLabelPropertyIndex>(config);
-      edge_type_index_ = std::make_unique<DiskEdgeTypeIndex>();
-      edge_type_property_index_ = std::make_unique<DiskEdgeTypePropertyIndex>();
-      edge_property_index_ = std::make_unique<DiskEdgePropertyIndex>();
-      vertex_property_index_ = std::make_unique<DiskVertexPropertyIndex>();
-    }
+    label_index_ = std::make_unique<InMemoryLabelIndex>(active_label_indices);
+    label_property_index_ = std::make_unique<InMemoryLabelPropertyIndex>(active_label_property_indices);
+    edge_type_index_ = std::make_unique<InMemoryEdgeTypeIndex>(active_edge_type_indices);
+    edge_type_property_index_ = std::make_unique<InMemoryEdgeTypePropertyIndex>(active_edge_type_property_indices);
+    edge_property_index_ = std::make_unique<InMemoryEdgePropertyIndex>(active_edge_property_indices);
+    vertex_property_index_ = std::make_unique<InMemoryVertexPropertyIndex>(active_vertex_property_indices);
   });
   // Build the composite snapshot outside the outer `active_indices_` lock so
   // we don't establish an outer→inner lock-order edge. Only the label /

@@ -20,7 +20,6 @@
 #include "dbms/database_protector.hpp"
 #include "memory/db_arena.hpp"
 #include "storage/v2/constraints/constraints.hpp"
-#include "storage/v2/disk/unique_constraints.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "utils/small_vector.hpp"

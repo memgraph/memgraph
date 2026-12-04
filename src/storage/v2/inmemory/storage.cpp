@@ -372,8 +372,6 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
       global_locker_(file_retainer_.AddLocker()) {
-  MG_ASSERT(config.salient.storage_mode != StorageMode::ON_DISK_TRANSACTIONAL,
-            "Invalid storage mode sent to InMemoryStorage constructor!");
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
@@ -3110,7 +3108,6 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
                                  start_timestamp,
                                  isolation_level,
                                  storage_mode,
-                                 false,
                                  *std::move(point_index_context),
                                  std::move(active_indices),
                                  std::move(active_constraints),

@@ -14,7 +14,6 @@
 #include <utility>
 
 #include "storage/v2/constraints/type_constraints.hpp"
-#include "storage/v2/disk/unique_constraints.hpp"
 #include "storage/v2/inmemory/unique_constraints.hpp"
 
 namespace memgraph::storage {
@@ -28,9 +27,6 @@ Constraints::Constraints(const Config &config, StorageMode storage_mode,
       case StorageMode::IN_MEMORY_TRANSACTIONAL:
       case StorageMode::IN_MEMORY_ANALYTICAL:
         unique_constraints_ = std::make_unique<InMemoryUniqueConstraints>(metric_handles.active_unique_constraints);
-        break;
-      case StorageMode::ON_DISK_TRANSACTIONAL:
-        unique_constraints_ = std::make_unique<DiskUniqueConstraints>(config, metric_handles.active_unique_constraints);
         break;
       case StorageMode::N:
         std::unreachable();

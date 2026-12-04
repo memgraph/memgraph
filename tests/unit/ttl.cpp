@@ -26,7 +26,6 @@
 #include "memory/db_arena.hpp"
 #include "query/auth_checker.hpp"
 #include "query/interpreter_context.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
@@ -174,10 +173,7 @@ class TTLFixture : public ::testing::Test {
  public:
   bool HasPropOnEdge() const { return PropOnEdge::value; }
 
-  bool RunEdgeTTL() const {
-    return db_->config().salient.items.properties_on_edges &&
-           db_->GetStorageMode() != memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
-  }
+  bool RunEdgeTTL() const { return db_->config().salient.items.properties_on_edges; }
 
  protected:
   const std::string testSuite = "ttl";

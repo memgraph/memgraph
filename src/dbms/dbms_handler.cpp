@@ -46,7 +46,6 @@ namespace memgraph::dbms {
 namespace {
 #ifdef MG_ENTERPRISE
 void RefreshSnapshotSchedule(DatabaseAccess &db) {
-  if (db->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
   static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
 }
 
@@ -1155,8 +1154,6 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
     // the config: a tenant switched to IN_MEMORY_ANALYTICAL at runtime suppresses WAL
     // (InitializeWalFile() returns false for analytical) and pauses the snapshot runner, yet
     // IsDurabilityCompleteForSuspend() only inspects the creation-time config.
-    // Rejecting anything not in-memory transactional covers both ON_DISK_TRANSACTIONAL and
-    // IN_MEMORY_ANALYTICAL.
     if (st->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
       return std::unexpected{SuspendError::NOT_IN_MEMORY};
     }

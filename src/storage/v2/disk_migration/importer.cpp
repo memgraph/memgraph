@@ -25,8 +25,9 @@
 #include "kvstore/kvstore.hpp"
 #include "storage/v2/commit_args.hpp"
 #include "storage/v2/database_protector.hpp"
-#include "storage/v2/disk/durable_metadata.hpp"
-#include "storage/v2/disk/rocksdb_storage.hpp"
+#include "storage/v2/disk_migration/durable_metadata.hpp"
+#include "storage/v2/disk_migration/rocksdb_serialization.hpp"
+#include "storage/v2/disk_migration/rocksdb_storage.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/property_path.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -35,7 +36,6 @@
 #include "utils/exceptions.hpp"
 #include "utils/file.hpp"
 #include "utils/logging.hpp"
-#include "utils/rocksdb_serialization.hpp"
 #include "utils/string.hpp"
 
 namespace memgraph::storage::disk_migration {

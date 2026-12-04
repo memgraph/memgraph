@@ -20,7 +20,6 @@
 #include <thread>
 
 #include "dbms/constants.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
