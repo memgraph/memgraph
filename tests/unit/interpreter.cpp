@@ -907,6 +907,18 @@ TYPED_TEST(InterpreterTest, CypherQueriesTakeTheAccessTheyNeed) {
   }
 }
 
+namespace {
+// On disk the transaction is not snapshot-stable, so its plans sit under a key of their own.
+template <typename TStorage>
+auto PlanCacheKey(memgraph::query::frontend::StrippedQuery const &stripped) -> memgraph::query::frontend::HashedString {
+  if constexpr (std::is_same_v<TStorage, memgraph::storage::DiskStorage>) {
+    return memgraph::query::NotSnapshotStableKey(stripped);
+  } else {
+    return stripped.stripped_query();
+  }
+}
+}  // namespace
+
 // The graph-access analysis reads the query and the storage-access check reads the plan built from it.
 // Nothing makes them disagree today, so the disagreement is forced: a plan that scans is planted in the
 // plan cache under a graph-free query's key. Preparing that query must refuse it, because running a plan
@@ -919,11 +931,7 @@ TYPED_TEST(InterpreterTest, PlanThatReachesStorageIsRefused) {
   const memgraph::query::frontend::StrippedQuery scanning{"MATCH (n) RETURN 1"};
   const memgraph::query::frontend::StrippedQuery ping{"RETURN 1"};
 
-  // On disk the transaction is not snapshot-stable, so its plans sit under a key of their own.
-  auto const scanning_key = std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                ? memgraph::query::NotSnapshotStableKey(scanning)
-                                : scanning.stripped_query();
-  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(scanning_key); });
+  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(PlanCacheKey<TypeParam>(scanning)); });
   ASSERT_TRUE(scanning_plan.has_value());
   plan_cache->WithLock([&](auto &cache) { cache.put(ping.stripped_query(), *scanning_plan); });
 
@@ -944,6 +952,17 @@ void CreateLabelDisjunctionGraph(TFixture &fixture) {
   }
   fixture.Interpret("UNWIND range(1, 10) AS i CREATE (:C:A {p: i})");
 }
+
+// Pulls one row of `query`, lets another transaction move the key p = 5 past the cursor, then pulls the rest.
+template <typename TFixture>
+auto RowsWithAKeyMovedMidScan(TFixture &fixture, std::string const &query) -> size_t {
+  auto [stream, qid] = fixture.Prepare(query);
+  fixture.Pull(&stream, 1, qid);
+  InterpreterFaker writer{&fixture.interpreter_context, fixture.db};
+  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
+  fixture.Pull(&stream, {}, qid);
+  return stream.GetResults().size();
+}
 }  // namespace
 
 // A property seek's new entry is hidden from an open scan and its old entry no longer matches, so a key
@@ -958,13 +977,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByACo
   this->Interpret(query);
 
   this->Interpret("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
-  auto [stream, qid] = this->Prepare(query);
-  this->Pull(&stream, 1, qid);
-  InterpreterFaker writer{&this->interpreter_context, this->db};
-  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
-  this->Pull(&stream, {}, qid);
-
-  EXPECT_EQ(stream.GetResults().size(), 10U);
+  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, query), 10U);
 }
 
 // A periodic commit renews the snapshot while the scan is open, so a read-only query under snapshot
@@ -975,13 +988,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAC
   }
   CreateLabelDisjunctionGraph(*this);
 
-  auto [stream, qid] = this->Prepare("USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p");
-  this->Pull(&stream, 1, qid);
-  InterpreterFaker writer{&this->interpreter_context, this->db};
-  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
-  this->Pull(&stream, {}, qid);
-
-  EXPECT_EQ(stream.GetResults().size(), 10U);
+  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, "USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p"), 10U);
 }
 
 namespace {
@@ -2856,10 +2863,7 @@ TYPED_TEST(InterpreterTest, ProcedurePlanReuseAndGenerationInvalidation) {
 // can invalidate, so a reload must leave its cached plan and AST alone.
 TYPED_TEST(InterpreterTest, ModuleFreePlanSurvivesModuleReload) {
   const std::string query = "MATCH (n) RETURN n";
-  const memgraph::query::frontend::StrippedQuery stripped{query};
-  const auto key = std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                       ? memgraph::query::NotSnapshotStableKey(stripped)
-                       : stripped.stripped_query();
+  const auto key = PlanCacheKey<TypeParam>(memgraph::query::frontend::StrippedQuery{query});
   auto cached_plan = [&] {
     return this->db->plan_cache()->WithLock([&](auto &cache) {
       auto entry = cache.get(key);
