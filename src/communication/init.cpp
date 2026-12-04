@@ -13,7 +13,6 @@
 
 #include "context.hpp"
 
-#include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <openssl/core_names.h>
@@ -113,8 +112,6 @@ void EnableFipsMode() {
 #endif
 
 SSLInit::SSLInit() {
-  // Explicit init with error strings; OpenSSL >= 1.1.0 is thread-safe and
-  // cleans up after itself at exit, so no teardown is needed.
   MG_ASSERT(OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr) == 1,
             "Couldn't initialize OpenSSL!");
 
