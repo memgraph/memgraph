@@ -95,6 +95,24 @@ TYPED_TEST(PruningBFSAnswers, PrunesADirectedExpansionWithAFilterLambda) {
   EXPECT_EQ(this->Ids(pattern + "DISTINCT x.id"), this->Ids(pattern + "x.id"));
 }
 
+// The same four-cycle and the same doubled-back branch, with a predicate over the edge alone.
+// Crossing an edge the other way does not change what such a predicate says about it, so the
+// arrivals the forward search admitted stand when the walk doubles back over them.
+TYPED_TEST(PruningBFSAnswers, PrunesAnUndirectedExpansionWhoseLambdaReadsOnlyTheEdge) {
+  this->Execute(
+      "CREATE (a:N {id: 'A'}), (w:N {id: 'W'}), (n:N {id: 'N'}), (m:N {id: 'M'}) "
+      "CREATE (a)-[:R {ok: true}]->(w) CREATE (w)-[:R {ok: false}]->(n) "
+      "CREATE (a)-[:R {ok: true}]->(m) CREATE (m)-[:R {ok: true}]->(n)");
+
+  auto const pattern = std::string{"MATCH (:N {id: 'A'})-[:R*1..4 (r, n | r.ok)]-(x) RETURN "};
+
+  // Every closed walk back to 'A' crosses the refused edge, so 'A' is unreachable, and 'N' is
+  // reachable only the way round that avoids it.
+  EXPECT_TRUE(this->Prunes(pattern + "DISTINCT x.id"));
+  EXPECT_EQ(this->Ids(pattern + "DISTINCT x.id"), (std::set<std::string>{"W", "M", "N"}));
+  EXPECT_EQ(this->Ids(pattern + "DISTINCT x.id"), this->Ids(pattern + "x.id"));
+}
+
 // Without a lambda every arrival stands, so a doubled-back branch decides nothing and crossing
 // edges either way still prunes.
 TYPED_TEST(PruningBFSAnswers, PrunesAnUndirectedExpansionWithNoFilterLambda) {

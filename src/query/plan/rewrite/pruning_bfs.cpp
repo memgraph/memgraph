@@ -219,7 +219,10 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
   bool PreVisit(ExpandVariable &op) override {
     CollectSymbolsFromExpression(op.lower_bound_);
     CollectSymbolsFromExpression(op.upper_bound_);
-    CollectSymbolsFromExpression(op.filter_lambda_.expression);
+    auto const filter_symbols = SymbolsInExpression(op.filter_lambda_.expression);
+    for (auto const &sym : filter_symbols) {
+      used_symbols_.insert(sym.position());
+    }
     if (op.weight_lambda_) {
       CollectSymbolsFromExpression(op.weight_lambda_->expression);
     }
@@ -238,21 +241,32 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
     if (!BoundIsResolvable(op.lower_bound_)) return true;
 
     // Crossing edges either way, the cursor settles the source over a walk that doubles back along
-    // the branch it met, and a filter lambda decides arrivals that walk makes but the forward
-    // search never did. Following edges one way doubles back along nothing, so the lambda costs a
-    // directed expansion nothing.
-    if (op.filter_lambda_.expression && op.common_.direction == EdgeAtom::Direction::BOTH) return true;
+    // the branch it met. Doubling back crosses each of that branch's edges towards the vertex at
+    // its other end, so the arrivals it makes are ones the forward search never decided, and the
+    // last of them lands on the source, which nothing decides anywhere. A predicate that reads the
+    // vertex it arrives at can tell those arrivals apart from the ones the search admitted; one
+    // that does not cannot, and holds the value the search already passed it on. Following edges
+    // one way doubles back along nothing, which leaves any predicate safe there.
+    if (op.common_.direction == EdgeAtom::Direction::BOTH &&
+        filter_symbols.contains(op.filter_lambda_.inner_node_symbol)) {
+      return true;
+    }
 
     op.type_ = EdgeAtom::Type::PRUNING_BFS;
     return true;
   }
 
  private:
-  void CollectSymbolsFromExpression(Expression *expr) {
-    if (!expr) return;
+  /// The free symbols @p expr reads, empty when there is no expression.
+  std::unordered_set<Symbol> SymbolsInExpression(Expression *expr) const {
+    if (!expr) return {};
     UsedSymbolsCollector collector(symbol_table_);
     expr->Accept(collector);
-    for (auto const &sym : collector.symbols_) {
+    return std::move(collector.symbols_);
+  }
+
+  void CollectSymbolsFromExpression(Expression *expr) {
+    for (auto const &sym : SymbolsInExpression(expr)) {
       used_symbols_.insert(sym.position());
     }
   }

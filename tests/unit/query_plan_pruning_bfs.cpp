@@ -102,6 +102,13 @@ class PruningBFSRewriteTest : public ::testing::Test {
     return storage.Create<PropertyLookup>(inner_node, storage.GetPropertyIx("open"));
   }
 
+  /// A lambda predicate over the edge an expansion crosses, reading neither the vertex it arrives
+  /// at nor anything outside the lambda.
+  Expression *EdgePredicate() {
+    auto *inner_edge = storage.Create<Identifier>("inner_edge")->MapTo(inner_edge_sym);
+    return storage.Create<PropertyLookup>(inner_edge, storage.GetPropertyIx("open"));
+  }
+
   /// A bound read from the row being expanded, which no plan can settle.
   Expression *BoundFromTheRow() {
     auto *identifier = storage.Create<Identifier>("source")->MapTo(source_sym);
@@ -236,11 +243,29 @@ TEST_F(PruningBFSRewriteTest, MarksAnExpansionWithNoBoundAtAll) {
   EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
 
-TEST_F(PruningBFSRewriteTest, LeavesAnUndirectedExpansionWithAFilterLambda) {
+TEST_F(PruningBFSRewriteTest, LeavesAnUndirectedExpansionWhoseFilterLambdaReadsTheArrivalVertex) {
   direction = EdgeAtom::Direction::BOTH;
   filter_expression = ArrivalPredicate();
   auto const type = RewrittenType([](auto input) { return input; });
   EXPECT_EQ(type, EdgeAtom::Type::DEPTH_FIRST);
+}
+
+// Doubling back pairs an edge with the vertex at its other end, which a predicate that reads no
+// vertex cannot tell apart from the pairing the search already admitted the edge on.
+TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWhoseFilterLambdaReadsOnlyTheEdge) {
+  direction = EdgeAtom::Direction::BOTH;
+  filter_expression = EdgePredicate();
+  auto const type = RewrittenType([](auto input) { return input; });
+  EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
+}
+
+// A predicate reading only the row the expansion starts from holds the same value at every
+// arrival, so doubling back cannot change it either.
+TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWhoseFilterLambdaReadsNeitherInnerSymbol) {
+  direction = EdgeAtom::Direction::BOTH;
+  filter_expression = BoundFromTheRow();
+  auto const type = RewrittenType([](auto input) { return input; });
+  EXPECT_EQ(type, EdgeAtom::Type::PRUNING_BFS);
 }
 
 TEST_F(PruningBFSRewriteTest, MarksAnUndirectedExpansionWithNoFilterLambda) {
