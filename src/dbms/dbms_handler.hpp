@@ -255,7 +255,7 @@ class DbmsHandler {
     return New_(*name_view, config.uuid);
   }
 
-  void UpdateDurability(const storage::Config &config, std::optional<std::filesystem::path> rel_dir = {});
+  void UpdateDurability(const storage::Config &config, const std::filesystem::path &rel_dir);
 
   /**
    * @brief Get the context associated with the "name" database
@@ -970,13 +970,9 @@ class DbmsHandler {
     config_copy.salient.name = name;
     config_copy.salient.uuid = uuid;
     spdlog::debug("Creating database '{}' - '{}'", name, std::string{uuid});
-    if (rel_dir) {
-      storage::UpdatePaths(config_copy, default_config_.durability.storage_directory / *rel_dir);
-    } else {
-      storage::UpdatePaths(config_copy,
-                           default_config_.durability.storage_directory / kMultiTenantDir / std::string{uuid});
-    }
-    return New_(std::move(config_copy), txn);
+    if (!rel_dir) rel_dir = std::filesystem::path{kMultiTenantDir} / std::string{uuid};
+    storage::UpdatePaths(config_copy, default_config_.durability.storage_directory / *rel_dir);
+    return New_(std::move(config_copy), *rel_dir, txn);
   }
 
   // The instance defaults on the snapshot schedule in effect now, which can change at run time.
@@ -990,9 +986,11 @@ class DbmsHandler {
    * @brief Create a new Database associated with the "name" database
    *
    * @param storage_config storage configuration
+   * @param rel_dir the database's directory relative to the DBMS root, as stored in its durable entry
    * @return NewResultT context on success, error on failure
    */
-  DbmsHandler::NewResultT New_(storage::Config storage_config, system::Transaction *txn = nullptr);
+  DbmsHandler::NewResultT New_(storage::Config storage_config, const std::filesystem::path &rel_dir,
+                               system::Transaction *txn = nullptr);
 
   // TODO: new overload of Delete_ with DatabaseAccess
   DeleteResult Delete_(std::string db_name);
@@ -1009,10 +1007,10 @@ class DbmsHandler {
   // Caller must hold lock_ (write).
   std::expected<utils::UUID, DeleteError> DeleteCold_(std::string_view name);
 
-  // Retire the tenant's own durability key together with its profile detach in one atomic kvstore batch
-  // when a profile is attached; otherwise delete the key on its own. Safe (no-op on the key) when the
-  // database has no attached profile. Caller must hold lock_.
-  void DetachProfileAndRetireDurabilityKey_(std::string_view db_name);
+  // Retire the tenant's own durability key and its branch ledger together with its profile detach in one atomic
+  // kvstore batch when a profile is attached; otherwise delete the keys on their own. Safe (no-op on the keys) when
+  // the database has no attached profile. Caller must hold lock_.
+  void DetachProfileAndRetireDurabilityKey_(std::string_view db_name, const std::filesystem::path &rel_dir);
 
   // Cold-tenant fast path shared by every Delete/TryDelete overload: if `name` is currently in
   // suspended_, drop it via DeleteCold_ (bypassing the HOT gatekeeper path, which would otherwise
@@ -1178,6 +1176,10 @@ class DbmsHandler {
   mutable LockT lock_{utils::RWLock::Priority::READ};  //!< protective lock
   storage::Config default_config_;                     //!< Storage configuration used when creating new databases
 
+  // Declared before db_handler_: the databases hold branch ledgers in it, so it must outlive them.
+  // TODO: move to be common
+  std::unique_ptr<kvstore::KVStore> durability_;  //!< list of active dbs (pointer so we can postpone its creation)
+
   DatabaseHandler db_handler_;  //!< multi-tenancy storage handler
   // COLD tenant rebuild metadata; guarded by lock_. The transparent std::less<> comparator is LOAD-BEARING
   // for the Resume_ publish block's noexcept guarantee: that block does suspended_.find(name) (string_view,
@@ -1185,8 +1187,6 @@ class DbmsHandler {
   // throw. Do NOT change this to std::less<std::string> — find(string_view) would then construct a
   // std::string key and could throw bad_alloc inside the noexcept window.
   std::map<std::string, SuspendedEntry, std::less<>> suspended_;
-  // TODO: move to be common
-  std::unique_ptr<kvstore::KVStore> durability_;     //!< list of active dbs (pointer so we can postpone its creation)
   std::unique_ptr<TenantProfiles> tenant_profiles_;  //!< per-DB resource profiles (created after durability_)
   std::function<void(DatabaseAccess)> on_resume_;    //!< pre-publish resume arm (triggers/streams); empty default
   std::function<void(DatabaseAccess)> on_suspend_;   //!< pre-teardown suspend arm (stop streams); empty default
