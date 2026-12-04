@@ -20,7 +20,11 @@
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+
+#include <boost/container_hash/hash.hpp>
+#include <boost/unordered/unordered_flat_set.hpp>
 
 #include "data_structures/graph_view.hpp"
 #include "leiden.hpp"
@@ -441,23 +445,39 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
                            current_level);
 
   // An aggregated edge stands for every edge running between the two
-  // communities, so it carries their total weight.
-  std::unordered_map<std::uint64_t, std::unordered_map<std::uint64_t, double>> weight_between;
+  // communities, so it carries their total weight. Both endpoints are community
+  // numbers running from zero, so the edges can be counted into place and the
+  // weights summed by sorting, with no table keyed by anything.
+  std::vector<std::uint64_t> outgoing(new_community_id + 1, 0);
+  std::vector<std::pair<std::uint64_t, double>> aggregated_edges;
 
   // now we now that max size of the new adjacency list is new_community_id because communities become nodes
   aggregated_graph.adjacency_list.resize(new_community_id);
   aggregated_graph.node_weights.resize(new_community_id, 0.0);
 
-  // create new adjacency list -> if there is an edge between two communities, add it to the new adjacency list
+  // Count how many edges leave each community, so the edges can be placed
+  // without growing anything.
+  const auto community_of = [&](std::uint64_t node) {
+    return old_community_to_new_community[refined_partitions.GetCommunityForNode(node)];
+  };
   for (std::uint64_t i = 0; i < graph.adjacency_list.size(); i++) {
-    const auto community_id = refined_partitions.GetCommunityForNode(i);
-    const auto new_community_id = old_community_to_new_community[community_id];
+    const auto from = community_of(i);
     for (const auto &[neighbor_id, weight] : graph.adjacency_list[i]) {
-      const auto neighbor_community_id = refined_partitions.GetCommunityForNode(neighbor_id);
-      const auto new_neighbor_community_id = old_community_to_new_community[neighbor_community_id];
+      if (from != community_of(neighbor_id)) ++outgoing[from + 1];
+    }
+  }
+  for (std::uint64_t community = 0; community < new_community_id; ++community) {
+    outgoing[community + 1] += outgoing[community];
+  }
 
-      if (new_community_id == new_neighbor_community_id) continue;
-      weight_between[new_community_id][new_neighbor_community_id] += weight;
+  aggregated_edges.resize(outgoing[new_community_id]);
+  auto filled = outgoing;
+  for (std::uint64_t i = 0; i < graph.adjacency_list.size(); i++) {
+    const auto from = community_of(i);
+    for (const auto &[neighbor_id, weight] : graph.adjacency_list[i]) {
+      const auto to = community_of(neighbor_id);
+      if (from == to) continue;
+      aggregated_edges[filled[from]++] = {to, weight};
     }
   }
 
@@ -470,12 +490,26 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
     aggregated_graph.UpdateNodeWeight(new_node, graph.GetNodeWeight(node));
   }
 
-  for (const auto &[from, targets] : weight_between) {
-    // How many neighbours this node ends up with is already known, so its
-    // adjacency is sized once rather than grown by doubling.
-    aggregated_graph.adjacency_list[from].reserve(targets.size());
-    for (const auto &[to, total_weight] : targets) {
-      aggregated_graph.AddEdge(from, to, total_weight);
+  // Each community's slice holds one entry per edge leaving it, several of
+  // which may run to the same place. Sorting the slice brings those together,
+  // and the adjacency takes one entry per neighbour with their weights summed.
+  // Ordering by neighbour also makes the result the same whatever order the
+  // edges arrived in.
+  for (std::uint64_t from = 0; from < new_community_id; ++from) {
+    const auto begin = aggregated_edges.begin() + static_cast<std::ptrdiff_t>(outgoing[from]);
+    const auto end = aggregated_edges.begin() + static_cast<std::ptrdiff_t>(outgoing[from + 1]);
+    std::sort(begin, end, [](const auto &left, const auto &right) { return left.first < right.first; });
+
+    auto &adjacency = aggregated_graph.adjacency_list[from];
+    for (auto edge = begin; edge != end;) {
+      auto next = edge + 1;
+      double total_weight = edge->second;
+      while (next != end && next->first == edge->first) {
+        total_weight += next->second;
+        ++next;
+      }
+      adjacency.emplace_back(edge->first, total_weight);
+      edge = next;
     }
   }
 
@@ -558,8 +592,12 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   intermediary_communities[0].reserve(memgraph_graph.Nodes().size());
   std::uint64_t level = 0;
   double sum_of_weights = 0.0;
-  boost::unordered_map<std::pair<std::uint64_t, std::uint64_t>, bool> edge_exists;
-  edge_exists.reserve(memgraph_graph.Edges().size());
+  // Which edges have been taken already. Membership is the whole question, so
+  // there is nothing to store against the key, and one table holds the lot.
+  boost::unordered_flat_set<std::pair<std::uint64_t, std::uint64_t>,
+                            boost::hash<std::pair<std::uint64_t, std::uint64_t>>>
+      edge_taken;
+  edge_taken.reserve(memgraph_graph.Edges().size());
 
   // The view knows each node's degree, so the graph Leiden reads into sizes
   // every adjacency before it starts filling them.
@@ -571,7 +609,7 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
                                                          : 1.0;  // Make it positive and cast to Double, fixed to 1.0
     // always add the edge, because the algorithm works on undirected graphs
 
-    if (edge_exists.contains(std::make_pair(from, to)) || edge_exists.contains(std::make_pair(to, from))) {
+    if (edge_taken.contains(std::make_pair(from, to)) || edge_taken.contains(std::make_pair(to, from))) {
       continue;
     }
 
@@ -579,10 +617,10 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
     graph.AddEdge(to, from, edge_weight);
     graph.UpdateNodeWeight(from, edge_weight);
     graph.UpdateNodeWeight(to, edge_weight);
-    edge_exists[std::make_pair(to, from)] = true;
+    edge_taken.insert(std::make_pair(to, from));
     sum_of_weights += edge_weight;
   }
-  edge_exists.clear();
+  edge_taken.clear();
   const bool any_isolated_nodes = memgraph_graph.Nodes().size() != graph.Size();
 
   // initialize partitions and leafs of the dendrogram
