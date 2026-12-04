@@ -20,8 +20,6 @@ using namespace memgraph::query::plan;
 template <typename StorageType>
 class SingleNodeDb : public Database {
  public:
-  const std::string testSuite = "bfs_single_node";
-
   SingleNodeDb()
       : config_(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}),
         db_(new StorageType(config_)) {}

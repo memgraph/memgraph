@@ -409,7 +409,6 @@ void VerifyQueries(const std::vector<std::vector<memgraph::communication::bolt::
 template <typename StorageType>
 class DumpTest : public ::testing::Test {
  public:
-  const std::string testSuite = "query_dump";
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_query_dump_class"};
 
   memgraph::storage::Config config{

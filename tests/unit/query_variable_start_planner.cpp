@@ -98,7 +98,6 @@ void CheckPlansProduce(size_t expected_plan_count, memgraph::query::CypherQuery 
 template <typename StorageType>
 class TestVariableStartPlanner : public testing::Test {
  public:
-  const std::string testSuite = "query_variable_start_planner";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   AstStorage storage;

@@ -29,8 +29,6 @@ namespace ms = memgraph::storage;
 template <typename StorageType>
 class OperatorToStringTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "plan_operator_to_string";
-
   OperatorToStringTest()
       : config(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}),
         db(new StorageType(config)),

@@ -40,7 +40,6 @@ using namespace memgraph::query;
 template <typename StorageType>
 class TestSymbolGenerator : public ::testing::Test {
  protected:
-  const std::string testSuite = "query_semantic";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};

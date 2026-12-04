@@ -28,8 +28,6 @@ using namespace memgraph::query::plan;
 template <typename StorageType>
 class VertexDb : public Database {
  public:
-  const std::string testSuite = "kshortest_fine_grained";
-
   VertexDb() {
     config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     db_ = std::make_unique<StorageType>(config_);

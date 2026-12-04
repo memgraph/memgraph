@@ -38,7 +38,6 @@ using testing::UnorderedElementsAre;
 template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
-  const std::string testSuite = "query_plan_accumulate_aggregate";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
   AstStorage storage;

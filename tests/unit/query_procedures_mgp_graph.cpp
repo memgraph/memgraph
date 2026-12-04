@@ -170,8 +170,6 @@ class MgpGraphTest : public ::testing::Test {
 
   void TearDown() override {}
 
-  const std::string testSuite = "query_procedures_mgp_graph";
-
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> storage{new StorageType(config)};
   mgp_memory memory{memgraph::utils::NewDeleteResource()};

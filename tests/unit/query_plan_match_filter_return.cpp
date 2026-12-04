@@ -46,8 +46,6 @@
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
 
-const std::string testSuite = "query_plan_match_filter_return";
-
 template <typename StorageType>
 class MatchReturnFixture : public testing::Test {
  protected:

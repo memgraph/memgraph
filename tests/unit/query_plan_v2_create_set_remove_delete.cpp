@@ -22,7 +22,6 @@
 template <typename StorageType>
 class QueryPlan : public testing::Test {
  public:
-  const std::string testSuite = "query_plan_v2_create_set_remove_delete";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
 

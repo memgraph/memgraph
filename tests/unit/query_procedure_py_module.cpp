@@ -26,7 +26,6 @@
 template <typename StorageType>
 class PyModule : public testing::Test {
  public:
-  const std::string testSuite = "query_procedure_py_module";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
 

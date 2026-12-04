@@ -35,7 +35,6 @@ corresponding interpreter/.
 template <typename StorageType>
 class TransactionQueueSimpleTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "transactin_queue";
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_transaction_queue_intr"};
 
   memgraph::storage::Config config{
