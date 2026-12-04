@@ -24,8 +24,8 @@ constexpr const char *const k_field_node_to = "node_to";
 
 void InsertBridgeRecord(mgp_graph *graph, mgp_result *result, mgp_memory *memory, const std::uint64_t node_from_id,
                         const std::uint64_t node_to_id) {
-  auto *node_from = mg_utility::GetNodeForInsertion(static_cast<int>(node_from_id), graph, memory);
-  auto *node_to = mg_utility::GetNodeForInsertion(static_cast<int>(node_to_id), graph, memory);
+  auto *node_from = mg_utility::GetNodeForInsertion(node_from_id, graph, memory);
+  auto *node_to = mg_utility::GetNodeForInsertion(node_to_id, graph, memory);
   if (!node_from || !node_to) return;
 
   auto *record = mgp::result_new_record(result);
