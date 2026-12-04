@@ -28,6 +28,9 @@ std::vector<int64_t> GrappoloCommunityDetection(GrappoloGraph &grappolo_graph, m
   auto number_of_vertices = grappolo_graph.numVertices;
 
   auto *cluster_array = static_cast<long *>(malloc(number_of_vertices * sizeof(long)));
+  if (cluster_array == nullptr) {
+    throw mg_exception::NotEnoughMemoryException();
+  }
 #pragma omp parallel for default(none) shared(number_of_vertices, cluster_array)
   for (long i = 0; i < number_of_vertices; i++) {
     cluster_array[i] = -1;
