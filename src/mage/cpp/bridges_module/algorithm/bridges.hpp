@@ -18,7 +18,6 @@ namespace bridges_util {
 /// Simple struct that keeps the state of nodes in algorithms that rely on
 /// DFS traversal.
 struct NodeState {
-  std::vector<bool> visited;
   std::vector<std::uint64_t> discovery, low_link;
   std::uint64_t counter = 0;
 

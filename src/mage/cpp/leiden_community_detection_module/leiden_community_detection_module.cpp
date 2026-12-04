@@ -68,6 +68,7 @@ void LeidenCommunityDetection(mgp_list *args, mgp_graph *memgraph_graph, mgp_res
   const auto theta = mgp::value_get_double(mgp::list_at(args, index++));
   const auto resolution_parameter = mgp::value_get_double(mgp::list_at(args, index++));
   const auto max_iterations = mgp::value_get_int(mgp::list_at(args, index++));
+  const auto random_seed = mgp::value_get_int(mgp::list_at(args, index++));
 
   const auto graph =
       subgraph ? mg_utility::GetWeightedSubgraphView(memgraph_graph,
@@ -80,7 +81,8 @@ void LeidenCommunityDetection(mgp_list *args, mgp_graph *memgraph_graph, mgp_res
                                                      1.0)
                : mg_utility::GetWeightedGraphView(
                      memgraph_graph, result, memory, mg_graph::GraphType::kUndirectedGraph, weight_property, 1.0);
-  auto communities = leiden_alg::GetCommunities(*graph, gamma, theta, resolution_parameter, max_iterations);
+  auto communities = leiden_alg::GetCommunities(
+      *graph, gamma, theta, resolution_parameter, max_iterations, static_cast<std::uint64_t>(random_seed));
   if (communities.empty()) {
     mgp::result_set_error_msg(result, "No communities detected.");
     return;
@@ -119,6 +121,7 @@ extern "C" int mgp_init_module(mgp_module *module, mgp_memory *memory) {
     auto *const default_theta = mgp::value_make_double(kDefaultTheta, memory);
     auto *const default_resolution_parameter = mgp::value_make_double(kDefaultResolutionParameter, memory);
     auto *const default_max_iterations = mgp::value_make_int(static_cast<int64_t>(kDefaultMaxIterations), memory);
+    auto *const default_random_seed = mgp::value_make_int(static_cast<int64_t>(leiden_alg::kDefaultRandomSeed), memory);
 
     {
       auto *proc = mgp::module_add_read_procedure(module, kProcedureGet, OnGraph);
@@ -127,6 +130,7 @@ extern "C" int mgp_init_module(mgp_module *module, mgp_memory *memory) {
       mgp::proc_add_opt_arg(proc, "theta", mgp::type_float(), default_theta);
       mgp::proc_add_opt_arg(proc, "resolution_parameter", mgp::type_float(), default_resolution_parameter);
       mgp::proc_add_opt_arg(proc, "number_of_iterations", mgp::type_int(), default_max_iterations);
+      mgp::proc_add_opt_arg(proc, "random_seed", mgp::type_int(), default_random_seed);
 
       mgp::proc_add_result(proc, kFieldNode, mgp::type_node());
       mgp::proc_add_result(proc, kFieldCommunity, mgp::type_int());
@@ -143,6 +147,7 @@ extern "C" int mgp_init_module(mgp_module *module, mgp_memory *memory) {
       mgp::proc_add_opt_arg(proc, "theta", mgp::type_float(), default_theta);
       mgp::proc_add_opt_arg(proc, "resolution_parameter", mgp::type_float(), default_resolution_parameter);
       mgp::proc_add_opt_arg(proc, "number_of_iterations", mgp::type_int(), default_max_iterations);
+      mgp::proc_add_opt_arg(proc, "random_seed", mgp::type_int(), default_random_seed);
 
       mgp::proc_add_result(proc, kFieldNode, mgp::type_node());
       mgp::proc_add_result(proc, kFieldCommunity, mgp::type_int());
