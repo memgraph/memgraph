@@ -83,8 +83,7 @@ void LeidenCommunityDetection(mgp_list *args, mgp_graph *memgraph_graph, mgp_res
                      memgraph_graph, result, memory, mg_graph::GraphType::kUndirectedGraph, weight_property, 1.0);
   auto communities = leiden_alg::GetCommunities(
       *graph, gamma, theta, resolution_parameter, max_iterations, static_cast<std::uint64_t>(random_seed));
-  // A graph with no nodes has no communities to report, which is an answer of
-  // no rows and not a failure.
+  // No nodes means no communities, and no rows is the answer to that.
   for (std::size_t i = 0; i < communities.size(); i++) {
     InsertLeidenRecord(memgraph_graph, result, memory, graph->GetMemgraphNodeId(i), communities[i]);
   }

@@ -84,11 +84,6 @@ void OverlapPairwise(mgp_list *args, mgp_graph * /*memgraph_graph*/, mgp_result 
   }
 }
 
-/*
-Calculates Jaccard similarity between all pairs of nodes.
-Jacc. similarity of two nodes can be calculated as len(intersection(neighbours(node1), neighbours(node2))) /
-len(union(neighbours(node1), neighbours(node2)))
-*/
 /// Emits the pairs a view-based kernel produced, naming the nodes the kernel
 /// knew only by the view's own ids.
 void InsertViewResults(const std::vector<node_similarity_alg::SimilarPair> &pairs, const mg_graph::GraphView<> &view,
@@ -102,9 +97,6 @@ void InsertViewResults(const std::vector<node_similarity_alg::SimilarPair> &pair
   }
 }
 
-/// A cutoff of zero keeps every pair, including those sharing no neighbour,
-/// and a top_k of zero keeps all of them, so a call with no arguments returns
-/// what it always has.
 std::pair<double, std::uint64_t> ReadLimits(const mgp::List &arguments) {
   const double cutoff = arguments.Size() > 0 ? arguments[0].ValueDouble() : 0.0;
   const auto top_k = arguments.Size() > 1 ? static_cast<std::uint64_t>(arguments[1].ValueInt()) : 0;
@@ -131,18 +123,10 @@ void Jaccard(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp_
   AllPairs(args, memgraph_graph, result, memory, node_similarity_alg::Similarity::kJaccard);
 }
 
-/*
-Calculates overlap similarity between all pairs of nodes.
-Overlap similarity of two nodes can be calculated as len(intersection(neighbours(node1), neighbours(node2))) /
-min(len(neighbours(node1), len(node2)))
-*/
 void Overlap(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
   AllPairs(args, memgraph_graph, result, memory, node_similarity_alg::Similarity::kOverlap);
 }
 
-/*
-Calculates cosine similarity between all pairs of nodes.
-*/
 void Cosine(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp_memory *memory) {
   const mgp::MemoryDispatcherGuard guard{memory};
   const auto record_factory = mgp::RecordFactory(result);

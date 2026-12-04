@@ -68,8 +68,7 @@ void LouvainCommunityDetection(mgp_list *args, mgp_graph *memgraph_graph, mgp_re
       subgraph ? louvain_alg::GetLouvainSubgraph(
                      memory, memgraph_graph, subgraph_nodes, subgraph_relationships, weight_property, kDefaultWeight)
                : louvain_alg::GetLouvainGraph(memgraph_graph, memory, weight_property, kDefaultWeight);
-  // With nothing joining them, each node is a community of its own. That is the
-  // answer for such a graph rather than a reason to answer for none of them.
+  // With nothing joining them, each node is a community of its own.
   if (louvain_graph.edges.empty()) {
     std::uint64_t community = 0;
     for (const auto &[memgraph_id, _] : louvain_graph.memgraph_id_to_id) {

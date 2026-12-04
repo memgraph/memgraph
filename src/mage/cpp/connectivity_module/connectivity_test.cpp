@@ -87,8 +87,6 @@ TEST(Connectivity, EveryNodeLandsInExactlyOneComponent) {
 }
 
 TEST(Connectivity, SurvivesALongPath) {
-  // A breadth-first search holds a frontier rather than a call stack, so the
-  // length of the path should not matter. This pins that.
   constexpr std::size_t kNodes = 200000;
   std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
   edges.reserve(kNodes - 1);
