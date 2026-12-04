@@ -68,6 +68,50 @@ case(
 )
 
 case(
+    5489,
+    "pruning BFS emits the source with one bound node and no WHERE",
+    ["CREATE (a:N {id:'A'})-[:R]->(b:N {id:'B'}), (b)-[:R]->(a);"],
+    "MATCH (a:N {id:'A'}) MATCH (a)-[:R*1..2 (r,n | n <> a)]-(b) RETURN DISTINCT b.id AS b;",
+    ("value", "B"),
+    "Smaller than the reported form: one driving row, no WHERE, no edge properties. Returns A and "
+    "B; only B is reachable without arriving at the source. The same query without DISTINCT "
+    "returns B twice.",
+)
+
+case(
+    5489,
+    "pruning BFS emits the source when the filter rejects only at interior nodes",
+    [
+        "CREATE (s:S {id:'S'}), (x1:V {id:'x1'}), (x2:V {id:'x2'}), (u1:V {id:'u1'}), "
+        "(s)-[:R {tag:'a1'}]->(x1), (x1)-[:R {tag:'a2'}]->(x2), "
+        "(s)-[:R {tag:'b1'}]->(u1), (u1)-[:R {tag:'e'}]->(x2);"
+    ],
+    "MATCH (s:S) MATCH (s)-[:R*1..4 (r,n | NOT ((r.tag='e' AND n.id='u1') "
+    "OR (r.tag='a2' AND n.id='x1')))]-(b) WITH DISTINCT b.id AS id "
+    "WHERE id = 'S' RETURN 1 AS z;",
+    ("no_rows",),
+    "This filter never mentions the source and rejects the closed walk at interior nodes in "
+    "either traversal direction, yet the source is still emitted. So the defect is not confined "
+    "to the closing hop as the issue title has it: every hop of the far branch is checked in the "
+    "direction the branch was built, not the direction the admitted walk crosses it. The DISTINCT "
+    "is load-bearing, since it is what licenses the pruning operator.",
+)
+
+case(
+    5489,
+    "the interior-node filter without DISTINCT (control, expected to pass)",
+    [
+        "CREATE (s:S {id:'S'}), (x1:V {id:'x1'}), (x2:V {id:'x2'}), (u1:V {id:'u1'}), "
+        "(s)-[:R {tag:'a1'}]->(x1), (x1)-[:R {tag:'a2'}]->(x2), "
+        "(s)-[:R {tag:'b1'}]->(u1), (u1)-[:R {tag:'e'}]->(x2);"
+    ],
+    "MATCH (s:S) MATCH (s)-[:R*1..4 (r,n | NOT ((r.tag='e' AND n.id='u1') "
+    "OR (r.tag='a2' AND n.id='x1')))]-(b) WITH b.id AS id WHERE id = 'S' RETURN 1 AS z;",
+    ("no_rows",),
+    "Control for the case above: the depth-first walk never reaches the source.",
+)
+
+case(
     5483,
     "an outer DISTINCT changes what COUNT {} counts",
     [
@@ -177,6 +221,23 @@ case(
 )
 
 case(
+    5439,
+    "*ALLSHORTEST loses the only path its filter admits",
+    [
+        "CREATE (s:N {id:'S'}), (a:N {id:'A'}), (b:N {id:'B'}), (x:N {id:'X'}), (t:N {id:'T'}), "
+        "(s)-[:R {eid:1, w:1}]->(a), (s)-[:R {eid:2, w:1}]->(b), (a)-[:R {eid:3, w:1}]->(x), "
+        "(b)-[:R {eid:4, w:1}]->(x), (x)-[:R {eid:5, w:1}]->(t);"
+    ],
+    "MATCH path=(s:N {id:'S'})-[:R*ALLSHORTEST 3 (r,n | r.w) tw "
+    "(r,n,pp | length(pp) < 3 OR nodes(pp)[1].id = 'B')]->(t:N {id:'T'}) RETURN count(*) AS c;",
+    ("value", 1),
+    "The same graph as the reported case with the filter mirrored to admit B instead of A. "
+    "S-B-X-T satisfies it at every hop, and nothing comes back at all. Which way the defect "
+    "shows is decided by which prefix wins the heap, not by the data, so this direction is the "
+    "clearer test: a lost path cannot be argued to be a different reading of the filter.",
+)
+
+case(
     5463,
     "*WSHORTEST evaluates an orientation-sensitive weight lambda reversed",
     ["CREATE (a {id:'A'}), (c {id:'C'}), " "(a)-[:R {eid:1, a:10, b:1}]->(c), (a)-[:R {eid:2, a:1, b:10}]->(c);"],
@@ -223,6 +284,37 @@ case(
 )
 
 case(
+    5484,
+    "ORDER BY eliminated with no label scan involved",
+    [
+        "UNWIND range(1,5) AS x CREATE (:M {x:x});",
+        "CREATE INDEX ON :M(x);",
+    ],
+    "UNWIND range(1,3) AS k WITH k ORDER BY k MATCH (m:M) WHERE m.x > 2 "
+    "WITH m.x AS x ORDER BY x WITH collect(x) AS xs "
+    "WHERE size([i IN range(0, size(xs)-2) WHERE xs[i] > xs[i+1]]) > 0 RETURN 1 AS z;",
+    ("no_rows",),
+    "Smaller than the reported form: no second label and no driving MATCH, just an UNWIND of "
+    "three values. The inner ORDER BY is what keeps the elimination alive, because the "
+    "disqualifying notification from an unindexed scan only reaches the innermost sort in "
+    "progress. Dropping it, or feeding the scan an UNWIND directly, both give the right answer.",
+)
+
+case(
+    5484,
+    "the same query with the inner ORDER BY removed (control, expected to pass)",
+    [
+        "UNWIND range(1,5) AS x CREATE (:M {x:x});",
+        "CREATE INDEX ON :M(x);",
+    ],
+    "UNWIND range(1,3) AS k MATCH (m:M) WHERE m.x > 2 "
+    "WITH m.x AS x ORDER BY x WITH collect(x) AS xs "
+    "WHERE size([i IN range(0, size(xs)-2) WHERE xs[i] > xs[i+1]]) > 0 RETURN 1 AS z;",
+    ("no_rows",),
+    "Control: an UNWIND directly beneath the scan is the one input shape the eliminator checks.",
+)
+
+case(
     5377,
     "a predicate over a pattern comprehension's named path is dropped in filter position",
     ["CREATE (:N {id:'a'})-[:R]->(:N {id:'b'});"],
@@ -250,6 +342,29 @@ case(
     ("ok",),
     "The query is well formed. It must either run or fail with an ordinary type error, not with "
     "the engine's own 'should not happen' message. The same comparison outside MERGE evaluates.",
+)
+
+case(
+    4545,
+    "the same planner invariant without MERGE and without a comparison",
+    [],
+    "MATCH (n {k:[(a)--()|1]}) RETURN 1 AS z;",
+    ("ok",),
+    "Much smaller than the reported form, and it shows what the trigger really is: neither MERGE "
+    "nor the list comparison is needed. What matters is a user-declared variable in a pattern "
+    "comprehension inside a pattern's property map. An edge property map fails the same way, the "
+    "all-anonymous [()--()|1] succeeds, and the same comparison in a WHERE succeeds.",
+)
+
+case(
+    4545,
+    "all-anonymous comprehension in a property map (control, expected to pass)",
+    [],
+    "MATCH (n {k:[()--()|1]}) RETURN 1 AS z;",
+    ("ok",),
+    "Control: with nothing user-declared in the comprehension's pattern, no symbol is "
+    "misattributed to the property filter and planning succeeds. This is the contrast that "
+    "localises the defect to the identifier, not to the comprehension.",
 )
 
 # ------------------------------------------------------------------- scans

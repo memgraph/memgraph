@@ -51,6 +51,37 @@ that kill the server cannot affect any other result.
 | 4551 | pymgclient holds the GIL across blocking I/O | no `Py_BEGIN_ALLOW_THREADS` anywhere |
 | 4462 | pymgclient has no point case, and its error path asserts the wrong status | `glue.c:527`, `connection-int.c:189` |
 
+## Which cases differ from the reported ones
+
+Most reproductions are the reported query, because it was already small. These
+are the ones where narrowing found something the report did not have.
+
+| Issue | What the narrowed case adds |
+| --- | --- |
+| 4547 | 1 node and 2 lines, against 10 nodes and a 6-hop pattern. This is what **disproved** the issue. |
+| 4545 | Neither MERGE nor the list comparison is needed: `MATCH (n {k:[(a)--()\|1]}) RETURN 1` fails. The trigger is a user-declared variable in a comprehension inside a pattern's property map. |
+| 5462 | 3 nodes with parallel `good`/`bad` edges, no `COUNT {}` and no 3-hop prefix. Both prefixes to B are the **same length**, so no shortest-path reading excuses it. |
+| 5483 | One clause: `RETURN DISTINCT COUNT { ... }`, against a four-stage `outer_c`/`inner_c` pipeline. |
+| 5489 | One driving row and no `WHERE`. Separately, a filter that rejects the walk **only at interior nodes** still emits the source, so the issue title understates the defect. |
+| 5484 | No second label and no driving `MATCH`, just `UNWIND range(1,3)`. Shows the inner `ORDER BY` is load-bearing, which the report does not mention. |
+| 5439 | The filter mirrored to admit B **loses the only admissible path** and returns nothing. A missing path is a cleaner failure than an extra one. |
+| 5463 | Drops the `reduce()` double-computation. Two nodes and one edge suffice, where binding the destination first gives 101 and binding the source first gives 200 on the same graph and pattern. |
+| 4755 | `INT64_MIN % -1` crashes identically; the issue reports only division. |
+| 4736 | Valgrind under a null parameter, with a string path as the control on the same binary, which is what shows the defect is masked rather than fixed. |
+| 4756 | Bisected: 1500 levels succeed, 4000 crash, and the overflow is in the AST visitor rather than the parser. |
+| 5399 | Every edge-index scan operator is affected, not only the edge-type one in the report. |
+| 4737 | The missing rollback is not port-specific: a legal but unreachable port also leaves a persisted entry. |
+| 5483 | `COLLECT {}` and plain pattern comprehensions are affected too, not only `COUNT {}`. |
+| new | The weight lambda is evaluated for the seed vertex, so a lambda ignoring `r` returns one hop's cost too many. In none of the reported issues. |
+
+The 5463 two-node pair is documented rather than asserted in the suite: both of
+its arms are inflated by the seed-vertex defect above, so the useful claim is
+that the two forms must agree with each other, not that either equals a
+particular number.
+
+Reproduced with the reported query essentially unchanged, because it was
+already minimal: 5485, 5400, 5377, 5438, 4757, 4738, 4551, 4462.
+
 ## Not a defect: 4547
 
 The reported numbers reproduce (3 input rows, 4 output rows, 2 `rt6` edges),
