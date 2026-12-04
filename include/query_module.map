@@ -1,0 +1,16 @@
+/* What a query module hands to the dynamic linker.
+ *
+ * Memgraph finds a module by these two names and nothing else, so everything
+ * else a module happens to define is kept to itself. Several modules are loaded
+ * into one process, and two of them defining one name is decided by whichever
+ * loaded first: where the code behind that name differs, the loser silently
+ * runs the winner's. Keeping the names local means no module can be chosen for
+ * another, however their sources drift apart.
+ */
+{
+  global:
+    mgp_init_module;
+    mgp_shutdown_module;
+  local:
+    *;
+};
