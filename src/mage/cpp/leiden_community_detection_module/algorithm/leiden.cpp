@@ -430,8 +430,16 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
                                             const Partitions &original_partitions, Dendrogram &intermediary_communities,
                                             std::uint64_t current_level) {
   std::vector<std::vector<std::uint64_t>> remapped_communities;  // nodes and communities should go from 0 to n
-  std::unordered_map<std::uint64_t, std::uint64_t>
-      old_community_to_new_community;  // old_community_id -> new_community_id
+  // A community's number before this step runs from zero without gaps, and the
+  // new number is wanted once per node and once per edge, so it is indexed.
+  //
+  // A community left empty by the refinement has no new number, and the places
+  // that ask by node rather than by community rely on being told so: a refined
+  // community keeps the number of the node it grew from, so asking about a node
+  // that is not one of those is how the loop below finds the communities that
+  // survived.
+  constexpr auto kNoNewCommunity = std::numeric_limits<std::uint64_t>::max();
+  std::vector<std::uint64_t> old_community_to_new_community(refined_partitions.communities.size(), kNoNewCommunity);
   std::uint64_t new_community_id = 0;
   Partitions new_partitions;
   Graph aggregated_graph;
@@ -534,14 +542,14 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
     bool new_community_created = false;
     for (const auto &community_id : community_list) {
       // if community was added to remapped communities that means it wasn't empty
-      const auto remapped_community_id = old_community_to_new_community.find(community_id);
-      if (remapped_community_id != old_community_to_new_community.end()) {
+      const auto remapped_community_id = old_community_to_new_community[community_id];
+      if (remapped_community_id != kNoNewCommunity) {
         if (!new_community_created) {
           new_partitions.communities.emplace_back();
           new_community_created = true;
         }
-        new_partitions.communities[new_community_id].push_back(remapped_community_id->second);
-        new_partitions.community_id[remapped_community_id->second] = new_community_id;
+        new_partitions.communities[new_community_id].push_back(remapped_community_id);
+        new_partitions.community_id[remapped_community_id] = new_community_id;
       }
     }
     if (new_community_created) {
