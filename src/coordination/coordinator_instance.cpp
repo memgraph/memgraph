@@ -621,6 +621,9 @@ auto CoordinatorInstance::TryFailover() const -> FailoverStatus {
   std::optional<std::string> new_primary_region;
   if (auto const primary_region = raft_state_->GetPrimaryRegion();
       primary_region.has_value() && main_data_instance->config.region != primary_region) {
+    DMG_ASSERT(main_data_instance->config.region.has_value(),
+               "Instance {} has no region although a primary region is set.",
+               main_data_instance->config.instance_name);
     new_primary_region = main_data_instance->config.region;
     spdlog::warn("Failing over into region {}, which becomes the primary region.", *new_primary_region);
   }
