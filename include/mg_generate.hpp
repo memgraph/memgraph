@@ -32,12 +32,13 @@ namespace mg_generate {
 ///
 inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
     std::size_t num_nodes, const std::vector<std::pair<std::uint64_t, std::uint64_t>> &edges,
-    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph) {
+    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph,
+    const mg_graph::Indexes indexes = {}) {
   auto G = std::make_unique<mg_graph::Graph<>>(graph_type);
   for (std::size_t i = 0; i < num_nodes; ++i) G->CreateNode(i);
   for (const auto &[from, to] : edges) G->CreateEdge(from, to);
 
-  G->Build();
+  G->Build(indexes);
   return G;
 }
 
@@ -51,7 +52,8 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
 ///
 inline std::unique_ptr<mg_graph::Graph<>> BuildWeightedGraph(
     std::size_t num_nodes, const std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, double>> &edges,
-    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph) {
+    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph,
+    const mg_graph::Indexes indexes = {}) {
   auto G = std::make_unique<mg_graph::Graph<>>(graph_type, mg_graph::Weighted::kYes);
   for (std::size_t i = 0; i < num_nodes; ++i) G->CreateNode(i);
   for (const auto &[endpoints, weight] : edges) {
@@ -60,7 +62,7 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildWeightedGraph(
     G->CreateEdge(from, to, std::nullopt, weight);
   }
 
-  G->Build();
+  G->Build(indexes);
   return G;
 }
 
@@ -74,12 +76,13 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildWeightedGraph(
 ///
 inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
     const std::vector<std::uint64_t> &nodes, const std::vector<std::pair<std::uint64_t, std::uint64_t>> &edges,
-    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph) {
+    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph,
+    const mg_graph::Indexes indexes = {}) {
   auto G = std::make_unique<mg_graph::Graph<>>(graph_type);
   for (auto node_id : nodes) G->CreateNode(node_id);
   for (const auto &[from, to] : edges) G->CreateEdge(from, to);
 
-  G->Build();
+  G->Build(indexes);
   return G;
 }
 
@@ -93,7 +96,8 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
 ///
 inline std::unique_ptr<mg_graph::Graph<>> GenRandomGraph(
     std::size_t num_nodes, std::size_t num_edges,
-    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph) {
+    const mg_graph::GraphType graph_type = mg_graph::GraphType::kUndirectedGraph,
+    const mg_graph::Indexes indexes = {}) {
   using IntPair = std::pair<std::uint64_t, std::uint64_t>;
 
   auto seed = std::chrono::high_resolution_clock::now().time_since_epoch().count();
@@ -108,7 +112,7 @@ inline std::unique_ptr<mg_graph::Graph<>> GenRandomGraph(
     } while (edge->first == edge->second || rand_edges.find(*edge) != rand_edges.end());
     rand_edges.insert(*edge);
   }
-  return BuildGraph(num_nodes, {rand_edges.begin(), rand_edges.end()}, graph_type);
+  return BuildGraph(num_nodes, {rand_edges.begin(), rand_edges.end()}, graph_type, indexes);
 }
 
 ///
