@@ -85,6 +85,17 @@ struct WritesEverything {
   static void Note(LogicalOperator const &, PropertyWrites &writes) { writes.NoteEverything(); }
 };
 
+/// A write to one property, named by the index the frontend interned it at. `n[key]` names a property no
+/// index holds until the row runs, so it answers for every property rather than for none.
+template <class TOperator>
+void NoteOneProperty(TOperator const &op, PropertyWrites &writes) {
+  if (op.property_ix_) {
+    writes.Note(AstPropertyIndex{*op.property_ix_});
+  } else {
+    writes.NoteEverything();
+  }
+}
+
 }  // namespace impl
 
 // NOLINTNEXTLINE(bugprone-macro-parentheses)
@@ -129,7 +140,7 @@ MG_PROPERTY_WRITES(Delete, WritesEverything);
 
 template <>
 struct OperatorWrites<SetProperty> {
-  static void Note(SetProperty const &op, PropertyWrites &writes) { writes.Note(AstPropertyIndex{op.lhs_->property_}); }
+  static void Note(SetProperty const &op, PropertyWrites &writes) { impl::NoteOneProperty(op, writes); }
 };
 
 MG_PROPERTY_WRITES(SetProperties, WritesEverything);
@@ -137,9 +148,7 @@ MG_PROPERTY_WRITES(SetLabels, WritesEverything);
 
 template <>
 struct OperatorWrites<RemoveProperty> {
-  static void Note(RemoveProperty const &op, PropertyWrites &writes) {
-    writes.Note(AstPropertyIndex{op.lhs_->property_});
-  }
+  static void Note(RemoveProperty const &op, PropertyWrites &writes) { impl::NoteOneProperty(op, writes); }
 };
 
 MG_PROPERTY_WRITES(RemoveLabels, WritesEverything);

@@ -4579,15 +4579,70 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
   return set_items;
 }
 
+namespace {
+
+// The literal an expression consists of, below operator-free precedence levels and unary signs; else nullptr.
+// Signs are skipped because stripping folds '-1' into one literal token.
+MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression) {
+  while (dynamic_cast<MemgraphCypher::LiteralContext *>(expression) == nullptr) {
+    if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(expression)) {
+      expression = signed_expression->expression2a();
+    } else if (expression->children.size() == 1) {
+      expression = expression->children[0];
+    } else {
+      return nullptr;
+    }
+  }
+  return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
+}
+
+// A non-string literal's type; nullopt for a string or an alternative not listed, which leaves the key to the
+// run-time check.
+std::optional<TypedValue::Type> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
+  if (literal->CYPHERNULL()) return TypedValue::Type::Null;
+  if (literal->booleanLiteral()) return TypedValue::Type::Bool;
+  if (literal->numberLiteral())
+    return literal->numberLiteral()->integerLiteral() ? TypedValue::Type::Int : TypedValue::Type::Double;
+  if (literal->listLiteral()) return TypedValue::Type::List;
+  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return TypedValue::Type::Map;
+  return std::nullopt;
+}
+
+}  // namespace
+
+SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
+  auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
+  if (subscript == nullptr) {
+    throw SyntaxException(
+        "SET and REMOVE items are 'n.key', '(expression).key', 'expression[key]' or 'variable:Label'.");
+  }
+  // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
+  if (!ctx->memberAccess().empty()) {
+    auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
+    if (auto type = literal ? NonStringLiteralType(literal) : std::nullopt) {
+      throw SemanticException(DynamicPropertyKeyTypeError(*type));
+    }
+  }
+  return subscript;
+}
+
 antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ctx) {
   // SetProperty
   if (ctx->propertyExpression()) {
     auto *set_property = storage_->Create<SetProperty>();
-    set_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    auto *property_lookup = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    set_property->target_ = property_lookup;
     set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     if (!ctx->getTokens(MemgraphCypher::PLUS_EQ).empty()) {
-      set_property->property_lookup_->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
+      property_lookup->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
     }
+    return static_cast<Clause *>(set_property);
+  }
+
+  if (auto *target = ctx->expression2b()) {
+    auto *set_property = storage_->Create<SetProperty>();
+    set_property->target_ = DynamicPropertyTarget(target);
+    set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     return static_cast<Clause *>(set_property);
   }
 
@@ -4622,7 +4677,12 @@ antlrcpp::Any CypherMainVisitor::visitRemoveItem(MemgraphCypher::RemoveItemConte
   // RemoveProperty
   if (ctx->propertyExpression()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
-    remove_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    remove_property->target_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    return static_cast<Clause *>(remove_property);
+  }
+  if (auto *target = ctx->expression2b()) {
+    auto *remove_property = storage_->Create<RemoveProperty>();
+    remove_property->target_ = DynamicPropertyTarget(target);
     return static_cast<Clause *>(remove_property);
   }
 

@@ -1474,6 +1474,47 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
   }
 }
 
+// A rewrite that removes the root operator clones the plan: the clone owns its own key and subject and still runs.
+TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  dba.InsertVertex();
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  Expression *key = LITERAL("cloned");
+  auto set = std::make_shared<plan::SetProperty>(n.op_, StorageProperty{key}, IDENT("n")->MapTo(n.sym_), LITERAL(1));
+  auto clone = set->Clone(&this->storage);
+  const auto &cloned_set = dynamic_cast<const plan::SetProperty &>(*clone);
+  EXPECT_NE(std::get<Expression *>(cloned_set.property_), key);
+  EXPECT_NE(cloned_set.subject_, set->subject_);
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(1, PullAll(*clone, &context));
+  dba.AdvanceCommand();
+  auto cloned = dba.NameToPropertyIfExists("cloned");
+  ASSERT_TRUE(cloned.has_value());
+  for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    auto value = vertex.GetProperty(memgraph::storage::View::OLD, *cloned);
+    ASSERT_TRUE(value.has_value());
+    EXPECT_EQ(value->ValueInt(), 1);
+  }
+
+  Expression *remove_key = LITERAL("cloned");
+  auto remove = std::make_shared<plan::RemoveProperty>(n.op_, StorageProperty{remove_key}, IDENT("n")->MapTo(n.sym_));
+  auto remove_clone = remove->Clone(&this->storage);
+  const auto &cloned_remove = dynamic_cast<const plan::RemoveProperty &>(*remove_clone);
+  EXPECT_NE(std::get<Expression *>(cloned_remove.property_), remove_key);
+  EXPECT_NE(cloned_remove.subject_, remove->subject_);
+  EXPECT_EQ(1, PullAll(*remove_clone, &context));
+  dba.AdvanceCommand();
+  for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    auto value = vertex.GetProperty(memgraph::storage::View::OLD, *cloned);
+    ASSERT_TRUE(value.has_value());
+    EXPECT_TRUE(value->IsNull());
+  }
+}
+
 TYPED_TEST(QueryPlanTest, RemoveLabels) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
@@ -2893,6 +2934,80 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
     auto maybe_old = vertex.GetProperty(memgraph::storage::View::NEW, this->entity_prop);
     ASSERT_TRUE(maybe_old.has_value());
     ASSERT_TRUE(maybe_old->IsNull());
+  }
+}
+
+// `n[key]` runs the property permission check on the id the key evaluated to, for a node and an edge.
+TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
+  auto from = this->dba.InsertVertex();
+  auto to = this->dba.InsertVertex();
+  ASSERT_TRUE(from.AddLabel(this->vertex_label).has_value());
+  ASSERT_TRUE(from.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
+  auto edge = this->dba.InsertEdge(&from, &to, this->dba.NameToEdgeType("edge_type"));
+  ASSERT_TRUE(edge.has_value());
+  ASSERT_TRUE(edge->SetProperty(this->entity_prop, this->entity_prop_value).has_value());
+  this->dba.AdvanceCommand();
+
+  // WRITE only on `write_prop`: the dynamic key "prop" must be checked as `prop`, not skipped or misresolved.
+  auto const make_user = [&](std::string const &write_prop) {
+    memgraph::auth::User user{"pbac_dynamic"};
+    user.fine_grained_access_handler().label_permissions().GrantGlobal(
+        static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
+                                                           memgraph::auth::FineGrainedPermission::READ));
+    user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+    user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
+    user.property_access_handler().edge_type_properties().GrantGlobal("*",
+                                                                      memgraph::auth::PropertyPermissionType::READ);
+    user.property_access_handler().label_properties().GrantGlobal(write_prop,
+                                                                  memgraph::auth::PropertyPermissionType::WRITE);
+    user.property_access_handler().edge_type_properties().GrantGlobal(write_prop,
+                                                                      memgraph::auth::PropertyPermissionType::WRITE);
+    return user;
+  };
+  auto const run = [&](memgraph::auth::User const &user, bool on_edge, bool remove) {
+    auto scan_all = MakeScanAll(this->storage, this->symbol_table, "n");
+    auto expand = MakeExpand(this->storage,
+                             this->symbol_table,
+                             scan_all.op_,
+                             scan_all.sym_,
+                             "r",
+                             EdgeAtom::Direction::OUT,
+                             {},
+                             "m",
+                             false,
+                             memgraph::storage::View::OLD);
+    auto *subject = on_edge ? IDENT("r")->MapTo(expand.edge_sym_) : IDENT("n")->MapTo(scan_all.sym_);
+    StorageProperty key{LITERAL(this->entity_prop_name)};
+    std::shared_ptr<LogicalOperator> op;
+    if (remove) {
+      op = std::make_shared<plan::RemoveProperty>(expand.op_, key, subject);
+    } else {
+      op = std::make_shared<plan::SetProperty>(expand.op_, key, subject, LITERAL(2));
+    }
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+    auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+    PullAll(*op, &context);
+    this->dba.AdvanceCommand();
+  };
+  auto const value_of = [&](bool on_edge) {
+    auto vertex = this->dba.FindVertex(from.Gid(), memgraph::storage::View::NEW);
+    if (!on_edge) return *vertex->GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto edges = vertex->OutEdges(memgraph::storage::View::NEW);
+    return *(*edges->edges.begin()).GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+  };
+
+  for (bool const on_edge : {false, true}) {
+    SCOPED_TRACE(on_edge ? "edge" : "node");
+    auto const denied = make_user(this->entity_prop_2_name);
+    EXPECT_THROW(run(denied, on_edge, /*remove=*/false), QueryRuntimeException);
+    EXPECT_THROW(run(denied, on_edge, /*remove=*/true), QueryRuntimeException);
+    EXPECT_EQ(value_of(on_edge).ValueInt(), 1);
+
+    auto const allowed = make_user(this->entity_prop_name);
+    run(allowed, on_edge, /*remove=*/false);
+    EXPECT_EQ(value_of(on_edge).ValueInt(), 2);
+    run(allowed, on_edge, /*remove=*/true);
+    EXPECT_TRUE(value_of(on_edge).IsNull());
   }
 }
 

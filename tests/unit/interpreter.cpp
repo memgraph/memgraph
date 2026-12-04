@@ -3545,6 +3545,151 @@ TYPED_TEST(InterpreterTest, UncacheableQueryDetachingARegexMatchOverAnIdentifier
   EXPECT_EQ(stream.GetResults()[1][1].ValueInt(), 1);
 }
 
+// The texts a bad dynamic property key raises. The key's type is checked before a null subject skips the row,
+// its emptiness after.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
+  this->Interpret("CREATE (:A {a: 1, m: {x: 1}})");
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::query::QueryRuntimeException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, 42 AS k SET n[k] = 1"), "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n[k] = 1"), "A dynamic property key must not be empty.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k REMOVE n[k]"),
+            "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k SET n[k] = 1"), "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n[k]"), "<no error>");
+  // The value is evaluated before a null subject skips the row, as for the static spelling.
+  const auto static_rhs_error = error_of("OPTIONAL MATCH (n:Nope) SET n.q = 1 / 0");
+  EXPECT_NE(static_rhs_error, "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
+  // A subject that is not a node, edge or null is an error, not a skipped row.
+  EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"), "Properties can only be set on edges and vertices.");
+}
+
+// `SET n += <map>` names its keys by its own rules, which accept the empty name that `SET n[k]` rejects. Both
+// resolve a name to an id once per cursor and reuse it for later rows.
+TYPED_TEST(InterpreterTest, SetPropertiesAcceptsAMapKeyThatADynamicKeyRejects) {
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2})");
+
+  EPV::map_t property_map{};
+  property_map[""] = EPV(std::string("empty"));
+  this->Interpret("MATCH (n:A) SET n += $prop", {{"prop", EPV(property_map)}});
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n[''] AS under_empty_name ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "empty");
+  EXPECT_EQ(stream.GetResults()[1][0].ValueString(), "empty");
+}
+
+// One cursor resolves a key for many rows, and each row writes the value its own input produced.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyRepeatedAcrossRows) {
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2}), (:A {id: 3})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k SET n[k] = n.id * 10");
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n.written AS written ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 3U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 10);
+  EXPECT_EQ(stream.GetResults()[1][0].ValueInt(), 20);
+  EXPECT_EQ(stream.GetResults()[2][0].ValueInt(), 30);
+
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k REMOVE n[k]");
+  auto after = this->Interpret("MATCH (n:A) RETURN n.written AS written");
+  ASSERT_EQ(after.GetResults().size(), 3U);
+  for (const auto &row : after.GetResults()) EXPECT_EQ(row[0].type(), memgraph::communication::bolt::Value::Type::Null);
+}
+
+// A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
+  }
+  this->Interpret("CREATE (:A {gone: 1})-[:R]->(:B)");
+  this->Interpret(
+      "CREATE TRIGGER edgeSetLog ON --> UPDATE BEFORE COMMIT EXECUTE UNWIND setEdgeProperties AS e CREATE "
+      "(:EdgeSetLog {key: e.key, new: e.new})");
+  this->Interpret(
+      "CREATE TRIGGER setLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexProperties AS e CREATE (:SetLog "
+      "{key: e.key, new: e.new})");
+  this->Interpret(
+      "CREATE TRIGGER removeLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND removedVertexProperties AS e CREATE "
+      "(:RemoveLog {key: e.key, old: e.old})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k, 'gone' AS g SET n[k] = 7 REMOVE n[g]");
+  {
+    auto stream = this->Interpret("MATCH (l:SetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "written");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 7);
+  }
+  {
+    auto stream = this->Interpret("MATCH (l:RemoveLog) RETURN l.key AS key, l.old AS old");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "gone");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);
+  }
+  this->Interpret("MATCH ()-[r:R]->() WITH r, 'w' AS k SET r[k] = 3");
+  {
+    auto stream = this->Interpret("MATCH (l:EdgeSetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "w");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 3);
+  }
+  this->Interpret("DROP TRIGGER edgeSetLog");
+  this->Interpret("DROP TRIGGER setLog");
+  this->Interpret("DROP TRIGGER removeLog");
+}
+
+// One cursor sees 'p', 'q', then 'p', 'q' again on the second node: the first two rows fill the key cache with
+// different names, the last two hit it. REMOVE leaves the other properties.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
+  this->Interpret("CREATE (:A {keep: 1}), (:A {keep: 2})");
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k");
+  {
+    auto stream = this->Interpret("MATCH (n:A) RETURN n.p AS p, n.q AS q");
+    ASSERT_EQ(stream.GetResults().size(), 2U);
+    for (const auto &row : stream.GetResults()) {
+      EXPECT_EQ(row[0].ValueString(), "p");
+      EXPECT_EQ(row[1].ValueString(), "q");
+    }
+  }
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k REMOVE n[k]");
+  auto stream = this->Interpret("MATCH (n:A) RETURN keys(n) AS keys");
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  for (const auto &row : stream.GetResults()) {
+    ASSERT_EQ(row[0].ValueList().size(), 1U);
+    EXPECT_EQ(row[0].ValueList()[0].ValueString(), "keep");
+  }
+}
+
+// With the REMOVE first, a never-stored-key REMOVE holds the node and the edge as the static spelling does.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
+  }
+  this->Interpret("CREATE (:A)-[:R]->()");
+  for (const auto *remove : {"MATCH (n:A)-[r:R]->() REMOVE n.staticHold, r.staticHoldE",
+                             "MATCH (n:A)-[r:R]->() REMOVE n['neverHold'], r['neverHoldE']"}) {
+    InterpreterFaker remover{&this->interpreter_context, this->db};
+    remover.Interpret("BEGIN");
+    remover.Interpret(remove);
+    EXPECT_THROW(this->Interpret("MATCH (n:A) SET n.later = 1"), memgraph::query::TransactionSerializationException)
+        << remove;
+    EXPECT_THROW(this->Interpret("MATCH ()-[r:R]->() SET r.later = 1"),
+                 memgraph::query::TransactionSerializationException)
+        << remove;
+    remover.Interpret("ROLLBACK");
+  }
+}
+
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {
   constexpr std::size_t kMaxSize = 2;
   memgraph::query::AstCache cache{kMaxSize};

@@ -2895,6 +2895,18 @@ class Delete : public memgraph::query::Clause {
   friend class AstStorage;
 };
 
+/// The property a SET or REMOVE item writes: `n.key` or `n[key]`.
+using PropertyTarget = std::variant<PropertyLookup *, SubscriptOperator *>;
+
+inline PropertyTarget ClonePropertyTarget(const PropertyTarget &target, AstStorage *storage) {
+  return std::visit([storage](auto *lookup) -> PropertyTarget { return lookup ? lookup->Clone(storage) : lookup; },
+                    target);
+}
+
+/// What a dynamic property key of the wrong type reports. A literal key is caught when the query is parsed and
+/// any other key per row, and the two must agree: a reader cannot tell which check a key reached.
+std::string DynamicPropertyKeyTypeError(TypedValue::Type type);
+
 class SetProperty : public memgraph::query::Clause {
  public:
   static const utils::TypeInfo kType;
@@ -2905,24 +2917,24 @@ class SetProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor) && expression_->Accept(visitor);
+      std::visit([&visitor](auto *lookup) { return lookup->Accept(visitor); }, target_) && expression_->Accept(visitor);
     }
     return visitor.PostVisit(*this);
   }
 
-  memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  PropertyTarget target_;
   memgraph::query::Expression *expression_{nullptr};
 
   SetProperty *Clone(AstStorage *storage) const override {
     SetProperty *object = storage->Create<SetProperty>();
-    object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->target_ = ClonePropertyTarget(target_, storage);
     object->expression_ = expression_ ? expression_->Clone(storage) : nullptr;
     return object;
   }
 
  protected:
   SetProperty(PropertyLookup *property_lookup, Expression *expression)
-      : property_lookup_(property_lookup), expression_(expression) {}
+      : target_(property_lookup), expression_(expression) {}
 
  private:
   friend class AstStorage;
@@ -3013,21 +3025,21 @@ class RemoveProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor);
+      std::visit([&visitor](auto *lookup) { return lookup->Accept(visitor); }, target_);
     }
     return visitor.PostVisit(*this);
   }
 
-  memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  PropertyTarget target_;
 
   RemoveProperty *Clone(AstStorage *storage) const override {
     RemoveProperty *object = storage->Create<RemoveProperty>();
-    object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->target_ = ClonePropertyTarget(target_, storage);
     return object;
   }
 
  protected:
-  explicit RemoveProperty(PropertyLookup *property_lookup) : property_lookup_(property_lookup) {}
+  explicit RemoveProperty(PropertyLookup *property_lookup) : target_(property_lookup) {}
 
  private:
   friend class AstStorage;

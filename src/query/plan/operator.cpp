@@ -27,6 +27,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -639,6 +640,15 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
   return dba->NameToEdgeType(edge_type_name.ValueString());
+}
+
+/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
+storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
+  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
+    return it->second;
+  const auto id = dba.NameToProperty(name);
+  interned.emplace(name, id);
+  return id;
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -6263,9 +6273,45 @@ void Delete::DeleteCursor::Reset() {
   pulled_ = 0;
 }
 
+SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+                         Expression *rhs)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject), rhs_(rhs) {}
+
 SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                          PropertyLookup *lhs, Expression *rhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs), rhs_(rhs) {}
+    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {
+  property_ix_ = lhs->property_;
+}
+
+namespace {
+/// Clones the key expression of `n[key]`; a property id is copied.
+StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
+  if (const auto *key = std::get_if<Expression *>(&property)) return *key ? (*key)->Clone(storage) : *key;
+  return property;
+}
+
+/// Interns the name again in the destination storage, because an index only names a property there.
+std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &property_ix, AstStorage *storage) {
+  if (!property_ix) return std::nullopt;
+  return storage->GetPropertyIx(property_ix->name);
+}
+
+/// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
+/// (type checked before the null skip, emptiness after). Empty only for a null subject.
+std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
+                                                 PropertyKeyIds &key_ids) {
+  if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
+    return *id;
+  }
+  const auto key = std::get<Expression *>(property)->Accept(evaluator);
+  if (!key.IsString()) throw QueryRuntimeException(DynamicPropertyKeyTypeError(key.type()));
+  if (subject.IsNull()) return std::nullopt;
+  const std::string_view name = key.ValueString();
+  if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
+  return InternProperty(name, dba, key_ids);
+}
+}  // namespace
 
 ACCEPT_WITH_INPUT(SetProperty)
 
@@ -6283,8 +6329,9 @@ std::vector<Symbol> SetProperty::ModifiedSymbols(const SymbolTable &table) const
 std::unique_ptr<LogicalOperator> SetProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<SetProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   object->rhs_ = rhs_ ? rhs_->Clone(storage) : nullptr;
   return object;
 }
@@ -6325,13 +6372,16 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
-  TypedValue rhs = self_.rhs_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -6340,13 +6390,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueVertex(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6355,7 +6405,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // rhs cannot be moved because it was created with the allocator that is only valid during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueVertex(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6363,20 +6413,20 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
     }
     case TypedValue::Type::Edge: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Setting edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueEdge(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6386,7 +6436,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueEdge(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6642,19 +6692,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              std::unordered_map<std::string, storage::PropertyId> &cached_name_id,
-                                              CheckFn const &check_prop) {
+                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      auto const key_str = std::string(key);
-      storage::PropertyId prop_id;
-      if (auto it = cached_name_id.find(key_str); it != cached_name_id.end()) {
-        prop_id = it->second;
-      } else {
-        prop_id = context.db_accessor->NameToProperty(key_str);
-        cached_name_id.emplace(key_str, prop_id);
-      }
-      check_prop(prop_id);
+      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
     }
   };
 
@@ -6701,8 +6742,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context,
-                           std::unordered_map<std::string, storage::PropertyId> &cached_name_id) {
+                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6820,14 +6860,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        storage::PropertyId property_id;
-        if (auto it = cached_name_id.find(std::string(string_key)); it != cached_name_id.end()) [[likely]] {
-          property_id = it->second;
-        } else {
-          property_id = context->db_accessor->NameToProperty(string_key);
-          cached_name_id.emplace(string_key, property_id);
-        }
-        new_properties.emplace(property_id,
+        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -7035,9 +7068,15 @@ void SetLabels::SetLabelsCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void SetLabels::SetLabelsCursor::Reset() { input_cursor_->Reset(); }
 
+RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property,
+                               Expression *subject)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject) {}
+
 RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                                PropertyLookup *lhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs) {}
+    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {
+  property_ix_ = lhs->property_;
+}
 
 ACCEPT_WITH_INPUT(RemoveProperty)
 
@@ -7055,8 +7094,9 @@ std::vector<Symbol> RemoveProperty::ModifiedSymbols(const SymbolTable &table) co
 std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<RemoveProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   return object;
 }
 
@@ -7076,26 +7116,30 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
-  auto remove_prop = [property = self_.property_, &context](auto *record) {
-    auto maybe_old_value = record->RemoveProperty(property);
-    if (!maybe_old_value) {
-      switch (maybe_old_value.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
-        case storage::Error::SERIALIZATION_ERROR:
-          context.metric_handles->write_write_conflicts.Increment();
-          throw TransactionSerializationException();
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException(
-              "Can't remove property because properties on edges are "
-              "disabled.");
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw QueryRuntimeException("Unexpected error when removing property.");
-      }
+  auto throw_remove_error = [&context](storage::Error error) {
+    switch (error) {
+      case storage::Error::DELETED_OBJECT:
+        throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
+      case storage::Error::SERIALIZATION_ERROR:
+        context.metric_handles->write_write_conflicts.Increment();
+        throw TransactionSerializationException();
+      case storage::Error::PROPERTIES_DISABLED:
+        throw QueryRuntimeException(
+            "Can't remove property because properties on edges are "
+            "disabled.");
+      case storage::Error::VERTEX_HAS_EDGES:
+      case storage::Error::NONEXISTENT_OBJECT:
+        throw QueryRuntimeException("Unexpected error when removing property.");
     }
+  };
+  auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
+    auto maybe_old_value = record->RemoveProperty(property);
+    if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
 
     if (context.trigger_context_collector) {
       context.trigger_context_collector->RegisterRemovedObjectProperty(
@@ -7108,7 +7152,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -7117,29 +7161,29 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex());
+      remove_prop(&lhs.ValueVertex(), property_id);
 
       break;
     case TypedValue::Type::Edge:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge());
+      remove_prop(&lhs.ValueEdge(), property_id);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).

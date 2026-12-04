@@ -108,4 +108,32 @@ TEST_F(PropertyWritesOfAHiddenBranch, APlainProjectionAnswersForNothing) {
   EXPECT_FALSE(PropertyWritesOf(op).MayWrite(AstPropertyIndex{storage.GetPropertyIx("p")}));
 }
 
+/// A write the query spells out answers for that property alone, so a read of any other property
+/// keeps what a slot saves it. Without this the operator could answer for everything and every
+/// test above would still pass.
+TEST_F(PropertyWritesOfAHiddenBranch, ASpeltOutWriteAnswersForThatPropertyOnly) {
+  auto const written = storage.GetPropertyIx("written");
+  auto *lhs = storage.Create<PropertyLookup>(storage.Create<Identifier>("n"), written);
+  auto const set = plan::SetProperty{NoInput(), memgraph::storage::PropertyId::FromUint(0), lhs, LITERAL(1)};
+
+  EXPECT_TRUE(PropertyWritesOf(set).MayWrite(AstPropertyIndex{written}));
+  EXPECT_FALSE(PropertyWritesOf(set).MayWrite(AstPropertyIndex{storage.GetPropertyIx("untouched")}));
+
+  auto const remove = plan::RemoveProperty{NoInput(), memgraph::storage::PropertyId::FromUint(0), lhs};
+
+  EXPECT_TRUE(PropertyWritesOf(remove).MayWrite(AstPropertyIndex{written}));
+  EXPECT_FALSE(PropertyWritesOf(remove).MayWrite(AstPropertyIndex{storage.GetPropertyIx("untouched")}));
+}
+
+/// `n[key]` names a property no AST index names, so it answers for everything: the key is only
+/// known once a row runs, and a read of any property could be the one it lands on.
+TEST_F(PropertyWritesOfAHiddenBranch, AKeyExpressionWriteAnswersForEverything) {
+  auto *subject = storage.Create<Identifier>("n");
+  auto const set = plan::SetProperty{NoInput(), StorageProperty{LITERAL("written")}, subject, LITERAL(1)};
+  ExpectAnswersForEverything(set);
+
+  auto const remove = plan::RemoveProperty{NoInput(), StorageProperty{LITERAL("written")}, subject};
+  ExpectAnswersForEverything(remove);
+}
+
 }  // namespace

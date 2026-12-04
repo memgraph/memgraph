@@ -14,10 +14,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include <boost/unordered/unordered_flat_map.hpp>
 
 #include "query/common.hpp"
 #include "query/frontend/semantic/symbol.hpp"
@@ -408,7 +412,19 @@ class Once : public memgraph::query::plan::LogicalOperator {
 
 using PropertiesMapList = std::vector<std::pair<storage::PropertyId, Expression *>>;
 using StorageLabelType = std::variant<storage::LabelId, Expression *>;
+/// A property named in the query, or the key expression of `n[key]` evaluated per row.
+using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
+
+struct PropertyKeyHash {
+  using is_transparent = void;
+
+  size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
+};
+
+/// The property names a cursor has resolved, and their ids. Names are never unmapped, so an entry stays valid
+/// for the cursor's life. Lookups are heterogeneous, so a name held as anything string-like needs no copy.
+using PropertyKeyIds = boost::unordered_flat_map<std::string, storage::PropertyId, PropertyKeyHash, std::equal_to<>>;
 
 struct NodeCreationInfo {
   static const utils::TypeInfo kType;
@@ -1495,13 +1511,20 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
 
   SetProperty() = default;
 
+  SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+              Expression *rhs);
   SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property, PropertyLookup *lhs,
               Expression *rhs);
 
   std::shared_ptr<LogicalOperator> input_;
-  storage::PropertyId property_;
-  PropertyLookup *lhs_;
-  Expression *rhs_;
+  StorageProperty property_;
+  /// The node or relationship written to: `n` in `SET n.key = v` or `SET n[key] = v`.
+  /// The left-hand side (`n.key`, `n[key]`) is split into `subject_` and `property_`.
+  Expression *subject_{nullptr};
+  /// Where the frontend interned the name of a property the query spells out. Empty for `n[key]`,
+  /// whose property no AST index names, so a pass working in those indices answers for all of them.
+  std::optional<PropertyIx> property_ix_{};
+  Expression *rhs_{nullptr};
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;
@@ -1526,6 +1549,7 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperty &self_;
     const UniqueCursorPtr input_cursor_;
+    PropertyKeyIds key_ids_;
   };
 };
 
@@ -1622,7 +1646,7 @@ class SetProperties : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperties &self_;
     const UniqueCursorPtr input_cursor_;
-    std::unordered_map<std::string, storage::PropertyId> cached_name_id_{};
+    PropertyKeyIds cached_name_id_{};
   };
 };
 
@@ -1677,11 +1701,17 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
 
   RemoveProperty() = default;
 
+  RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject);
   RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property, PropertyLookup *lhs);
 
   std::shared_ptr<LogicalOperator> input_;
-  storage::PropertyId property_;
-  PropertyLookup *lhs_;
+  StorageProperty property_;
+  /// The node or relationship written to: `n` in `REMOVE n.key` or `REMOVE n[key]`.
+  /// The removed item (`n.key`, `n[key]`) is split into `subject_` and `property_`.
+  Expression *subject_{nullptr};
+  /// Where the frontend interned the name of a property the query spells out. Empty for `n[key]`,
+  /// whose property no AST index names, so a pass working in those indices answers for all of them.
+  std::optional<PropertyIx> property_ix_{};
 
   bool Accept(HierarchicalLogicalOperatorVisitor &visitor) override;
   UniqueCursorPtr MakeCursor(utils::MemoryResource *, metrics::DatabaseMetricHandles &) const override;
@@ -1706,6 +1736,7 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const RemoveProperty &self_;
     const UniqueCursorPtr input_cursor_;
+    PropertyKeyIds key_ids_;
   };
 };
 

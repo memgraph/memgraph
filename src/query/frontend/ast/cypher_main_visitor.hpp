@@ -1543,6 +1543,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   Expression *PropertyLookupLabel(MemgraphCypher::VariableContext *variable_ctx,
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
   Expression *DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx);
+  SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
   /// dropping parentheses. Nothing else is simplified: `!!A` and `A&!A` survive as written.
