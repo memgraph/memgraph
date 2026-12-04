@@ -12,14 +12,22 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: write
+  # TEMPORARY: read-only, like a fork PR's token, and so nothing is written to PR #5498. Restore to write.
+  pull-requests: read
 
 jobs:
   CheckPR:
     runs-on: ubuntu-latest
     steps:
+      # TEMPORARY: re-check external PR #5498 instead of this one. Remove before merging.
+      - name: Point the check at PR 5498
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          jq '.pull_request.number = 5498' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event.json"
+          cp "$RUNNER_TEMP/event.json" "$GITHUB_EVENT_PATH"
       - name: Check PR labels and release note
-        uses: memgraph/pr-checker@496565f7ab7ffd09d639827ce3bbbbb84a5beeea  # v1.3.0
+        uses: memgraph/pr-checker@e958bd6ede3dae8758a6ff204d3d4ebfb90033dc  # fix-team (temporary)
         with:
           github-token: ${{ github.token }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
