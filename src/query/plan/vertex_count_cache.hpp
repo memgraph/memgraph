@@ -12,6 +12,7 @@
 /// @file
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <ranges>
 
@@ -24,13 +25,20 @@ import memgraph.utils.fnv;
 
 namespace memgraph::query::plan {
 
+/// The transactions that may run a plan: any, or only snapshot-stable ones (see DbAccessor::IsSnapshotStable).
+enum class PlanRunners : uint8_t { kAnySnapshot, kSnapshotStableOnly };
+
 /// A stand in class for `TDbAccessor` which provides memoized calls to
 /// `VerticesCount`.
 class VertexCountCache {
  public:
-  explicit VertexCountCache(DbAccessor *db) : db_(db) {}
+  explicit VertexCountCache(DbAccessor *db, PlanRunners runners = PlanRunners::kAnySnapshot)
+      : db_(db), runners_(runners) {}
 
   auto NameToLabel(const std::string &name) { return db_->NameToLabel(name); }
+
+  // Whether every transaction that runs the plan is snapshot-stable, not just the one planning it.
+  bool IsSnapshotStable() const { return runners_ == PlanRunners::kSnapshotStableOnly; }
 
   auto NameToProperty(const std::string &name) { return db_->NameToProperty(name); }
 
@@ -278,6 +286,7 @@ class VertexCountCache {
   };
 
   DbAccessor *db_;
+  PlanRunners runners_;
   std::optional<int64_t> vertices_count_;
   std::unordered_map<storage::LabelId, int64_t> label_vertex_count_;
   std::unordered_map<storage::EdgeTypeId, int64_t> edge_type_edge_count_;

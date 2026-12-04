@@ -158,6 +158,9 @@ class InteractiveDbAccessor {
 
   auto GetEnumValue(std::string_view name, std::string_view value) { return dba_->GetEnumValue(name, value); }
 
+  // The plan here may run under any isolation level, so it never seeks beside a label disjunction.
+  bool IsSnapshotStable() const { return false; }
+
   int64_t VerticesCount() { return vertices_count_; }
 
   int64_t VerticesCount(memgraph::storage::LabelId label_id) {
