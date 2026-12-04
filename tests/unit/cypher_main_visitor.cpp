@@ -382,8 +382,7 @@ TEST_P(CypherMainVisitorTest, NestingTooDeep) {
     return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
   };
 
-  // Building the AST recurses once per level, so a query nested past what the stack can hold has to
-  // be refused instead of walked. Nesting a query reaches still parses.
+  // Modest nesting parses; nesting past what the stack can hold is refused rather than walked.
   ASSERT_NO_THROW(ast_generator.ParseQuery(nested_parens(50)));
   ASSERT_THROW(ast_generator.ParseQuery(nested_parens(4000)), NestingTooDeepException);
 }
@@ -406,8 +405,7 @@ TEST_P(CypherMainVisitorTest, BracketsInsideAStringAreNotNesting) {
 
 TEST_P(CypherMainVisitorTest, LongOperatorChainIsNotNesting) {
   auto &ast_generator = *GetParam();
-  // A chain this long is one tree level holding many children. Were the depth limit counting
-  // operands, the shape generated queries actually get long in would be refused.
+  // A long operator chain parses: it is breadth rather than depth, so no limit applies to it.
   std::string chain = "RETURN 1";
   for (size_t i = 0; i < 4000; ++i) chain += " OR 1";
   ASSERT_NO_THROW(ast_generator.ParseQuery(chain));
