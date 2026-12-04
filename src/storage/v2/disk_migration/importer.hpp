@@ -12,6 +12,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string_view>
 
 #include "storage/v2/config.hpp"
 
@@ -39,5 +41,16 @@ bool HasOnDiskGraph(const Config &config);
 ///
 /// @throw utils::BasicException if the on-disk data cannot be read.
 ImportedGraph Import(const Config &config, InMemoryStorage &storage);
+
+/// Moves the imported RocksDB directories under `kArchiveDirectory` inside the data directory and
+/// answers where they went.
+///
+/// They are kept rather than deleted: this is the operator's only copy of a format nothing can read
+/// any more. Moving them also stops the next startup finding a graph it would import a second time.
+///
+/// @throw utils::BasicException if a directory cannot be moved.
+std::filesystem::path Archive(const Config &config);
+
+constexpr std::string_view kArchiveDirectory = "migrated_on_disk_storage";
 
 }  // namespace memgraph::storage::disk_migration

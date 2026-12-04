@@ -16,6 +16,7 @@
 
 #include <iostream>
 
+#include "dbms/database.hpp"
 #include "disk_test_utils.hpp"
 #include "kvstore/kvstore.hpp"
 #include "storage/v2/disk/storage.hpp"
@@ -25,6 +26,7 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/gatekeeper.hpp"
 
 using memgraph::storage::Gid;
 using memgraph::storage::PropertyValue;
@@ -235,4 +237,60 @@ TEST_F(DiskMigrationTest, RecoversEdgePropertyContainingTheDelimiter) {
     }
   }
   EXPECT_EQ(edges, 1);
+}
+
+// Opening a data directory that still holds an on-disk graph migrates it rather than refusing or
+// quietly starting empty, and leaves the original RocksDB directories behind under an archive.
+class DatabaseMigrationTest : public ::testing::Test {
+ protected:
+  std::filesystem::path data_directory =
+      std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_database";
+
+  memgraph::storage::Config ConfigRootedHere() const {
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, data_directory);
+    return config;
+  }
+
+  void SetUp() override { std::filesystem::remove_all(data_directory); }
+
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
+};
+
+TEST_F(DatabaseMigrationTest, MigratesAnOnDiskDataDirectoryAndArchivesIt) {
+  auto on_disk_config = ConfigRootedHere();
+  on_disk_config.force_on_disk = true;
+  const auto main_storage_directory = on_disk_config.disk.main_storage_directory;
+
+  Gid gid{Gid::FromUint(0)};
+  {
+    auto disk = disk_test_utils::CreateDiskStorage(on_disk_config);
+    auto acc = disk->Access(memgraph::storage::WRITE);
+    auto vertex = acc->CreateVertex();
+    gid = vertex.Gid();
+    ASSERT_TRUE(vertex.AddLabel(acc->NameToLabel("Carried")).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  ASSERT_TRUE(std::filesystem::exists(main_storage_directory));
+
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{ConfigRootedHere()};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+  auto *db = db_acc->get();
+
+  EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
+      << "a migrated database must serve from memory";
+
+  auto acc = db->storage()->Access(memgraph::storage::READ);
+  auto vertex = acc->FindVertex(gid, View::NEW);
+  ASSERT_TRUE(vertex.has_value()) << "the graph must survive the migration";
+  auto labels = vertex->Labels(View::NEW);
+  ASSERT_TRUE(labels.has_value());
+  ASSERT_EQ(labels->size(), 1);
+  EXPECT_EQ(acc->LabelToName((*labels)[0]), "Carried");
+
+  EXPECT_FALSE(std::filesystem::exists(main_storage_directory))
+      << "the migrated directory must not be left where it would be migrated again";
+  EXPECT_TRUE(std::filesystem::exists(data_directory / "migrated_on_disk_storage" / main_storage_directory.filename()))
+      << "the original data must be archived, not deleted";
 }

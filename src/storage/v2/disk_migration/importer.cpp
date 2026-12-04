@@ -241,6 +241,33 @@ void ImportSchema(const Config &config, InMemoryStorage &storage, const Persiste
 
 bool HasOnDiskGraph(const Config &config) { return utils::DirExists(config.disk.main_storage_directory); }
 
+std::filesystem::path Archive(const Config &config) {
+  const auto archive = config.durability.storage_directory / kArchiveDirectory;
+  std::error_code error;
+  std::filesystem::create_directories(archive, error);
+  if (error) {
+    throw utils::BasicException(
+        "Cannot archive the migrated on-disk database at '{}': {}", archive.string(), error.message());
+  }
+
+  for (const auto &directory : {config.disk.main_storage_directory,
+                                config.disk.label_index_directory,
+                                config.disk.label_property_index_directory,
+                                config.disk.unique_constraints_directory,
+                                config.disk.name_id_mapper_directory,
+                                config.disk.id_name_mapper_directory,
+                                config.disk.durability_directory,
+                                config.disk.wal_directory}) {
+    if (!utils::DirExists(directory)) continue;
+    std::filesystem::rename(directory, archive / directory.filename(), error);
+    if (error) {
+      throw utils::BasicException(
+          "Cannot archive the migrated on-disk directory '{}': {}", directory.string(), error.message());
+    }
+  }
+  return archive;
+}
+
 ImportedGraph Import(const Config &config, InMemoryStorage &storage) {
   const OnDiskDatabase on_disk{config};
   const PersistedNames names{config.disk.id_name_mapper_directory};

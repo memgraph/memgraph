@@ -1120,7 +1120,7 @@ add_unit_test(flags_storage_mode
 
 add_unit_test(disk_migration
     SOURCES disk_migration.cpp
-    LINK_TARGETS mg::storage disk_test_utils
+    LINK_TARGETS mg::storage mg-dbms disk_test_utils
 )
 
 add_unit_test(storage_v2_schema_info
