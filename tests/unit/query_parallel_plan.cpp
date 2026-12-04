@@ -982,7 +982,8 @@ TYPED_TEST(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
   EXPECT_THAT(chain, testing::Not(testing::Contains("AggregateParallel")));
 }
 
-// A parallel IN seek scans the index once per list element, so beside a label disjunction the label scan stays.
+// A parallel IN seek builds index chunks and hands them to every worker once per list element, so beside a label
+// disjunction the label scan stays.
 TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
   LicenseWrapper license_wrapper;
   FakeDbAccessor dba;

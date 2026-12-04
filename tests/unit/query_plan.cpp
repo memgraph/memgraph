@@ -6803,7 +6803,7 @@ TYPED_TEST(TestPlanner, ORLabelSeekBesideAnEdgeTypeIndexTakesTheLabelScan) {
 }
 
 // MATCH (s)-[*]->(m:Label3): a destination seek turns the expansion into one expansion per seek row.
-// Red if :465 does not pass `expansion_end`.
+// Red if the ExpandVariable destination rewrite does not count as an expansion end.
 TYPED_TEST(TestPlanner, ORLabelSeekNeverRewritesAnExpandToExistingDestination) {
   FakeDbAccessor dba;
   auto property = PROPERTY_PAIR(dba, "prop");
