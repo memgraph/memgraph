@@ -980,9 +980,9 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Enclosing scope's symbols: live on the frame, but not produced by this branch, so they must stay
   // out of the plan - ModifiedSymbols has consumers that read it as "produced by this subtree".
   std::unordered_set<Symbol> const inherited_bound_symbols_;
-  // A property seek beside a label disjunction is safe only while no write can move a vertex in the index.
+  // Whether CanSeekBesideLabelDisjunction allowed a property seek beside a label disjunction.
   bool const allow_or_label_property_seek_;
-  // The query runs USING PARALLEL EXECUTION, including in branches, where a parallel IN seek scans once per element.
+  // The query runs USING PARALLEL EXECUTION, including in branches, where the ctor's parallel_execution is false.
   bool const parallel_query_;
 
   struct LabelPropertyIndex {
@@ -1538,8 +1538,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return best_group;
   }
 
-  // Beside a label disjunction, seek only if the scan built without the seek (label scan, else OR-group union, either
-  // replaced by a cheaper vertex-property scan) costs no less. More hints win first, as in FindBestIndexGroup.
+  // Beside a label disjunction, seek only if it costs less than the scan built without it (label scan, else OR-group
+  // union, either replaced by a cheaper vertex-property scan), or ties and narrows the index. More hints win first.
   bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const Symbol &symbol,
                               const std::unordered_set<Symbol> &bound_symbols,
                               const std::unordered_set<LabelIx> &labels,
@@ -1549,7 +1549,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
     // Expansion cost ignores degree, so a seek at an expansion's end could steer the plan into a dense traversal.
     if (at_expansion && seek_hints == 0) return false;
-    // A parallel IN seek scans the index once per list element; a long list costs more than the scan.
+    // A parallel IN seek builds index chunks and hands them to every worker once per list element.
     if (parallel_query_ && seek_hints == 0 && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
           return filter.property_filter->type_ == PropertyFilter::Type::IN;
         })) {
