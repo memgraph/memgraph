@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -117,26 +117,15 @@ struct Partitions {
 ///
 /// @brief A struct representing an intermediary community in a hierarchical clustering process.
 ///
-/// This struct is used in the construction of a dendrogram (a tree-like structure) where each level of the tree
-/// represents a different stage of community detection. Each intermediary community contains:
-/// - A community_id: The identifier for this community.
-/// - A level: The current level of the community in the hierarchy.
-/// - A parent: A pointer to the parent community at the previous level.
+/// This is built as one array per level, holding for each node of that level the
+/// number of the node it becomes at the level above. A node's own number is its
+/// position, so nothing stores it, and a level above is reached by indexing
+/// rather than by following a pointer.
 ///
-struct IntermediaryCommunityId {
-  std::uint64_t community_id;                       ///< The identifier of the community.
-  std::uint64_t level;                              ///< The level of this community in the hierarchy.
-  std::shared_ptr<IntermediaryCommunityId> parent;  ///< A shared pointer to the parent community.
-};
-
-///
-/// @brief Alias for a dendrogram, a hierarchical structure of communities.
-///
-/// A dendrogram is represented as a vector of vectors, where each inner vector contains pointers to
-/// intermediary community identifiers. Each level of the dendrogram corresponds to a different stage
-/// in the hierarchical community detection process.
-///
-using Dendrogram = std::vector<std::vector<std::shared_ptr<IntermediaryCommunityId>>>;
+/// A pointer per node per level was what this held before, which is a heap
+/// block for every node at every level of a structure that is only ever read by
+/// walking upwards from a node.
+using Dendrogram = std::vector<std::vector<std::uint64_t>>;
 
 ///
 /// @brief Creates intermediary communities at a given level in the dendrogram.

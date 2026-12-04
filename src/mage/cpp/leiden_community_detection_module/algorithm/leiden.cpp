@@ -57,34 +57,45 @@ const double MAX_DOUBLE = std::numeric_limits<double>::max();
 ///
 std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double resolution_parameter,
                             std::mt19937 &rng) {
-  std::deque<std::uint64_t> nodes;
-  std::unordered_set<std::uint64_t> nodes_set;
-  std::vector<double> edge_weights_per_community(partitions.communities.size(), 0);
-  std::vector<char> visited(partitions.communities.size(), false);
-  std::vector<std::uint64_t> neighbor_communities(partitions.communities.size(), 0);
+  const auto community_count = partitions.communities.size();
+  std::vector<double> edge_weights_per_community(community_count, 0.0);
+  std::vector<char> visited(community_count, 0);
+  std::vector<std::uint64_t> neighbor_communities(community_count, 0);
   std::uint64_t number_of_empty_communities = 0;
 
   // The quality function penalises a community by its total node weight, so a
   // count of its members will not do: once the graph has been aggregated a
   // node stands for however many nodes were merged into it.
-  std::vector<double> community_weight(partitions.communities.size(), 0.0);
-  for (std::uint64_t community = 0; community < partitions.communities.size(); ++community) {
+  std::vector<double> community_weight(community_count, 0.0);
+  for (std::uint64_t community = 0; community < community_count; ++community) {
     for (const auto member : partitions.communities[community]) {
       community_weight[community] += graph.GetNodeWeight(member);
     }
   }
-  nodes_set.reserve(graph.Size());
 
+  // Which nodes are waiting to be looked at is a flag per node rather than a
+  // set of node ids: a node is numbered from zero, so there is nothing to look
+  // up, and a set put a node of its own on the heap for each one that joined.
+  std::vector<std::uint64_t> waiting;
+  waiting.reserve(graph.Size());
+  std::vector<char> is_waiting(graph.Size(), 1);
   for (std::uint64_t i = 0; i < graph.Size(); i++) {
-    nodes.push_back(i);
-    nodes_set.insert(i);
+    waiting.push_back(i);
   }
-  std::shuffle(nodes.begin(), nodes.end(), rng);
+  std::shuffle(waiting.begin(), waiting.end(), rng);
 
-  while (!nodes.empty()) {
-    auto node_id = nodes.front();
-    nodes.pop_front();
-    nodes_set.erase(node_id);
+  // The front of the queue walks forwards rather than the queue shuffling down
+  // on every node. A node can rejoin the queue whenever a neighbour moves, so
+  // the part already dealt with is dropped once it is the greater part, which
+  // holds the queue to about twice the graph however many times nodes rejoin.
+  std::size_t next_in_line = 0;
+  while (next_in_line < waiting.size()) {
+    if (next_in_line > graph.Size() && next_in_line * 2 > waiting.size()) {
+      waiting.erase(waiting.begin(), waiting.begin() + static_cast<std::ptrdiff_t>(next_in_line));
+      next_in_line = 0;
+    }
+    auto node_id = waiting[next_in_line++];
+    is_waiting[node_id] = 0;
     auto best_community = partitions.GetCommunityForNode(node_id);
     const auto current_community = best_community;
 
@@ -143,9 +154,9 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
       // add neighbors to the queue
       for (const auto &[neighbor_id, _] : graph.Neighbors(node_id)) {
         // if the neighbor is not in the queue and it's not in the same community as the node, add it to the queue
-        if (!nodes_set.contains(neighbor_id) && partitions.GetCommunityForNode(neighbor_id) != best_community) {
-          nodes.push_back(neighbor_id);
-          nodes_set.insert(neighbor_id);
+        if (!is_waiting[neighbor_id] && partitions.GetCommunityForNode(neighbor_id) != best_community) {
+          waiting.push_back(neighbor_id);
+          is_waiting[neighbor_id] = 1;
         }
       }
     }
@@ -589,7 +600,6 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   Partitions partitions;
   Dendrogram intermediary_communities;  // level -> community_ids
   intermediary_communities.emplace_back();
-  intermediary_communities[0].reserve(memgraph_graph.Nodes().size());
   std::uint64_t level = 0;
   double sum_of_weights = 0.0;
   // Which edges have been taken already. Membership is the whole question, so
@@ -625,11 +635,9 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
 
   // initialize partitions and leafs of the dendrogram
   partitions = CreateSingletonPartition(graph);
-  intermediary_communities[0].reserve(memgraph_graph.Nodes().size());
-  for (std::uint64_t i = 0; i < memgraph_graph.Nodes().size(); i++) {
-    intermediary_communities[0].push_back(std::make_shared<IntermediaryCommunityId>(
-        IntermediaryCommunityId{.community_id = i, .level = 0, .parent = nullptr}));
-  }
+  // The bottom level holds a slot for every node, filled in when the first
+  // aggregation says which node each becomes.
+  intermediary_communities[0].assign(memgraph_graph.Nodes().size(), 0);
 
   // A node's weight is its degree, so the null model the resolution is measured
   // against is twice the total edge weight rather than the edge count.
@@ -681,13 +689,15 @@ std::vector<std::vector<std::uint64_t>> GetCommunities(const mg_graph::GraphView
   std::mt19937 rng(static_cast<std::mt19937::result_type>(random_seed));
   const auto communities_hierarchy = Leiden(graph, gamma, theta, resolution_parameter, max_iterations, rng);
   if (!communities_hierarchy.empty()) {
-    for (const auto &node : communities_hierarchy[0]) {
+    // Walk upwards from each node. The bottom level is the node itself, so it
+    // is not reported; every level above says which node this one became.
+    for (std::uint64_t node = 0; node < communities_hierarchy[0].size(); ++node) {
       std::vector<std::uint64_t> community_ids;
       community_ids.reserve(communities_hierarchy.size());
-      auto current_community = node->parent;  // we don't need the leaf, since it's the same as the node_id
-      while (current_community != nullptr) {
-        community_ids.push_back(current_community->community_id);
-        current_community = current_community->parent;
+      auto current = node;
+      for (std::size_t level = 0; level + 1 < communities_hierarchy.size(); ++level) {
+        current = communities_hierarchy[level][current];
+        community_ids.push_back(current);
       }
 
       if (community_ids.empty()) {
