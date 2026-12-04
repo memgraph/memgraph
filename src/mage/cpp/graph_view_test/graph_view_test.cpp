@@ -17,10 +17,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <span>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <mg_exceptions.hpp>
 #include <mg_generate.hpp>
 #include <mg_graph.hpp>
 
@@ -109,12 +111,12 @@ TEST(GraphView, IdsMapBothWaysForNonContiguousMemgraphIds) {
 TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
   // Edge ids come from storage too, and the view numbers its own edges from
   // zero, so the same round trip has to work for edges as for nodes.
-  mg_graph::Graph<> graph;
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(10);
   graph.CreateNode(20);
   graph.CreateNode(30);
-  graph.CreateEdge(10, 20, mg_graph::GraphType::kUndirectedGraph, 700);
-  graph.CreateEdge(20, 30, mg_graph::GraphType::kUndirectedGraph, 900);
+  graph.CreateEdge(10, 20, 700);
+  graph.CreateEdge(20, 30, 900);
   graph.Build();
 
   ASSERT_EQ(graph.Edges().size(), 2U);
@@ -124,6 +126,72 @@ TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
     EXPECT_EQ(graph.GetMemgraphEdgeId(inner), memgraph_edge_id);
   }
   EXPECT_NE(graph.GetInnerEdgeId(700), graph.GetInnerEdgeId(900));
+}
+
+TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
+  // Every builder in the tree decides directedness once for a whole view, so
+  // the view holds it and an edge does not carry its own.
+  mg_graph::Graph<> undirected(mg_graph::GraphType::kUndirectedGraph);
+  undirected.CreateNode(1);
+  undirected.CreateNode(2);
+  undirected.CreateEdge(1, 2);
+  undirected.Build();
+
+  EXPECT_EQ(undirected.Neighbours(0).size(), 1U) << "an undirected edge reaches both endpoints";
+  EXPECT_EQ(undirected.Neighbours(1).size(), 1U);
+  EXPECT_TRUE(undirected.InNeighbours(1).empty()) << "an undirected view keeps no separate in adjacency";
+
+  mg_graph::Graph<> directed(mg_graph::GraphType::kDirectedGraph);
+  directed.CreateNode(1);
+  directed.CreateNode(2);
+  directed.CreateEdge(1, 2);
+  directed.Build();
+
+  EXPECT_EQ(directed.Neighbours(0).size(), 1U);
+  EXPECT_TRUE(directed.Neighbours(1).empty()) << "a directed edge leaves its source only";
+  EXPECT_EQ(directed.InNeighbours(1).size(), 1U);
+}
+
+TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
+  // Each stored edge reaches a builder once, so the same storage id arriving
+  // twice means the builder is wrong. Saying so when the view is sealed costs
+  // nothing per edge; noticing it per insertion costs a lookup per edge.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(10);
+  graph.CreateNode(20);
+  graph.CreateEdge(10, 20, 700);
+  graph.CreateEdge(20, 10, 700);
+
+  EXPECT_THROW(graph.Build(), mg_exception::LogicException);
+}
+
+TEST(GraphView, EveryEdgeOfAWeightedViewHasAWeight) {
+  // The weight array used to grow only for edges given a weight, while the
+  // read was bounds-checked against the edge count, so a view with one of each
+  // read past the end. A view is weighted or it is not, like it is directed or
+  // it is not, and in a weighted one every edge has a weight.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph, mg_graph::Weighted::kYes);
+  graph.CreateNode(1);
+  graph.CreateNode(2);
+  graph.CreateNode(3);
+  graph.CreateEdge(1, 2, std::nullopt, 2.5);
+  graph.CreateEdge(2, 3);
+  graph.Build();
+
+  ASSERT_TRUE(graph.IsWeighted());
+  EXPECT_DOUBLE_EQ(graph.GetWeight(0), 2.5);
+  EXPECT_DOUBLE_EQ(graph.GetWeight(1), 1.0) << "an edge given no weight carries the default";
+}
+
+TEST(GraphView, AnUnweightedViewHasNoWeightToGive) {
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(1);
+  graph.CreateNode(2);
+  graph.CreateEdge(1, 2);
+  graph.Build();
+
+  EXPECT_FALSE(graph.IsWeighted());
+  EXPECT_THROW(graph.GetWeight(0), mg_exception::LogicException);
 }
 
 TEST(GraphView, WeightsStayWithTheirEdges) {
@@ -198,6 +266,131 @@ TEST(GraphView, AdjacencyIsSortedByNeighbourId) {
     for (const auto &neighbour : graph->Neighbours(node.id)) ids.push_back(neighbour.node_id);
     EXPECT_TRUE(std::ranges::is_sorted(ids)) << "adjacency of node " << node.id << " is not sorted";
   }
+}
+
+TEST(GraphViewLifetime, SpansStayValidWhileTheViewIsUnmodified) {
+  // The accessors hand out a view into the view's own arrays. Holding several
+  // at once, and reading them after further reads, has to stay valid: an
+  // algorithm walking two adjacency lists together does exactly this. Run
+  // under the address sanitiser for the claim to mean anything.
+  const auto graph = mg_generate::GenRandomGraph(200, 800, mg_graph::GraphType::kUndirectedGraph);
+
+  std::vector<std::span<const mg_graph::Neighbour<>>> held;
+  held.reserve(graph->Nodes().size());
+  for (const auto &node : graph->Nodes()) held.push_back(graph->Neighbours(node.id));
+
+  // Reading everything else in between, so any reallocation would be noticed.
+  std::size_t total = 0;
+  for (const auto &node : graph->Nodes()) {
+    total += graph->GetEdgesBetweenNodes(node.id, node.id).size();
+    total += graph->IncidentEdges(node.id).size();
+  }
+
+  std::size_t from_held = 0;
+  for (const auto &span : held) {
+    for (const auto &neighbour : span) from_held += neighbour.node_id + neighbour.edge_id;
+  }
+
+  std::size_t from_fresh = 0;
+  for (const auto &node : graph->Nodes()) {
+    for (const auto &neighbour : graph->Neighbours(node.id)) from_fresh += neighbour.node_id + neighbour.edge_id;
+  }
+  EXPECT_EQ(from_held, from_fresh) << "a held span read something different from a fresh one";
+  EXPECT_EQ(total, graph->Edges().size() * 2) << "each undirected edge is incident to both endpoints";
+}
+
+TEST(GraphViewLifetime, AdjacencyIsCorrectAgainAfterAMutation) {
+  // A mutation produces the arrays again, so a span taken before it is stale by
+  // contract. What the view owes a caller is that a span taken after the
+  // mutation describes the mutated graph.
+  auto graph = mg_generate::BuildGraph(4, {{0, 1}, {1, 2}}, mg_graph::GraphType::kUndirectedGraph);
+  ASSERT_EQ(graph->Neighbours(1).size(), 2U);
+
+  graph->CreateEdge(1, 3);
+  EXPECT_EQ(graph->Neighbours(1).size(), 3U);
+  EXPECT_EQ(graph->Neighbours(3).size(), 1U);
+
+  graph->EraseEdge(1, 2);
+  EXPECT_EQ(graph->Neighbours(1).size(), 2U);
+  EXPECT_TRUE(graph->Neighbours(2).empty());
+
+  // And the order survives a mutation, which is what the edge lookup needs.
+  std::vector<std::uint64_t> ids;
+  for (const auto &neighbour : graph->Neighbours(1)) ids.push_back(neighbour.node_id);
+  EXPECT_TRUE(std::ranges::is_sorted(ids));
+}
+
+TEST(GraphViewDegenerate, ReadingAnUnsealedViewIsRefused) {
+  // A view that has been filled but not sealed has no adjacency to read. The
+  // one thing it must not do is answer "no neighbours", because a graph with
+  // edges reporting none is a wrong answer nothing reports.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(1);
+  graph.CreateNode(2);
+  graph.CreateEdge(1, 2);
+
+  EXPECT_THROW(graph.Neighbours(0), mg_exception::LogicException);
+  EXPECT_THROW(graph.InNeighbours(0), mg_exception::LogicException);
+  EXPECT_THROW(graph.IncidentEdges(0), mg_exception::LogicException);
+  EXPECT_THROW(graph.GetEdgesBetweenNodes(0, 1), mg_exception::LogicException);
+
+  graph.Build();
+  EXPECT_EQ(graph.Neighbours(0).size(), 1U);
+  EXPECT_EQ(graph.GetEdgesBetweenNodes(0, 1).size(), 1U);
+}
+
+TEST(GraphViewDegenerate, EmptyGraph) {
+  const auto graph = mg_generate::BuildGraph(0, {}, mg_graph::GraphType::kUndirectedGraph);
+
+  EXPECT_TRUE(graph->Empty());
+  EXPECT_TRUE(graph->Nodes().empty());
+  EXPECT_TRUE(graph->Edges().empty());
+  EXPECT_TRUE(graph->GetEdgesBetweenNodes(0, 0).empty()) << "no node exists, so nothing joins anything";
+}
+
+TEST(GraphViewDegenerate, NodesWithoutEdges) {
+  const auto graph = mg_generate::BuildGraph(3, {}, mg_graph::GraphType::kUndirectedGraph);
+
+  for (const auto &node : graph->Nodes()) {
+    EXPECT_TRUE(graph->Neighbours(node.id).empty());
+    EXPECT_TRUE(graph->InNeighbours(node.id).empty());
+    EXPECT_TRUE(graph->IncidentEdges(node.id).empty());
+  }
+}
+
+TEST(GraphViewDegenerate, AdjacencyOfTheFirstAndLastNode) {
+  // The first and last node are where an offset array is read at its ends.
+  const auto graph = mg_generate::BuildGraph(3, {{0, 1}, {1, 2}, {2, 0}}, mg_graph::GraphType::kUndirectedGraph);
+
+  EXPECT_EQ(graph->Neighbours(0).size(), 2U);
+  EXPECT_EQ(graph->Neighbours(2).size(), 2U);
+  EXPECT_THROW(graph->Neighbours(3), mg_exception::InvalidIDException);
+  EXPECT_THROW(graph->InNeighbours(3), mg_exception::InvalidIDException);
+  EXPECT_THROW(graph->IncidentEdges(3), mg_exception::InvalidIDException);
+}
+
+TEST(GraphViewDegenerate, ErasingAnEdgeThatIsNotThere) {
+  auto graph = mg_generate::BuildGraph(3, {{0, 1}}, mg_graph::GraphType::kUndirectedGraph);
+
+  graph->EraseEdge(1, 2);
+  EXPECT_EQ(graph->Neighbours(0).size(), 1U);
+
+  graph->EraseEdge(0, 1);
+  EXPECT_TRUE(graph->Neighbours(0).empty());
+
+  // Erasing it again finds nothing to erase and leaves the view alone.
+  graph->EraseEdge(0, 1);
+  EXPECT_TRUE(graph->Neighbours(0).empty());
+  EXPECT_TRUE(graph->GetEdgesBetweenNodes(0, 1).empty());
+}
+
+TEST(GraphViewDegenerate, SelfLoopAppearsInItsOwnAdjacency) {
+  const auto graph = mg_generate::BuildGraph(2, {{0, 0}, {0, 1}}, mg_graph::GraphType::kUndirectedGraph);
+
+  // An undirected self loop reaches node 0 from both ends, so it is in that
+  // adjacency twice, and node 1 once.
+  EXPECT_EQ(graph->Neighbours(0).size(), 3U);
+  EXPECT_EQ(graph->Neighbours(1).size(), 1U);
 }
 
 /// Two procedures can run at once, each building its own view, and one view can

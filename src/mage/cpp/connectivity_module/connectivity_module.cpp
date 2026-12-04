@@ -15,6 +15,8 @@
 #include <mg_exceptions.hpp>
 #include <mg_utils.hpp>
 
+#include "algorithm/connectivity.hpp"
+
 namespace {
 
 constexpr char const *kProcedureGet = "get";
@@ -42,36 +44,10 @@ void Weak(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp_mem
   try {
     auto graph = mg_utility::GetGraphView(memgraph_graph, result, memory, mg_graph::GraphType::kUndirectedGraph);
 
-    std::unordered_map<std::uint64_t, std::uint64_t> vertex_component;
-    std::uint64_t curr_component = 0;
-    for (auto vertex : graph->Nodes()) {
-      if (vertex_component.contains(vertex.id)) continue;
+    const auto component_of = connectivity_alg::GetWeaklyConnectedComponents(*graph);
 
-      // Run BFS from current vertex.
-      std::queue<std::uint64_t> q;
-
-      q.push(vertex.id);
-      vertex_component[vertex.id] = curr_component;
-      while (!q.empty()) {
-        auto v_id = q.front();
-        q.pop();
-
-        // Iterate over inbound edges.
-        for (auto neighbor : graph->Neighbours(v_id)) {
-          auto next_id = neighbor.node_id;
-
-          if (vertex_component.contains(next_id)) {
-            continue;
-          }
-          vertex_component[next_id] = curr_component;
-          q.push(next_id);
-        }
-      }
-
-      ++curr_component;
-    }
-
-    for (const auto [vertex_id, component_id] : vertex_component) {
+    for (std::uint64_t vertex_id = 0; vertex_id < component_of.size(); ++vertex_id) {
+      const auto component_id = component_of[vertex_id];
       // Insert each weakly component record
       InsertWeaklyComponentResult(memgraph_graph,
                                   result,

@@ -29,6 +29,11 @@ namespace mg_graph {
 
 enum class GraphType : std::uint8_t { kDirectedGraph, kUndirectedGraph };
 
+/// Whether a view carries a weight for each of its edges. Like directedness,
+/// this is a property of the whole view: a builder decides it before any edge,
+/// and an edge of a weighted view always has a weight.
+enum class Weighted : std::uint8_t { kNo, kYes };
+
 /// Graph representation.
 template <typename TSize = std::uint64_t>
 class Graph : public GraphView<TSize> {
@@ -41,8 +46,12 @@ class Graph : public GraphView<TSize> {
                 "only (uint8_t, uint16_t, uint32_t, or uint64_t).");
 
  public:
-  /// Create object Graph
-  explicit Graph() = default;
+  /// A view is directed or not as a whole: every builder in the tree decides it
+  /// once, before any edge, so an edge does not carry its own.
+  explicit Graph(GraphType graph_type = GraphType::kDirectedGraph, Weighted weighted = Weighted::kNo)
+      : graph_type_(graph_type), weighted_(weighted) {}
+
+  GraphType Type() const { return graph_type_; }
 
   /// Gets all graph nodes.
   ///
@@ -76,6 +85,7 @@ class Graph : public GraphView<TSize> {
   std::vector<TSize> GetEdgesBetweenNodes(TSize first, TSize second) const override {
     std::vector<TSize> edge_ids;
     if (first >= nodes_.size() || second >= nodes_.size()) return edge_ids;
+    RequireSealed();
 
     const auto collect = [this, second, &edge_ids](std::span<const TNeighbour> adjacency) {
       auto it = std::lower_bound(adjacency.begin(), adjacency.end(), second, [](const TNeighbour &neighbour, TSize id) {
@@ -100,6 +110,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(incident_edges_, incident_offsets_, node_id);
   }
@@ -113,6 +124,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(out_neighbours_, out_offsets_, node_id);
   }
@@ -133,6 +145,7 @@ class Graph : public GraphView<TSize> {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
+    RequireSealed();
 
     return Slice(in_neighbours_, in_offsets_, node_id);
   }
@@ -167,8 +180,13 @@ class Graph : public GraphView<TSize> {
   /// @param[in] edge_id edge ID
   ///
   /// @return double weight
+  /// Throws on an unweighted view, which has no weight to give, and so cannot
+  /// read past the end of an array that was never filled.
   double GetWeight(TSize edge_id) const override {
-    if (edge_id < 0 || edge_id >= edges_.size()) {
+    if (weighted_ == Weighted::kNo) {
+      throw mg_exception::LogicException();
+    }
+    if (edge_id >= edges_.size()) {
       throw mg_exception::InvalidIDException();
     }
     return weights_[edge_id];
@@ -177,7 +195,7 @@ class Graph : public GraphView<TSize> {
   ///
   ///@brief Return true if graph has weights on edges.
   ///
-  bool IsWeighted() const override { return !weights_.empty(); }
+  bool IsWeighted() const override { return weighted_ == Weighted::kYes; }
 
   /// Creates a node.
   ///
@@ -212,15 +230,12 @@ class Graph : public GraphView<TSize> {
   ///
   /// @return new edge’s inner ID
   ///
+  /// `weight` is recorded only by a weighted view, where an edge given none
+  /// carries the default.
   std::optional<TSize> CreateEdge(std::uint64_t memgraph_id_from, std::uint64_t memgraph_id_to,
-                                  const GraphType graph_type = GraphType::kDirectedGraph,
-                                  std::optional<std::uint64_t> memgraph_edge_id = std::nullopt, bool weighted = false,
-                                  double weight = 0.0) {
+                                  std::optional<std::uint64_t> memgraph_edge_id = std::nullopt,
+                                  std::optional<double> weight = std::nullopt) {
     std::uint64_t edge_id = (!memgraph_edge_id) ? edges_.size() : *memgraph_edge_id;
-
-    if (memgraph_to_inner_edge_id_.find(edge_id) != memgraph_to_inner_edge_id_.end()) {
-      return std::nullopt;
-    }
 
     auto fromOpt = GetInnerNodeIdOpt(memgraph_id_from);
     auto toOpt = GetInnerNodeIdOpt(memgraph_id_to);
@@ -233,12 +248,10 @@ class Graph : public GraphView<TSize> {
 
     auto id = edges_.size();
     inner_to_memgraph_edge_id_.push_back(edge_id);
-    memgraph_to_inner_edge_id_.emplace(edge_id, id);
 
     const bool was_built = built_;
     edges_.push_back({id, from, to});
-    undirected_.push_back(graph_type == GraphType::kUndirectedGraph);
-    if (weighted) weights_.push_back(weight);
+    if (weighted_ == Weighted::kYes) weights_.push_back(weight.value_or(kDefaultWeight));
 
     if (was_built) Rebuild();
     return id;
@@ -356,10 +369,15 @@ class Graph : public GraphView<TSize> {
   /// @param memgraph_id Memgraphs's inner edge ID
   ///
   TSize GetInnerEdgeId(std::uint64_t memgraph_id) const override {
-    if (memgraph_to_inner_edge_id_.find(memgraph_id) == memgraph_to_inner_edge_id_.end()) {
+    RequireSealed();
+    const auto it = std::lower_bound(edges_by_memgraph_id_.begin(),
+                                     edges_by_memgraph_id_.end(),
+                                     memgraph_id,
+                                     [](const auto &entry, std::uint64_t id) { return entry.first < id; });
+    if (it == edges_by_memgraph_id_.end() || it->first != memgraph_id) {
       throw mg_exception::InvalidIDException();
     }
-    return memgraph_to_inner_edge_id_.at(memgraph_id);
+    return it->second;
   }
 
   ///
@@ -388,12 +406,12 @@ class Graph : public GraphView<TSize> {
     out_offsets_.clear();
     in_offsets_.clear();
     incident_offsets_.clear();
-    undirected_.clear();
     nodes_.clear();
     edges_.clear();
     weights_.clear();
     memgraph_to_inner_id_.clear();
     inner_to_memgraph_id_.clear();
+    edges_by_memgraph_id_.clear();
     built_ = false;
   }
 
@@ -408,9 +426,8 @@ class Graph : public GraphView<TSize> {
     inner_to_memgraph_id_.reserve(node_count);
     memgraph_to_inner_id_.reserve(node_count);
     edges_.reserve(edge_count);
-    undirected_.reserve(edge_count);
+    if (weighted_ == Weighted::kYes) weights_.reserve(edge_count);
     inner_to_memgraph_edge_id_.reserve(edge_count);
-    memgraph_to_inner_edge_id_.reserve(edge_count);
   }
 
   /// Puts the view in the form its readers expect, which every builder must do
@@ -424,6 +441,7 @@ class Graph : public GraphView<TSize> {
   void Build() {
     if (built_) return;
     const auto node_count = nodes_.size();
+    const bool undirected = graph_type_ == GraphType::kUndirectedGraph;
 
     out_offsets_.assign(node_count + 1, 0);
     in_offsets_.assign(node_count + 1, 0);
@@ -435,7 +453,7 @@ class Graph : public GraphView<TSize> {
       const auto &edge = edges_[id];
       count(edge.from, out_offsets_);
       count(edge.from, incident_offsets_);
-      if (undirected_[id]) {
+      if (undirected) {
         count(edge.to, out_offsets_);
         count(edge.to, incident_offsets_);
       } else {
@@ -461,12 +479,31 @@ class Graph : public GraphView<TSize> {
       const auto &edge = edges_[id];
       out_neighbours_[out_cursor[edge.from]++] = TNeighbour(edge.to, id);
       incident_edges_[incident_cursor[edge.from]++] = id;
-      if (undirected_[id]) {
+      if (undirected) {
         out_neighbours_[out_cursor[edge.to]++] = TNeighbour(edge.from, id);
         incident_edges_[incident_cursor[edge.to]++] = id;
       } else {
         in_neighbours_[in_cursor[edge.to]++] = TNeighbour(edge.from, id);
       }
+    }
+
+    // An index from storage edge id to the view's own, sorted so it can be
+    // searched, and so two edges claiming one storage id sit next to each
+    // other. A builder reaches each stored edge once, so that means the
+    // builder is wrong, and saying so here costs nothing per edge.
+    edges_by_memgraph_id_.clear();
+    edges_by_memgraph_id_.reserve(inner_to_memgraph_edge_id_.size());
+    for (TSize id = 0; id < inner_to_memgraph_edge_id_.size(); ++id) {
+      edges_by_memgraph_id_.emplace_back(inner_to_memgraph_edge_id_[id], id);
+    }
+    std::sort(edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+      return left.first < right.first;
+    });
+    if (std::adjacent_find(
+            edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+              return left.first == right.first;
+            }) != edges_by_memgraph_id_.end()) {
+      throw mg_exception::LogicException();
     }
 
     // Each slice is ordered so an algorithm can intersect or search two of
@@ -480,6 +517,12 @@ class Graph : public GraphView<TSize> {
   }
 
  private:
+  /// A view that has been filled but not sealed holds no adjacency. Answering
+  /// from it would report a graph with edges as having none, so it refuses.
+  void RequireSealed() const {
+    if (!built_) throw mg_exception::LogicException();
+  }
+
   /// Adjacency order: by neighbour, then by edge, so parallel edges to one
   /// neighbour sit together and the order is total.
   static bool NeighbourLess(const TNeighbour &left, const TNeighbour &right) {
@@ -521,10 +564,6 @@ class Graph : public GraphView<TSize> {
   std::vector<TSize> in_offsets_;
   std::vector<TSize> incident_offsets_;
 
-  // Whether each edge was created as undirected, which decides where it lands
-  // when the arrays are produced.
-  std::vector<bool> undirected_;
-
   std::vector<double> weights_;
 
   std::vector<TNode> nodes_;
@@ -534,9 +573,15 @@ class Graph : public GraphView<TSize> {
   std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_id_;
 
   std::vector<std::uint64_t> inner_to_memgraph_edge_id_;
-  std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_edge_id_;
+  // Storage edge id to the view's own, sorted, produced when the view is
+  // sealed. A map kept per insertion costs an allocation for every edge.
+  std::vector<std::pair<std::uint64_t, TSize>> edges_by_memgraph_id_;
 
+  static constexpr double kDefaultWeight = 1.0;
+
+  GraphType graph_type_;
+  Weighted weighted_ = Weighted::kNo;
   bool built_ = false;
-  bool is_transactional_;
+  bool is_transactional_ = false;
 };
 }  // namespace mg_graph

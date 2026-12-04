@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <cstdlib>
 #include <queue>
 
 #include <gtest/gtest.h>
@@ -56,7 +57,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> GetBridgesBruteforce(mg_gra
     auto new_comp_cnt = CountComponents(*graph);
 
     if (new_comp_cnt > comp_cnt) bridges.emplace_back(from, to);
-    graph->CreateEdge(from, to, mg_graph::GraphType::kUndirectedGraph);
+    graph->CreateEdge(from, to);
   }
   return bridges;
 }
@@ -216,6 +217,25 @@ TEST(Bridges, Performance) {
   const mg_test_utility::Timer timer;
   auto bridges = bridges_alg::GetBridges(*graph);
   ASSERT_TRUE(timer.Elapsed() < std::chrono::seconds(100));
+}
+
+/// Runs the search on a path and exits, so a stack overflow shows up as the
+/// child's signal rather than as a crash of the test suite.
+[[noreturn]] void RunOnALongPath(std::size_t nodes) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> edges;
+  edges.reserve(nodes - 1);
+  for (std::size_t i = 0; i + 1 < nodes; ++i) edges.emplace_back(i, i + 1);
+  const auto graph = mg_generate::BuildGraph(nodes, edges, mg_graph::GraphType::kUndirectedGraph);
+
+  const auto bridges = bridges_alg::GetBridges(*graph);
+  // Every edge of a path is a bridge.
+  std::exit(bridges.size() == nodes - 1 ? 0 : 2);
+}
+
+TEST(Bridges, SurvivesALongPath) {
+  // The depth-first search goes as deep as the graph is long, so a path is the
+  // worst case for it.
+  EXPECT_EXIT(RunOnALongPath(200000), ::testing::ExitedWithCode(0), "");
 }
 
 int main(int argc, char **argv) {
