@@ -20,6 +20,22 @@ class SymbolTable;
 namespace memgraph::query::plan {
 
 class LogicalOperator;
+class ExpandVariable;
+
+/// Whether @p expansion's filter lambda leaves a pruning BFS able to check every arrival of the
+/// closed walk it settles the source over. An arrival is an edge together with the vertex crossing
+/// it led to, which is the pair a filter lambda is handed and admits or rejects.
+///
+/// Crossing edges either way, that walk doubles back along the branch it met, crossing each of
+/// that branch's edges towards the vertex at its other end. So it makes arrivals the forward
+/// search never checked, the last of them at the source, which nothing checks anywhere. A lambda
+/// reading the inner node rejects one of those and the walk no longer stands; a lambda reading
+/// only the inner edge and the row holds the value the search admitted the edge on, and it does.
+/// Following edges one way doubles back along nothing, so any lambda is safe there.
+///
+/// Only a rewrite holds the symbol table this needs, so the cursor asserts it rather than
+/// settling it.
+bool FilterLambdaPermitsPruning(ExpandVariable const &expansion, SymbolTable const &symbol_table);
 
 /// Marks the variable-length expansions a pruning BFS may replace. Which of the
 /// two runs is settled by the cursor, the only one that can read the bound, so a
