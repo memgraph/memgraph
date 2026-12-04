@@ -150,6 +150,29 @@ TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
   EXPECT_EQ(directed.InNeighbours(1).size(), 1U);
 }
 
+TEST(GraphView, RefusesAQuestionItWasNotAskedToLookUp) {
+  // Sealing builds an index only for a question the caller said it would ask,
+  // so a caller that asks anyway has to be told. Answering from the empty array
+  // would say the edge does not exist.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(10);
+  graph.CreateNode(20);
+  graph.CreateEdge(10, 20, 700);
+  graph.Build();
+
+  EXPECT_THROW(graph.GetInnerEdgeId(700), mg_exception::LogicException);
+  EXPECT_THROW(graph.IncidentEdges(0), mg_exception::LogicException);
+
+  mg_graph::Graph<> asked(mg_graph::GraphType::kUndirectedGraph);
+  asked.CreateNode(10);
+  asked.CreateNode(20);
+  asked.CreateEdge(10, 20, 700);
+  asked.Build({.incident_edges = true, .edges_by_storage_id = true});
+
+  EXPECT_EQ(asked.GetInnerEdgeId(700), 0U);
+  EXPECT_EQ(asked.IncidentEdges(0).size(), 1U);
+}
+
 TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
   mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
   graph.CreateNode(10);
