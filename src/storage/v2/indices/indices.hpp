@@ -40,7 +40,7 @@ class Storage;
 struct delta_container;
 
 struct Indices {
-  Indices(const Config &config, StorageMode storage_mode, utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+  Indices(const Config &config, utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
           metrics::GaugeHandle active_label_indices = {}, metrics::GaugeHandle active_label_property_indices = {},
           metrics::GaugeHandle active_edge_type_indices = {},
           metrics::GaugeHandle active_edge_type_property_indices = {},
