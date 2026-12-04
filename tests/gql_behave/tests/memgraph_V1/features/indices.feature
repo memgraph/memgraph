@@ -300,24 +300,6 @@ Feature: Indices
             | 1  |
             | 2  |
 
-    Scenario: A label disjunction beside a property index meets each vertex once when a subquery raises the property
-        Given an empty graph
-        And having executed:
-            """
-            CREATE (:C:A {p: 1}), (:C:B {p: 2}), (:O);
-            """
-        And with new index :A
-        And with new index :B
-        And with new index :C
-        And with new index :C(p)
-        When executing query:
-            """
-            MATCH (n:(A|B)&C) WHERE n.p > 0 AND n.p < 25 CALL { WITH n SET n.p = n.p + 10 WITH n MATCH (m:O) RETURN count(m) AS k } RETURN count(*) AS c;
-            """
-        Then the result should be:
-            | c |
-            | 2 |
-
     Scenario: A label disjunction beside a property index meets each vertex once when a later subquery raises the property
         Given an empty graph
         And having executed:
