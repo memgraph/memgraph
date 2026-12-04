@@ -341,7 +341,9 @@ def local_efficiency(ctx: mgp.ProcCtx) -> mgp.Record(local_efficiency=float):
 # networkx.algorithms.efficiency_measures.global_efficiency
 @mgp.read_proc
 def global_efficiency(ctx: mgp.ProcCtx) -> mgp.Record(global_efficiency=float):
-    return mgp.Record(global_efficiency=nx.global_efficiency(MemgraphMultiGraph(ctx=ctx)))
+    # Efficiency over a graph with fewer than two nodes is a whole zero rather
+    # than a fraction, and the field holds a fraction.
+    return mgp.Record(global_efficiency=float(nx.global_efficiency(MemgraphMultiGraph(ctx=ctx))))
 
 
 # networkx.algorithms.euler.is_eulerian
@@ -430,7 +432,9 @@ def pagerank(
 def jaccard_coefficient(
     ctx: mgp.ProcCtx, ebunch: mgp.Nullable[mgp.List[mgp.List[mgp.Vertex]]] = None
 ) -> mgp.Record(u=mgp.Vertex, v=mgp.Vertex, coef=float):
-    return [mgp.Record(u=u, v=v, coef=c) for u, v, c in nx.jaccard_coefficient(MemgraphGraph(ctx=ctx), ebunch)]
+    # A pair of nodes with no neighbours between them scores a whole zero
+    # rather than a fraction, and the field holds a fraction.
+    return [mgp.Record(u=u, v=v, coef=float(c)) for u, v, c in nx.jaccard_coefficient(MemgraphGraph(ctx=ctx), ebunch)]
 
 
 # networkx.algorithms.lowest_common_ancestors.lowest_common_ancestor
