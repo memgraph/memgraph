@@ -1529,40 +1529,52 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return best_group;
   }
 
-  // Beside a label disjunction, seek only if it costs less than the scan built without it (label scan, else OR-group
-  // union, either replaced by a cheaper vertex-property scan), or ties and narrows the index. More hints win first.
-  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const Symbol &symbol,
-                              const std::unordered_set<Symbol> &bound_symbols,
-                              const std::unordered_set<LabelIx> &labels,
-                              const std::vector<std::vector<LabelIx>> &or_labels,
-                              std::optional<int64_t> vertex_prop_count, bool at_expansion) {
-    auto const seek_label = GetLabel(seek.label);
-    int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
-    // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
-    // A parallel IN seek builds index chunks and hands them to every worker once per list element.
-    auto const parallel_in =
-        seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
-          return filter.property_filter->type_ == PropertyFilter::Type::IN;
-        });
-    if (seek_hints == 0 && (at_expansion || parallel_in)) return false;
+  // The scan FindBestScanByIndex builds without the seek: the best label scan, else the OR-group union, either
+  // replaced by a vertex-property scan of vertex_prop_count rows when that is cheaper.
+  struct ScanWithoutSeek {
+    const Symbol &symbol;
+    const std::unordered_set<Symbol> &bound_symbols;
+    const std::unordered_set<LabelIx> &labels;
+    const std::vector<std::vector<LabelIx>> &or_labels;
+    std::optional<int64_t> vertex_prop_count;
+  };
+
+  // Beside a label disjunction an unhinted seek can be vetoed; a seek that is not must beat the scan without it.
+  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const ScanWithoutSeek &scan, bool at_expansion) {
+    int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, GetLabel(seek.label), seek.properties) ? 1 : 0;
+    if (seek_hints == 0 && SeekIsVetoed(seek, at_expansion)) return false;
+    return SeekCostsLess(seek, seek_hints, scan);
+  }
+
+  // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
+  // A parallel IN seek builds index chunks and hands them to every worker once per list element.
+  bool SeekIsVetoed(const LabelPropertyIndex &seek, bool at_expansion) const {
+    return at_expansion || (seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &f) {
+                              return f.property_filter->type_ == PropertyFilter::Type::IN;
+                            }));
+  }
+
+  // Whether the seek costs less than the scan without it, or ties and narrows the index. More hints win first,
+  // as in FindBestIndexGroup.
+  bool SeekCostsLess(const LabelPropertyIndex &seek, int64_t seek_hints, const ScanWithoutSeek &scan) {
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
-    int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
+    int64_t const seek_count = db_->VerticesCount(GetLabel(seek.label), seek.properties);
     // IS NOT NULL reads the whole index: on a tie it reads as many rows as the scan, each one dearer.
     bool const narrows = !std::ranges::all_of(seek.filters, [](FilterInfo const &filter) {
       return filter.property_filter->type_ == PropertyFilter::Type::IS_NOT_NULL;
     });
     auto const seek_wins = [&](int64_t hints, int64_t count) {
-      if (vertex_prop_count && *vertex_prop_count < count) count = *vertex_prop_count;
+      if (scan.vertex_prop_count && *scan.vertex_prop_count < count) count = *scan.vertex_prop_count;
       if (seek_hints != hints) return seek_hints > hints;
       return seek_count < count || (narrows && seek_count == count);
     };
-    if (!labels.empty()) {
-      if (auto const label = FindBestLabelIndex(labels)) {
+    if (!scan.labels.empty()) {
+      if (auto const label = FindBestLabelIndex(scan.labels)) {
         auto const label_id = GetLabel(*label);
         return seek_wins(index_hints_.HasLabelIndex(db_, label_id) ? 1 : 0, db_->VerticesCount(label_id));
       }
     }
-    auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels);
+    auto const group = FindBestIndexGroup(scan.symbol, scan.bound_symbols, scan.or_labels);
     if (!group.indices.empty()) return seek_wins(group.num_of_index_hints, group.vertex_count);
     // No label or group index to scan: seek_wins folds in the vertex-property scan, else the scan reads every vertex.
     return seek_wins(0, std::numeric_limits<int64_t>::max());
@@ -2059,13 +2071,16 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
         (or_labels.empty() ||
          (seek_policy_.allow_or_label_property_seek &&
-          SeekBeatsScanWithoutIt(*found_index,
-                                 node_symbol,
-                                 bound_symbols,
-                                 labels,
-                                 or_labels,
-                                 vertex_prop_result ? std::optional{vertex_prop_result->estimated_count} : std::nullopt,
-                                 expansion_end || ExpansionMeetsNode(node_symbol))))) {
+          SeekBeatsScanWithoutIt(
+              *found_index,
+              ScanWithoutSeek{.symbol = node_symbol,
+                              .bound_symbols = bound_symbols,
+                              .labels = labels,
+                              .or_labels = or_labels,
+                              .vertex_prop_count = vertex_prop_result
+                                                       ? std::optional{vertex_prop_result->estimated_count}
+                                                       : std::nullopt},
+              expansion_end || ExpansionMeetsNode(node_symbol))))) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
