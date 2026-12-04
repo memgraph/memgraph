@@ -3571,6 +3571,39 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"), "Properties can only be set on edges and vertices.");
 }
 
+// `SET n += <map>` names its keys by its own rules, which accept the empty name that `SET n[k]` rejects. Both
+// resolve a name to an id once per cursor and reuse it for later rows.
+TYPED_TEST(InterpreterTest, SetPropertiesAcceptsAMapKeyThatADynamicKeyRejects) {
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2})");
+
+  EPV::map_t property_map{};
+  property_map[""] = EPV(std::string("empty"));
+  this->Interpret("MATCH (n:A) SET n += $prop", {{"prop", EPV(property_map)}});
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n[''] AS under_empty_name ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "empty");
+  EXPECT_EQ(stream.GetResults()[1][0].ValueString(), "empty");
+}
+
+// One cursor resolves a key for many rows, and each row writes the value its own input produced.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyRepeatedAcrossRows) {
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2}), (:A {id: 3})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k SET n[k] = n.id * 10");
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n.written AS written ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 3U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 10);
+  EXPECT_EQ(stream.GetResults()[1][0].ValueInt(), 20);
+  EXPECT_EQ(stream.GetResults()[2][0].ValueInt(), 30);
+
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k REMOVE n[k]");
+  auto after = this->Interpret("MATCH (n:A) RETURN n.written AS written");
+  ASSERT_EQ(after.GetResults().size(), 3U);
+  for (const auto &row : after.GetResults()) EXPECT_EQ(row[0].type(), memgraph::communication::bolt::Value::Type::Null);
+}
+
 // A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
 TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
