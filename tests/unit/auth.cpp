@@ -2733,6 +2733,18 @@ TEST(AuthWithFineGrainedTest, MultipleMatchingModesOnSameLabel) {
   ASSERT_EQ(perms.Has(std::array{"Employee"s}, kVertexLabelUpdatePermissions), PermissionLevel::GRANT);
 }
 
+// An EXACTLY rule compares sizes, so a permission check must name each label once.
+TEST(AuthWithFineGrainedDeathTest, PermissionCheckRefusesARepeatedLabel) {
+  memgraph::license::global_license_checker.EnableTesting();
+  FineGrainedAccessPermissions labels;
+  labels.Grant({"A"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  EXPECT_DEBUG_DEATH((void)labels.Has(std::array{"A"s, "A"s}, FineGrainedPermission::CREATE), "");
+
+  memgraph::auth::PropertyAccessPermissions properties;
+  properties.Grant({"A"}, "p", PropertyPermissionType::READ, MatchingMode::EXACTLY);
+  EXPECT_DEBUG_DEATH((void)properties.Has(std::array{"A"s, "A"s}, "p", PropertyPermissionType::READ), "");
+}
+
 TEST(AuthWithFineGrainedTest, MultipleExactlyRulesForSamePermission) {
   FineGrainedAccessPermissions perms;
 
