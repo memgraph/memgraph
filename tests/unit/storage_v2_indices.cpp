@@ -102,7 +102,6 @@ class IndexTest : public testing::Test {
 
   void TearDown() override { this->storage.reset(nullptr); }
 
-  const std::string testSuite = "storage_v2_indices";
   memgraph::storage::Config config_;
 
  public:

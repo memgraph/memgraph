@@ -37,7 +37,6 @@ static constexpr memgraph::storage::TextSearchConfig default_config{.limit = 10}
 
 class TextIndexTest : public testing::Test {
  public:
-  static constexpr std::string_view testSuite = "text_search";
   std::unique_ptr<Storage> storage;
 
   void SetUp() override { storage = std::make_unique<InMemoryStorage>(); }

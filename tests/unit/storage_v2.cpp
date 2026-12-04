@@ -43,7 +43,6 @@ class StorageV2Test : public testing::Test {
 
   void TearDown() override { store.reset(nullptr); }
 
-  const std::string testSuite = "storage_v2";
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> store;
 };

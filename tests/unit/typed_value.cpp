@@ -45,8 +45,6 @@ using enum memgraph::storage::CoordinateReferenceSystem;
 template <typename StorageType>
 class AllTypesFixture : public testing::Test {
  protected:
-  const std::string testSuite = "typed_value";
-
   std::vector<TypedValue> values_;
   memgraph::storage::Config config_{memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config_)};

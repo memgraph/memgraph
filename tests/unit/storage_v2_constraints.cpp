@@ -40,8 +40,6 @@ using testing::UnorderedElementsAre;
 template <typename StorageType>
 class ConstraintsTest : public testing::Test {
  public:
-  const std::string testSuite = "storage_v2_constraints";
-
   explicit ConstraintsTest(bool delta_on_identical_property_update = true) {
     /// TODO: andi How to make this better? Because currentlly for every test changed you need to create a configuration
     config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};

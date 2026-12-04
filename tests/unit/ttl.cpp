@@ -176,7 +176,6 @@ class TTLFixture : public ::testing::Test {
   bool RunEdgeTTL() const { return db_->config().salient.items.properties_on_edges; }
 
  protected:
-  const std::string testSuite = "ttl";
   std::filesystem::path data_directory_{GetCleanDataDirectory()};
   memgraph::storage::Config config{
       [&]() {

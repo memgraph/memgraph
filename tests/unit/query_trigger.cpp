@@ -100,8 +100,6 @@ class MockQueryUser : public memgraph::query::QueryUserOrRole {
 };
 }  // namespace
 
-const std::string testSuite = "query_trigger";
-
 template <typename StorageType>
 class TriggerContextTest : public ::testing::Test {
  public:

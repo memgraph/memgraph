@@ -106,7 +106,6 @@ class StreamsTestFixture : public ::testing::Test {
   StreamsTestFixture() { ResetStreamsObject(); }
 
  protected:
-  const std::string testSuite = "query_streams";
   std::filesystem::path data_directory_{GetCleanDataDirectory()};
   KafkaClusterMock mock_cluster_{std::vector<std::string>{kTopicName}};
   // Though there is a Streams object in interpreter context, it makes more sense to use a separate object to test,

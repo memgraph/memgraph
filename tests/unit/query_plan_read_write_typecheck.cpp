@@ -30,7 +30,6 @@ using RWType = ReadWriteTypeChecker::RWType;
 template <typename StorageType>
 class ReadWriteTypeCheckTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "query_plan_read_write_typecheck";
   AstStorage storage;
   SymbolTable symbol_table;
 

@@ -69,8 +69,6 @@ struct CppApiTestFixture : public ::testing::Test {
     }
   }
 
-  const std::string testSuite = "cpp_api";
-
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> storage{new StorageType(config)};
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
