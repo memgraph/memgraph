@@ -222,13 +222,15 @@ struct RefineScratch {
   std::vector<double> edge_weights;
   std::vector<std::uint64_t> neighbor_communities;
   std::vector<double> probability_of_merging;
+  std::vector<double> candidate_delta;
 
   RefineScratch(std::size_t communities, std::size_t largest_degree)
       : external_edge_weight(communities, 0.0),
         visited(communities, 0),
         edge_weights(communities, 0.0),
         neighbor_communities(largest_degree, 0),
-        probability_of_merging(largest_degree, 0.0) {}
+        probability_of_merging(largest_degree, 0.0),
+        candidate_delta(largest_degree, 0.0) {}
 };
 
 void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const Partitions &original_partitions,
@@ -239,6 +241,7 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
   auto &visited = scratch.visited;
   auto &edge_weights = scratch.edge_weights;
   auto &probability_of_merging = scratch.probability_of_merging;
+  auto &candidate_delta = scratch.candidate_delta;
   double subset_weight = 0;
 
   const auto &subset_community = original_partitions.communities[subset];
@@ -291,10 +294,14 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
         }
       }
 
-      // it's important that this goes from 0 to neighbor_communities.size() because we need to update first
-      // neighbor_communities.size() elements of probability_of_merging
+      // What each candidate community is worth, and the best of them. Nothing
+      // is exponentiated yet: a gain of more than about seven, which an
+      // ordinary graph reaches, overflows exp(gain / theta) at the usual theta
+      // and every weight becomes infinite together, which is how theta came to
+      // make no difference.
       for (auto j = 0; j < number_of_neighbor_communities; j++) {
         const auto neighbor_community = neighbor_communities[j];
+        candidate_delta[j] = 0.0;
         if (!refined_partitions.communities[neighbor_community].empty()) {
           // check if the community is a well connected community
           // C - current community, S - subset
@@ -306,10 +313,7 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
           const auto right_term = gamma * neighbor_community_weight * (subset_weight - neighbor_community_weight);
           if (external_edge_weight[neighbor_community] >= right_term) {
             const auto delta = edge_weights[neighbor_community] - gamma * node_weight * neighbor_community_weight;
-
-            if (delta > 0.0) {
-              total_cum_sum += std::exp(delta / theta);
-            }
+            candidate_delta[j] = delta;
 
             if (delta > max_delta) {
               max_delta = delta;
@@ -317,13 +321,24 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
             }
           }
         }
-        // Every slot carries the running total, including the communities that
-        // were passed over, so that a draw against it cannot land on a stale
-        // one left by an earlier node.
-        probability_of_merging[j] = total_cum_sum;
         edge_weights[neighbor_community] = 0.0;
         visited[neighbor_community] = 0;
       }
+
+      // Now the weights, measured against the best candidate rather than from
+      // zero. A draw is made on the ratios between them, so taking the same
+      // amount off every gain leaves the draw alone and keeps the largest
+      // weight at one.
+      //
+      // Every slot carries the running total, including the candidates worth
+      // nothing, so that a draw cannot land on a total an earlier node left.
+      for (auto j = 0; j < number_of_neighbor_communities; j++) {
+        if (candidate_delta[j] > 0.0) {
+          total_cum_sum += std::exp((candidate_delta[j] - max_delta) / theta);
+        }
+        probability_of_merging[j] = total_cum_sum;
+      }
+
       if (total_cum_sum > 0.0 && total_cum_sum < MAX_DOUBLE) {
         std::uniform_real_distribution<double> dis(0, total_cum_sum);
         const auto random_number = dis(rng);
@@ -539,29 +554,31 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
     }
   }
 
-  new_community_id = 0;
+  // Each community that survived the refinement becomes one node of the new
+  // graph, and the new graph starts out partitioned the way the graph it came
+  // from was before the refinement split it. So each new node joins whichever
+  // community the nodes it stands for were in.
+  //
+  // Which community that is comes from a node the community holds, not from its
+  // number: a community's number is the number of the node it grew from, and
+  // that node may since have moved elsewhere.
   new_partitions.communities.reserve(remapped_communities.size());
-  new_partitions.community_id.resize(graph.Size(), 0);
+  new_partitions.community_id.assign(new_community_id, 0);
 
-  // create new partitions -> communities that are a subset of the original community are added to the new partitions as
-  // a part of the same community
-  for (const auto &community_list : original_partitions.communities) {
-    bool new_community_created = false;
-    for (const auto &community_id : community_list) {
-      // if community was added to remapped communities that means it wasn't empty
-      const auto remapped_community_id = old_community_to_new_community[community_id];
-      if (remapped_community_id != kNoNewCommunity) {
-        if (!new_community_created) {
-          new_partitions.communities.emplace_back();
-          new_community_created = true;
-        }
-        new_partitions.communities[new_community_id].push_back(remapped_community_id);
-        new_partitions.community_id[remapped_community_id] = new_community_id;
-      }
+  std::vector<std::uint64_t> where_it_belongs(original_partitions.communities.size(), kNoNewCommunity);
+  for (std::uint64_t old_community = 0; old_community < refined_partitions.communities.size(); ++old_community) {
+    const auto &members = refined_partitions.communities[old_community];
+    if (members.empty()) continue;
+
+    const auto new_node = old_community_to_new_community[old_community];
+    const auto belongs_to = original_partitions.GetCommunityForNode(members.front());
+    if (where_it_belongs[belongs_to] == kNoNewCommunity) {
+      where_it_belongs[belongs_to] = new_partitions.communities.size();
+      new_partitions.communities.emplace_back();
     }
-    if (new_community_created) {
-      new_community_id++;
-    }
+    const auto new_community = where_it_belongs[belongs_to];
+    new_partitions.communities[new_community].push_back(new_node);
+    new_partitions.community_id[new_node] = new_community;
   }
 
   future.wait();
@@ -690,6 +707,26 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
     if (number_of_iterations >= max_iterations) {
       done = true;
     }
+  }
+
+  // One last level, saying which community the search settled each of the
+  // remaining nodes in. Every level before this one says which node of the
+  // level above a node became, which is the shape of the aggregation rather
+  // than an answer: the loop always ends without aggregating, so without this
+  // the reported answer would be the grouping the last refinement split the
+  // graph into and not the one the search converged on.
+  {
+    std::vector<std::uint64_t> settled(partitions.communities.size(), 0);
+    std::uint64_t next = 0;
+    for (std::uint64_t community = 0; community < partitions.communities.size(); ++community) {
+      if (!partitions.communities[community].empty()) settled[community] = next++;
+    }
+    intermediary_communities.emplace_back();
+    auto &last = intermediary_communities[intermediary_communities.size() - 2];
+    for (std::uint64_t node = 0; node < last.size(); ++node) {
+      last[node] = settled[partitions.GetCommunityForNode(node)];
+    }
+    intermediary_communities.back().assign(next, 0);
   }
 
   return intermediary_communities;
