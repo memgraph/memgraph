@@ -63,6 +63,7 @@
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
+#include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/scoped_profile.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/module.hpp"
@@ -3298,8 +3299,13 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
 
  private:
   UniqueCursorPtr Choose(Frame &frame, ExecutionContext &context) {
-    if (BoundPermitsPruning(frame, context))
+    if (BoundPermitsPruning(frame, context)) {
+      // Whatever marked this expansion owed it a filter lambda the pruning walk can check.
+      DMG_ASSERT(FilterLambdaPermitsPruning(self_, context.symbol_table),
+                 "An undirected pruning BFS may not carry a filter lambda that reads the inner "
+                 "node.");
       return MakeUniqueCursorPtr<PruningBFSCursor>(mem_, self_, mem_, metric_handles_);
+    }
     return MakeUniqueCursorPtr<ExpandVariableCursor>(mem_, self_, mem_, metric_handles_);
   }
 
