@@ -106,7 +106,16 @@ void UpdateKatzCentrality(mgp_list *args, mgp_graph *memgraph_graph, mgp_result 
     auto deleted_vertices = mg_utility::GetNodeIDs(mgp::value_get_list(mgp::list_at(args, 2)));
     auto deleted_edges = mg_utility::GetEdgeEndpointIDs(mgp::value_get_list(mgp::list_at(args, 3)));
 
-    auto graph = mg_utility::GetGraphView(memgraph_graph, result, memory, mg_graph::GraphType::kDirectedGraph);
+    // The created edges arrive by their stored ids, which have to be looked up
+    // to say which edges of the view they are.
+    auto graph = mg_utility::GetGraphView(memgraph_graph,
+                                          result,
+                                          memory,
+                                          mg_graph::GraphType::kDirectedGraph,
+                                          false,
+                                          nullptr,
+                                          1.0,
+                                          {.edges_by_storage_id = true});
     std::transform(created_edge_ids.begin(),
                    created_edge_ids.end(),
                    created_edge_ids.begin(),

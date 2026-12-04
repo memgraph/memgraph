@@ -117,7 +117,7 @@ TEST(GraphView, EdgeIdsMapBothWaysForNonContiguousMemgraphIds) {
   graph.CreateNode(30);
   graph.CreateEdge(10, 20, 700);
   graph.CreateEdge(20, 30, 900);
-  graph.Build();
+  graph.Build({.edges_by_storage_id = true});
 
   ASSERT_EQ(graph.Edges().size(), 2U);
   for (const auto memgraph_edge_id : {700U, 900U}) {
@@ -152,6 +152,29 @@ TEST(GraphView, DirectednessBelongsToTheViewNotTheEdge) {
   EXPECT_EQ(directed.InNeighbours(1).size(), 1U);
 }
 
+TEST(GraphView, RefusesAQuestionItWasNotAskedToLookUp) {
+  // Sealing builds an index only for a question the caller said it would ask,
+  // so a caller that asks anyway has to be told. Answering from the empty array
+  // would say the edge does not exist.
+  mg_graph::Graph<> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(10);
+  graph.CreateNode(20);
+  graph.CreateEdge(10, 20, 700);
+  graph.Build();
+
+  EXPECT_THROW(graph.GetInnerEdgeId(700), mg_exception::LogicException);
+  EXPECT_THROW(graph.IncidentEdges(0), mg_exception::LogicException);
+
+  mg_graph::Graph<> asked(mg_graph::GraphType::kUndirectedGraph);
+  asked.CreateNode(10);
+  asked.CreateNode(20);
+  asked.CreateEdge(10, 20, 700);
+  asked.Build({.incident_edges = true, .edges_by_storage_id = true});
+
+  EXPECT_EQ(asked.GetInnerEdgeId(700), 0U);
+  EXPECT_EQ(asked.IncidentEdges(0).size(), 1U);
+}
+
 TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
   // Each stored edge reaches a builder once, so the same storage id arriving
   // twice means the builder is wrong. Saying so when the view is sealed costs
@@ -162,7 +185,7 @@ TEST(GraphView, SealingReportsTheSameStorageEdgeTwice) {
   graph.CreateEdge(10, 20, 700);
   graph.CreateEdge(20, 10, 700);
 
-  EXPECT_THROW(graph.Build(), mg_exception::LogicException);
+  EXPECT_THROW(graph.Build({.edges_by_storage_id = true}), mg_exception::LogicException);
 }
 
 TEST(GraphView, EveryEdgeOfAWeightedViewHasAWeight) {
@@ -258,8 +281,10 @@ TEST(GraphView, AdjacencyIsSortedByNeighbourId) {
   // Edges arrive in whatever order storage iterates them. An algorithm that
   // wants to intersect or search two adjacency lists needs them ordered, and
   // every algorithm that does it itself pays for it again.
-  const auto graph = mg_generate::BuildGraph(
-      5, {{0, 4}, {0, 1}, {0, 3}, {0, 2}, {4, 1}, {4, 0}}, mg_graph::GraphType::kUndirectedGraph);
+  const auto graph = mg_generate::BuildGraph(5,
+                                             {{0, 4}, {0, 1}, {0, 3}, {0, 2}, {4, 1}, {4, 0}},
+                                             mg_graph::GraphType::kUndirectedGraph,
+                                             {.incident_edges = true});
 
   for (const auto &node : graph->Nodes()) {
     std::vector<std::uint64_t> ids;
@@ -273,7 +298,8 @@ TEST(GraphViewLifetime, SpansStayValidWhileTheViewIsUnmodified) {
   // at once, and reading them after further reads, has to stay valid: an
   // algorithm walking two adjacency lists together does exactly this. Run
   // under the address sanitiser for the claim to mean anything.
-  const auto graph = mg_generate::GenRandomGraph(200, 800, mg_graph::GraphType::kUndirectedGraph);
+  const auto graph =
+      mg_generate::GenRandomGraph(200, 800, mg_graph::GraphType::kUndirectedGraph, {.incident_edges = true});
 
   std::vector<std::span<const mg_graph::Neighbour<>>> held;
   held.reserve(graph->Nodes().size());
@@ -349,7 +375,7 @@ TEST(GraphViewDegenerate, EmptyGraph) {
 }
 
 TEST(GraphViewDegenerate, NodesWithoutEdges) {
-  const auto graph = mg_generate::BuildGraph(3, {}, mg_graph::GraphType::kUndirectedGraph);
+  const auto graph = mg_generate::BuildGraph(3, {}, mg_graph::GraphType::kUndirectedGraph, {.incident_edges = true});
 
   for (const auto &node : graph->Nodes()) {
     EXPECT_TRUE(graph->Neighbours(node.id).empty());
