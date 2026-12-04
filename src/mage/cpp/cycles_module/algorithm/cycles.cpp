@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include <map>
+#include <string>
 
 #include <mg_exceptions.hpp>
 #include <mg_graph.hpp>
@@ -160,11 +161,24 @@ void CombineCycles(std::uint32_t mask, const std::vector<std::vector<std::uint64
   }
 }
 
+/// Every cycle is some combination of the graph's independent cycles, and the
+/// search tries all of them, so the work doubles with each independent cycle the
+/// graph has. Past this many there is no answering: a counter of combinations
+/// cannot even hold the number of them, and a search that stops part way gives
+/// a partial answer that reads exactly like a complete one.
+constexpr std::size_t kMostIndependentCyclesWeCanCombine = 32;
+
 void GetCyclesFromFundamentals(const std::vector<std::vector<uint64_t>> &fundamental_cycles,
                                const mg_graph::GraphView<> &graph, std::vector<std::vector<mg_graph::Node<>>> *cycles) {
-  const std::uint32_t size = 1U << fundamental_cycles.size();
-  for (std::uint32_t mask = 1; mask < size; ++mask) {
-    CombineCycles(mask, fundamental_cycles, graph, cycles);
+  if (fundamental_cycles.size() >= kMostIndependentCyclesWeCanCombine) {
+    throw std::runtime_error(
+        "The graph has " + std::to_string(fundamental_cycles.size()) +
+        " independent cycles, and every combination of them is what this procedure goes through, so it can manage " +
+        std::to_string(kMostIndependentCyclesWeCanCombine - 1) + " at most.");
+  }
+  const std::uint64_t size = std::uint64_t{1} << fundamental_cycles.size();
+  for (std::uint64_t mask = 1; mask < size; ++mask) {
+    CombineCycles(static_cast<std::uint32_t>(mask), fundamental_cycles, graph, cycles);
   }
 }
 
