@@ -636,11 +636,9 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
 
   // initialize partitions and leafs of the dendrogram
   partitions = CreateSingletonPartition(graph);
-  intermediary_communities[0].reserve(memgraph_graph.Nodes().size());
-  for (std::uint64_t i = 0; i < memgraph_graph.Nodes().size(); i++) {
-    intermediary_communities[0].push_back(std::make_shared<IntermediaryCommunityId>(
-        IntermediaryCommunityId{.community_id = i, .level = 0, .parent = nullptr}));
-  }
+  // The bottom level holds a slot for every node, filled in when the first
+  // aggregation says which node each becomes.
+  intermediary_communities[0].assign(memgraph_graph.Nodes().size(), 0);
 
   // A node's weight is its degree, so the null model the resolution is measured
   // against is twice the total edge weight rather than the edge count.
@@ -692,13 +690,15 @@ std::vector<std::vector<std::uint64_t>> GetCommunities(const mg_graph::GraphView
   std::mt19937 rng(static_cast<std::mt19937::result_type>(random_seed));
   const auto communities_hierarchy = Leiden(graph, gamma, theta, resolution_parameter, max_iterations, rng);
   if (!communities_hierarchy.empty()) {
-    for (const auto &node : communities_hierarchy[0]) {
+    // Walk upwards from each node. The bottom level is the node itself, so it
+    // is not reported; every level above says which node this one became.
+    for (std::uint64_t node = 0; node < communities_hierarchy[0].size(); ++node) {
       std::vector<std::uint64_t> community_ids;
       community_ids.reserve(communities_hierarchy.size());
-      auto current_community = node->parent;  // we don't need the leaf, since it's the same as the node_id
-      while (current_community != nullptr) {
-        community_ids.push_back(current_community->community_id);
-        current_community = current_community->parent;
+      auto current = node;
+      for (std::size_t level = 0; level + 1 < communities_hierarchy.size(); ++level) {
+        current = communities_hierarchy[level][current];
+        community_ids.push_back(current);
       }
 
       if (community_ids.empty()) {
