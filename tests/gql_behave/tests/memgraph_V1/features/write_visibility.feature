@@ -601,3 +601,41 @@ Feature: Write visibility
       | c |
       | 2 |
       | 2 |
+
+  Scenario: A write clause's own read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      CREATE (:Rec {v: q.b})
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (r:Rec) WHERE r.v = 99
+      RETURN count(r) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  Scenario: An assignment's read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      SET p.seen = q.b
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (n:P) WHERE n.seen = 99
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
