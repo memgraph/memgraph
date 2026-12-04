@@ -180,12 +180,12 @@ namespace impl {
 struct ScanMayMeetWritesChecker : ReadWriteTypeChecker {
   using ReadWriteTypeChecker::PreVisit;
 
-  bool PreVisit(PeriodicCommit & /*op*/) override {
-    UpdateType(RWType::RW);
-    return false;
-  }
+  bool PreVisit(PeriodicCommit & /*op*/) override { return RenewsTheSnapshot(); }
 
-  bool PreVisit(PeriodicSubquery & /*op*/) override {
+  bool PreVisit(PeriodicSubquery & /*op*/) override { return RenewsTheSnapshot(); }
+
+ private:
+  bool RenewsTheSnapshot() {
     UpdateType(RWType::RW);
     return false;
   }
@@ -195,14 +195,10 @@ struct ScanMayMeetWritesChecker : ReadWriteTypeChecker {
 /// cannot see a concurrent commit; a label index entry does not move when a property changes.
 template <class TDbAccessor>
 bool CanSeekBesideLabelDisjunction(LogicalOperator &root, TDbAccessor *db) {
-  if constexpr (requires { db->IsSnapshotStable(); }) {
-    if (!db->IsSnapshotStable()) return false;
-    ScanMayMeetWritesChecker checker;
-    checker.InferRWType(root);
-    return checker.type == ReadWriteTypeChecker::RWType::NONE || checker.type == ReadWriteTypeChecker::RWType::R;
-  } else {
-    return false;
-  }
+  if (!db->IsSnapshotStable()) return false;
+  ScanMayMeetWritesChecker checker;
+  checker.InferRWType(root);
+  return checker.type == ReadWriteTypeChecker::RWType::NONE || checker.type == ReadWriteTypeChecker::RWType::R;
 }
 
 struct HashPair {
@@ -1547,14 +1543,12 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
                               std::optional<int64_t> vertex_prop_count, bool at_expansion) {
     auto const seek_label = GetLabel(seek.label);
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
-    // Expansion cost ignores degree, so a seek at an expansion's end could steer the plan into a dense traversal.
-    if (at_expansion && seek_hints == 0) return false;
+    // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
     // A parallel IN seek builds index chunks and hands them to every worker once per list element.
-    if (parallel_query_ && seek_hints == 0 && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
-          return filter.property_filter->type_ == PropertyFilter::Type::IN;
-        })) {
-      return false;
-    }
+    auto const parallel_in = parallel_query_ && std::ranges::any_of(seek.filters, [](FilterInfo const &filter) {
+                               return filter.property_filter->type_ == PropertyFilter::Type::IN;
+                             });
+    if (seek_hints == 0 && (at_expansion || parallel_in)) return false;
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
     int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
     // IS NOT NULL reads the whole index: on a tie it reads as many rows as the scan, each one dearer.
@@ -1574,7 +1568,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     }
     auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels);
     if (!group.indices.empty()) return seek_wins(group.num_of_index_hints, group.vertex_count);
-    return !vertex_prop_count || seek_wins(0, *vertex_prop_count);
+    // No label or group index to scan: seek_wins folds in the vertex-property scan, else the scan reads every vertex.
+    return seek_wins(0, std::numeric_limits<int64_t>::max());
   }
 
   // Whether an expansion of this query part starts or ends at the node: the variable-start planner may have
@@ -2056,18 +2051,11 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         return ScanByIndexResult{std::move(op), std::move(metadata)};
       }
     }
-    // If a vertex-property index hint is active, try it first — it overrides label+property
-    if (!index_hints_.vertex_property_index_hints_.empty()) {
-      auto hinted = FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
-      if (hinted) return std::move(*hinted);
-    }
-
-    // Try global vertex-property index as fallback — may beat label-only scan. Beside a label disjunction it can
-    // also replace the scan the seek competes with, so it is costed first there.
+    // Global vertex-property index: a hint on it overrides label+property, else it may beat a label-only scan and,
+    // beside a label disjunction, replace the scan the seek competes with.
     auto vertex_prop_result =
-        or_labels.empty()
-            ? std::nullopt
-            : FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
+        FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
+    if (!index_hints_.vertex_property_index_hints_.empty() && vertex_prop_result) return std::move(*vertex_prop_result);
 
     std::optional<LabelPropertyIndex> found_index = FindBestLabelPropertiesIndex(node_symbol, bound_symbols);
     if (found_index &&
@@ -2138,10 +2126,6 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
                                                            view);
       op->index_order_ = found_index->order;
       return ScanByIndexResult{std::move(op), std::move(metadata), has_in};
-    }
-    if (or_labels.empty()) {
-      vertex_prop_result =
-          FindBestVertexPropertyScan(node_symbol, bound_symbols, input, view, metadata, max_vertex_count);
     }
 
     if (!labels.empty()) {
