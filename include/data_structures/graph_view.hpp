@@ -77,8 +77,8 @@ class GraphView {
   /// so a span taken before such a call must not be read after it. A reader
   /// that needs to outlive a mutation has to copy what it needs.
   ///
-  /// Reading adjacency from a view no builder has sealed throws, rather than
-  /// reporting a graph with edges as having none.
+  /// Reading adjacency from a view no builder has sealed throws. Answering
+  /// would report a graph with edges as having none.
   virtual std::span<const TSize> IncidentEdges(TSize node_id) const = 0;
 
   /// Gets neighbour nodes.

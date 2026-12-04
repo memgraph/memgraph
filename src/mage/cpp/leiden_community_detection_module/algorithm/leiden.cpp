@@ -38,24 +38,9 @@ namespace leiden_alg {
 namespace {
 const double MAX_DOUBLE = std::numeric_limits<double>::max();
 
-///
-/// @brief Moves nodes to the best-fitting community based on edge weights and modularity criteria.
-///
-/// This function iteratively evaluates each node in the graph and attempts to move it to a neighboring community
-/// that maximizes its connection strength, as defined by the edge weights and a modularity parameter (gamma).
-/// The process uses a fast approach by shuffling the nodes and visiting them in a randomized order, allowing
-/// for efficient community updates while minimizing the number of redundant calculations. After evaluating
-/// all neighbors, the node is moved to the best community if it results in a better modularity gain.
-///
-/// @param partitions The current partition structure containing communities and their members.
-/// @param graph The graph being analyzed, consisting of nodes and edges.
-/// @param gamma A parameter that influences the modularity calculation during community assignments.
-/// @param resolution_parameter A threshold value that determines the minimum improvement required to move a node.
-/// @return The number of empty communities created during the process.
-///
-/// @note The function modifies the `partitions` structure directly, updating the community assignments of nodes
-/// and maintaining the integrity of the partitioning process.
-///
+/// Moves each node to whichever neighbouring community it gains most by
+/// joining, visiting nodes in a random order. Returns how many communities were
+/// left empty, which is what decides whether the search has settled.
 std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double gamma, double resolution_parameter,
                             std::mt19937 &rng) {
   const auto community_count = partitions.communities.size();
@@ -64,9 +49,8 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
   std::vector<std::uint64_t> neighbor_communities(community_count, 0);
   std::uint64_t number_of_empty_communities = 0;
 
-  // The quality function penalises a community by its total node weight, so a
-  // count of its members will not do: once the graph has been aggregated a
-  // node stands for however many nodes were merged into it.
+  // A community is penalised by its total node weight, not its member count:
+  // after aggregation one node stands for however many were merged into it.
   std::vector<double> community_weight(community_count, 0.0);
   for (std::uint64_t community = 0; community < community_count; ++community) {
     for (const auto member : partitions.communities[community]) {
@@ -74,9 +58,8 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
     }
   }
 
-  // Which nodes are waiting to be looked at is a flag per node rather than a
-  // set of node ids: a node is numbered from zero, so there is nothing to look
-  // up, and a set put a node of its own on the heap for each one that joined.
+  // Nodes are numbered from zero, so a flag each says who is still waiting and
+  // nothing needs looking up.
   std::vector<std::uint64_t> waiting;
   waiting.reserve(graph.Size());
   std::vector<char> is_waiting(graph.Size(), 1);
@@ -85,10 +68,9 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
   }
   std::shuffle(waiting.begin(), waiting.end(), rng);
 
-  // The front of the queue walks forwards rather than the queue shuffling down
-  // on every node. A node can rejoin the queue whenever a neighbour moves, so
-  // the part already dealt with is dropped once it is the greater part, which
-  // holds the queue to about twice the graph however many times nodes rejoin.
+  // A node rejoins the queue whenever a neighbour moves, so the queue keeps
+  // growing as it is consumed. Dropping the consumed part once it is the larger
+  // half holds the queue to about twice the graph, however often nodes rejoin.
   std::size_t next_in_line = 0;
   while (next_in_line < waiting.size()) {
     if (next_in_line > graph.Size() && next_in_line * 2 > waiting.size()) {
@@ -102,7 +84,6 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
 
     std::uint64_t number_of_neighbor_communities = 0;
 
-    // find neighbor communities and calculate edge weights per each community
     for (const auto &[neighbor_id, weight] : graph.Neighbors(node_id)) {
       const auto community_id_of_neighbor = partitions.GetCommunityForNode(neighbor_id);
       if (!visited[community_id_of_neighbor]) {
@@ -112,8 +93,8 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
       edge_weights_per_community[community_id_of_neighbor] += weight;
     }
 
-    // What staying put is worth, measured against the community the node would
-    // leave behind, which does not include the node itself.
+    // What staying put is worth. The community it would leave behind does not
+    // count the node itself.
     const auto node_weight = graph.GetNodeWeight(node_id);
     const auto current_delta = static_cast<double>(edge_weights_per_community[best_community]) -
                                gamma * node_weight * (community_weight[best_community] - node_weight);
@@ -121,7 +102,6 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
     for (std::uint64_t i = 0; i < number_of_neighbor_communities; i++) {
       const auto community_id_of_neighbor = neighbor_communities[i];
 
-      // look only at the neighbors that are not in the same community
       if (community_id_of_neighbor != best_community) {
         const auto delta = edge_weights_per_community[community_id_of_neighbor] -
                            gamma * node_weight * community_weight[community_id_of_neighbor];
@@ -131,13 +111,12 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
         }
       }
 
-      // reset edge weight for the community and mark it as not visited -> important for the next iteration
+      // Left clear for the next node, so neither array is ever walked whole.
       edge_weights_per_community[community_id_of_neighbor] = 0.0;
       visited[community_id_of_neighbor] = 0;
     }
 
     if (current_community != best_community) {
-      // remove the node from the current community
       auto &community = partitions.communities[partitions.GetCommunityForNode(node_id)];
       auto iterator = std::ranges::find(community, node_id);
 
@@ -152,9 +131,7 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
       partitions.communities[best_community].push_back(node_id);
       partitions.community_id[node_id] = best_community;
 
-      // add neighbors to the queue
       for (const auto &[neighbor_id, _] : graph.Neighbors(node_id)) {
-        // if the neighbor is not in the queue and it's not in the same community as the node, add it to the queue
         if (!is_waiting[neighbor_id] && partitions.GetCommunityForNode(neighbor_id) != best_community) {
           waiting.push_back(neighbor_id);
           is_waiting[neighbor_id] = 1;
@@ -166,11 +143,6 @@ std::uint64_t MoveNodesFast(Partitions &partitions, const Graph &graph, double g
   return number_of_empty_communities;
 }
 
-///
-/// @brief Puts all nodes into singleton communities.
-/// @param graph The graph to be partitioned.
-/// @return A partitioning of nodes into singleton communities.
-///
 Partitions CreateSingletonPartition(const Graph &graph) {
   Partitions partitions;
   for (std::uint64_t i = 0; i < graph.Size(); i++) {
@@ -180,43 +152,15 @@ Partitions CreateSingletonPartition(const Graph &graph) {
   return partitions;
 }
 
-///
-/// @brief Creates intermediary communities for the hierarchical structure of communities.
-/// @param partitions Partitions of nodes into communities.
-/// @param node_id The identifier of the node.
-/// @return True if node is in a singleton community, false otherwise.
-///
 bool IsInSingletonCommunity(const Partitions &partitions, std::uint64_t node_id) {
   auto community_id = partitions.GetCommunityForNode(node_id);
   return partitions.communities[community_id].size() == 1;
 }
 
-///
-/// @brief Merges nodes from a specified subset of a partition into new communities based on edge weights and modularity
-/// criteria.
-///
-/// This function refines partitions by considering nodes in the given subset of the graph and attempting to merge them
-/// into neighboring communities. It uses edge weights between communities, modularity criteria, and probabilistic
-/// merging to determine the optimal community for each node. The process ensures that empty communities are tracked,
-/// because they will be used later to determine if the partitioning process should stop.
-///
-/// @param refined_partitions The partition structure to be updated with new community assignments.
-/// @param graph The graph being analyzed, with nodes and edges.
-/// @param subset The index of the community subset currently being processed for node merging.
-/// @param partitions The original partition containing the nodes to be merged.
-/// @param gamma A parameter controlling the influence of community size during merging.
-/// @param theta A parameter used in probabilistic merging to scale the impact of modularity changes.
-/// @param resolution_parameter A threshold used to decide when merging is beneficial.
-/// @param number_of_empty_communities A reference to track how many communities become empty after merging.
-///
-/// @note This function operates on a subset of nodes, updating both the partition and external edge weights to reflect
-/// the new structure.
-///
-/// The working room one pass of refinement needs. Three of these are indexed by
-/// community, so they are as long as there are communities. The other two are
-/// indexed by how many neighbouring communities one node turned out to have,
-/// which no node can exceed its own degree, so they are as long as the largest
-/// degree in the graph rather than as long as the graph.
+/// The working room one pass of refinement needs. Three are indexed by
+/// community. The other three are indexed by how many neighbouring communities
+/// one node turned out to have, which cannot exceed its degree, so the largest
+/// degree sizes them.
 struct RefineScratch {
   std::vector<double> external_edge_weight;
   std::vector<char> visited;
@@ -234,6 +178,8 @@ struct RefineScratch {
         candidate_delta(largest_degree, 0.0) {}
 };
 
+/// Counts the communities left empty, which is what decides whether the search
+/// has settled.
 void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const Partitions &original_partitions,
                       std::uint64_t subset, double gamma, double theta, double resolution_parameter,
                       std::uint64_t &number_of_empty_communities, std::mt19937 &rng, RefineScratch &scratch) {
@@ -272,10 +218,9 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
     const auto current_community = refined_partitions.GetCommunityForNode(node_id);
     const auto node_weight = graph.GetNodeWeight(node_id);
     auto number_of_neighbor_communities = 0;
-    // check if node is in a singleton community (that means it hasn't been moved to a different community yet) and if
-    // node is a well connected node
-    // S - subset, v - node (vertex)
-    // gamma * |v| * (|S| - |v|) -> right term in the equation
+    // A node still on its own has not moved yet, and only one well enough
+    // joined to the subset is worth moving. Writing |x| for the weight of x,
+    // and S for the subset, that second test is gamma * |v| * (|S| - |v|).
     const auto right_term = gamma * node_weight * (subset_weight - node_weight);
     if (IsInSingletonCommunity(refined_partitions, node_id) && external_edge_weight[current_community] >= right_term) {
       auto total_cum_sum = 0.0;
@@ -304,9 +249,7 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
         const auto neighbor_community = neighbor_communities[j];
         candidate_delta[j] = 0.0;
         if (!refined_partitions.communities[neighbor_community].empty()) {
-          // check if the community is a well connected community
-          // C - current community, S - subset
-          // gamma * |C| * (|S| - |C|) -> right term in the equation
+          // The same test for a community: gamma * |C| * (|S| - |C|).
           double neighbor_community_weight = 0.0;
           for (const auto member : refined_partitions.communities[neighbor_community]) {
             neighbor_community_weight += graph.GetNodeWeight(member);
@@ -326,10 +269,9 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
         visited[neighbor_community] = 0;
       }
 
-      // Now the weights, measured against the best candidate rather than from
-      // zero. A draw is made on the ratios between them, so taking the same
-      // amount off every gain leaves the draw alone and keeps the largest
-      // weight at one.
+      // Now the weights, measured down from the best candidate. The draw is on
+      // the ratios between them, so taking the same amount off every gain
+      // leaves the draw alone and holds the largest weight at one.
       //
       // Every slot carries the running total, including the candidates worth
       // nothing, so that a draw cannot land on a total an earlier node left.
@@ -359,15 +301,13 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
       refined_partitions.communities[best_community].push_back(node_id);
       refined_partitions.community_id[node_id] = best_community;
 
-      // remove the node from the current community, note that it is a singleton community
+      // The node is the whole community, so clearing it empties the community.
       refined_partitions.communities[current_community].clear();
       number_of_empty_communities++;
 
-      // update the external edge weight for the new community and edge weights for the communities
       for (const auto &[neighbor_id, weight] : graph.Neighbors(node_id)) {
         const auto neighbor_community = refined_partitions.GetCommunityForNode(neighbor_id);
         if (neighbor_community == subset) {
-          // update external edge weight for the new community
           if (neighbor_community == best_community) {
             external_edge_weight[best_community] -= weight;
           } else {
@@ -380,23 +320,10 @@ void MergeNodesSubset(Partitions &refined_partitions, const Graph &graph, const 
   give_back_the_room();
 }
 
-///
-/// @brief Refines the current partitioning of the graph by attempting to merge nodes between communities.
-///
-/// This function iterates through the current partitions and refines them by merging nodes that belong to communities
-/// larger than one node. It applies the merge operation based on a modularity optimization, influenced by the
-/// parameters gamma, theta, and resolution. The refined partitions are returned, along with the number of empty
-/// communities detected during the process.
-///
-/// @param partitions The current set of partitions representing node communities.
-/// @param graph The graph on which the partitions are being refined.
-/// @param gamma Controls the resolution for modularity optimization; higher values favor smaller communities.
-/// @param theta A parameter influencing the merging of nodes between communities.
-/// @param resolution_parameter A parameter that adjusts the resolution of the communities.
-/// @return A pair containing the refined partitions and the number of empty communities resulting from the refinement.
-///
-/// @note Communities with only one node are ignored during refinement.
-///
+/// Splits each community back apart and lets its members re-merge among
+/// themselves, which is what keeps a community connected. A community holding
+/// one node is left alone. Returns the refined partition and how many
+/// communities were left empty.
 std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_partitions, const Graph &graph,
                                                      double gamma, double theta, double resolution_parameter,
                                                      std::mt19937 &rng) {
@@ -424,42 +351,19 @@ std::pair<Partitions, std::uint64_t> RefinePartition(const Partitions &original_
   return {refined_partitions, number_of_empty_communities};
 }
 
-///
-/// @brief Aggregates the graph by replacing nodes with communities and builds a new partition and adjacency list.
-///
-/// This function remaps the detected communities to form a new graph, where each community is treated as a new node.
-/// The adjacency list is rebuilt to reflect edges between these communities, and the new partitions are created based
-/// on the aggregation of nodes into their respective communities. Additionally, the function updates the intermediary
-/// dendrogram structure for hierarchical community detection.
-///
-/// @param refined_partitions The refined partitions of the graph from a previous iteration.
-/// @param graph The graph being analyzed, whose nodes are aggregated into communities.
-/// @param original_partitions The original partitioning of the graph.
-/// @param intermediary_communities The hierarchical structure of communities, updated with the new level.
-/// @param current_level The current level of the dendrogram hierarchy being built.
-/// @return A pair containing the new partitions and the aggregated graph with communities as nodes.
-///
-/// @note This function leverages parallelism via `std::async` for creating the intermediary communities, as it operates
-///       on data that does not interfere with the main graph processing loop.
-///
+/// Turns each community into a single node and rebuilds the adjacency between
+/// them, recording the level in the dendrogram as it goes. That recording runs
+/// on its own thread, since it touches nothing the aggregation reads.
 std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions, const Graph &graph,
                                             const Partitions &original_partitions, Dendrogram &intermediary_communities,
                                             std::uint64_t current_level) {
   std::vector<std::vector<std::uint64_t>> remapped_communities;  // nodes and communities should go from 0 to n
-  // A community's number before this step runs from zero without gaps, and the
-  // new number is wanted once per node and once per edge, so it is indexed.
-  //
-  // A community left empty by the refinement has no new number, and the places
-  // that ask by node rather than by community rely on being told so: a refined
-  // community keeps the number of the node it grew from, so asking about a node
-  // that is not one of those is how the loop below finds the communities that
-  // survived.
-  //
-  // It is asked by community in one place and by node in another, and the two
-  // counts are not always the same: a partition handed straight on from the
-  // local moving holds one community per community it made, not one per node.
-  // So it is as long as the greater of the two, and a node that is not a
-  // community of its own reads the value meaning none.
+  // Asked by community in one place and by node in another, and the two counts
+  // differ: a partition handed straight on from the local moving holds one
+  // community per community it made, not one per node. So this is as long as
+  // the greater of the two. A refined community keeps the number of the node it
+  // grew from, so a node that is not one of those reads the absent value, and
+  // that is how the loop below finds which communities survived.
   constexpr auto kNoNewCommunity = std::numeric_limits<std::uint64_t>::max();
   std::vector<std::uint64_t> old_community_to_new_community(
       std::max(refined_partitions.communities.size(), graph.Size()), kNoNewCommunity);
@@ -587,52 +491,25 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
   return {new_partitions, aggregated_graph};
 }
 
-///
-/// @brief Checks if all communities are singleton communities.
-/// @param partitions The partitioning of nodes into communities.
-/// @return True if all communities are singleton communities, false otherwise.
-///
 bool AllSingletonCommunities(const Partitions &partitions) {
   return std::ranges::all_of(partitions.communities, [](const auto &community) { return community.size() == 1; });
 }
 
-///
-/// @brief Implements the Leiden community detection algorithm to find hierarchical communities in a graph.
-///
-/// This function takes a graph from Memgraph, converts it to an internal graph representation, and iteratively refines
-/// the partitioning of nodes into communities. The Leiden algorithm is used to move nodes between communities to
-/// optimize modularity and merge them in subsequent steps. The algorithm works on undirected graphs, and it returns a
-/// dendrogram, which represents the hierarchical structure of communities across multiple levels.
-///
-/// The process involves the following steps:
-/// - Initializing each node in its own community (singleton partition).
-/// - Iteratively moving nodes between communities to optimize the modularity function, adjusted by the parameters
-/// gamma,
-///   theta, and resolution.
-/// - Refining the partitions to merge communities inside the same subset (which is a community in the original
-/// partition).
-/// - Creating new levels in the dendrogram as the community structure is aggregated into coarser levels.
-/// - The process stops when all nodes are placed in singleton communities, or when the maximum number of iterations is
-/// reached.
-///
-/// @param memgraph_graph The graph from Memgraph to be analyzed.
-/// @param gamma Controls the resolution of the detected communities; higher values favor smaller communities.
-/// @param theta A parameter influencing community merging, particularly based on edge modularity.
-/// @param resolution_parameter A parameter to adjust the granularity of the communities.
-/// @param max_iterations The maximum number of iterations for the algorithm.
-/// @return A dendrogram representing hierarchical communities, where each level captures a coarser aggregation of
-/// nodes.
-///
+/// Reads the graph as undirected and groups it, starting with every node on its
+/// own and then repeatedly moving nodes between communities, splitting each
+/// community to check it is connected, and collapsing what is left into one
+/// node per community. It gives back a level per collapse, each naming the
+/// community every node of the level below went into. It stops when a pass
+/// moves nothing, or after max_iterations.
 Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, double theta, double resolution_parameter,
                   std::uint64_t max_iterations, std::mt19937 &rng) {
   if (memgraph_graph.Nodes().empty()) {
     return {};
   }
 
-  // With nothing joining the nodes there is no merge to consider, and the only
-  // grouping available puts each node on its own. The bottom level names the
-  // node and the level above names the community it belongs to, which is the
-  // shape a walk up the levels reads.
+  // Nothing joins these nodes, so each is a community of its own. Two levels,
+  // because a reader walks up from the bottom one and needs a level above it to
+  // read the community from.
   if (memgraph_graph.Edges().empty()) {
     Dendrogram each_node_on_its_own(2, std::vector<std::uint64_t>(memgraph_graph.Nodes().size()));
     std::iota(each_node_on_its_own[0].begin(), each_node_on_its_own[0].end(), 0);
@@ -683,8 +560,8 @@ Dendrogram Leiden(const mg_graph::GraphView<> &memgraph_graph, double gamma, dou
   // aggregation says which node each becomes.
   intermediary_communities[0].assign(memgraph_graph.Nodes().size(), 0);
 
-  // A node's weight is its degree, so the null model the resolution is measured
-  // against is twice the total edge weight rather than the edge count.
+  // A node's weight is its degree, so the null model is twice the total edge
+  // weight, not the edge count.
   gamma /= (2.0 * sum_of_weights);
   bool done = false;
   std::uint64_t number_of_iterations = 0;
