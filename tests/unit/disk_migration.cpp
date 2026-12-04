@@ -47,17 +47,24 @@ class DiskMigrationTest : public ::testing::Test {
   std::filesystem::path in_memory_directory =
       std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_target";
 
+  std::filesystem::path elsewhere_directory =
+      std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_elsewhere";
+
   memgraph::storage::Config InMemoryConfig() const {
     memgraph::storage::Config config{};
     config.durability.storage_directory = in_memory_directory;
     return config;
   }
 
-  void SetUp() override { std::filesystem::remove_all(in_memory_directory); }
+  void SetUp() override {
+    std::filesystem::remove_all(in_memory_directory);
+    std::filesystem::remove_all(elsewhere_directory);
+  }
 
   void TearDown() override {
     disk_test_utils::RemoveRocksDbDirs(kTestSuite);
     std::filesystem::remove_all(in_memory_directory);
+    std::filesystem::remove_all(elsewhere_directory);
   }
 };
 
@@ -297,6 +304,26 @@ TEST_F(DatabaseMigrationTest, MigratesAnOnDiskDataDirectoryAndArchivesIt) {
       << "the migrated directory must not be left where it would be migrated again";
   EXPECT_TRUE(std::filesystem::exists(data_directory / "migrated_on_disk_storage" / main_storage_directory.filename()))
       << "the original data must be archived, not deleted";
+}
+
+// The on-disk directories default to paths relative to the working directory. A config whose paths
+// were never re-rooted under its own data directory therefore names whatever the working directory
+// happens to hold, which belongs to no database and must not be migrated into this one.
+TEST_F(DiskMigrationTest, SeesOnlyAnOnDiskGraphInsideItsOwnDataDirectory) {
+  // Shaped like a real database's config: the disk paths re-rooted under the data directory.
+  memgraph::storage::Config contained{};
+  memgraph::storage::UpdatePaths(contained, in_memory_directory);
+  std::filesystem::create_directories(contained.disk.main_storage_directory);
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(contained));
+
+  // A config whose data directory was set but whose disk paths were left behind, so they name a
+  // directory this database does not own.
+  memgraph::storage::Config stray{};
+  stray.durability.storage_directory = in_memory_directory;
+  stray.disk.main_storage_directory = elsewhere_directory / "rocksdb_main_storage";
+  std::filesystem::create_directories(stray.disk.main_storage_directory);
+  EXPECT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(stray))
+      << "a directory outside the data directory is not this database's data";
 }
 
 // A database written by the on-disk storage mode, checked in because that mode no longer exists to

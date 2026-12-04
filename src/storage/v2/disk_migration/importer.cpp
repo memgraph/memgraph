@@ -239,7 +239,19 @@ void ImportSchema(const Config &config, InMemoryStorage &storage, const Persiste
 
 }  // namespace
 
-bool HasOnDiskGraph(const Config &config) { return utils::DirExists(config.disk.main_storage_directory); }
+bool HasOnDiskGraph(const Config &config) {
+  const auto &directory = config.disk.main_storage_directory;
+  if (!utils::DirExists(directory)) return false;
+
+  // Only a directory inside this database's own data directory is its data. The on-disk paths
+  // default to locations relative to the working directory, so a config that set a data directory
+  // without re-rooting them still names whatever that working directory holds, which belongs to no
+  // database. Migrating it would move another process's files and import a graph nobody asked for.
+  const auto root = std::filesystem::weakly_canonical(std::filesystem::absolute(config.durability.storage_directory));
+  const auto relative =
+      std::filesystem::relative(std::filesystem::weakly_canonical(std::filesystem::absolute(directory)), root);
+  return !relative.empty() && relative.native()[0] != '.';
+}
 
 std::filesystem::path Archive(const Config &config) {
   const auto archive = config.durability.storage_directory / kArchiveDirectory;
