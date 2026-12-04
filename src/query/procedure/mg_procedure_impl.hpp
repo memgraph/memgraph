@@ -16,6 +16,7 @@
 
 #include "mg_procedure.h"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -36,6 +37,7 @@
 #include "utils/pmr/map.hpp"
 #include "utils/pmr/string.hpp"
 #include "utils/pmr/vector.hpp"
+#include "utils/static_vector.hpp"
 #include "utils/temporal.hpp"
 #include "utils/variant_helpers.hpp"
 
@@ -838,6 +840,29 @@ struct mgp_graph {
   memgraph::query::ExecutionContext *ctx;
   memgraph::storage::StorageMode storage_mode;
 
+  /// An edge type name of up to 27 bytes, NUL-terminated, and its id.
+  struct NamedEdgeType {
+    std::array<char, 28> name;
+    memgraph::storage::EdgeTypeId id;
+  };
+
+  static constexpr size_t kMaxCachedEdgeTypes = 16;
+  /// static_vector takes a size in bytes: its uint32_t count, then the entries.
+  using EdgeTypeCache =
+      memgraph::utils::static_vector<NamedEdgeType, sizeof(uint32_t) + (kMaxCachedEdgeTypes * sizeof(NamedEdgeType))>;
+  static_assert(EdgeTypeCache::N == kMaxCachedEdgeTypes);
+
+  /// Edge types this graph already resolved by name, so reading many vertices' edges by type looks each name up
+  /// once rather than once per vertex. It lives as long as the graph: one procedure call, or a batched procedure's
+  /// initializer and first batch. Like the rest of the API it is not thread-safe.
+  /// It holds its own copies of the names, inside the graph rather than on the heap: the graph outlives the
+  /// procedure's memory tracking, so a heap allocation would be charged to the procedure's memory limit and never
+  /// credited back. It is set up on first use, so a graph that never reads edges by type does not clear it.
+  std::optional<EdgeTypeCache> edge_type_cache;
+
+  /// The id of the edge type `name` if the database has it, from `edge_type_cache` when it is there.
+  std::optional<memgraph::storage::EdgeTypeId> NameToEdgeTypeIfExists(const char *name);
+
   /// Null for the graph handed to a procedure that declared it needs none.
   [[nodiscard]] memgraph::query::DbAccessor *TryGetImpl() const {
     return std::visit(
@@ -1018,11 +1043,23 @@ struct mgp_edges_iterator {
   };
 
   struct VirtualCursor {
+    /// Set only when the edges were filtered by type; `edges` then refers to it.
+    std::optional<memgraph::utils::pmr::vector<const memgraph::query::VirtualEdge *>> kept;
     std::span<const memgraph::query::VirtualEdge *const> edges;
     std::span<const memgraph::query::VirtualEdge *const>::iterator it;
 
     explicit VirtualCursor(std::span<const memgraph::query::VirtualEdge *const> edges)
         : edges(edges), it(this->edges.begin()) {}
+
+    explicit VirtualCursor(memgraph::utils::pmr::vector<const memgraph::query::VirtualEdge *> kept_edges)
+        : kept(std::move(kept_edges)), edges(*kept), it(this->edges.begin()) {}
+
+    /// `edges` may refer to `kept` beside it, so like RealCursor this stays where it was built.
+    VirtualCursor(VirtualCursor const &) = delete;
+    VirtualCursor(VirtualCursor &&) = delete;
+    VirtualCursor &operator=(VirtualCursor const &) = delete;
+    VirtualCursor &operator=(VirtualCursor &&) = delete;
+    ~VirtualCursor() = default;
   };
 
   using Cursor = std::variant<std::monostate, RealCursor, VirtualCursor>;
