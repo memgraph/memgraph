@@ -105,8 +105,6 @@ class KatzCentralityData {
 KatzCentralityData context;
 /// Attenuation factor
 double alpha{};
-/// Top-k for convergence calculation
-std::uint64_t k{};
 /// Tolerance factor for separation calculation
 double epsilon{};
 
@@ -136,45 +134,26 @@ std::uint64_t MaxDegree(const mg_graph::GraphView<> &graph) {
 ///@return true
 ///@return false
 ///
-bool Converged(std::set<std::uint64_t> &active_nodes, std::uint64_t k, double epsilon) {
-  // Fetch the information about current iteration
-  auto centrality = katz_alg::context.centralities[context.iteration];
-  auto lr = katz_alg::context.lr;
-  auto ur = katz_alg::context.ur;
+bool Converged(const std::set<std::uint64_t> &active_nodes, const double epsilon) {
+  // Read where they sit. Each of these is as long as the graph, this runs once
+  // per iteration, and nothing here changes them.
+  const auto &centrality = katz_alg::context.centralities[context.iteration];
+  const auto &lr = katz_alg::context.lr;
+  const auto &ur = katz_alg::context.ur;
 
-  // TODO: this is controversial decision
-  k = centrality.size();
-
-  // Create a vector of active centralities and their values
   std::vector<std::pair<std::uint64_t, double>> active_centrality;
-  for (auto m : active_nodes) {
+  active_centrality.reserve(active_nodes.size());
+  for (const auto m : active_nodes) {
     active_centrality.emplace_back(m, centrality.at(m));
   }
 
-  // Partially sort the centralities. Keep only the first `k` sorted
-  std::partial_sort(active_centrality.begin(),
-                    active_centrality.begin() + std::min(k, active_centrality.size()),
-                    active_centrality.end(),
-                    [](std::pair<std::uint64_t, double> a, std::pair<std::uint64_t, double> b) -> bool {
-                      return a.second > b.second;
-                    });
+  std::sort(active_centrality.begin(),
+            active_centrality.end(),
+            [](const std::pair<std::uint64_t, double> &a, const std::pair<std::uint64_t, double> &b) {
+              return a.second > b.second;
+            });
 
-  // Erase from set of active nodes if centralities are separated
-  for (std::size_t i = k; i < centrality.size(); i++) {
-    if (ur.at(active_centrality[i].first - epsilon) < lr.at(active_centrality[k - 1].first)) {
-      active_centrality.erase(active_centrality.begin() + i);
-      active_nodes.erase(active_centrality[i].first);
-    }
-  }
-
-  // If the size of active nodes is higher than `k`, algorithm hasn't converged
-  if (active_centrality.size() > k) {
-    return false;
-  }
-
-  // Next step is checking whether the top of the partial list has converged too
-  auto size = std::min(active_centrality.size(), k);
-  for (std::size_t i = 1; i < size; i++) {
+  for (std::size_t i = 1; i < active_centrality.size(); i++) {
     double u = ur.at(active_centrality[i].first);
     double l = lr.at(active_centrality[i - 1].first);
 
@@ -210,7 +189,7 @@ std::vector<std::pair<std::uint64_t, double>> WrapResults() {
 ///
 std::vector<std::pair<std::uint64_t, double>> KatzCentralityLoop(std::set<std::uint64_t> &active_nodes,
                                                                  const mg_graph::GraphView<> &graph, double alpha,
-                                                                 std::uint64_t k, double epsilon, double gamma) {
+                                                                 double epsilon, double gamma) {
   do {
     katz_alg::context.AddIteration(graph);
     auto &iteration = katz_alg::context.iteration;
@@ -233,7 +212,7 @@ std::vector<std::pair<std::uint64_t, double>> KatzCentralityLoop(std::set<std::u
       katz_alg::context.ur[v] = katz_alg::context.centralities[iteration][v] +
                                 pow(alpha, iteration + 1) * katz_alg::context.omegas[iteration][v] * gamma;
     }
-  } while (!Converged(active_nodes, k, epsilon));
+  } while (!Converged(active_nodes, epsilon));
 
   // Transform the resulting global values
   return WrapResults();
@@ -356,7 +335,6 @@ std::vector<std::pair<std::uint64_t, double>> GetKatz(const mg_graph::GraphView<
 std::vector<std::pair<std::uint64_t, double>> SetKatz(const mg_graph::GraphView<> &graph, double alpha,
                                                       double epsilon) {
   katz_alg::alpha = alpha;
-  // katz_alg::k = k;
   katz_alg::epsilon = epsilon;
   katz_alg::context.Init(graph);
 
@@ -373,8 +351,7 @@ std::vector<std::pair<std::uint64_t, double>> SetKatz(const mg_graph::GraphView<
                  std::inserter(katz_alg::context.active_nodes, katz_alg::context.active_nodes.end()),
                  [&graph](mg_graph::Node<> vertex) -> std::uint64_t { return graph.GetMemgraphNodeId(vertex.id); });
 
-  return KatzCentralityLoop(
-      katz_alg::context.active_nodes, graph, katz_alg::alpha, katz_alg::k, katz_alg::epsilon, gamma);
+  return KatzCentralityLoop(katz_alg::context.active_nodes, graph, katz_alg::alpha, katz_alg::epsilon, gamma);
 }
 
 std::vector<std::pair<std::uint64_t, double>> UpdateKatz(
@@ -463,8 +440,7 @@ std::vector<std::pair<std::uint64_t, double>> UpdateKatz(
     katz_alg::context.active_nodes.erase(katz_alg::context.active_nodes.find(v));
   }
 
-  return KatzCentralityLoop(
-      katz_alg::context.active_nodes, graph, katz_alg::alpha, katz_alg::k, katz_alg::epsilon, gamma);
+  return KatzCentralityLoop(katz_alg::context.active_nodes, graph, katz_alg::alpha, katz_alg::epsilon, gamma);
 }
 
 void Reset() { katz_alg::context.Clear(); }

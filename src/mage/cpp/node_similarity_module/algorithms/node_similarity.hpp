@@ -15,15 +15,16 @@
 #include <set>
 #include <unordered_set>
 
+#include <boost/container_hash/hash.hpp>
+
 namespace node_similarity_util {
 
+/// Mixes the two halves, so that a pair and its reverse do not land in one
+/// bucket and neither do two pairs that happen to share an exclusive or.
 struct pair_hash {
   template <class T1, class T2>
   std::size_t operator()(std::pair<T1, T2> const &pair) const {
-    std::size_t h1 = std::hash<T1>()(pair.first);
-    std::size_t h2 = std::hash<T2>()(pair.second);
-
-    return h1 ^ h2;
+    return boost::hash<std::pair<T1, T2>>()(pair);
   }
 };
 
