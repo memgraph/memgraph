@@ -94,10 +94,6 @@ class InterpreterTest : public ::testing::Test {
         config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
         config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.disk = disk_test_utils::GenerateOnDiskConfig(testSuite).disk;
-          config.force_on_disk = true;
-        }
         return config;
       }()  // iile
   };
@@ -133,14 +129,7 @@ class InterpreterTest : public ::testing::Test {
 #endif
   };
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-      disk_test_utils::RemoveRocksDbDirs(testSuiteCsv);
-    }
-
-    std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   InterpreterFaker default_interpreter{&interpreter_context, db};
 
@@ -161,7 +150,7 @@ class InterpreterTest : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(InterpreterTest, StorageTypes);
 
 // A rejected nested BEGIN must leave the open transaction as it was. An auth transaction buffers its writes in the

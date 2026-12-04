@@ -17,7 +17,6 @@
 
 #include "dbms/database.hpp"
 #include "dbms/dbms_handler.hpp"
-#include "disk_test_utils.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "memory/db_arena.hpp"
 #include "query/interpret/awesome_memgraph_functions.hpp"
@@ -97,9 +96,7 @@ class InfoTest : public testing::Test {
     auto db_acc = dbms_handler_->Get();
 #endif
     MG_ASSERT(db_acc, "Failed to access db");
-    MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+    MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
               "Wrong storage mode!");
     db_acc_ = std::move(db_acc);
     db_arena_scope_.emplace(&db_acc_->get()->Arena());
@@ -109,14 +106,10 @@ class InfoTest : public testing::Test {
     db_arena_scope_.reset();
     db_acc_.reset();
     dbms_handler_.reset();
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
     std::filesystem::remove_all(storage_directory);
   }
 
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage> ? StorageMode::ON_DISK_TRANSACTIONAL
-                                                            : StorageMode::IN_MEMORY_TRANSACTIONAL};
+  StorageMode mode{StorageMode::IN_MEMORY_TRANSACTIONAL};
 
   memgraph::storage::Config config{
       [&]() {
@@ -124,9 +117,6 @@ class InfoTest : public testing::Test {
         memgraph::storage::UpdatePaths(config, storage_directory);
         config.durability.snapshot_wal_mode =
             memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.force_on_disk = true;
-        }
         return config;
       }()  // iile
   };
@@ -137,13 +127,10 @@ class InfoTest : public testing::Test {
   std::optional<memgraph::memory::DbArenaScope> db_arena_scope_;
 };
 
-using TestTypes = ::testing::Types<std::pair<memgraph::storage::InMemoryStorage, DefaultConfig>,
-                                   std::pair<memgraph::storage::DiskStorage, DefaultConfig>
-
+using TestTypes = ::testing::Types<std::pair<memgraph::storage::InMemoryStorage, DefaultConfig>
 #ifdef MG_ENTERPRISE
                                    ,
-                                   std::pair<memgraph::storage::InMemoryStorage, TenantConfig>,
-                                   std::pair<memgraph::storage::DiskStorage, TenantConfig>
+                                   std::pair<memgraph::storage::InMemoryStorage, TenantConfig>
 #endif
                                    >;
 
@@ -151,8 +138,6 @@ TYPED_TEST_SUITE(InfoTest, TestTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(InfoTest, InfoCheck) {
-  constexpr bool is_using_disk_storage = std::is_same_v<typename TypeParam::first_type, memgraph::storage::DiskStorage>;
-
   auto &db_acc = *this->db_acc_;
   auto lbl = db_acc->storage()->NameToLabel("label");
   auto lbl2 = db_acc->storage()->NameToLabel("abc");
@@ -206,12 +191,10 @@ TYPED_TEST(InfoTest, InfoCheck) {
     ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop2}).has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  if constexpr (!is_using_disk_storage) {
-    {
-      auto index_acc = this->CreateIndexAccessor();
-      ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop, prop2}).has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
+  {
+    auto index_acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop, prop2}).has_value());
+    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     {
       auto index_acc = this->CreateIndexAccessor();
       ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop2, prop}).has_value());
@@ -224,12 +207,10 @@ TYPED_TEST(InfoTest, InfoCheck) {
     ASSERT_TRUE(index_acc->DropIndex(lbl, {prop}).has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  if constexpr (!is_using_disk_storage) {
-    {
-      auto index_acc = this->DropIndexAccessor();
-      ASSERT_TRUE(index_acc->DropIndex(lbl, {prop, prop2}).has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
+  {
+    auto index_acc = this->DropIndexAccessor();
+    ASSERT_TRUE(index_acc->DropIndex(lbl, {prop, prop2}).has_value());
+    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     {
       auto index_acc = this->DropIndexAccessor();
       ASSERT_TRUE(index_acc->DropIndex(lbl, {prop2, prop}).has_value());

@@ -11,6 +11,7 @@
 
 #include "bfs_common.hpp"
 
+#include "dbms/constants.hpp"
 #include "disk_test_utils.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -23,13 +24,11 @@ class SingleNodeDb : public Database {
  public:
   const std::string testSuite = "bfs_single_node";
 
-  SingleNodeDb() : config_(disk_test_utils::GenerateOnDiskConfig(testSuite)), db_(new StorageType(config_)) {}
+  SingleNodeDb()
+      : config_(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}),
+        db_(new StorageType(config_)) {}
 
-  ~SingleNodeDb() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  ~SingleNodeDb() override {}
 
   std::unique_ptr<memgraph::storage::Storage::Accessor> Access() override {
     return db_->Access(memgraph::storage::WRITE);

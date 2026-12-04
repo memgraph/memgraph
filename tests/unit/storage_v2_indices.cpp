@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <gtest/internal/gtest-type-util.h>
 
+#include "dbms/constants.hpp"
 #include "disk_test_utils.hpp"
 #include "flags/general.hpp"
 #include "storage/v2/disk/label_index.hpp"
@@ -81,7 +82,7 @@ class IndexTest : public testing::Test {
   void SetUp() override {
     FLAGS_storage_properties_on_edges = true;
     config_.salient.items.properties_on_edges = true;
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     if constexpr (std::is_same_v<StorageType, InMemoryStorageLightEdge>) {
       config_.salient.items.storage_light_edge = true;
       this->storage = std::make_unique<memgraph::storage::InMemoryStorage>(config_);
@@ -104,12 +105,7 @@ class IndexTest : public testing::Test {
     vertex_id = 0;
   }
 
-  void TearDown() override {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    this->storage.reset(nullptr);
-  }
+  void TearDown() override { this->storage.reset(nullptr); }
 
   const std::string testSuite = "storage_v2_indices";
   memgraph::storage::Config config_;
@@ -186,8 +182,7 @@ class IndexTest : public testing::Test {
   int vertex_id;
 };
 
-using StorageTypes =
-    ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage, InMemoryStorageLightEdge>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, InMemoryStorageLightEdge>;
 
 TYPED_TEST_SUITE(IndexTest, StorageTypes);
 

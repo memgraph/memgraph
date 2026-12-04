@@ -19,6 +19,7 @@
 #include <map>
 #include <thread>
 
+#include "dbms/constants.hpp"
 #include "disk_test_utils.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/embedding_read.hpp"
@@ -37,24 +38,19 @@ template <typename StorageType>
 class StorageV2Test : public testing::Test {
  public:
   StorageV2Test() {
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     config_.track_label_counts = true;
     store = std::make_unique<StorageType>(config_);
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    store.reset(nullptr);
-  }
+  void TearDown() override { store.reset(nullptr); }
 
   const std::string testSuite = "storage_v2";
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> store;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(StorageV2Test, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)

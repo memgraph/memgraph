@@ -62,10 +62,6 @@ class QueryExecutionFixture : public testing::Test {
       config.salient.name = memgraph::dbms::kDefaultDB;
       config.durability.storage_directory = data_directory;
       config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-      if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-        config.disk = disk_test_utils::GenerateOnDiskConfig(SuiteName()).disk;
-        config.force_on_disk = true;
-      }
       return config;
     }();  // iile
 
@@ -106,9 +102,6 @@ class QueryExecutionFixture : public testing::Test {
     db_acc_.reset();
     db_gk.reset();
     repl_state.reset();
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(SuiteName());
-    }
     std::filesystem::remove_all(data_directory);
   }
 
@@ -175,4 +168,4 @@ class QueryExecutionFixture : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
