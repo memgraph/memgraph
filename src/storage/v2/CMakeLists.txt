@@ -27,6 +27,7 @@ target_sources(mg-storage-v2
         disk/rocksdb_storage.cpp
         disk/storage.cpp
         disk/unique_constraints.cpp
+        disk_migration/importer.cpp
         durability/durability.cpp
         durability/serialization.cpp
         durability/snapshot.cpp
