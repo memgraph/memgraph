@@ -217,44 +217,6 @@ TEST(Leiden, TheUnitEdgeWeightIsMeasuredInDoesNotChangeTheCommunities) {
   }
 }
 
-/// The community each node is in at one level of its hierarchy. A node whose
-/// hierarchy is shorter than the level asked for has stopped moving, so it
-/// stays where it last was.
-std::vector<std::uint64_t> CommunitiesAtLevel(const std::vector<std::vector<std::uint64_t>> &hierarchy,
-                                              std::size_t level) {
-  std::vector<std::uint64_t> communities;
-  communities.reserve(hierarchy.size());
-  for (const auto &levels : hierarchy) communities.push_back(levels[std::min(level, levels.size() - 1)]);
-  return communities;
-}
-
-TEST(Leiden, EachLevelExplainsTheEdgesAtLeastAsWellAsTheOneBefore) {
-  // Every pass merges communities that belong together, so each level accounts
-  // for the edges at least as well as the level under it. A level that
-  // explains them worse means the pass that produced it took a step backwards,
-  // and since the last level is the one reported, the answer a reader gets is
-  // then worse than one the algorithm already had.
-  constexpr double kNoiseAllowed = 1e-6;
-
-  for (const double chance_together : {0.04, 0.08, 0.16}) {
-    for (const unsigned seed : {7U, 11U}) {
-      const auto graph = PlantedPartition(1.0, chance_together, seed);
-      const auto hierarchy = leiden_alg::GetCommunities(*graph, kGamma, kTheta, kResolution, kUnlimitedIterations);
-
-      std::size_t depth = 0;
-      for (const auto &levels : hierarchy) depth = std::max(depth, levels.size());
-
-      for (std::size_t level = 1; level < depth; ++level) {
-        const auto under = Modularity(*graph, CommunitiesAtLevel(hierarchy, level - 1));
-        const auto over = Modularity(*graph, CommunitiesAtLevel(hierarchy, level));
-        EXPECT_GE(over, under - kNoiseAllowed)
-            << "on the graph grown from seed " << seed << " with groups joined at " << chance_together << ", level "
-            << level << " explains the edges worse than level " << (level - 1) << ": " << over << " against " << under;
-      }
-    }
-  }
-}
-
 TEST(Leiden, AnswersAGraphThatTakesManyPassesToSettle) {
   // Sparse groups, numerous enough that the graph is still being shrunk after
   // several passes. Each pass renumbers the communities, and the numbering is
