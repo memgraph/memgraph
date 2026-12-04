@@ -189,6 +189,20 @@ case(
     "what makes the planner search backwards.",
 )
 
+# Found while narrowing the issues above; not itself reported.
+case(
+    0,
+    "the weight lambda is evaluated for the seed vertex, inflating the total",
+    ["CREATE (a:N {id:'A'})-[:R {w:7}]->(b:N {id:'B'});"],
+    "MATCH p=(a:N {id:'A'})-[:R*WSHORTEST (r,n | 1) tw]->(b:N {id:'B'}) RETURN tw AS t;",
+    ("value", 1),
+    "One hop, each hop costing 1, so the total is 1. The seed vertex is evaluated once with a "
+    "null relationship and its contribution is folded in, giving (hops + 1) times the constant: "
+    "2 here, 3 over two hops, and 30 for (r,n | 10) over two hops. A lambda reading a "
+    "relationship property escapes only accidentally, since the property of a null relationship "
+    "is null and the accumulator returns early. *ALLSHORTEST is affected identically.",
+)
+
 # ------------------------------------------------------------- planner / filters
 
 case(
@@ -259,14 +273,26 @@ case(
 
 case(
     4547,
-    "MERGE emits more rows than its input",
+    "MERGE emits one row per match, not per input row (settled semantics, expected to pass)",
     ["CREATE (:S);"],
     "UNWIND [1,2,1] AS k MATCH (s:S) MERGE (x)<-[a:A {k:k}]-(s)-[b:B]->(y) RETURN count(*) AS c;",
-    ("value", 3),
-    "MERGE preserves input cardinality: three input rows must give three output rows. Row k=1 "
-    "creates a B edge, row k=2 creates a second one, then the repeated k=1 row matches both and "
-    "emits two rows. The excess needs a duplicate separated by an intervening distinct row: "
-    "UNWIND [1,1,2] returns 3 correctly while [1,2,1] returns 4.",
+    ("value", 4),
+    "The reported premise, that MERGE must emit exactly one row per input row, does not hold. "
+    "MERGE emits one row per match of its pattern, as a plain MATCH of the same pattern does. "
+    "Row k=1 creates a B edge, row k=2 creates a second, and the repeated k=1 row then matches "
+    "both and emits two rows. This case pins the correct behaviour so that clamping MERGE to its "
+    "input cardinality would show up as a regression.",
+)
+
+case(
+    4547,
+    "MERGE multiplies rows with no writes at all (control, expected to pass)",
+    ["CREATE (s:S), (x:X), (y1:Y), (y2:Y), " "(s)-[:A {k:1}]->(x), (s)-[:B]->(y1), (s)-[:B]->(y2);"],
+    "UNWIND [1] AS k MATCH (s:S) MERGE (x)<-[a:A {k:k}]-(s)-[b:B]->(y) RETURN count(*) AS c;",
+    ("value", 2),
+    "Both B edges pre-exist, so this statement writes nothing, and one input row still gives two "
+    "output rows. That is what rules out a cardinality defect: the row multiplication does not "
+    "depend on any same-statement write.",
 )
 
 # ------------------------------------------------------- expressions and crashes
@@ -351,8 +377,11 @@ case(
     "LOAD CSV FROM $p WITH HEADER AS row RETURN row;",
     ("error", "string"),
     "The literal form rejects a non-string with 'CSV file path should be a string literal'. The "
-    "parameter form drops any non-string to an empty path and reports 'CSV file not found: '. "
-    "The enormous allocation originally reported no longer happens.",
+    "parameter form evaluates to a disengaged optional and then dereferences it, which is "
+    "undefined behaviour: the path is whatever the uninitialised bytes hold, and on this build "
+    "they read as empty, giving 'CSV file not found: '. The enormous allocation originally "
+    "reported was that same read landing on a large string length, so the defect is masked "
+    "rather than fixed.",
     params={"p": None},
 )
 
