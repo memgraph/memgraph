@@ -374,6 +374,29 @@ TEST(GraphViewDegenerate, EmptyGraph) {
   EXPECT_TRUE(graph->GetEdgesBetweenNodes(0, 0).empty()) << "no node exists, so nothing joins anything";
 }
 
+TEST(GraphViewBounds, RefusesMoreNodesThanItsIndexCanCount) {
+  // The view numbers its own nodes and edges in whatever type it was asked to
+  // use. A graph with more of either than that type can count cannot be
+  // numbered, and the numbers would silently start again from zero, so the
+  // builder is told instead. An index a byte wide makes the bound reachable in
+  // a test; the same arithmetic governs the wider ones.
+  mg_graph::Graph<std::uint8_t> graph(mg_graph::GraphType::kUndirectedGraph);
+  for (std::uint64_t id = 0; id < 255; ++id) {
+    EXPECT_TRUE(graph.CreateNode(id).has_value()) << "node " << id << " should fit";
+  }
+  EXPECT_THROW(graph.CreateNode(255), mg_exception::OutOfRangeException);
+}
+
+TEST(GraphViewBounds, RefusesMoreEdgesThanItsIndexCanCount) {
+  mg_graph::Graph<std::uint8_t> graph(mg_graph::GraphType::kUndirectedGraph);
+  graph.CreateNode(0);
+  graph.CreateNode(1);
+  for (std::uint64_t edge = 0; edge < 255; ++edge) {
+    graph.CreateEdge(0, 1, edge);
+  }
+  EXPECT_THROW(graph.CreateEdge(0, 1, 255), mg_exception::OutOfRangeException);
+}
+
 TEST(GraphViewDegenerate, NodesWithoutEdges) {
   const auto graph = mg_generate::BuildGraph(3, {}, mg_graph::GraphType::kUndirectedGraph, {.incident_edges = true});
 
