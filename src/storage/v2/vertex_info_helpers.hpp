@@ -187,11 +187,12 @@ auto Degree_ActionMethod(size_t &degree) {
   // clang-format on
 }
 
-inline auto HasError(View view, VertexInfoCache const &cache, Vertex const *vertex, bool for_deleted)
+inline auto HasError(BeforeCommand coordinate, VertexInfoCache const &cache, Vertex const *vertex, bool for_deleted)
     -> std::optional<Error> {
-  if (auto resExists = cache.GetExists(view, vertex); resExists && !resExists.value()) return Error::NONEXISTENT_OBJECT;
+  if (auto resExists = cache.GetExists(coordinate, vertex); resExists && !resExists.value())
+    return Error::NONEXISTENT_OBJECT;
   if (!for_deleted) {
-    if (auto resDeleted = cache.GetDeleted(view, vertex); resDeleted && resDeleted.value())
+    if (auto resDeleted = cache.GetDeleted(coordinate, vertex); resDeleted && resDeleted.value())
       return Error::DELETED_OBJECT;
   }
   return std::nullopt;

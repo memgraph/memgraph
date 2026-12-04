@@ -46,10 +46,10 @@ struct Transaction;
  * to rebuild state for the relevant transaction. This cache is used to
  * store information that would be expensive to repeatedly rebuild.
  *
- * The cache is assumed to be used in reference to a given:
- * - transaction_id
- * - command_id
- * - only for View::OLD
+ * Entries are grouped by the coordinate they were read at, which is the command the read was
+ * allowed to see below. An entry at a coordinate at or below the transaction's current command can
+ * never change, because every later write lands at or above that coordinate and a read there undoes
+ * it. Only the coordinate one above the current command is still open to the command's own writes.
  *
  * The maps are allocated on the first store, so a transaction that never caches
  * carries a single null pointer.
@@ -65,60 +65,66 @@ struct VertexInfoCache final {
   VertexInfoCache(VertexInfoCache &&) noexcept;
   VertexInfoCache &operator=(VertexInfoCache &&) noexcept;
 
-  auto GetExists(View view, Vertex const *vertex) const -> std::optional<bool>;
+  auto GetExists(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<bool>;
 
-  void StoreExists(View view, Vertex const *vertex, bool res);
+  void StoreExists(BeforeCommand coordinate, Vertex const *vertex, bool res);
 
-  auto GetDeleted(View view, Vertex const *vertex) const -> std::optional<bool>;
+  auto GetDeleted(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<bool>;
 
-  void StoreDeleted(View view, Vertex const *vertex, bool res);
+  void StoreDeleted(BeforeCommand coordinate, Vertex const *vertex, bool res);
 
-  void Invalidate(Vertex const *vertex);
+  void Invalidate(BeforeCommand open, Vertex const *vertex);
 
-  auto GetLabels(View view, Vertex const *vertex) const -> detail::optref<VertexKey const>;
+  auto GetLabels(BeforeCommand coordinate, Vertex const *vertex) const -> detail::optref<VertexKey const>;
 
-  void StoreLabels(View view, Vertex const *vertex, std::span<LabelId const> res);
+  void StoreLabels(BeforeCommand coordinate, Vertex const *vertex, std::span<LabelId const> res);
 
-  auto GetHasLabel(View view, Vertex const *vertex, LabelId label) const -> std::optional<bool>;
+  auto GetHasLabel(BeforeCommand coordinate, Vertex const *vertex, LabelId label) const -> std::optional<bool>;
 
-  void StoreHasLabel(View view, Vertex const *vertex, LabelId label, bool res);
+  void StoreHasLabel(BeforeCommand coordinate, Vertex const *vertex, LabelId label, bool res);
 
-  void Invalidate(Vertex const *vertex, LabelId label);
+  void Invalidate(BeforeCommand open, Vertex const *vertex, LabelId label);
 
-  auto GetProperty(View view, Vertex const *vertex, PropertyId property) const -> detail::optref<PropertyValue const>;
+  auto GetProperty(BeforeCommand coordinate, Vertex const *vertex, PropertyId property) const
+      -> detail::optref<PropertyValue const>;
 
-  void StoreProperty(View view, Vertex const *vertex, PropertyId property, PropertyValue value);
+  void StoreProperty(BeforeCommand coordinate, Vertex const *vertex, PropertyId property, PropertyValue value);
 
-  auto GetProperties(View view, Vertex const *vertex) const
+  auto GetProperties(BeforeCommand coordinate, Vertex const *vertex) const
       -> detail::optref<std::map<PropertyId, PropertyValue> const>;
 
-  void StoreProperties(View view, Vertex const *vertex, std::map<PropertyId, PropertyValue> properties);
+  void StoreProperties(BeforeCommand coordinate, Vertex const *vertex, std::map<PropertyId, PropertyValue> properties);
 
-  void Invalidate(Vertex const *vertex, PropertyId property_key);
+  void Invalidate(BeforeCommand open, Vertex const *vertex, PropertyId property_key);
 
   using EdgeStore = Edges;
 
-  auto GetInEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+  auto GetInEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                   const std::vector<EdgeTypeId> &edge_types) const -> detail::optref<const EdgeStore>;
 
-  void StoreInEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex, std::vector<EdgeTypeId> edge_types,
-                    EdgeStore in_edges);
+  void StoreInEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
+                    std::vector<EdgeTypeId> edge_types, EdgeStore in_edges);
 
-  auto GetOutEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+  auto GetOutEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                    const std::vector<EdgeTypeId> &edge_types) const -> detail::optref<const EdgeStore>;
 
-  void StoreOutEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex, std::vector<EdgeTypeId> edge_types,
-                     EdgeStore out_edges);
+  void StoreOutEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
+                     std::vector<EdgeTypeId> edge_types, EdgeStore out_edges);
 
-  auto GetInDegree(View view, Vertex const *vertex) const -> std::optional<std::size_t>;
+  auto GetInDegree(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<std::size_t>;
 
-  void StoreInDegree(View view, Vertex const *vertex, std::size_t in_degree);
+  void StoreInDegree(BeforeCommand coordinate, Vertex const *vertex, std::size_t in_degree);
 
-  auto GetOutDegree(View view, Vertex const *vertex) const -> std::optional<std::size_t>;
+  auto GetOutDegree(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<std::size_t>;
 
-  void StoreOutDegree(View view, Vertex const *vertex, std::size_t out_degree);
+  void StoreOutDegree(BeforeCommand coordinate, Vertex const *vertex, std::size_t out_degree);
 
-  void Invalidate(Vertex const *vertex, EdgeTypeId /*unused*/, EdgeDirection direction);
+  void Invalidate(BeforeCommand open, Vertex const *vertex, EdgeTypeId /*unused*/, EdgeDirection direction);
+
+  /// Drop what no read can ask for once the transaction has moved on to `command`. Entries at the
+  /// coordinate it moved to are kept: they answered the newer view a moment ago and answer the older
+  /// view now, which is the same set of deltas named two ways.
+  void RetireBelow(uint64_t command);
 
   void Clear();
 
@@ -127,14 +133,17 @@ struct VertexInfoCache final {
   struct Caches;
   struct Impl;
 
+  template <typename Fn>
+  void ForEachOpen(BeforeCommand open, Fn &&fn);
+
   std::unique_ptr<Impl> impl_;
 
   // Helpers
   template <typename Ret, typename Func, typename... Keys>
-  friend auto FetchHelper(VertexInfoCache const &caches, Func &&getCache, View view, Keys &&...keys)
+  friend auto FetchHelper(VertexInfoCache const &caches, Func &&getCache, BeforeCommand coordinate, Keys &&...keys)
       -> std::optional<std::conditional_t<std::is_trivially_copyable_v<Ret>, Ret, std::reference_wrapper<Ret const>>>;
 
   template <typename Value, typename Func, typename... Keys>
-  friend void Store(Value &&value, VertexInfoCache &caches, Func &&getCache, View view, Keys &&...keys);
+  friend void Store(Value &&value, VertexInfoCache &caches, Func &&getCache, BeforeCommand coordinate, Keys &&...keys);
 };
 }  // namespace memgraph::storage
