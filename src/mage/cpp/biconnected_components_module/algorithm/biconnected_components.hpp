@@ -15,15 +15,18 @@
 
 #include <cstdint>
 #include <stack>
-#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace bcc_utility {
 
 /// Simple struct that keeps the state of nodes in algorithms that rely on
 /// DFS traversal.
+/// The view numbers its nodes from zero without gaps, so these are indexed
+/// rather than looked up. One block per array also costs less than a hash node
+/// per node, which matters while a query is being charged for what it holds.
 struct NodeState {
-  std::unordered_map<std::uint64_t, std::uint64_t> discovery, low_link;
+  std::vector<std::uint64_t> discovery, low_link;
   std::uint64_t counter = 0;
 
   explicit NodeState(std::uint64_t number_of_nodes);
