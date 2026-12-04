@@ -6403,9 +6403,10 @@ TYPED_TEST(TestPlanner, ORLabelGroupKeepsConjunctiveLabelPropertyIndex) {
   dba.SetIndexCount(label1_id, 1);
   dba.SetIndexCount(label2_id, 1);
   dba.SetIndexCount(label3_id, 100);
-  // An index on one disjunct alone would drop Label2 rows; only the Label3 index may serve the seek.
+  // An index on one disjunct alone would drop Label2 rows; only the Label3 index may serve the seek, though the
+  // Label1 index is smaller.
   dba.SetIndexCount(label1_id, property.second, 1);
-  dba.SetIndexCount(label3_id, property.second, 1);
+  dba.SetIndexCount(label3_id, property.second, 2);
 
   auto lit_1 = LITERAL(1);
   auto *query = this->OrGroupBesideSeekQuery(dba, property.second, lit_1);
@@ -6631,6 +6632,44 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekCheaperThanTheLabelScanKeepsTheSeekBesid
                 label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)}),
             ExpectFilter(),
             ExpectProduce());
+}
+
+// With no label index the scan without the seek reads every vertex, or the cheaper vertex-property scan.
+// Red if a seek never beats a scan of every vertex, or always beats the vertex-property scan.
+TYPED_TEST(TestPlanner, ORLabelGroupWithoutLabelIndexesSeeks) {
+  for (bool const vertex_property : {false, true}) {
+    SCOPED_TRACE(vertex_property ? "beside a cheaper vertex-property scan" : "beside a scan of every vertex");
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    auto q = dba.Property("q");
+    auto const q_pair = PROPERTY_PAIR(dba, "q");
+    dba.SetIndexCount(label3_id, property.second, 1000);
+    // An equality on the global index is estimated at a quarter of it, 25 against the seek's 1000.
+    if (vertex_property) dba.SetVertexPropertyIndexCount(q, 100);
+
+    auto lit_1 = LITERAL(1);
+    auto *filter = this->OrGroupBesideSeek(dba, "n", property.second, lit_1);
+    auto *query =
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                           WHERE(vertex_property ? AND(filter, EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1))) : filter),
+                           RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    if (vertex_property) {
+      CheckPlan(
+          planner.plan(), symbol_table, ExpectScanAllByVertexPropertyValue(q_pair), ExpectFilter(), ExpectProduce());
+    } else {
+      CheckPlan(
+          planner.plan(),
+          symbol_table,
+          ExpectScanAllByLabelProperties(
+              label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)}),
+          ExpectFilter(),
+          ExpectProduce());
+    }
+  }
 }
 
 // Red if the vertex-property scan that replaces the label scan is not costed against the seek.
