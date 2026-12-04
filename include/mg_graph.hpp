@@ -29,6 +29,21 @@ namespace mg_graph {
 
 enum class GraphType : std::uint8_t { kDirectedGraph, kUndirectedGraph };
 
+/// What a caller wants looked up, beyond the adjacency every reader needs.
+///
+/// Each of these costs an array as long as the graph and a sort to put it in
+/// order, which is worth paying only for a reader that asks a question it
+/// answers. Sealing builds neither unless asked, so a reader that only walks
+/// neighbours carries neither.
+struct Indexes {
+  /// Serves IncidentEdges.
+  bool incident_edges = false;
+  /// Serves GetInnerEdgeId, and is what notices two edges claiming one storage
+  /// id. Going the other way, from the view's own edge id to the stored one,
+  /// needs no index.
+  bool edges_by_storage_id = false;
+};
+
 /// Whether a view carries a weight for each of its edges. Like directedness,
 /// this is a property of the whole view: a builder decides it before any edge,
 /// and an edge of a weighted view always has a weight.
@@ -106,11 +121,14 @@ class Graph : public GraphView<TSize> {
   /// Gets all incident edges ids.
   ///
   /// @return all incident edges
+  /// Needs the incident-edge index, so a view sealed without it refuses rather
+  /// than answering from an array that was never filled.
   std::span<const TSize> IncidentEdges(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
     RequireSealed();
+    RequireIndex(indexes_.incident_edges);
 
     return Slice(incident_edges_, incident_offsets_, node_id);
   }
@@ -370,6 +388,7 @@ class Graph : public GraphView<TSize> {
   ///
   TSize GetInnerEdgeId(std::uint64_t memgraph_id) const override {
     RequireSealed();
+    RequireIndex(indexes_.edges_by_storage_id);
     const auto it = std::lower_bound(edges_by_memgraph_id_.begin(),
                                      edges_by_memgraph_id_.end(),
                                      memgraph_id,
@@ -438,24 +457,25 @@ class Graph : public GraphView<TSize> {
   /// the view answer which edges join two nodes without a second index. Edges
   /// arrive in storage order, so the order cannot be an invariant of insertion
   /// without making each insertion linear in the node's degree.
-  void Build() {
+  void Build(Indexes wanted = {}) {
     if (built_) return;
+    indexes_ = wanted;
     const auto node_count = nodes_.size();
     const bool undirected = graph_type_ == GraphType::kUndirectedGraph;
 
     out_offsets_.assign(node_count + 1, 0);
     in_offsets_.assign(node_count + 1, 0);
-    incident_offsets_.assign(node_count + 1, 0);
+    incident_offsets_.assign(indexes_.incident_edges ? node_count + 1 : 0, 0);
 
     const auto count = [&](TSize node_id, std::vector<TSize> &offsets) { ++offsets[node_id + 1]; };
     for (TSize id = 0; id < edges_.size(); ++id) {
       if (!IsEdgeValid(id)) continue;
       const auto &edge = edges_[id];
       count(edge.from, out_offsets_);
-      count(edge.from, incident_offsets_);
+      if (indexes_.incident_edges) count(edge.from, incident_offsets_);
       if (undirected) {
         count(edge.to, out_offsets_);
-        count(edge.to, incident_offsets_);
+        if (indexes_.incident_edges) count(edge.to, incident_offsets_);
       } else {
         count(edge.to, in_offsets_);
       }
@@ -463,14 +483,14 @@ class Graph : public GraphView<TSize> {
     for (std::size_t node_id = 0; node_id < node_count; ++node_id) {
       out_offsets_[node_id + 1] += out_offsets_[node_id];
       in_offsets_[node_id + 1] += in_offsets_[node_id];
-      incident_offsets_[node_id + 1] += incident_offsets_[node_id];
+      if (indexes_.incident_edges) incident_offsets_[node_id + 1] += incident_offsets_[node_id];
     }
 
     // Neighbour has no default constructor, so the fill value is explicit;
     // every element is overwritten below.
     out_neighbours_.assign(out_offsets_.back(), TNeighbour(0, 0));
     in_neighbours_.assign(in_offsets_.back(), TNeighbour(0, 0));
-    incident_edges_.assign(incident_offsets_.back(), 0);
+    incident_edges_.assign(indexes_.incident_edges ? incident_offsets_.back() : 0, 0);
     auto out_cursor = out_offsets_;
     auto in_cursor = in_offsets_;
     auto incident_cursor = incident_offsets_;
@@ -478,10 +498,10 @@ class Graph : public GraphView<TSize> {
       if (!IsEdgeValid(id)) continue;
       const auto &edge = edges_[id];
       out_neighbours_[out_cursor[edge.from]++] = TNeighbour(edge.to, id);
-      incident_edges_[incident_cursor[edge.from]++] = id;
+      if (indexes_.incident_edges) incident_edges_[incident_cursor[edge.from]++] = id;
       if (undirected) {
         out_neighbours_[out_cursor[edge.to]++] = TNeighbour(edge.from, id);
-        incident_edges_[incident_cursor[edge.to]++] = id;
+        if (indexes_.incident_edges) incident_edges_[incident_cursor[edge.to]++] = id;
       } else {
         in_neighbours_[in_cursor[edge.to]++] = TNeighbour(edge.from, id);
       }
@@ -492,18 +512,20 @@ class Graph : public GraphView<TSize> {
     // other. A builder reaches each stored edge once, so that means the
     // builder is wrong, and saying so here costs nothing per edge.
     edges_by_memgraph_id_.clear();
-    edges_by_memgraph_id_.reserve(inner_to_memgraph_edge_id_.size());
-    for (TSize id = 0; id < inner_to_memgraph_edge_id_.size(); ++id) {
-      edges_by_memgraph_id_.emplace_back(inner_to_memgraph_edge_id_[id], id);
-    }
-    std::sort(edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
-      return left.first < right.first;
-    });
-    if (std::adjacent_find(
-            edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
-              return left.first == right.first;
-            }) != edges_by_memgraph_id_.end()) {
-      throw mg_exception::LogicException();
+    if (indexes_.edges_by_storage_id) {
+      edges_by_memgraph_id_.reserve(inner_to_memgraph_edge_id_.size());
+      for (TSize id = 0; id < inner_to_memgraph_edge_id_.size(); ++id) {
+        edges_by_memgraph_id_.emplace_back(inner_to_memgraph_edge_id_[id], id);
+      }
+      std::sort(edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+        return left.first < right.first;
+      });
+      if (std::adjacent_find(
+              edges_by_memgraph_id_.begin(), edges_by_memgraph_id_.end(), [](const auto &left, const auto &right) {
+                return left.first == right.first;
+              }) != edges_by_memgraph_id_.end()) {
+        throw mg_exception::LogicException();
+      }
     }
 
     // Each slice is ordered so an algorithm can intersect or search two of
@@ -511,12 +533,18 @@ class Graph : public GraphView<TSize> {
     for (std::size_t node_id = 0; node_id < node_count; ++node_id) {
       SortSlice(out_neighbours_, out_offsets_, node_id, NeighbourLess);
       SortSlice(in_neighbours_, in_offsets_, node_id, NeighbourLess);
-      SortSlice(incident_edges_, incident_offsets_, node_id, std::less<TSize>{});
+      if (indexes_.incident_edges) SortSlice(incident_edges_, incident_offsets_, node_id, std::less<TSize>{});
     }
     built_ = true;
   }
 
  private:
+  /// A reader asking a question the view was not asked to look up gets told,
+  /// rather than an answer from an array nothing filled.
+  static void RequireIndex(bool present) {
+    if (!present) throw mg_exception::LogicException();
+  }
+
   /// A view that has been filled but not sealed holds no adjacency. Answering
   /// from it would report a graph with edges as having none, so it refuses.
   void RequireSealed() const {
@@ -582,6 +610,7 @@ class Graph : public GraphView<TSize> {
   GraphType graph_type_;
   Weighted weighted_ = Weighted::kNo;
   bool built_ = false;
+  Indexes indexes_{};
   bool is_transactional_ = false;
 };
 }  // namespace mg_graph
