@@ -65,6 +65,12 @@ function(add_query_module target_name version src)
       ${CMAKE_CURRENT_SOURCE_DIR}
   )
 
+  # The graph view keeps its map from a stored node id to its own in an
+  # open-addressing table, so every module that reads a view needs Boost's
+  # headers. The MAGE tree gets them through the shim its modules link; this
+  # tree has none, and a module here that reads a view fails without them.
+  target_link_libraries(${target_name} PRIVATE Boost::boost)
+
   target_compile_options(${target_name} PRIVATE -Wall)
 
   add_post_build_strip_in_release(${target_name} CMAKE_BUILD_TYPE)
