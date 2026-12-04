@@ -164,9 +164,11 @@ std::uint64_t MaxDegree(const mgp::Graph &graph) {
 /// @return Whether the algorithm converged
 bool Converged(std::set<std::uint64_t> &active_nodes, std::uint64_t k, const double epsilon) {
   // Fetch current iteration data
-  const auto centrality = katz_alg::context.centralities[context.iteration];
-  const auto lr = katz_alg::context.lr;
-  const auto ur = katz_alg::context.ur;
+  // Read where they sit. Each of these is as long as the graph, this runs once
+  // per iteration, and nothing here changes them.
+  const auto &centrality = katz_alg::context.centralities[context.iteration];
+  const auto &lr = katz_alg::context.lr;
+  const auto &ur = katz_alg::context.ur;
 
   // TODO: this is a controversial decision
   k = centrality.size();
