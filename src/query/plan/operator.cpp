@@ -10042,9 +10042,8 @@ class LoadCsvCursor : public Cursor {
     ctx.evaluation_context = *eval_context;
     auto evaluator = ExpressionEvaluator{&frame, ctx, storage::View::OLD};
 
-    // The path is required, so a value of the wrong type is a type error rather than an absent
-    // setting: ToOptionalString cannot tell the two apart, and reading an absent path yields
-    // whatever the uninitialised bytes hold. ValueString names the type it got instead.
+    // The path is required, so a wrong type has to fail rather than read as absent.
+    // ToOptionalString, which the optional settings below use, reports both the same way.
     auto evaluated_file = self_->file_->Accept(evaluator);
     auto const file = std::string{evaluated_file.ValueString()};
     auto maybe_delim = ToOptionalString(&evaluator, self_->delimiter_);

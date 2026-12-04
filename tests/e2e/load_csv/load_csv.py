@@ -182,9 +182,8 @@ def test_non_existing_file_err_msg(memgraph):
 
 
 def test_non_string_path_parameter_is_a_type_error(memgraph):
-    # The path is read from the parameter without a type check, so a non-string
-    # leaves it unset and the clause reports whichever path the uninitialised
-    # bytes spell. LOAD JSONL and LOAD PARQUET reject the same value by type.
+    # A path of the wrong type fails by type, as it does for LOAD JSONL and LOAD
+    # PARQUET, rather than being reported as a file that could not be found.
     URI = "bolt://localhost:7687"
     AUTH = ("", "")
 
