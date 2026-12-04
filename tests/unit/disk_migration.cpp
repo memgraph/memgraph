@@ -13,6 +13,10 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
 
 #include <iostream>
 
@@ -293,4 +297,105 @@ TEST_F(DatabaseMigrationTest, MigratesAnOnDiskDataDirectoryAndArchivesIt) {
       << "the migrated directory must not be left where it would be migrated again";
   EXPECT_TRUE(std::filesystem::exists(data_directory / "migrated_on_disk_storage" / main_storage_directory.filename()))
       << "the original data must be archived, not deleted";
+}
+
+// A database written by the on-disk storage mode, checked in because that mode no longer exists to
+// write another. It is the only coverage the importer keeps once the mode is deleted, and it cannot
+// be regenerated: treat a failure here as a change in the importer, never as a stale fixture.
+class FrozenFixtureTest : public ::testing::Test {
+ protected:
+  std::filesystem::path working_directory =
+      std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_frozen";
+
+  // Copied before use: opening the database recovers its WAL, which writes to the directory.
+  memgraph::storage::Config ConfigOverACopyOfTheFixture() {
+    const std::filesystem::path fixture{TEST_FIXTURE_DIR};
+    std::filesystem::remove_all(working_directory);
+    std::filesystem::create_directories(working_directory);
+    std::filesystem::copy(fixture, working_directory, std::filesystem::copy_options::recursive);
+
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, working_directory);
+    return config;
+  }
+
+  void TearDown() override { std::filesystem::remove_all(working_directory); }
+};
+
+TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
+  const auto config = ConfigOverACopyOfTheFixture();
+  ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(config));
+
+  memgraph::storage::Config in_memory_config{};
+  in_memory_config.durability.storage_directory = working_directory / "in_memory";
+  memgraph::storage::InMemoryStorage mem{in_memory_config};
+
+  const auto imported = memgraph::storage::disk_migration::Import(config, mem);
+  EXPECT_EQ(imported.vertices, 3);
+  EXPECT_EQ(imported.edges, 2);
+
+  auto acc = mem.Access(memgraph::storage::READ);
+
+  // Every vertex, keyed by its name property so the assertions do not depend on gid allocation.
+  std::map<std::string, std::pair<std::set<std::string>, std::map<std::string, PropertyValue>>> vertices;
+  size_t unnamed = 0;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    auto labels = vertex.Labels(View::NEW);
+    ASSERT_TRUE(labels.has_value());
+    auto properties = vertex.Properties(View::NEW);
+    ASSERT_TRUE(properties.has_value());
+
+    std::set<std::string> label_names;
+    for (auto label : *labels) label_names.insert(acc->LabelToName(label));
+    std::map<std::string, PropertyValue> property_values;
+    for (const auto &[id, value] : *properties) property_values.emplace(acc->PropertyToName(id), value);
+
+    const auto name = property_values.find("name");
+    if (name == property_values.end()) {
+      EXPECT_TRUE(label_names.empty());
+      EXPECT_TRUE(property_values.empty());
+      ++unnamed;
+      continue;
+    }
+    vertices.emplace(name->second.ValueString(), std::pair{label_names, property_values});
+  }
+  EXPECT_EQ(unnamed, 1) << "the vertex with no labels and no properties must survive";
+  ASSERT_TRUE(vertices.contains("alice"));
+  ASSERT_TRUE(vertices.contains("bob"));
+
+  EXPECT_THAT(vertices["alice"].first, ::testing::ElementsAre("Person"));
+  EXPECT_EQ(vertices["alice"].second["email"], PropertyValue("a@example.test"));
+  EXPECT_EQ(vertices["alice"].second["age"], PropertyValue(int64_t{41}));
+
+  EXPECT_THAT(vertices["bob"].first, ::testing::ElementsAre("Admin", "Person"));
+  EXPECT_EQ(vertices["bob"].second["score"], PropertyValue(2.5));
+  EXPECT_EQ(vertices["bob"].second["active"], PropertyValue(true));
+
+  // Edges, by type, with the properties each carried.
+  std::map<std::string, std::map<std::string, PropertyValue>> edges;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    auto out_edges = vertex.OutEdges(View::NEW);
+    ASSERT_TRUE(out_edges.has_value());
+    for (auto edge : out_edges->edges) {
+      auto properties = edge.Properties(View::NEW);
+      ASSERT_TRUE(properties.has_value());
+      std::map<std::string, PropertyValue> property_values;
+      for (const auto &[id, value] : *properties) property_values.emplace(acc->PropertyToName(id), value);
+      edges.emplace(acc->EdgeTypeToName(edge.EdgeType()), std::move(property_values));
+    }
+  }
+  ASSERT_TRUE(edges.contains("KNOWS"));
+  ASSERT_TRUE(edges.contains("FOLLOWS"));
+  EXPECT_EQ(edges["KNOWS"]["since"], PropertyValue(int64_t{2020}));
+  EXPECT_EQ(edges["KNOWS"]["note"], PropertyValue("a|b|c"))
+      << "a value holding the on-disk field delimiter must come across whole";
+  EXPECT_TRUE(edges["FOLLOWS"].empty());
+
+  const auto constraints = acc->ListAllConstraints();
+  EXPECT_THAT(acc->ListAllIndices().label, ::testing::ElementsAre(acc->NameToLabel("Person")));
+  EXPECT_THAT(constraints.existence,
+              ::testing::ElementsAre(std::make_pair(acc->NameToLabel("Person"), acc->NameToProperty("name"))));
+  EXPECT_THAT(constraints.unique,
+              ::testing::ElementsAre(std::make_pair(
+                  acc->NameToLabel("Person"), std::set<memgraph::storage::PropertyId>{acc->NameToProperty("email")})));
 }
