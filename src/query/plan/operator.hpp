@@ -416,13 +416,14 @@ using StorageLabelType = std::variant<storage::LabelId, Expression *>;
 using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
 
-/// The `n[key]` names a cursor resolved, and their ids. Names are never unmapped, so an entry stays valid.
 struct PropertyKeyHash {
   using is_transparent = void;
 
   size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
 };
 
+/// The property names a cursor has resolved, and their ids. Names are never unmapped, so an entry stays valid
+/// for the cursor's life. Lookups are heterogeneous, so a name held as anything string-like needs no copy.
 using PropertyKeyIds = boost::unordered_flat_map<std::string, storage::PropertyId, PropertyKeyHash, std::equal_to<>>;
 
 struct NodeCreationInfo {
@@ -1634,7 +1635,7 @@ class SetProperties : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperties &self_;
     const UniqueCursorPtr input_cursor_;
-    std::unordered_map<std::string, storage::PropertyId> cached_name_id_{};
+    PropertyKeyIds cached_name_id_{};
   };
 };
 

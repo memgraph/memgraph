@@ -632,6 +632,15 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
   return dba->NameToEdgeType(edge_type_name.ValueString());
 }
 
+/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
+storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
+  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
+    return it->second;
+  const auto id = dba.NameToProperty(name);
+  interned.emplace(name, id);
+  return id;
+}
+
 /// Thread-safe shared state for parallel Distinct execution.
 /// Multiple DistinctCursor instances can share this state to ensure
 /// global deduplication across parallel execution threads.
@@ -6239,10 +6248,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  if (const auto it = key_ids.find(name); it != key_ids.end()) return it->second;  // skips the name-id mapper
-  const auto id = dba.NameToProperty(name);
-  key_ids.emplace(name, id);
-  return id;
+  return InternProperty(name, dba, key_ids);
 }
 }  // namespace
 
@@ -6624,19 +6630,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              std::unordered_map<std::string, storage::PropertyId> &cached_name_id,
-                                              CheckFn const &check_prop) {
+                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      auto const key_str = std::string(key);
-      storage::PropertyId prop_id;
-      if (auto it = cached_name_id.find(key_str); it != cached_name_id.end()) {
-        prop_id = it->second;
-      } else {
-        prop_id = context.db_accessor->NameToProperty(key_str);
-        cached_name_id.emplace(key_str, prop_id);
-      }
-      check_prop(prop_id);
+      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
     }
   };
 
@@ -6682,8 +6679,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context,
-                           std::unordered_map<std::string, storage::PropertyId> &cached_name_id) {
+                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6801,14 +6797,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        storage::PropertyId property_id;
-        if (auto it = cached_name_id.find(std::string(string_key)); it != cached_name_id.end()) [[likely]] {
-          property_id = it->second;
-        } else {
-          property_id = context->db_accessor->NameToProperty(string_key);
-          cached_name_id.emplace(string_key, property_id);
-        }
-        new_properties.emplace(property_id,
+        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
