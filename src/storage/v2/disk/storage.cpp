@@ -317,6 +317,17 @@ DiskStorage::~DiskStorage() {
 DiskStorage::DiskAccessor::DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                                         utils::ResourceLockGuard guard)
     : Accessor(storage, override_isolation_level, std::move(guard)) {
+  BeginDiskTransaction(storage);
+}
+
+DiskStorage::DiskAccessor::DiskAccessor(DiskStorage *storage, std::optional<IsolationLevel> override_isolation_level,
+                                        LentHold hold)
+    : Accessor(storage, override_isolation_level, hold) {
+  BeginDiskTransaction(storage);
+  TakeHold(hold);
+}
+
+void DiskStorage::DiskAccessor::BeginDiskTransaction(DiskStorage *storage) {
   rocksdb::WriteOptions write_options;
   auto txOptions = rocksdb::TransactionOptions{.set_snapshot = true};
   transaction_.disk_transaction_ = storage->kvstore_->db_->BeginTransaction(write_options, txOptions);
@@ -325,11 +336,13 @@ DiskStorage::DiskAccessor::DiskAccessor(DiskStorage *storage, std::optional<Isol
 
 DiskStorage::DiskAccessor::DiskAccessor(DiskAccessor &&other) noexcept : Accessor(std::move(other)) {}
 
-DiskStorage::DiskAccessor::~DiskAccessor() {
+DiskStorage::DiskAccessor::~DiskAccessor() { DiskAccessor::EndTransaction(); }
+
+void DiskStorage::DiskAccessor::EndTransaction() {
   if (is_transaction_active_) {
-    Abort();
+    DiskAccessor::Abort();
   }
-  FinalizeTransaction();
+  DiskAccessor::FinalizeTransaction();
 }
 
 void DiskStorage::LoadPersistingMetadataInfo() {
@@ -2058,7 +2071,8 @@ std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::Prepare
 }
 
 // NOLINTNEXTLINE(google-default-arguments)
-std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::PeriodicCommit(CommitArgs /*commit_args*/) {
+std::expected<void, StorageManipulationError> DiskStorage::DiskAccessor::PeriodicCommit(
+    CommitArgs /*commit_args*/, std::function<void()> const & /*after_commit*/) {
   throw utils::NotYetImplemented("Periodic commit is not yet supported using on-disk storage mode. {}", kErrorMessage);
 };
 
@@ -2562,6 +2576,11 @@ std::unique_ptr<Storage::Accessor> DiskStorage::Access(StorageAccessType rw_type
   }
   return std::unique_ptr<DiskAccessor>(
       new DiskAccessor{this, override_isolation_level, AcquireGuardOrThrow(this, rw_type, std::nullopt)});
+}
+
+std::unique_ptr<Storage::Accessor> DiskStorage::AccessOnHold(LentHold hold,
+                                                             std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<DiskAccessor>(new DiskAccessor{this, override_isolation_level, hold});
 }
 
 std::unique_ptr<Storage::Accessor> DiskStorage::UniqueAccess(std::optional<IsolationLevel> override_isolation_level,

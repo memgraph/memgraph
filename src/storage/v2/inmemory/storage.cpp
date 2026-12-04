@@ -655,10 +655,21 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
                                                     utils::ResourceLockGuard guard)
     : Accessor(storage, override_isolation_level, std::move(guard)), config_(storage->config_.salient.items) {}
 
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
+                                                    std::optional<IsolationLevel> override_isolation_level,
+                                                    LentHold hold)
+    : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
+
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
-InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() {
+// What may throw here is what aborting a transaction could always throw from this destructor.
+// NOLINTNEXTLINE(bugprone-exception-escape)
+InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() { InMemoryAccessor::EndTransaction(); }
+
+void InMemoryStorage::InMemoryAccessor::EndTransaction() {
   if (is_transaction_active_) {
     // Sampled before Abort(), which moves commit_info into the graveyard. One CommitInfo is shared
     // by every delta a transaction writes, so publishing restamps all of them at once.
@@ -1477,7 +1488,7 @@ void InMemoryStorage::InMemoryAccessor::FinalizeCommitPhase(uint64_t const durab
 
 // NOLINTNEXTLINE(google-default-arguments)
 std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor::PeriodicCommit(
-    CommitArgs commit_args) {
+    CommitArgs commit_args, std::function<void()> const &after_commit) {
   auto result = PrepareForCommitPhase(std::move(commit_args));
 
   const auto fatal_error = !result && std::visit(
@@ -1496,6 +1507,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     // The caller's cleanup path will call Abort() which handles is_transaction_active_=false gracefully.
     return result;
   }
+
+  if (after_commit) after_commit();
 
   // The batch is committed and is_transaction_active_ is false until the next batch starts. A throw
   // in between would reach Abort() with no active transaction, so nothing here may refuse memory.
@@ -5171,6 +5184,11 @@ std::unique_ptr<Storage::Accessor> InMemoryStorage::ReadOnlyAccess(
     std::optional<IsolationLevel> override_isolation_level, std::optional<std::chrono::milliseconds> timeout) {
   return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{
       this, override_isolation_level, AcquireGuardOrThrow(this, StorageAccessType::READ_ONLY, timeout)});
+}
+
+std::unique_ptr<Storage::Accessor> InMemoryStorage::AccessOnHold(
+    LentHold hold, std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, hold});
 }
 
 std::unique_ptr<Storage::Accessor> InMemoryStorage::TryAccess(StorageAccessType rw_type,

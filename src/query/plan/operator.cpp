@@ -542,6 +542,14 @@ void HandlePeriodicCommitError(const storage::StorageManipulationError &error) {
       error);
 }
 
+void CommitBatch(ExecutionContext &context) {
+  auto const commit_result = context.commit_batch ? context.commit_batch(context.commit_args())
+                                                  : context.db_accessor->PeriodicCommit(context.commit_args());
+  if (!commit_result) {
+    HandlePeriodicCommitError(commit_result.error());
+  }
+}
+
 // Custom equality function for a vector of typed values.
 // Used in unordered_maps in Aggregate and Distinct operators.
 struct TypedValueVectorEqual {
@@ -11091,18 +11099,13 @@ class PeriodicCommitCursor : public Cursor {
     bool const pull_value = input_cursor_->Pull(frame, context);
 
     pulled_++;
-    std::expected<void, storage::StorageManipulationError> commit_result;
     if (pulled_ >= commit_frequency_) {
       // do periodic commit since we pulled that many times
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
+      CommitBatch(context);
       pulled_ = 0;
     } else if (!pull_value && pulled_ > 0) {
       // do periodic commit for the rest of pulled items
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-    }
-
-    if (!commit_result) {
-      HandlePeriodicCommitError(commit_result.error());
+      CommitBatch(context);
     }
 
     return pull_value;
@@ -11201,10 +11204,7 @@ class PeriodicSubqueryCursor : public Cursor {
         } else {
           if (pulled_ > 0) {
             // do periodic commit for the rest of pulled items
-            const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-            if (!commit_result) {
-              HandlePeriodicCommitError(commit_result.error());
-            }
+            CommitBatch(context);
           }
           return false;
         }
@@ -11217,10 +11217,7 @@ class PeriodicSubqueryCursor : public Cursor {
 
       if (pulled_ >= commit_frequency_) {
         // do periodic commit since we pulled that many times
-        const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-        if (!commit_result) {
-          HandlePeriodicCommitError(commit_result.error());
-        }
+        CommitBatch(context);
         pulled_ = 0;
       }
 
