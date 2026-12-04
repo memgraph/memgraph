@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -71,7 +71,10 @@ double CosineFunc(const mgp::List &prop1, const mgp::List &prop2) {
   int size = prop1.Size();
   double similarity = 0.0, node1_sum = 0.0, node2_sum = 0.0;
   for (int i = 0; i < size; ++i) {
-    double val1 = prop1[i].ValueDouble(), val2 = prop2[i].ValueDouble();
+    // A list of whole numbers written in a query holds integers, and a vector
+    // is as well expressed that way as with a point after every number.
+    const double val1 = prop1[i].ValueNumeric();
+    const double val2 = prop2[i].ValueNumeric();
     similarity += val1 * val2;
     node1_sum += val1 * val1;
     node2_sum += val2 * val2;
