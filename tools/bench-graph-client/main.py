@@ -31,7 +31,6 @@ def parse_args():
     argp.add_argument("--benchmark-name", type=str, required=True)
     argp.add_argument("--benchmark-results", type=str, required=True)
     argp.add_argument("--benchmark-results-in-memory-analytical-path", type=str, required=False)
-    argp.add_argument("--benchmark-results-on-disk-txn-path", type=str, required=False)
     argp.add_argument("--benchmark-results-ha-path", type=str, required=False)
     argp.add_argument("--github-run-id", type=int, required=True)
     argp.add_argument("--github-run-number", type=int, required=True)
@@ -52,14 +51,6 @@ def post_measurement(args):
                 in_memory_analytical_data = json.load(in_memory_analytical_file)
         except IOError:
             log.error(f"Failed to load {args.benchmark_results_in_memory_analytical_path}.")
-
-    on_disk_txn_data = None
-    if args.benchmark_results_on_disk_txn_path is not None:
-        try:
-            with open(args.benchmark_results_on_disk_txn_path, "r") as on_disk_txn_file:
-                on_disk_txn_data = json.load(on_disk_txn_file)
-        except IOError:
-            log.error(f"Failed to load {args.benchmark_results_on_disk_txn_path}.")
 
     ha_data = None
     if args.benchmark_results_ha_path is not None:
@@ -86,7 +77,6 @@ def post_measurement(args):
                     "github_run_number": args.github_run_number,
                     "results": in_memory_txn_data,
                     "in_memory_analytical_results": in_memory_analytical_data,
-                    "on_disk_txn_results": on_disk_txn_data,
                     "ha_results": ha_data,
                     "git_branch": args.head_branch_name,
                 },
