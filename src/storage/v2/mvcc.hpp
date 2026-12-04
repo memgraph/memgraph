@@ -101,6 +101,14 @@ inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delt
   return BeforeCommand{view == View::NEW ? transaction->command_id + 1 : transaction->command_id};
 }
 
+/// The view a coordinate stands for, for the paths that still speak in views. Disk storage rebuilds
+/// a record from its own store rather than by undoing deltas, so it can only answer the two
+/// coordinates adjacent to the transaction's command, and a coordinate below those reads as the
+/// older view.
+[[nodiscard]] inline View ViewOf(Transaction const *transaction, BeforeCommand coordinate) {
+  return coordinate.command > transaction->command_id ? View::NEW : View::OLD;
+}
+
 template <typename TCallback>
 inline std::size_t ApplyDeltasForRead(Transaction const *transaction, const Delta *delta, View view,
                                       const TCallback &callback) {
