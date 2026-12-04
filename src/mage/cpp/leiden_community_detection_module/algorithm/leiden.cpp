@@ -422,12 +422,18 @@ std::pair<Partitions, Graph> AggregateGraph(const Partitions &refined_partitions
       const auto neighbor_community_id = refined_partitions.GetCommunityForNode(neighbor_id);
       const auto new_neighbor_community_id = old_community_to_new_community[neighbor_community_id];
 
-      // A node's weight is its total incident edge weight, so an edge inside a
-      // community still counts towards the weight of the node it becomes.
-      aggregated_graph.UpdateNodeWeight(new_community_id, weight);
       if (new_community_id == new_neighbor_community_id) continue;
       weight_between[new_community_id][new_neighbor_community_id] += weight;
     }
+  }
+
+  // A node's weight carries over from the nodes it stands for. It cannot be
+  // worked out from the aggregated edges, because the edges running inside a
+  // community are not among them, and the resolution is measured against the
+  // whole graph's weight at every level.
+  for (std::uint64_t node = 0; node < graph.adjacency_list.size(); ++node) {
+    const auto new_node = old_community_to_new_community[refined_partitions.GetCommunityForNode(node)];
+    aggregated_graph.UpdateNodeWeight(new_node, graph.GetNodeWeight(node));
   }
 
   for (const auto &[from, targets] : weight_between) {
