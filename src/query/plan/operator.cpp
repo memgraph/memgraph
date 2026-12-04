@@ -6309,7 +6309,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, /*intern=*/true, key_ids_);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
-  const auto property = *maybe_property_id;
+  const auto property_id = *maybe_property_id;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
@@ -6323,13 +6323,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueVertex(),
-                                       property,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6338,7 +6338,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // rhs cannot be moved because it was created with the allocator that is only valid during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueVertex(),
-            property,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6353,13 +6353,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
               "Setting edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), property, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueEdge(),
-                                       property,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6369,7 +6369,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueEdge(),
-            property,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
