@@ -122,6 +122,12 @@ function(mage_add_query_module target_name version src)
         LIBRARY_OUTPUT_DIRECTORY "${MG_MAGE_DIST_DIR}"
         INSTALL_RPATH "\$ORIGIN/..")
     target_link_libraries(${target_name} PRIVATE mg_utility)
+    # Memgraph finds a module by its two entry points, so the rest stays
+    # private. See include/query_module.map.
+    target_link_options(${target_name} PRIVATE
+        "LINKER:--version-script=${CMAKE_SOURCE_DIR}/include/query_module.map")
+    set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS
+        ${CMAKE_SOURCE_DIR}/include/query_module.map)
     install(TARGETS ${target_name}
         LIBRARY DESTINATION ${MG_MAGE_INSTALL_DIR} COMPONENT mage
         NAMELINK_COMPONENT mage)

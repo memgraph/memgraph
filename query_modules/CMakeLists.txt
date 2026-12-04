@@ -67,6 +67,13 @@ function(add_query_module target_name version src)
 
   target_compile_options(${target_name} PRIVATE -Wall)
 
+  # Memgraph finds a module by its two entry points, so the rest stays private.
+  # See include/query_module.map.
+  target_link_options(${target_name} PRIVATE
+      "LINKER:--version-script=${CMAKE_SOURCE_DIR}/include/query_module.map")
+  set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS
+      ${CMAKE_SOURCE_DIR}/include/query_module.map)
+
   add_post_build_strip_in_release(${target_name} CMAKE_BUILD_TYPE)
   mg_split_debug(${target_name} INSTALL_DESTINATION lib/memgraph/query_modules)
 
