@@ -13,9 +13,13 @@
 
 #include <algorithm>
 #include <iterator>
+#include <string>
 #include <variant>
 
+#include <fmt/format.h>
+
 #include "frontend/ast/ast_storage.hpp"
+#include "query/fmt.hpp"
 #include "query/frontend/ast/query/aggregation.hpp"
 #include "query/frontend/ast/query/auth_query.hpp"
 #include "query/frontend/ast/query/pattern_comprehension.hpp"
@@ -561,6 +565,10 @@ Aggregation::Aggregation(Expression *expression1, Expression *expression2, Aggre
   DMG_ASSERT((expression2 == nullptr) ^ (op == Aggregation::Op::PROJECT_LISTS || op == Aggregation::Op::COLLECT_MAP ||
                                          op == Aggregation::Op::DERIVE),
              "expression2 is obligatory in COLLECT_MAP, PROJECT_LISTS and DERIVE, and invalid otherwise");
+}
+
+std::string DynamicPropertyKeyTypeError(TypedValue::Type type) {
+  return fmt::format("A dynamic property key must be a STRING, got {}.", type);
 }
 
 auto PropertyIxPath::Clone(AstStorage *storage) const -> PropertyIxPath {

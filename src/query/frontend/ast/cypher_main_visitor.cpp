@@ -4565,14 +4565,15 @@ MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression)
   return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
 }
 
-// A non-string literal's type as TypedValue::Type prints it; nullopt for a string or an alternative not listed,
-// which leaves the key to the run-time check.
-std::optional<std::string_view> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
-  if (literal->CYPHERNULL()) return "null";
-  if (literal->booleanLiteral()) return "bool";
-  if (literal->numberLiteral()) return literal->numberLiteral()->integerLiteral() ? "int" : "double";
-  if (literal->listLiteral()) return "list";
-  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return "map";
+// A non-string literal's type; nullopt for a string or an alternative not listed, which leaves the key to the
+// run-time check.
+std::optional<TypedValue::Type> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
+  if (literal->CYPHERNULL()) return TypedValue::Type::Null;
+  if (literal->booleanLiteral()) return TypedValue::Type::Bool;
+  if (literal->numberLiteral())
+    return literal->numberLiteral()->integerLiteral() ? TypedValue::Type::Int : TypedValue::Type::Double;
+  if (literal->listLiteral()) return TypedValue::Type::List;
+  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return TypedValue::Type::Map;
   return std::nullopt;
 }
 
@@ -4588,7 +4589,7 @@ SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expr
   if (!ctx->memberAccess().empty()) {
     auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
     if (auto type = literal ? NonStringLiteralType(literal) : std::nullopt) {
-      throw SemanticException("A dynamic property key must be a STRING, got {}.", *type);
+      throw SemanticException(DynamicPropertyKeyTypeError(*type));
     }
   }
   return subscript;

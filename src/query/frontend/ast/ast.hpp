@@ -2907,6 +2907,10 @@ inline PropertyTarget ClonePropertyTarget(const PropertyTarget &target, AstStora
                     target);
 }
 
+/// What a dynamic property key of the wrong type reports. A literal key is caught when the query is parsed and
+/// any other key per row, and the two must agree: a reader cannot tell which check a key reached.
+std::string DynamicPropertyKeyTypeError(TypedValue::Type type);
+
 class SetProperty : public memgraph::query::Clause {
  public:
   static const utils::TypeInfo kType;

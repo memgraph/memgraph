@@ -6231,7 +6231,7 @@ SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage:
 namespace {
 /// Clones the key expression of `n[key]`; a property id is copied.
 StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
-  if (const auto *key = std::get_if<Expression *>(&property)) return (*key)->Clone(storage);
+  if (const auto *key = std::get_if<Expression *>(&property)) return *key ? (*key)->Clone(storage) : *key;
   return property;
 }
 
@@ -6244,7 +6244,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
     return *id;
   }
   const auto key = std::get<Expression *>(property)->Accept(evaluator);
-  if (!key.IsString()) throw QueryRuntimeException("A dynamic property key must be a STRING, got {}.", key.type());
+  if (!key.IsString()) throw QueryRuntimeException(DynamicPropertyKeyTypeError(key.type()));
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
