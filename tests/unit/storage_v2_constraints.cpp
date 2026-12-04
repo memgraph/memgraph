@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <variant>
 
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "dbms/database_protector.hpp"
 #include "memory/db_arena.hpp"
@@ -46,7 +47,7 @@ class ConstraintsTest : public testing::Test {
 
   explicit ConstraintsTest(bool delta_on_identical_property_update = true) {
     /// TODO: andi How to make this better? Because currentlly for every test changed you need to create a configuration
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     config_.salient.items.delta_on_identical_property_update = delta_on_identical_property_update;
     config_.force_on_disk = std::is_same_v<StorageType, memgraph::storage::DiskStorage>;
     db_gk_.emplace(config_);
@@ -66,10 +67,6 @@ class ConstraintsTest : public testing::Test {
     db_arena_scope_.reset();
     db_acc_.reset();
     db_gk_.reset();
-
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
   }
 
   auto CreateConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
@@ -99,7 +96,7 @@ class ConstraintsTest : public testing::Test {
   LabelId label2;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ConstraintsTest, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)

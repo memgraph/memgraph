@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "auth/models.hpp"
+#include "dbms/constants.hpp"
 #include "disk_test_utils.hpp"
 #include "license/license.hpp"
 #include "storage/v2/disk/storage.hpp"
@@ -32,15 +33,11 @@ class VertexDb : public Database {
   const std::string testSuite = "bfs_fine_grained";
 
   VertexDb() {
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     db_ = std::make_unique<StorageType>(config_);
   }
 
-  ~VertexDb() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  ~VertexDb() override {}
 
   std::unique_ptr<memgraph::storage::Storage::Accessor> Access() override {
     return db_->Access(memgraph::storage::WRITE);

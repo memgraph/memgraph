@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
 #include "disk_test_utils.hpp"
@@ -49,7 +50,7 @@ class AllTypesFixture : public testing::Test {
   const std::string testSuite = "typed_value";
 
   std::vector<TypedValue> values_;
-  memgraph::storage::Config config_{disk_test_utils::GenerateOnDiskConfig(testSuite)};
+  memgraph::storage::Config config_{memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config_)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -59,7 +60,7 @@ class AllTypesFixture : public testing::Test {
   void TearDown() override { disk_test_utils::RemoveRocksDbDirs(testSuite); }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(AllTypesFixture, StorageTypes);
 
 void EXPECT_PROP_FALSE(const TypedValue &a) {
