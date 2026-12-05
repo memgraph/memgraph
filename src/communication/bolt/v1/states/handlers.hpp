@@ -141,6 +141,8 @@ State HandlePullDiscard(TSession &session, std::optional<int> n, std::optional<i
     } else {
       summary = session.Discard(n, qid);
     }
+    // A throw from here reaches the client as a FAILURE, which carries no timing, so the time it
+    // took leaves no report to belong to and the next statement clears it.
     session.consumed_for_ += std::chrono::steady_clock::now() - consume_started;
 
     const auto has_more_it = summary.find("has_more");
