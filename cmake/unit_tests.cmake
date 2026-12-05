@@ -89,6 +89,13 @@ function(add_unit_test exec_name)
         set(test_properties ${ARG_TEST_PROPERTIES})
     endif()
 
+    # A test that takes a default directory from a config it did not fill in resolves it against the
+    # working directory, so running one from the checkout writes into the source tree and two tests
+    # agreeing on a name collide. Give each its own, inside the build tree. Created at configure
+    # time because test discovery runs the binary before any test does.
+    set(test_working_directory "${CMAKE_CURRENT_BINARY_DIR}/${exec_name}.wd")
+    file(MAKE_DIRECTORY "${test_working_directory}")
+
     # This project calls enable_testing() without including the CTest module, so
     # ctest applies no timeout of its own: a test that hangs runs until whatever
     # is driving ctest gives up, and the report names no test. Cap it here, above
@@ -130,11 +137,13 @@ function(add_unit_test exec_name)
         if(test_properties)
             gtest_discover_tests(${target_name}
                 TEST_PREFIX "${target_name}."
+                WORKING_DIRECTORY "${test_working_directory}"
                 PROPERTIES ${test_properties} LABELS "unit"
             )
         else()
             gtest_discover_tests(${target_name}
                 TEST_PREFIX "${target_name}."
+                WORKING_DIRECTORY "${test_working_directory}"
                 PROPERTIES LABELS "unit"
             )
         endif()
@@ -144,7 +153,8 @@ function(add_unit_test exec_name)
             list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${exec_name}.profraw")
         endif()
 
-        add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>)
+        add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>
+                 WORKING_DIRECTORY "${test_working_directory}")
         if(test_properties)
             set_tests_properties(${target_name} PROPERTIES ${test_properties} LABELS "unit")
         else()
