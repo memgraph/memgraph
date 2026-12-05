@@ -175,6 +175,23 @@ TEST(SaturationIndex, HoldsOnlyCanonicalEntries) {
   }
 }
 
+// The update retires what the caller's own merges absorbed, so a caller
+// merging outside the engine owes the index no second call.
+TEST_F(Rewrite, PublicIndexUpdateRetiresTheIdsAMergeAbsorbed) {
+  auto const f_a = node(Op::F, leaf(Op::A));
+  auto const f_b = node(Op::F, leaf(Op::B));
+  rebuild_index();
+  ASSERT_EQ(rewriter().matcher_index().eclasses_for_symbol(Op::F).size(), 2U);
+
+  auto const survivor = merge(f_a, f_b);
+  egraph.rebuild(proc_ctx_);
+  rebuild_index_with(survivor);
+
+  auto const entries = rewriter().matcher_index().eclasses_for_symbol(Op::F);
+  ASSERT_EQ(entries.size(), 1U);
+  EXPECT_EQ(entries.front(), egraph.find(f_a));
+}
+
 TEST(IncrementalArming, IncrementalEqualsFull) {
   // Same fixpoint = same final shape (rewrite counts can differ by driver).
   // Incremental only ever skips rules/prunes candidates, so its merges are a subset

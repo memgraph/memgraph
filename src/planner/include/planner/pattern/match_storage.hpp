@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -55,10 +56,14 @@ class MatchArena {
     return std::span{pool_}.subspan(match.offset_, num_slots);
   }
 
+  /// Every offset handed out before this names nothing after it.
   void clear() { pool_.clear(); }
 
-  /// Removes the most recently interned match, `num_slots` wide.
-  void discard_last(std::size_t num_slots) { pool_.resize(pool_.size() - num_slots); }
+  /// Undoes the interning of `match`, which must be the last match interned.
+  void discard_last(PatternMatch match, std::size_t num_slots) {
+    assert(match.offset_ + num_slots == pool_.size() && "discarding a match other than the last interned");
+    pool_.resize(match.offset_);
+  }
 
   [[nodiscard]] auto size() const -> std::size_t { return pool_.size(); }
 

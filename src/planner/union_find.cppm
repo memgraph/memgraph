@@ -294,10 +294,13 @@ auto UnionFind::UnionSets(std::span<id_t const> ids, UnionFindContext &ctx) -> i
   }
 
   // Pass 3: Union all to be the best_root
+  // Two ids of one set contribute that set's root twice, so a count per element
+  // would drop the component count once per id rather than once per set. A root
+  // still pointing at itself is one this pass has not yet absorbed.
   size_t merges_performed = 0;
   for (auto root : roots) {
+    merges_performed += (parent_[root] != best_root);
     parent_[root] = best_root;
-    merges_performed += (root != best_root);
   }
   num_of_sets_ -= merges_performed;
 
