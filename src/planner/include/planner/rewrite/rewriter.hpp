@@ -340,6 +340,15 @@ class Rewriter {
   }
 #endif
 
+  /// Renames the index entries of every id a merge absorbed, and drains the
+  /// graph's record of them. An index update that only adds leaves those
+  /// entries behind, and root iteration then visits one class once per
+  /// absorbed id, so every update is paired with this.
+  void retire_absorbed() {
+    matcher_.retire(graph_->core().retired_eclasses());
+    graph_->core().clear_retired();
+  }
+
   /// What one pass changed. Both halves gate the loop's fixpoint test, because
   /// either can enable a rule for the pass after.
   struct PassOutcome {
@@ -379,8 +388,7 @@ class Rewriter {
       graph_->core().rebuild(proc_ctx_);
     }
 
-    matcher_.retire(graph_->core().retired_eclasses());
-    graph_->core().clear_retired();
+    retire_absorbed();
 
     // Recompute facts the merges above enabled, inside the pass rather than
     // after the last one: a fact learned here still has a pass left in which to
@@ -411,14 +419,25 @@ class Rewriter {
    * Call after external modifications to the e-graph that bypass
    * the rewriter (e.g., manual merges or adding nodes).
    */
-  void rebuild_index() { matcher_.rebuild_index(); }
+  void rebuild_index() {
+    matcher_.rebuild_index();
+    // A full rebuild reads the live classes, so it discharges the renames the
+    // retired ids stand for without having to walk a single list for them.
+    graph_->core().clear_retired();
+  }
 
   /**
    * @brief Incrementally rebuild the matcher index for specific e-classes
    *
+   * Retires what the caller's own merges absorbed first, so this leaves the
+   * index a saturation pass would.
+   *
    * @param updated_eclasses E-classes that were modified
    */
-  void rebuild_index(std::span<EClassId const> updated_eclasses) { matcher_.rebuild_index(updated_eclasses); }
+  void rebuild_index(std::span<EClassId const> updated_eclasses) {
+    retire_absorbed();
+    matcher_.rebuild_index(updated_eclasses);
+  }
 
  private:
   Graph *graph_;
