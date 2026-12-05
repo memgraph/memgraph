@@ -12,7 +12,11 @@
 #include "storage/v2/transaction.hpp"
 #include "storage/v2/async_indexer.hpp"
 // Reads the edge-type snapshot, so it needs that index and not just its name.
+#include "storage/v2/inmemory/edge_property_index.hpp"
 #include "storage/v2/inmemory/edge_type_index.hpp"
+#include "storage/v2/inmemory/edge_type_property_index.hpp"
+#include "storage/v2/inmemory/label_index.hpp"
+#include "storage/v2/inmemory/vertex_property_index.hpp"
 
 namespace memgraph::storage {
 

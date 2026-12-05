@@ -87,13 +87,17 @@ class InMemoryStorage final : public Storage {
 
   friend std::optional<durability::SnapshotDurabilityInfo> GetLatestSnapshot(const InMemoryStorage *main_storage);
 
-  friend class InMemoryLabelIndex;
+  friend class LabelIndex;
+  friend struct LabelIndexActiveIndices;
   friend class InMemoryLabelPropertyIndex;
   friend class EdgeTypeIndex;
   friend struct EdgeTypeIndexActiveIndices;
-  friend class InMemoryEdgeTypePropertyIndex;
-  friend class InMemoryEdgePropertyIndex;
-  friend class InMemoryVertexPropertyIndex;
+  friend class EdgeTypePropertyIndex;
+  friend struct EdgeTypePropertyIndexActiveIndices;
+  friend class EdgePropertyIndex;
+  friend struct EdgePropertyIndexActiveIndices;
+  friend class VertexPropertyIndex;
+  friend struct VertexPropertyIndexActiveIndices;
   friend class InMemoryUniqueConstraints;
 
  public:
@@ -405,7 +409,7 @@ class InMemoryStorage final : public Storage {
     }
 
     std::optional<storage::LabelIndexStats> GetIndexStats(const storage::LabelId &label) const override {
-      return static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get())->GetIndexStats(label);
+      return static_cast<LabelIndex *>(storage_->indices_.label_index_.get())->GetIndexStats(label);
     }
 
     auto GetIndexStats(const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const

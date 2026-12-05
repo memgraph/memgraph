@@ -28,9 +28,9 @@ class VerticesChunkedIterable final {
   using Asc2Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::Entry<2>>;
   using Desc2Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::DescEntry<2>>;
 
-  using VertexPropertyChunked = InMemoryVertexPropertyIndex::ChunkedIterable;
+  using VertexPropertyChunked = VertexPropertyIndex::ChunkedIterable;
 
-  using Data = std::variant<AllVerticesChunkedIterable, InMemoryLabelIndex::ChunkedIterable, AscChunked, DescChunked,
+  using Data = std::variant<AllVerticesChunkedIterable, LabelIndex::ChunkedIterable, AscChunked, DescChunked,
                             Asc1Chunked, Desc1Chunked, Asc2Chunked, Desc2Chunked, VertexPropertyChunked>;
 
   Data data_;
@@ -38,7 +38,7 @@ class VerticesChunkedIterable final {
  public:
   explicit VerticesChunkedIterable(AllVerticesChunkedIterable v) : data_(std::move(v)) {}
 
-  explicit VerticesChunkedIterable(InMemoryLabelIndex::ChunkedIterable v) : data_(std::move(v)) {}
+  explicit VerticesChunkedIterable(LabelIndex::ChunkedIterable v) : data_(std::move(v)) {}
 
   explicit VerticesChunkedIterable(AscChunked v) : data_(std::move(v)) {}
 
@@ -64,16 +64,16 @@ class VerticesChunkedIterable final {
 
   class Iterator final {
     using Data =
-        std::variant<AllVerticesChunkedIterable::Iterator, InMemoryLabelIndex::ChunkedIterable::Iterator,
-                     AscChunked::Iterator, DescChunked::Iterator, Asc1Chunked::Iterator, Desc1Chunked::Iterator,
-                     Asc2Chunked::Iterator, Desc2Chunked::Iterator, VertexPropertyChunked::Iterator>;
+        std::variant<AllVerticesChunkedIterable::Iterator, LabelIndex::ChunkedIterable::Iterator, AscChunked::Iterator,
+                     DescChunked::Iterator, Asc1Chunked::Iterator, Desc1Chunked::Iterator, Asc2Chunked::Iterator,
+                     Desc2Chunked::Iterator, VertexPropertyChunked::Iterator>;
 
     Data data_;
 
    public:
     explicit Iterator(AllVerticesChunkedIterable::Iterator it) : data_(std::move(it)) {}
 
-    explicit Iterator(InMemoryLabelIndex::ChunkedIterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(LabelIndex::ChunkedIterable::Iterator it) : data_(std::move(it)) {}
 
     explicit Iterator(AscChunked::Iterator it) : data_(std::move(it)) {}
 
