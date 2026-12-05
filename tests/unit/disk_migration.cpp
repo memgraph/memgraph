@@ -166,6 +166,31 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
 // Both questions are asked of every database that opens, including every one that never had
 // anything to do with the withdrawn mode. A data directory that cannot be read answers neither,
 // and has to say so rather than stopping the database from opening at all.
+// Recording that a migration has started is what makes an interrupted one recoverable, so a
+// startup that cannot record it must say so and stop. Writing to a file that could not be opened
+// asserts rather than reporting, which would take the process down instead.
+TEST(OnDiskMigrationMarker, RefusesWhenItCannotBeRecorded) {
+  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unwritable_marker";
+  std::filesystem::remove_all(root);
+  const auto archive = root / memgraph::storage::disk_migration::kArchiveDirectory;
+  std::filesystem::create_directories(archive);
+
+  struct Restore {
+    std::filesystem::path path;
+
+    ~Restore() {
+      std::error_code ignored;
+      std::filesystem::permissions(path, std::filesystem::perms::owner_all, ignored);
+      std::filesystem::remove_all(path.parent_path(), ignored);
+    }
+  } const restore{archive};
+
+  // The directory is there, so creating it succeeds and only opening the file inside it fails.
+  std::filesystem::permissions(archive, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+
+  EXPECT_THROW(memgraph::storage::disk_migration::BeginMigration(root), memgraph::utils::BasicException);
+}
+
 TEST(OnDiskGraphDetection, AnswersWithoutThrowingWhenTheDirectoryCannotBeRead) {
   const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unreadable";
   std::filesystem::remove_all(root);

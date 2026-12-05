@@ -131,7 +131,7 @@ function(add_unit_test exec_name)
     if(ARG_DISCOVER_TESTS)
         # Prepare test properties for gtest_discover_tests
         if(TEST_COVERAGE)
-            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${exec_name}_%p_%m.profraw")
+            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/${exec_name}_%p_%m.profraw")
         endif()
 
         if(test_properties)
@@ -150,7 +150,7 @@ function(add_unit_test exec_name)
     else()
         # Use regular add_test - runs all tests in the binary as one test
         if(TEST_COVERAGE)
-            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${exec_name}.profraw")
+            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/${exec_name}.profraw")
         endif()
 
         add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>
