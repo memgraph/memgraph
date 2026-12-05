@@ -324,7 +324,8 @@ void EdgeTypeIndexActiveIndices::UpdateOnEdgeCreation(Vertex *from, Vertex *to, 
     return;
   }
   auto acc = it->second->skip_list_.access();
-  acc.insert(EdgeTypeIndex::Entry{from, to, edge_ref.ptr, tx.start_timestamp});
+  acc.insert(EdgeTypeIndex::Entry{
+      .from_vertex = from, .to_vertex = to, .edge = edge_ref.ptr, .timestamp = tx.start_timestamp});
 }
 
 void EdgeTypeIndex::DropGraphClearIndices() {
