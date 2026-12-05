@@ -3548,9 +3548,6 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyRepeatedAcrossRows) {
 
 // A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
 TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
-  }
   this->Interpret("CREATE (:A {gone: 1})-[:R]->(:B)");
   this->Interpret(
       "CREATE TRIGGER edgeSetLog ON --> UPDATE BEFORE COMMIT EXECUTE UNWIND setEdgeProperties AS e CREATE "
@@ -3610,9 +3607,6 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
 
 // With the REMOVE first, a never-stored-key REMOVE holds the node and the edge as the static spelling does.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "On-disk storage reports write conflicts only at commit.";
-  }
   this->Interpret("CREATE (:A)-[:R]->()");
   for (const auto *remove : {"MATCH (n:A)-[r:R]->() REMOVE n.staticHold, r.staticHoldE",
                              "MATCH (n:A)-[r:R]->() REMOVE n['neverHold'], r['neverHoldE']"}) {
