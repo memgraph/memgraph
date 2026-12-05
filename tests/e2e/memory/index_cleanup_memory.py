@@ -19,7 +19,7 @@ The symptoms being guarded against:
    `CollectGarbage` was gated on vertex *deletions* — a pure property update
    never tripped the flag, so `FREE MEMORY` left the stale entry behind and
    `SHOW INDEX INFO` reported `2 * node_count`. Fixed by eagerly removing the
-   old skiplist entry in `InMemoryLabelPropertyIndex::UpdateOnSetProperty`
+   old skiplist entry in `LabelPropertyIndex::UpdateOnSetProperty`
    under analytical mode.
 
 2. After bulk data churn (SET over N nodes, then DETACH DELETE), RSS retained

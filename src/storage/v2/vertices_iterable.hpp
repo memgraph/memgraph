@@ -21,12 +21,12 @@
 namespace memgraph::storage {
 
 class VerticesIterable final {
-  using AscIterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::Entry<>>;
-  using DescIterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::DescEntry<>>;
-  using Asc1Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::Entry<1>>;
-  using Desc1Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::DescEntry<1>>;
-  using Asc2Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::Entry<2>>;
-  using Desc2Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::DescEntry<2>>;
+  using AscIterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::Entry<>>;
+  using DescIterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::DescEntry<>>;
+  using Asc1Iterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::Entry<1>>;
+  using Desc1Iterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::DescEntry<1>>;
+  using Asc2Iterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::Entry<2>>;
+  using Desc2Iterable = LabelPropertyIndex::Iterable<LabelPropertyIndex::DescEntry<2>>;
   using VertexPropertyIterable = VertexPropertyIndex::Iterable;
 
   using Data = std::variant<AllVerticesIterable, LabelIndex::Iterable, AscIterable, DescIterable, Asc1Iterable,

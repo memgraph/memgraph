@@ -21,12 +21,12 @@
 namespace memgraph::storage {
 
 class VerticesChunkedIterable final {
-  using AscChunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::Entry<>>;
-  using DescChunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::DescEntry<>>;
-  using Asc1Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::Entry<1>>;
-  using Desc1Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::DescEntry<1>>;
-  using Asc2Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::Entry<2>>;
-  using Desc2Chunked = InMemoryLabelPropertyIndex::ChunkedIterable<InMemoryLabelPropertyIndex::DescEntry<2>>;
+  using AscChunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::Entry<>>;
+  using DescChunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::DescEntry<>>;
+  using Asc1Chunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::Entry<1>>;
+  using Desc1Chunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::DescEntry<1>>;
+  using Asc2Chunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::Entry<2>>;
+  using Desc2Chunked = LabelPropertyIndex::ChunkedIterable<LabelPropertyIndex::DescEntry<2>>;
 
   using VertexPropertyChunked = VertexPropertyIndex::ChunkedIterable;
 

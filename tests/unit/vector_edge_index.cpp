@@ -925,7 +925,7 @@ class VectorEdgeIndexRecoveryTest : public testing::Test {
     // so that ActiveIndicesUpdater assertions pass during recovery.
     active_indices_store_.WithLock([&](ActiveIndicesPtr &ai) {
       ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypeIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgePropertyIndex::ActiveIndices>(),

@@ -466,32 +466,32 @@ bool EntryEqual(Values const &values, Range const &rhs) {
 }  // namespace
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator<(std::vector<PropertyValue> const &rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator<(std::vector<PropertyValue> const &rhs) const {
   return EntryLessThan<Order>(values, rhs);
 }
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator<(std::span<PropertyValue const> rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator<(std::span<PropertyValue const> rhs) const {
   return EntryLessThan<Order>(values, rhs);
 }
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator==(std::vector<PropertyValue> const &rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator==(std::vector<PropertyValue> const &rhs) const {
   return EntryEqual(values, rhs);
 }
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator==(std::span<PropertyValue const> rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator==(std::span<PropertyValue const> rhs) const {
   return EntryEqual(values, rhs);
 }
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator<=(std::vector<PropertyValue> const &rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator<=(std::vector<PropertyValue> const &rhs) const {
   return *this < rhs || *this == rhs;
 }
 
 template <IndexOrder Order, std::size_t N>
-bool InMemoryLabelPropertyIndex::BasicEntry<Order, N>::operator<=(std::span<PropertyValue const> rhs) const {
+bool LabelPropertyIndex::BasicEntry<Order, N>::operator<=(std::span<PropertyValue const> rhs) const {
   return *this < rhs || *this == rhs;
 }
 
@@ -562,7 +562,7 @@ inline void TryInsertLabelPropertiesIndex(Vertex &vertex, LabelId label, Propert
   index_accessor.insert({props.ApplyPermutation(std::move(properties)), &vertex, tx.start_timestamp});
 }
 
-bool InMemoryLabelPropertyIndex::CreateIndexOnePass(
+bool LabelPropertyIndex::CreateIndexOnePass(
     LabelId label, PropertiesPaths const &properties, utils::SkipListDb<Vertex>::Accessor vertices,
     const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
     ActiveIndicesUpdater const &updater, NameIdMapper *name_id_mapper, ProgressCallback const &on_progress,
@@ -591,9 +591,9 @@ decltype(auto) WithIndex(Variant &&variant, F &&f) {
 // arity is a one-line change here.
 template <IndexOrder Order, typename F>
 decltype(auto) DispatchByArity(std::size_t arity, F &&f) {
-  if (arity == 1) return f.template operator()<InMemoryLabelPropertyIndex::BasicEntry<Order, 1>>();
-  if (arity == 2) return f.template operator()<InMemoryLabelPropertyIndex::BasicEntry<Order, 2>>();
-  return f.template operator()<InMemoryLabelPropertyIndex::BasicEntry<Order, std::dynamic_extent>>();
+  if (arity == 1) return f.template operator()<LabelPropertyIndex::BasicEntry<Order, 1>>();
+  if (arity == 2) return f.template operator()<LabelPropertyIndex::BasicEntry<Order, 2>>();
+  return f.template operator()<LabelPropertyIndex::BasicEntry<Order, std::dynamic_extent>>();
 }
 
 // Lifts a runtime sort order to the same value as a compile-time template argument.
@@ -611,9 +611,9 @@ decltype(auto) DispatchByEntry(IndexOrder order, std::size_t arity, F &&f) {
 
 template <IndexOrder Order>
 auto MakeIndexVariant(std::size_t arity, PropertiesPermutationHelper helper)
-    -> InMemoryLabelPropertyIndex::IndexPtrVariant<Order> {
-  return DispatchByArity<Order>(arity, [&]<typename E>() -> InMemoryLabelPropertyIndex::IndexPtrVariant<Order> {
-    return std::make_shared<InMemoryLabelPropertyIndex::IndividualIndex<E>>(std::move(helper));
+    -> LabelPropertyIndex::IndexPtrVariant<Order> {
+  return DispatchByArity<Order>(arity, [&]<typename E>() -> LabelPropertyIndex::IndexPtrVariant<Order> {
+    return std::make_shared<LabelPropertyIndex::IndividualIndex<E>>(std::move(helper));
   });
 }
 
@@ -645,9 +645,9 @@ bool RegisterIntoIndicesMap(IndicesMap &indices_map, AllIndicesVec &all_indexes,
 }
 }  // namespace
 
-bool InMemoryLabelPropertyIndex::RegisterIndex(LabelId label, PropertiesPaths const &properties,
-                                               ActiveIndicesUpdater const &updater, NameIdMapper *name_id_mapper,
-                                               IndexOrder order) {
+bool LabelPropertyIndex::RegisterIndex(LabelId label, PropertiesPaths const &properties,
+                                       ActiveIndicesUpdater const &updater, NameIdMapper *name_id_mapper,
+                                       IndexOrder order) {
   return index_.WithLock([&](std::shared_ptr<const IndexContainer> &index) {
     auto new_index = std::make_shared<IndexContainer>(*index);
 
@@ -669,7 +669,7 @@ bool InMemoryLabelPropertyIndex::RegisterIndex(LabelId label, PropertiesPaths co
   });
 }
 
-auto InMemoryLabelPropertyIndex::PopulateIndex(
+auto LabelPropertyIndex::PopulateIndex(
     LabelId label, PropertiesPaths const &properties, utils::SkipListDb<Vertex>::Accessor vertices,
     const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
     ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress, IndexOrder order, Transaction const *tx,
@@ -710,8 +710,8 @@ auto InMemoryLabelPropertyIndex::PopulateIndex(
   return {};
 }
 
-bool InMemoryLabelPropertyIndex::PublishIndex(LabelId label, PropertiesPaths const &properties,
-                                              uint64_t commit_timestamp, IndexOrder order) {
+bool LabelPropertyIndex::PublishIndex(LabelId label, PropertiesPaths const &properties, uint64_t commit_timestamp,
+                                      IndexOrder order) {
   auto publish = [&](auto const &index) {
     if (!index) return false;
     index->Publish(commit_timestamp, gauge_);
@@ -722,40 +722,39 @@ bool InMemoryLabelPropertyIndex::PublishIndex(LabelId label, PropertiesPaths con
 }
 
 template <typename EntryT>
-void InMemoryLabelPropertyIndex::IndividualIndex<EntryT>::Publish(uint64_t commit_timestamp,
-                                                                  metrics::GaugeHandle gauge) {
+void LabelPropertyIndex::IndividualIndex<EntryT>::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
   status.Commit(commit_timestamp);
   gauge_ = metrics::ScopedGauge{gauge.gauge};
 }
 
 template <typename EntryT>
-auto InMemoryLabelPropertyIndex::GetIndividualIndex(LabelId const &label, PropertiesPaths const &properties) const
-    -> std::shared_ptr<IndividualIndex<EntryT>> {
-  return index_.WithReadLock(
-      [&](std::shared_ptr<IndexContainer const> const &index) -> std::shared_ptr<IndividualIndex<EntryT>> {
-        auto const &indices_map = [&]() -> auto const & {
-          if constexpr (EntryT::kOrder == IndexOrder::DESC) {
-            return index->desc_indices_;
-          } else {
-            return index->asc_indices_;
-          }
-        }();
-        auto it1 = indices_map.find(label);
-        if (it1 == indices_map.cend()) [[unlikely]]
-          return {};
-        auto &properties_map = it1->second;
-        auto it2 = properties_map.find(properties);
-        if (it2 == properties_map.cend()) [[unlikely]]
-          return {};
-        if (auto const *ptr = std::get_if<std::shared_ptr<IndividualIndex<EntryT>>>(&it2->second)) {
-          return *ptr;
-        }
-        return {};
-      });
+auto LabelPropertyIndex::GetIndividualIndex(LabelId const &label, PropertiesPaths const &properties) const
+    -> std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>> {
+  return index_.WithReadLock([&](std::shared_ptr<IndexContainer const> const &index)
+                                 -> std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>> {
+    auto const &indices_map = [&]() -> auto const & {
+      if constexpr (EntryT::kOrder == IndexOrder::DESC) {
+        return index->desc_indices_;
+      } else {
+        return index->asc_indices_;
+      }
+    }();
+    auto it1 = indices_map.find(label);
+    if (it1 == indices_map.cend()) [[unlikely]]
+      return {};
+    auto &properties_map = it1->second;
+    auto it2 = properties_map.find(properties);
+    if (it2 == properties_map.cend()) [[unlikely]]
+      return {};
+    if (auto const *ptr = std::get_if<std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>>>(&it2->second)) {
+      return *ptr;
+    }
+    return {};
+  });
 }
 
-void InMemoryLabelPropertyIndex::ActiveIndices::UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update,
-                                                                 const Transaction &tx) {
+void LabelPropertyIndexActiveIndices::UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update,
+                                                       const Transaction &tx) {
   // Decoded on first use: extracting the ids walks the whole property store, and a label
   // with no index on it never reaches the filter below.
   auto prop_ids = std::optional<std::vector<PropertyId>>{};
@@ -784,8 +783,8 @@ void InMemoryLabelPropertyIndex::ActiveIndices::UpdateOnAddLabel(LabelId added_l
   index_container_->ForEachIndicesMap(insert_into);
 }
 
-void InMemoryLabelPropertyIndex::ActiveIndices::UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_before_update,
-                                                                    const Transaction &tx) {
+void LabelPropertyIndexActiveIndices::UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_before_update,
+                                                          const Transaction &tx) {
   // In transactional mode the stale entry is reclaimed by CollectGarbage's
   // skiplist-cleanup sweep once oldest_active_start_timestamp advances past
   // the removal. In IN_MEMORY_ANALYTICAL no MVCC reader could observe it, and
@@ -818,9 +817,9 @@ void InMemoryLabelPropertyIndex::ActiveIndices::UpdateOnRemoveLabel(LabelId remo
   index_container_->ForEachIndicesMap(remove_from);
 }
 
-void InMemoryLabelPropertyIndex::ActiveIndices::UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value,
-                                                                    const PropertyValue & /*new_value*/, Vertex *vertex,
-                                                                    const Transaction &tx) {
+void LabelPropertyIndexActiveIndices::UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value,
+                                                          const PropertyValue & /*new_value*/, Vertex *vertex,
+                                                          const Transaction &tx) {
   auto const has_label = [&](auto &&each) { return r::contains(vertex->labels, each.first); };
 
   // IN_MEMORY_ANALYTICAL has no MVCC visibility to preserve, so reclaim the
@@ -924,8 +923,8 @@ bool DropFromOrder(IndicesMap &indices_map, ReverseLookup &reverse_lookup, Label
 }
 }  // namespace
 
-void InMemoryLabelPropertyIndex::CleanupStatsForDrop(IndexContainer const &new_index, LabelId label,
-                                                     std::vector<PropertyPath> const &properties) {
+void LabelPropertyIndex::CleanupStatsForDrop(IndexContainer const &new_index, LabelId label,
+                                             std::vector<PropertyPath> const &properties) {
   auto const make_props_subspan = [&](std::size_t length) {
     return std::span{properties.cbegin(), properties.cbegin() + static_cast<std::ptrdiff_t>(length + 1)};
   };
@@ -962,8 +961,8 @@ void InMemoryLabelPropertyIndex::CleanupStatsForDrop(IndexContainer const &new_i
   }
 }
 
-auto InMemoryLabelPropertyIndex::OrdersPresent(LabelId label, std::vector<PropertyPath> const &properties,
-                                               std::optional<IndexOrder> order) const -> DropResult {
+auto LabelPropertyIndex::OrdersPresent(LabelId label, std::vector<PropertyPath> const &properties,
+                                       std::optional<IndexOrder> order) const -> DropResult {
   return index_.WithReadLock([&](std::shared_ptr<IndexContainer const> const &index) -> DropResult {
     bool const try_asc = !order || *order == IndexOrder::ASC;
     bool const try_desc = !order || *order == IndexOrder::DESC;
@@ -976,9 +975,8 @@ auto InMemoryLabelPropertyIndex::OrdersPresent(LabelId label, std::vector<Proper
   });
 }
 
-auto InMemoryLabelPropertyIndex::DropIndex(LabelId label, std::vector<PropertyPath> const &properties,
-                                           ActiveIndicesUpdater const &updater, std::optional<IndexOrder> order)
-    -> DropResult {
+auto LabelPropertyIndex::DropIndex(LabelId label, std::vector<PropertyPath> const &properties,
+                                   ActiveIndicesUpdater const &updater, std::optional<IndexOrder> order) -> DropResult {
   auto result = index_.WithLock([&](std::shared_ptr<IndexContainer const> &index) -> DropResult {
     bool const try_asc = !order || *order == IndexOrder::ASC;
     bool const try_desc = !order || *order == IndexOrder::DESC;
@@ -999,8 +997,7 @@ auto InMemoryLabelPropertyIndex::DropIndex(LabelId label, std::vector<PropertyPa
   return result;
 }
 
-bool InMemoryLabelPropertyIndex::ActiveIndices::IndexExists(LabelId label,
-                                                            std::span<PropertyPath const> properties) const {
+bool LabelPropertyIndexActiveIndices::IndexExists(LabelId label, std::span<PropertyPath const> properties) const {
   auto check = [&](auto &indices_map) {
     auto it = indices_map.find(label);
     if (it != indices_map.end()) {
@@ -1012,8 +1009,7 @@ bool InMemoryLabelPropertyIndex::ActiveIndices::IndexExists(LabelId label,
   return check(index_container_->asc_indices_) || check(index_container_->desc_indices_);
 }
 
-bool InMemoryLabelPropertyIndex::ActiveIndices::IndexReady(LabelId label,
-                                                           std::span<PropertyPath const> properties) const {
+bool LabelPropertyIndexActiveIndices::IndexReady(LabelId label, std::span<PropertyPath const> properties) const {
   auto check = [&](auto &indices_map) {
     auto it = indices_map.find(label);
     if (it != indices_map.end()) {
@@ -1027,8 +1023,8 @@ bool InMemoryLabelPropertyIndex::ActiveIndices::IndexReady(LabelId label,
   return check(index_container_->asc_indices_) || check(index_container_->desc_indices_);
 }
 
-auto InMemoryLabelPropertyIndex::ActiveIndices::RelevantLabelPropertiesIndicesInfo(
-    std::span<LabelId const> labels, std::span<PropertyPath const> properties) const
+auto LabelPropertyIndexActiveIndices::RelevantLabelPropertiesIndicesInfo(std::span<LabelId const> labels,
+                                                                         std::span<PropertyPath const> properties) const
     -> std::vector<LabelPropertiesIndicesInfo> {
   auto res = std::vector<LabelPropertiesIndicesInfo>{};
   auto ppos_indices = rv::iota(size_t{}, properties.size()) | r::to<std::vector>();
@@ -1095,8 +1091,7 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::RelevantLabelPropertiesIndicesIn
   return res;
 }
 
-auto InMemoryLabelPropertyIndex::ActiveIndices::ListIndicesImpl(uint64_t start_timestamp,
-                                                                std::optional<IndexOrder> order) const
+auto LabelPropertyIndexActiveIndices::ListIndicesImpl(uint64_t start_timestamp, std::optional<IndexOrder> order) const
     -> std::vector<LabelPropertyIndexEntry> {
   std::vector<LabelPropertyIndexEntry> ret;
   auto const count_from = [](auto &indices_map) {
@@ -1121,8 +1116,8 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::ListIndicesImpl(uint64_t start_t
   return ret;
 }
 
-uint64_t InMemoryLabelPropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
-                                                           std::stop_token token, IndexArming const &arming) {
+uint64_t LabelPropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
+                                                   std::stop_token token, IndexArming const &arming) {
   auto maybe_stop = utils::ResettableCounter(2048);
 
   CleanupAllIndices();
@@ -1191,8 +1186,8 @@ uint64_t InMemoryLabelPropertyIndex::RemoveObsoleteEntries(Storage *storage, uin
 }
 
 template <typename EntryT>
-InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator::Iterator(
-    Iterable *self, typename utils::SkipListDb<EntryT>::Iterator index_iterator)
+LabelPropertyIndex::Iterable<EntryT>::Iterator::Iterator(Iterable *self,
+                                                         typename utils::SkipListDb<EntryT>::Iterator index_iterator)
     : self_(self),
       index_iterator_(index_iterator),
       current_vertex_accessor_(nullptr, self_->storage_, nullptr),
@@ -1201,15 +1196,14 @@ InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator::Iterator(
 }
 
 template <typename EntryT>
-typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator &
-InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator::operator++() {
+typename LabelPropertyIndex::Iterable<EntryT>::Iterator &LabelPropertyIndex::Iterable<EntryT>::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
 }
 
 template <typename EntryT>
-void InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator::AdvanceUntilValid() {
+void LabelPropertyIndex::Iterable<EntryT>::Iterator::AdvanceUntilValid() {
   constexpr bool is_desc = EntryT::kOrder == IndexOrder::DESC;
   auto const &predicates = self_->predicates_;
 
@@ -1246,12 +1240,12 @@ void InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator::AdvanceUntilValid()
 }
 
 template <typename EntryT>
-InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterable(typename utils::SkipListDb<EntryT>::Accessor index_accessor,
-                                                       utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor,
-                                                       LabelId label, PropertiesPaths const *properties,
-                                                       PropertiesPermutationHelper const *permutation_helper,
-                                                       std::span<PropertyValueRange const> ranges, View view,
-                                                       Storage *storage, Transaction *transaction, Gid max_gid)
+LabelPropertyIndex::Iterable<EntryT>::Iterable(typename utils::SkipListDb<EntryT>::Accessor index_accessor,
+                                               utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor,
+                                               LabelId label, PropertiesPaths const *properties,
+                                               PropertiesPermutationHelper const *permutation_helper,
+                                               std::span<PropertyValueRange const> ranges, View view, Storage *storage,
+                                               Transaction *transaction, Gid max_gid)
     : pin_accessor_(std::move(vertices_accessor)),
       index_accessor_(std::move(index_accessor)),
       label_(label),
@@ -1267,7 +1261,7 @@ InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterable(typename utils::SkipListD
 }
 
 template <typename EntryT>
-typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPropertyIndex::Iterable<EntryT>::begin() {
+typename LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::begin() {
   if (!bounds_valid_) return {this, index_accessor_.end()};
   auto index_iterator = index_accessor_.begin();
   auto const start = EntryT::kOrder == IndexOrder::DESC ? SeekBound(upper_bound_, kLargestProperty)
@@ -1280,20 +1274,21 @@ typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPro
 }
 
 template <typename EntryT>
-typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPropertyIndex::Iterable<EntryT>::end() {
+typename LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::end() {
   return {this, index_accessor_.end()};
 }
 
-uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
-    LabelId label, std::span<PropertyPath const> properties) const {
+uint64_t LabelPropertyIndexActiveIndices::ApproximateVertexCount(LabelId label,
+                                                                 std::span<PropertyPath const> properties) const {
   auto result = WithFoundIndex(label, properties, [](auto &index) -> uint64_t { return index.skiplist.size(); });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));
   return *result;
 }
 
-uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
-    LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValue const> values) const {
+uint64_t LabelPropertyIndexActiveIndices::ApproximateVertexCount(LabelId label,
+                                                                 std::span<PropertyPath const> properties,
+                                                                 std::span<PropertyValue const> values) const {
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
     auto acc = index.skiplist.access();
     if (!ranges::all_of(values, [](auto &&prop) { return prop.IsNull(); })) {
@@ -1315,9 +1310,8 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
   return *result;
 }
 
-auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
-                                                                  std::span<PropertyPath const> properties,
-                                                                  std::span<PropertyValueRange const> bounds) const
+auto LabelPropertyIndexActiveIndices::EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
+                                                        std::span<PropertyValueRange const> bounds) const
     -> IndexScanEstimate {
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> IndexScanEstimate {
     std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
@@ -1342,7 +1336,7 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
   return *result;
 }
 
-std::vector<std::pair<LabelId, std::vector<PropertyPath>>> InMemoryLabelPropertyIndex::ClearIndexStats() {
+std::vector<std::pair<LabelId, std::vector<PropertyPath>>> LabelPropertyIndex::ClearIndexStats() {
   std::vector<std::pair<LabelId, std::vector<PropertyPath>>> deleted_indexes;
   auto locked_stats = stats_.Lock();
 
@@ -1366,7 +1360,7 @@ std::vector<std::pair<LabelId, std::vector<PropertyPath>>> InMemoryLabelProperty
 
 // TODO(composite-index) Seems suspicious to me that this deletes all stats
 // based on the just the label. Why do properties not matter?
-std::vector<std::pair<LabelId, std::vector<PropertyPath>>> InMemoryLabelPropertyIndex::DeleteIndexStats(
+std::vector<std::pair<LabelId, std::vector<PropertyPath>>> LabelPropertyIndex::DeleteIndexStats(
     const storage::LabelId &label) {
   std::vector<std::pair<LabelId, std::vector<PropertyPath>>> deleted_indexes;
   auto locked_stats = stats_.Lock();
@@ -1382,9 +1376,8 @@ std::vector<std::pair<LabelId, std::vector<PropertyPath>>> InMemoryLabelProperty
   return deleted_indexes;
 }
 
-void InMemoryLabelPropertyIndex::SetIndexStats(storage::LabelId label,
-                                               std::span<storage::PropertyPath const> properties,
-                                               storage::LabelPropertyIndexStats const &stats) {
+void LabelPropertyIndex::SetIndexStats(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                       storage::LabelPropertyIndexStats const &stats) {
   auto locked_stats = stats_.Lock();
   auto &inner_map = (*locked_stats)[label];
   auto it = inner_map.find(properties);
@@ -1395,7 +1388,7 @@ void InMemoryLabelPropertyIndex::SetIndexStats(storage::LabelId label,
   it->second = stats;
 }
 
-std::optional<storage::LabelPropertyIndexStats> InMemoryLabelPropertyIndex::GetIndexStats(
+std::optional<storage::LabelPropertyIndexStats> LabelPropertyIndex::GetIndexStats(
     const std::pair<storage::LabelId, std::span<storage::PropertyPath const>> &key) const {
   auto locked_stats = stats_.ReadLock();
   if (auto it = locked_stats->find(key.first); it != locked_stats->end()) {
@@ -1406,7 +1399,7 @@ std::optional<storage::LabelPropertyIndexStats> InMemoryLabelPropertyIndex::GetI
   return std::nullopt;
 }
 
-void InMemoryLabelPropertyIndex::RunGC() {
+void LabelPropertyIndex::RunGC() {
   CleanupAllIndices();
 
   auto const run_gc = [](auto const &all_indexes) {
@@ -1438,22 +1431,21 @@ auto FindIndexOrDie(IndicesMap const &indices_map, LabelId label, std::span<Prop
 }  // namespace
 
 template <typename EntryT>
-auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
-                                                         std::span<PropertyValueRange const> range, View view,
-                                                         Storage *storage, Transaction *transaction)
-    -> Iterable<EntryT> {
+auto LabelPropertyIndexActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
+                                               std::span<PropertyValueRange const> range, View view, Storage *storage,
+                                               Transaction *transaction) -> LabelPropertyIndex::Iterable<EntryT> {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage)->vertices_.access();
   return Vertices<EntryT>(label, properties, range, std::move(vertices_acc), view, storage, transaction);
 }
 
 template <typename EntryT>
-auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
-                                                         std::span<PropertyValueRange const> range,
-                                                         utils::SkipListDb<Vertex>::ConstAccessor vertices_acc,
-                                                         View view, Storage *storage, Transaction *transaction)
-    -> Iterable<EntryT> {
+auto LabelPropertyIndexActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
+                                               std::span<PropertyValueRange const> range,
+                                               utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
+                                               Storage *storage, Transaction *transaction)
+    -> LabelPropertyIndex::Iterable<EntryT> {
   auto it = FindIndexOrDie(IndicesMap<EntryT>(), label, properties);
-  auto const &index_ptr = std::get<std::shared_ptr<IndividualIndex<EntryT>>>(it->second);
+  auto const &index_ptr = std::get<std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>>>(it->second);
   const auto max_gid = Gid::FromUint(storage->vertex_id_.load(std::memory_order_acquire));
   return {index_ptr->skiplist.access(),
           std::move(vertices_acc),
@@ -1468,12 +1460,12 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices(LabelId label, std::spa
 }
 
 template <typename EntryT>
-InMemoryLabelPropertyIndex::ChunkedIterable<EntryT> InMemoryLabelPropertyIndex::ActiveIndices::ChunkedVertices(
+LabelPropertyIndex::ChunkedIterable<EntryT> LabelPropertyIndexActiveIndices::ChunkedVertices(
     LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
     utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage, Transaction *transaction,
     size_t num_chunks) {
   auto it = FindIndexOrDie(IndicesMap<EntryT>(), label, properties);
-  auto const &index_ptr = std::get<std::shared_ptr<IndividualIndex<EntryT>>>(it->second);
+  auto const &index_ptr = std::get<std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>>>(it->second);
   const auto max_gid = Gid::FromUint(storage->vertex_id_.load(std::memory_order_acquire));
   return {index_ptr->skiplist.access(),
           std::move(vertices_acc),
@@ -1489,10 +1481,9 @@ InMemoryLabelPropertyIndex::ChunkedIterable<EntryT> InMemoryLabelPropertyIndex::
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static): `this` used via Vertices<E> in `build`.
-auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
-                                                         std::span<PropertyValueRange const> range, View view,
-                                                         Storage *storage, Transaction *transaction, IndexOrder order)
-    -> VerticesIterable {
+auto LabelPropertyIndexActiveIndices::Vertices(LabelId label, std::span<PropertyPath const> properties,
+                                               std::span<PropertyValueRange const> range, View view, Storage *storage,
+                                               Transaction *transaction, IndexOrder order) -> VerticesIterable {
   auto build = [&]<typename E>() -> VerticesIterable {
     return VerticesIterable(Vertices<E>(label, properties, range, view, storage, transaction));
   };
@@ -1500,12 +1491,11 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices(LabelId label, std::spa
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static): `this` used via ChunkedVertices<E> in `build`.
-auto InMemoryLabelPropertyIndex::ActiveIndices::ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
-                                                                std::span<PropertyValueRange const> range,
-                                                                utils::SkipListDb<Vertex>::ConstAccessor vertices_acc,
-                                                                View view, Storage *storage, Transaction *transaction,
-                                                                size_t num_chunks, IndexOrder order)
-    -> VerticesChunkedIterable {
+auto LabelPropertyIndexActiveIndices::ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
+                                                      std::span<PropertyValueRange const> range,
+                                                      utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
+                                                      Storage *storage, Transaction *transaction, size_t num_chunks,
+                                                      IndexOrder order) -> VerticesChunkedIterable {
   auto build = [&]<typename E>() -> VerticesChunkedIterable {
     return VerticesChunkedIterable(
         ChunkedVertices<E>(label, properties, range, std::move(vertices_acc), view, storage, transaction, num_chunks));
@@ -1513,7 +1503,7 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::ChunkedVertices(LabelId label, s
   return DispatchByEntry(order, properties.size(), build);
 }
 
-void InMemoryLabelPropertyIndex::DropGraphClearIndices() {
+void LabelPropertyIndex::DropGraphClearIndices() {
   index_.WithLock([](auto &idx) { idx = std::make_shared<IndexContainer>(); });
   stats_->clear();
   all_indices_.WithLock([](AllIndicesData &data) {
@@ -1524,12 +1514,12 @@ void InMemoryLabelPropertyIndex::DropGraphClearIndices() {
   });
 }
 
-auto InMemoryLabelPropertyIndex::ActiveIndices::GetAbortProcessor() const -> LabelPropertyIndex::AbortProcessor {
+auto LabelPropertyIndexActiveIndices::GetAbortProcessor() const -> LabelPropertyIndex::AbortProcessor {
   std::call_once(abort_lookup_built_, [this] { abort_lookup_ = BuildAbortLookup(); });
   return LabelPropertyIndex::AbortProcessor{.lookup = &abort_lookup_};
 }
 
-auto InMemoryLabelPropertyIndex::ActiveIndices::BuildAbortLookup() const -> LabelPropertyIndexAbortLookup {
+auto LabelPropertyIndexActiveIndices::BuildAbortLookup() const -> LabelPropertyIndexAbortLookup {
   auto res = LabelPropertyIndexAbortLookup{};
 
   auto const collect_from = [&](auto &indices_map) {
@@ -1558,11 +1548,11 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::BuildAbortLookup() const -> Labe
   return res;
 }
 
-auto InMemoryLabelPropertyIndex::GetActiveIndices() const -> std::shared_ptr<LabelPropertyIndex::ActiveIndices> {
+auto LabelPropertyIndex::GetActiveIndices() const -> std::shared_ptr<LabelPropertyIndex::ActiveIndices> {
   return std::make_shared<ActiveIndices>(index_.ReadCopy());
 }
 
-void InMemoryLabelPropertyIndex::ActiveIndices::AbortEntries(AbortableInfo const &info, uint64_t start_timestamp) {
+void LabelPropertyIndexActiveIndices::AbortEntries(AbortableInfo const &info, uint64_t start_timestamp) {
   // AbortableInfo is keyed by label+properties and spans both index orders.
   // An entry to abort may only exist in ASC, DESC, or both — soft lookup is intentional.
   // `info` is const, so entries are always copied into EntryT.
@@ -1590,7 +1580,7 @@ void InMemoryLabelPropertyIndex::ActiveIndices::AbortEntries(AbortableInfo const
 
 // Not the shared CleanupAllIndices: this holds two vectors behind ForEach, and the refcount sits
 // behind a variant rather than a plain member.
-void InMemoryLabelPropertyIndex::CleanupAllIndices() {
+void LabelPropertyIndex::CleanupAllIndices() {
   auto const cleanup = [](auto &indices) {
     auto keep_condition = [](auto const &entry) {
       return std::visit([](auto const &index_ptr) { return index_ptr.use_count(); }, entry.index_) != 1;
@@ -1604,7 +1594,7 @@ void InMemoryLabelPropertyIndex::CleanupAllIndices() {
 }
 
 template <typename EntryT>
-void InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>::Iterator::AdvanceUntilValid() {
+void LabelPropertyIndex::ChunkedIterable<EntryT>::Iterator::AdvanceUntilValid() {
   constexpr bool is_desc = EntryT::kOrder == IndexOrder::DESC;
   auto const end = typename utils::SkipListDb<EntryT>::ChunkedIterator{};
 
@@ -1634,7 +1624,7 @@ void InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>::Iterator::AdvanceUntil
 }
 
 template <typename EntryT>
-InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>::ChunkedIterable(
+LabelPropertyIndex::ChunkedIterable<EntryT>::ChunkedIterable(
     typename utils::SkipListDb<EntryT>::Accessor index_accessor,
     utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor, LabelId label, PropertiesPaths const *properties,
     PropertiesPermutationHelper const *permutation_helper, std::span<PropertyValueRange const> ranges, View view,
@@ -1667,19 +1657,19 @@ InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>::ChunkedIterable(
 
 // Explicit template instantiations.
 
-// Entry storage structs. The alias templates Entry<>/DescEntry<> cannot name an
+// Entry storage structs. The alias templates LabelPropertyIndex::Entry<>/LabelPropertyIndex::DescEntry<> cannot name an
 // explicit instantiation, so the underlying BasicEntry is spelled out here.
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::ASC>;
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::DESC>;
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::ASC, 1>;
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::DESC, 1>;
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::ASC, 2>;
-template struct InMemoryLabelPropertyIndex::BasicEntry<IndexOrder::DESC, 2>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::ASC>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::DESC>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::ASC, 1>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::DESC, 1>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::ASC, 2>;
+template struct LabelPropertyIndex::BasicEntry<IndexOrder::DESC, 2>;
 
-using AscEntry1 = InMemoryLabelPropertyIndex::Entry<1>;
-using DescEntry1 = InMemoryLabelPropertyIndex::DescEntry<1>;
-using AscEntry2 = InMemoryLabelPropertyIndex::Entry<2>;
-using DescEntry2 = InMemoryLabelPropertyIndex::DescEntry<2>;
+using AscEntry1 = LabelPropertyIndex::Entry<1>;
+using DescEntry1 = LabelPropertyIndex::DescEntry<1>;
+using AscEntry2 = LabelPropertyIndex::Entry<2>;
+using DescEntry2 = LabelPropertyIndex::DescEntry<2>;
 
 // The array-backed entry must stay free of indirection: a vertex pointer, a
 // timestamp, and N values inlined directly (no vector header, no heap block).
@@ -1696,37 +1686,36 @@ static_assert(sizeof(DescEntry2) == ExpectedInlineEntrySize<2>());
 
 // The query surface instantiated for every concrete entry type.
 // NOLINTBEGIN(bugprone-macro-parentheses): EntryT is a template type argument, parenthesising it is not valid syntax.
-#define MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(EntryT)                                                              \
-  template struct InMemoryLabelPropertyIndex::IndividualIndex<EntryT>;                                                 \
-  template class InMemoryLabelPropertyIndex::Iterable<EntryT>;                                                         \
-  template class InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>;                                                  \
-  template auto InMemoryLabelPropertyIndex::GetIndividualIndex<EntryT>(LabelId const &, PropertiesPaths const &) const \
-      -> std::shared_ptr<IndividualIndex<EntryT>>;                                                                     \
-  template auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices<EntryT>(                                           \
-      LabelId, std::span<PropertyPath const>, std::span<PropertyValueRange const>, View, Storage *, Transaction *)     \
-      -> Iterable<EntryT>;                                                                                             \
-  template auto InMemoryLabelPropertyIndex::ActiveIndices::Vertices<EntryT>(                                           \
-      LabelId,                                                                                                         \
-      std::span<PropertyPath const>,                                                                                   \
-      std::span<PropertyValueRange const>,                                                                             \
-      memgraph::utils::SkipListDb<memgraph::storage::Vertex>::ConstAccessor,                                           \
-      View,                                                                                                            \
-      Storage *,                                                                                                       \
-      Transaction *) -> Iterable<EntryT>;                                                                              \
-  template InMemoryLabelPropertyIndex::ChunkedIterable<EntryT>                                                         \
-  InMemoryLabelPropertyIndex::ActiveIndices::ChunkedVertices<EntryT>(                                                  \
-      LabelId,                                                                                                         \
-      std::span<PropertyPath const>,                                                                                   \
-      std::span<PropertyValueRange const>,                                                                             \
-      memgraph::utils::SkipListDb<memgraph::storage::Vertex>::ConstAccessor,                                           \
-      View,                                                                                                            \
-      Storage *,                                                                                                       \
-      Transaction *,                                                                                                   \
+#define MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(EntryT)                                                          \
+  template struct LabelPropertyIndex::IndividualIndex<EntryT>;                                                     \
+  template class LabelPropertyIndex::Iterable<EntryT>;                                                             \
+  template class LabelPropertyIndex::ChunkedIterable<EntryT>;                                                      \
+  template auto LabelPropertyIndex::GetIndividualIndex<EntryT>(LabelId const &, PropertiesPaths const &) const     \
+      -> std::shared_ptr<LabelPropertyIndex::IndividualIndex<EntryT>>;                                             \
+  template auto LabelPropertyIndexActiveIndices::Vertices<EntryT>(                                                 \
+      LabelId, std::span<PropertyPath const>, std::span<PropertyValueRange const>, View, Storage *, Transaction *) \
+      -> LabelPropertyIndex::Iterable<EntryT>;                                                                     \
+  template auto LabelPropertyIndexActiveIndices::Vertices<EntryT>(                                                 \
+      LabelId,                                                                                                     \
+      std::span<PropertyPath const>,                                                                               \
+      std::span<PropertyValueRange const>,                                                                         \
+      memgraph::utils::SkipListDb<memgraph::storage::Vertex>::ConstAccessor,                                       \
+      View,                                                                                                        \
+      Storage *,                                                                                                   \
+      Transaction *) -> LabelPropertyIndex::Iterable<EntryT>;                                                      \
+  template LabelPropertyIndex::ChunkedIterable<EntryT> LabelPropertyIndexActiveIndices::ChunkedVertices<EntryT>(   \
+      LabelId,                                                                                                     \
+      std::span<PropertyPath const>,                                                                               \
+      std::span<PropertyValueRange const>,                                                                         \
+      memgraph::utils::SkipListDb<memgraph::storage::Vertex>::ConstAccessor,                                       \
+      View,                                                                                                        \
+      Storage *,                                                                                                   \
+      Transaction *,                                                                                               \
       size_t);
 // NOLINTEND(bugprone-macro-parentheses)
 
-MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(InMemoryLabelPropertyIndex::Entry<>)
-MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(InMemoryLabelPropertyIndex::DescEntry<>)
+MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(LabelPropertyIndex::Entry<>)
+MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(LabelPropertyIndex::DescEntry<>)
 MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(AscEntry1)
 MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(DescEntry1)
 MG_INSTANTIATE_LABEL_PROPERTY_INDEX_QUERY(AscEntry2)
