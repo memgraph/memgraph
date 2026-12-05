@@ -344,9 +344,9 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
       if (!all_clients_good) return;
 
       auto *storage = db_acc->storage();
-      // Disk storage never participates in replication, so it is skipped rather than failed. Analytical
-      // does fail: silently skipping it is what leaves the replica permanently unattached. The up-front
-      // gate above already rejected that, so getting here means the mode flipped in between.
+      // Analytical fails rather than being skipped: silently skipping it is what leaves the replica
+      // permanently unattached. The up-front gate above already rejected that, so getting here means
+      // the mode flipped in between.
       if (storage->storage_mode_ != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
         all_clients_good = false;
         return;

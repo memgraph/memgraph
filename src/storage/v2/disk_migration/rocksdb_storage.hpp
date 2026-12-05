@@ -27,8 +27,6 @@
 
 namespace memgraph::storage {
 
-/// TODO: this should be somehow more wrapped inside the storage class so from the software engineering perspective
-/// it isn't great to have this here. But for now it is ok.
 /// Wraps RocksDB objects inside a struct. Vertex_chandle and edge_chandle are column family handles that may be
 /// nullptr. In that case client should take care about them.
 struct RocksDBStorage {
@@ -47,8 +45,8 @@ struct RocksDBStorage {
   }
 
   rocksdb::Options options_;
-  rocksdb::TransactionDB *db_;
-  /// TODO: (andi) Refactor this
+  // A failed open leaves this untouched, and the destructor runs either way.
+  rocksdb::TransactionDB *db_ = nullptr;
   rocksdb::ColumnFamilyHandle *vertex_chandle = nullptr;
   rocksdb::ColumnFamilyHandle *edge_chandle = nullptr;
   rocksdb::ColumnFamilyHandle *default_chandle = nullptr;
