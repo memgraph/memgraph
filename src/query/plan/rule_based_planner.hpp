@@ -296,6 +296,93 @@ inline bool ProjectionReadsARecord(const query::With &with) {
   });
 }
 
+/// Whether @p clause evaluates anything that reads out of a record: a property, the whole property map, a label
+/// test, or a function given a record. A write clause's own expressions are evaluated at the newer view, so such a
+/// read can be contradicted by a later write of this command; a read in a pattern or a filter is taken at the view
+/// its own clause stands at and cannot be.
+class RecordReadFinder final : public HierarchicalTreeVisitor {
+ public:
+  using HierarchicalTreeVisitor::PostVisit;
+  using HierarchicalTreeVisitor::PreVisit;
+  using HierarchicalTreeVisitor::Visit;
+
+  bool PostVisit(query::PropertyLookup & /*unused*/) override { return Found(); }
+
+  bool PostVisit(query::AllPropertiesLookup & /*unused*/) override { return Found(); }
+
+  bool PostVisit(query::LabelsTest & /*unused*/) override { return Found(); }
+
+  // Covers the functions that read a record whole, `properties`, `keys`, `labels` and the degrees among them. Taken
+  // broadly: the cost of saying yes too often is a drain that was not needed.
+  bool PostVisit(query::Function & /*unused*/) override { return Found(); }
+
+  // The leaves the visitor must name; none of them reads a record on its own.
+  bool Visit(query::Identifier & /*unused*/) override { return true; }
+
+  bool Visit(query::PrimitiveLiteral & /*unused*/) override { return true; }
+
+  bool Visit(query::ParameterLookup & /*unused*/) override { return true; }
+
+  bool Visit(query::EnumValueAccess & /*unused*/) override { return true; }
+
+  bool found() const { return found_; }
+
+ private:
+  bool Found() {
+    found_ = true;
+    return false;
+  }
+
+  bool found_ = false;
+};
+
+inline bool ClauseReadsARecord(query::Clause *clause);
+
+inline bool ClauseReadsARecord(query::Clause *clause) {
+  if (clause == nullptr) return false;
+
+  // A property lookup to the left of an assignment, or under a REMOVE, names what the clause writes
+  // rather than anything it reads, so those clauses offer only the expressions they evaluate.
+  if (auto *set_property = utils::Downcast<query::SetProperty>(clause)) {
+    if (set_property->expression_ == nullptr) return false;
+    RecordReadFinder finder;
+    set_property->expression_->Accept(finder);
+    return finder.found();
+  }
+  if (auto *set_properties = utils::Downcast<query::SetProperties>(clause)) {
+    if (set_properties->expression_ == nullptr) return false;
+    RecordReadFinder finder;
+    set_properties->expression_->Accept(finder);
+    return finder.found();
+  }
+  if (utils::IsSubtype(*clause, query::SetLabels::kType) || utils::IsSubtype(*clause, query::RemoveProperty::kType) ||
+      utils::IsSubtype(*clause, query::RemoveLabels::kType)) {
+    return false;
+  }
+
+  // A MERGE carries whole clauses of its own, which are judged by the same rule.
+  if (auto *merge = utils::Downcast<query::Merge>(clause)) {
+    auto const reads = [](query::Clause *inner) { return ClauseReadsARecord(inner); };
+    if (std::ranges::any_of(merge->on_create_, reads) || std::ranges::any_of(merge->on_match_, reads)) return true;
+    RecordReadFinder finder;
+    if (merge->pattern_ != nullptr) merge->pattern_->Accept(finder);
+    return finder.found();
+  }
+  if (auto *foreach = utils::Downcast<query::Foreach>(clause)) {
+    auto const reads = [](query::Clause *inner) { return ClauseReadsARecord(inner); };
+    if (std::ranges::any_of(foreach->clauses_, reads)) return true;
+    RecordReadFinder finder;
+    if (foreach->named_expression_ != nullptr)
+      foreach
+        ->named_expression_->Accept(finder);
+    return finder.found();
+  }
+
+  RecordReadFinder finder;
+  clause->Accept(finder);
+  return finder.found();
+}
+
 std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOperator> input_op,
                                          SymbolTable &symbol_table, bool is_write,
                                          std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
@@ -429,8 +516,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       uint64_t command = 0;
       uint64_t command_at_the_last_boundary = 0;
       uint64_t command_when_this_part_began = 0;
-      /// The command at which a projection last read out of a record, if one has.
-      std::optional<uint64_t> projection_at{};
+      /// The command at which something last read out of a record in a way a later write could contradict: a
+      /// projection, or a write clause's own expressions. Both are evaluated at the newer view.
+      std::optional<uint64_t> read_at_the_newer_view{};
 
       auto const wrote_since_the_last_boundary = [&] { return command != command_at_the_last_boundary; };
       auto const wrote_in_this_part = [&] { return command != command_when_this_part_began; };
@@ -438,12 +526,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // draining them first that write lands before a later row reaches the projection, which then answers with
       // what the write left rather than with what the clause before it saw.
       auto drain_before_a_write = [&]() {
-        // Only a projection sharing this command can be contradicted by the write. One from an earlier command has a
+        // Only a read sharing this command can be contradicted by the write. One from an earlier command has a
         // boundary between it and this write, which orders the two already.
-        if (projection_at != command) return;
+        if (read_at_the_newer_view != command) return;
         auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
         input_op = std::make_unique<Accumulate>(std::move(input_op), carried, /*advance_command=*/false);
-        projection_at.reset();
+        read_at_the_newer_view.reset();
       };
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
@@ -599,7 +687,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             CheckSubqueryBodyInvariants(context, wrote_since_the_last_boundary(), /*commit_frequency=*/nullptr);
             // Noted here and paid for at the next write clause: a projection that read a record must not be
             // contradicted by a write that had not run when it read.
-            if (impl::ProjectionReadsARecord(*with)) projection_at = command;
+            if (impl::ProjectionReadsARecord(*with)) read_at_the_newer_view = command;
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
                                      *context.symbol_table,
@@ -615,6 +703,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
           } else if (IsWriteClause(clause)) {
             drain_before_a_write();
             ++command;
+            // Its own expressions read at the newer view, so a write of this command landing before a later row
+            // reaches them would answer with what that write left.
+            if (impl::ClauseReadsARecord(clause)) read_at_the_newer_view = command;
             plan_and_apply_comprehensions(impl::OriginatingIn(clause, pending_comprehensions));
             auto op = HandleWriteClause(clause, input_op, *context.symbol_table, context.bound_symbols);
             MG_ASSERT(op, "Expected write clause to be handled");
