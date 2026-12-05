@@ -438,9 +438,9 @@ TEST(CypherMainVisitorStack, DepthAllowedFollowsTheStackAvailable) {
 }
 
 TEST(CypherMainVisitorStack, NestingThatCostsNoBracketsIsBoundedToo) {
-  // CASE nests without a bracket, so counting the query text cannot see it at all, and a level of
-  // it costs few tree levels but large frames, so counting tree levels passes nesting that the
-  // stack cannot take. The stack left is the one measure that holds for both shapes.
+  // A level of CASE occupies few parse tree levels and large frames, the opposite way round from a
+  // parenthesis, so a bound that holds for one shape has to be read off the stack to hold for this
+  // one as well.
   auto const query = NestedCase(400);
 
   EXPECT_THAT(ThrownOnStackOf(512 * 1024, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
@@ -460,8 +460,8 @@ TEST_P(CypherMainVisitorTest, NestingTooDeep) {
 
 TEST_P(CypherMainVisitorTest, NestingTooDeepForTheParserItself) {
   auto &ast_generator = *GetParam();
-  // Past a certain depth the parser exhausts the stack while building the tree, so this depth is
-  // refused from the query text before parsing starts rather than from the tree afterwards.
+  // Nesting this deep exhausts the stack in the parser, before any tree exists to walk, so it is
+  // the parser's own check that has to refuse it.
   auto const depth = 10000;
   auto const query = "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
   ASSERT_THROW(ast_generator.ParseQuery(query), NestingTooDeepException);

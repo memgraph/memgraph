@@ -3942,9 +3942,9 @@ antlrcpp::Any CypherMainVisitor::visitVariableExpansion(MemgraphCypher::Variable
 
 antlrcpp::Any CypherMainVisitor::visitExpression(MemgraphCypher::ExpressionContext *ctx) {
   // Every level of nesting passes through here on its way down the precedence chain, so this is the
-  // one place the walk has to be stopped before the stack runs out. What a level costs differs by
-  // more than an order of magnitude between constructs, so the stack left is the only measure of
-  // how much further it can go.
+  // one place the walk has to be stopped before the stack runs out. What a level costs is a
+  // property of the construct rather than a constant, so the stack left is the only measure of how
+  // much further the walk can go.
   if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
     throw NestingTooDeepException("Query is nested too deeply to build.");
   }
