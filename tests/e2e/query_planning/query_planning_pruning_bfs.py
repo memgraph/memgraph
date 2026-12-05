@@ -503,8 +503,9 @@ def test_correctness_directed_cycle_reaches_source(memgraph):
 
 
 def test_correctness_filter_lambda_matches_dfs(memgraph):
-    """The lambda is a memoryless node/edge predicate, so pruning BFS explores
-    exactly the subgraph of passing edges, where reachability matches DFS."""
+    """Following edges one way, every walk crosses each edge towards the vertex
+    the search arrived at over it, so the arrivals the lambda decides are the
+    ones a depth-first walk decides and reachability matches it."""
     memgraph.drop_database()
     memgraph.execute(
         "CREATE (a:N {id: 'a'})-[:TO]->(b:N {id: 'b'})-[:TO]->(c:N {id: 'c'}), "
