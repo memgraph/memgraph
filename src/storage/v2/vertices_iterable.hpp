@@ -27,9 +27,9 @@ class VerticesIterable final {
   using Desc1Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::DescEntry<1>>;
   using Asc2Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::Entry<2>>;
   using Desc2Iterable = InMemoryLabelPropertyIndex::Iterable<InMemoryLabelPropertyIndex::DescEntry<2>>;
-  using VertexPropertyIterable = InMemoryVertexPropertyIndex::Iterable;
+  using VertexPropertyIterable = VertexPropertyIndex::Iterable;
 
-  using Data = std::variant<AllVerticesIterable, InMemoryLabelIndex::Iterable, AscIterable, DescIterable, Asc1Iterable,
+  using Data = std::variant<AllVerticesIterable, LabelIndex::Iterable, AscIterable, DescIterable, Asc1Iterable,
                             Desc1Iterable, Asc2Iterable, Desc2Iterable, VertexPropertyIterable>;
 
   Data data_;
@@ -37,7 +37,7 @@ class VerticesIterable final {
  public:
   explicit VerticesIterable(AllVerticesIterable v) : data_(std::move(v)) {}
 
-  explicit VerticesIterable(InMemoryLabelIndex::Iterable v) : data_(std::move(v)) {}
+  explicit VerticesIterable(LabelIndex::Iterable v) : data_(std::move(v)) {}
 
   explicit VerticesIterable(AscIterable v) : data_(std::move(v)) {}
 
@@ -62,10 +62,9 @@ class VerticesIterable final {
   ~VerticesIterable() = default;
 
   class Iterator final {
-    using Data =
-        std::variant<AllVerticesIterable::Iterator, InMemoryLabelIndex::Iterable::Iterator, AscIterable::Iterator,
-                     DescIterable::Iterator, Asc1Iterable::Iterator, Desc1Iterable::Iterator, Asc2Iterable::Iterator,
-                     Desc2Iterable::Iterator, VertexPropertyIterable::Iterator>;
+    using Data = std::variant<AllVerticesIterable::Iterator, LabelIndex::Iterable::Iterator, AscIterable::Iterator,
+                              DescIterable::Iterator, Asc1Iterable::Iterator, Desc1Iterable::Iterator,
+                              Asc2Iterable::Iterator, Desc2Iterable::Iterator, VertexPropertyIterable::Iterator>;
 
     Data data_;
 
@@ -75,7 +74,7 @@ class VerticesIterable final {
 
     explicit Iterator(AllVerticesIterable::Iterator it) : data_(std::move(it)) {}
 
-    explicit Iterator(InMemoryLabelIndex::Iterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(LabelIndex::Iterable::Iterator it) : data_(std::move(it)) {}
 
     explicit Iterator(AscIterable::Iterator it) : data_(std::move(it)) {}
 

@@ -14128,7 +14128,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       const auto size_pos = snapshot.GetPosition();
       snapshot.WriteUint(0);  // Just a place holder
       unsigned i = 0;
-      auto *inmem_index = static_cast<InMemoryLabelIndex *>(storage->indices_.label_index_.get());
+      auto *inmem_index = static_cast<LabelIndex *>(storage->indices_.label_index_.get());
       for (const auto &item : labels) {
         auto stats = inmem_index->GetIndexStats(item);
         if (stats) {

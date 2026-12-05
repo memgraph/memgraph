@@ -13,7 +13,11 @@
 
 // Each snapshot is read here rather than in the header, which is what lets a caller hold the
 // composite without taking on any index's internals.
+#include "storage/v2/inmemory/edge_property_index.hpp"
 #include "storage/v2/inmemory/edge_type_index.hpp"
+#include "storage/v2/inmemory/edge_type_property_index.hpp"
+#include "storage/v2/inmemory/label_index.hpp"
+#include "storage/v2/inmemory/vertex_property_index.hpp"
 
 namespace memgraph::storage {
 
