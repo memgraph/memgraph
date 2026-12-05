@@ -541,12 +541,12 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       CollectGarbage(std::move(main_guard), periodic);
 
       // Indices
-      static_cast<LabelIndex *>(indices_.label_index_.get())->RunGC();
-      static_cast<LabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
-      static_cast<EdgeTypeIndex *>(indices_.edge_type_index_.get())->RunGC();
-      static_cast<EdgeTypePropertyIndex *>(indices_.edge_type_property_index_.get())->RunGC();
-      static_cast<EdgePropertyIndex *>(indices_.edge_property_index_.get())->RunGC();
-      static_cast<VertexPropertyIndex *>(indices_.vertex_property_index_.get())->RunGC();
+      indices_.label_index_->RunGC();
+      indices_.label_property_index_->RunGC();
+      indices_.edge_type_index_->RunGC();
+      indices_.edge_type_property_index_->RunGC();
+      indices_.edge_property_index_->RunGC();
+      indices_.vertex_property_index_->RunGC();
 
       // Constraints
       static_cast<InMemoryUniqueConstraints *>(constraints_.unique_constraints_.get())->RunGC();
@@ -2041,7 +2041,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
             "Creating label index requires a unique or read only access to the storage!");
 
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<LabelIndex *>(storage_->indices_.label_index_.get());
+  auto *mem_label_index = storage_->indices_.label_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_index->RegisterIndex(label, updater)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2074,7 +2074,7 @@ auto InMemoryStorage::InMemoryAccessor::CreateIndex(LabelId label, PropertiesPat
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating label-property index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *mem_label_property_index = storage_->indices_.label_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_property_index->RegisterIndex(label, properties, updater, storage_->name_id_mapper_.get(), order)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2125,7 +2125,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Create index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = in_memory->indices_.edge_type_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_index->RegisterIndex(edge_type, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2159,8 +2159,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to create the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_type_property_index =
-      static_cast<EdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+  auto *mem_edge_type_property_index = in_memory->indices_.edge_type_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_property_index->RegisterIndex(edge_type, property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2195,7 +2194,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to create the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_property_index = static_cast<EdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = in_memory->indices_.edge_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2222,8 +2221,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating global vertex property index requires unique or read-only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_vertex_property_index =
-      static_cast<VertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+  auto *mem_vertex_property_index = in_memory->indices_.vertex_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_vertex_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2296,7 +2294,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<LabelIndex *>(in_memory->indices_.label_index_.get());
+  auto *mem_label_index = in_memory->indices_.label_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_label_index, updater, label);
   if (!present && absent == AbsentIndex::kFails) {
@@ -2315,7 +2313,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label-property index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
+  auto *mem_label_property_index = in_memory->indices_.label_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
 
   // Spelled out rather than going through DropIndexOnCommit, whose comment gives the sequence and
@@ -2366,7 +2364,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping edge-type index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = in_memory->indices_.edge_type_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_type_index, updater, edge_type);
@@ -2388,8 +2386,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to drop the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_type_property_index =
-      static_cast<EdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+  auto *mem_edge_type_property_index = in_memory->indices_.edge_type_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(
       transaction_, *storage_->invalidator_, mem_edge_type_property_index, updater, edge_type, property);
@@ -2411,7 +2408,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     return std::unexpected{IndexDefinitionConfigError{}};
   }
 
-  auto *mem_edge_property_index = static_cast<EdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = in_memory->indices_.edge_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_property_index, updater, property);
@@ -2428,8 +2425,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping global vertex property index requires unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_vertex_property_index =
-      static_cast<VertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+  auto *mem_vertex_property_index = in_memory->indices_.vertex_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_vertex_property_index, updater, property);
@@ -5773,21 +5769,20 @@ void InMemoryStorage::InMemoryAccessor::DropAllConstraints() {
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label, const LabelIndexStats &stats) {
-  static_cast<LabelIndex *>(storage_->indices_.label_index_.get())->SetIndexStats(label, stats);
+  storage_->indices_.label_index_->SetIndexStats(label, stats);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_set, label, stats);
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label,
                                                       std::span<storage::PropertyPath const> properties,
                                                       const LabelPropertyIndexStats &stats) {
-  static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
-      ->SetIndexStats(label, properties, stats);
+  storage_->indices_.label_property_index_.get()->SetIndexStats(label, properties, stats);
   transaction_.md_deltas.emplace_back(
       MetadataDelta::label_property_index_stats_set, label, std::vector(properties.begin(), properties.end()), stats);
 }
 
 bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_index = static_cast<LabelIndex *>(storage_->indices_.label_index_.get());
+  auto *in_mem_label_index = storage_->indices_.label_index_.get();
   auto res = in_mem_label_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_clear, label);
   return res;
@@ -5795,7 +5790,7 @@ bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::Lab
 
 std::vector<std::pair<LabelId, std::vector<PropertyPath>>>
 InMemoryStorage::InMemoryAccessor::DeleteLabelPropertyIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_prop_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *in_mem_label_prop_index = storage_->indices_.label_property_index_.get();
   auto res = in_mem_label_prop_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_property_index_stats_clear, label);
   return res;

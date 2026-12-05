@@ -27,23 +27,18 @@ namespace memgraph::storage {
 
 uint64_t Indices::RemoveObsoleteVertexEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
                                               std::stop_token token, IndexArming const &arming) const {
-  auto swept = static_cast<LabelIndex *>(label_index_.get())
-                   ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += static_cast<LabelPropertyIndex *>(label_property_index_.get())
-               ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += static_cast<VertexPropertyIndex *>(vertex_property_index_.get())
-               ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  auto swept = label_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += label_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += vertex_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
   return swept;
 }
 
 uint64_t Indices::RemoveObsoleteEdgeEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
                                             std::stop_token token, IndexArming const &arming) const {
-  auto swept = static_cast<EdgeTypeIndex *>(edge_type_index_.get())
-                   ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += static_cast<EdgeTypePropertyIndex *>(edge_type_property_index_.get())
-               ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += static_cast<EdgePropertyIndex *>(edge_property_index_.get())
-               ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  auto swept = edge_type_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept +=
+      edge_type_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += edge_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
   return swept;
 }
 
@@ -56,12 +51,12 @@ void Indices::RemoveEdgesFromVectorEdgeIndices(std::span<Edge *const> edges_to_r
 }
 
 void Indices::DropGraphClearIndices() {
-  static_cast<LabelIndex *>(label_index_.get())->DropGraphClearIndices();
-  static_cast<LabelPropertyIndex *>(label_property_index_.get())->DropGraphClearIndices();
-  static_cast<EdgeTypeIndex *>(edge_type_index_.get())->DropGraphClearIndices();
-  static_cast<EdgeTypePropertyIndex *>(edge_type_property_index_.get())->DropGraphClearIndices();
-  static_cast<EdgePropertyIndex *>(edge_property_index_.get())->DropGraphClearIndices();
-  static_cast<VertexPropertyIndex *>(vertex_property_index_.get())->DropGraphClearIndices();
+  label_index_->DropGraphClearIndices();
+  label_property_index_->DropGraphClearIndices();
+  edge_type_index_->DropGraphClearIndices();
+  edge_type_property_index_->DropGraphClearIndices();
+  edge_property_index_->DropGraphClearIndices();
+  vertex_property_index_->DropGraphClearIndices();
   // DropGraphClearIndices is only reachable from IN_MEMORY_ANALYTICAL DropGraph
   // where aborts can't happen, so flipping deferred_drop synchronously is safe.
   // If a future caller invokes Clear() from a transactional path, the flip
