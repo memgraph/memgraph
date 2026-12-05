@@ -5466,11 +5466,12 @@ Filter::Filter(const std::shared_ptr<LogicalOperator> &input,
 
 Filter::Filter(const std::shared_ptr<LogicalOperator> &input,
                const std::vector<std::shared_ptr<LogicalOperator>> &pattern_filters, Expression *expression,
-               Filters all_filters)
+               Filters all_filters, storage::View view)
     : input_(input ? input : std::make_shared<Once>()),
       pattern_filters_(pattern_filters),
       expression_(expression),
-      all_filters_(std::move(all_filters)) {}
+      all_filters_(std::move(all_filters)),
+      view_(view) {}
 
 bool Filter::Accept(HierarchicalLogicalOperatorVisitor &visitor) {
   if (visitor.PreVisit(*this)) {
@@ -5498,6 +5499,7 @@ std::unique_ptr<LogicalOperator> Filter::Clone(AstStorage *storage) const {
     object->pattern_filters_[i1] = pattern_filters_[i1] ? pattern_filters_[i1]->Clone(storage) : nullptr;
   }
   object->expression_ = expression_ ? expression_->Clone(storage) : nullptr;
+  object->view_ = view_;
   return object;
 }
 
@@ -5711,8 +5713,7 @@ bool Filter::FilterCursor::Pull(Frame &frame, ExecutionContext &context) {
 
   // Like all filters, newly set values should not affect filtering of old
   // nodes and edges.
-  ExpressionEvaluator evaluator{
-      &frame, context, storage::View::OLD, context.frame_change_collector, &context.number_of_hops};
+  ExpressionEvaluator evaluator{&frame, context, self_.view_, context.frame_change_collector, &context.number_of_hops};
 
   while (input_cursor_->Pull(frame, context)) {
     for (const auto &pattern_filter_cursor : pattern_filter_cursors_) {
@@ -7037,10 +7038,11 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
-    // Check SET_LABEL on the existing vertex (gatekeeper check)
+    // Check SET_LABEL on the existing vertex (gatekeeper check). View::NEW because the record is as the
+    // clauses before this one left it, including one an earlier clause of this command created.
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
         !context.auth_checker->Has(
-            vertex, storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_LABEL)) {
+            vertex, storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_LABEL)) {
       throw QueryRuntimeException("Adding label failed: missing SET LABEL or UPDATE permission on existing labels.");
     }
 #endif
@@ -7407,10 +7409,11 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
-    // Check REMOVE_LABEL on the existing vertex (gatekeeper check)
+    // Check REMOVE_LABEL on the existing vertex (gatekeeper check), on the record as the clauses before
+    // this one left it.
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
         !context.auth_checker->Has(
-            vertex, storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::REMOVE_LABEL)) {
+            vertex, storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::REMOVE_LABEL)) {
       throw QueryRuntimeException(
           "Removing label failed: missing REMOVE LABEL or UPDATE permission on existing labels.");
     }

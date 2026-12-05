@@ -36,6 +36,251 @@ class QueryExecution : public QueryExecutionFixture<StorageType> {
 
 TYPED_TEST_SUITE(QueryExecution, StorageTypes);
 
+/// A clause sees what the clauses before it did, so a pattern a subquery matches reaches a record an earlier
+/// clause created, however the read is spelled.
+#define CHECK_A_CREATED_RECORD_IS_READ(query)   \
+  do {                                          \
+    this->Execute("MATCH (n) DETACH DELETE n"); \
+    auto rows = this->Execute(query);           \
+    ASSERT_EQ(rows.size(), 1U);                 \
+    EXPECT_TRUE(rows[0][0].ValueBool());        \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughANamedProperty) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE m.a > 0 AND m.a < 5 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughANameKeyedProperty) {
+  CHECK_A_CREATED_RECORD_IS_READ(
+      "CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE m[\"a\"] > 0 AND m[\"a\"] < 5 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughALabelTest) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m) WHERE m:L } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughThePropertiesFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE properties(m).a > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheKeysFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE size(keys(m)) > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheLabelsFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m) WHERE size(labels(m)) > 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughTheDegreeFunction) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE ({a: 1}) RETURN EXISTS { MATCH (m) WHERE degree(m) = 0 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAFixedLengthExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[:E]->(y:L) } AS e");
+}
+
+/// A variable-length expansion reads records as of the clause before it, which it can do only once the command
+/// has moved on from the write.
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAVariableExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[*1..2]->(y:L) } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughABreadthFirstExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L)-[:E]->(:L) RETURN EXISTS { MATCH (x:L)-[*BFS 1..2]->(y:L) } AS e");
+}
+
+TYPED_TEST(QueryExecution, ACreatedPathIsReadThroughAWeightedShortestExpansion) {
+  CHECK_A_CREATED_RECORD_IS_READ(
+      "CREATE (:L)-[:E {w: 1}]->(:L) "
+      "RETURN EXISTS { MATCH (x:L)-[*WSHORTEST 2 (e, n | e.w)]->(y:L) } AS e");
+}
+
+/// A comprehension's pattern can be read only at the older view, so the clause holding one owes it the boundary
+/// that puts the writes before it into that view.
+TYPED_TEST(QueryExecution, AComprehensionReadsARecordTheWriteBeforeItCreated) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  auto rows = this->Execute("CREATE (a:L)-[:E]->(:L) RETURN size([(a)-[*1..2]->(m:L) | 1]) AS c");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 1);
+}
+
+TYPED_TEST(QueryExecution, AComprehensionReadsACreatedRecordAcrossASubquery) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // The subquery between the write and the comprehension must not lose track of which symbols the
+  // write bound, since that is what decides the comprehension is owed a boundary.
+  auto rows = this->Execute(
+      "CREATE (a:L)-[:E]->(:L) CALL () { MATCH (z) RETURN count(z) AS z } "
+      "RETURN size([(a)-[*1..2]->(m:L) | 1]) AS c, z");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 1);
+}
+
+TYPED_TEST(QueryExecution, AComprehensionReadsWhatAMergeBeforeItCreated) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // A MERGE binds its pattern as a write does, so a comprehension after it is owed the same boundary.
+  auto rows = this->Execute("MERGE (b:L) ON CREATE SET b.p = 1 RETURN size([(b)-[*1..2]->(m:L) | 1]) AS c");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 0);
+}
+
+/// Committing in batches bounds how much uncommitted writing a query holds, not which state a later clause reads,
+/// so a branch of a returning body still sees what every row of the clauses before it wrote.
+#define CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE(directive)                        \
+  do {                                                                         \
+    this->Execute("MATCH (n) DETACH DELETE n");                                \
+    auto rows = this->Execute(directive                                        \
+                              " UNWIND [1, 2] AS i CREATE (:L {v: i}) "        \
+                              "RETURN COUNT { MATCH (n:L) } AS c ORDER BY c"); \
+    ASSERT_EQ(rows.size(), 2U);                                                \
+    EXPECT_EQ(rows[0][0].ValueInt(), 2);                                       \
+    EXPECT_EQ(rows[1][0].ValueInt(), 2);                                       \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ABranchSeesEveryRowsWrite) { CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE(""); }
+
+TYPED_TEST(QueryExecution, APinnedBranchSeesEveryRowsWriteUnderAPeriodicCommit) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "a periodic commit is refused in this storage mode";
+  }
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // This branch needs both halves of the boundary: the rows gathered, and the command moved on so
+  // the older view it is held at holds those writes.
+  auto rows = this->Execute(
+      "USING PERIODIC COMMIT 1 UNWIND [1, 2] AS i CREATE (:L)-[:E]->(:L) "
+      "RETURN size([(a:L)-[*1..2]->(b:L) | 1]) AS c ORDER BY c");
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 2);
+  EXPECT_EQ(rows[1][0].ValueInt(), 2);
+}
+
+TYPED_TEST(QueryExecution, ABranchSeesEveryRowsWriteUnderAPeriodicCommit) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "a periodic commit is refused in this storage mode";
+  }
+  CHECK_A_BRANCH_SEES_EVERY_ROWS_WRITE("USING PERIODIC COMMIT 1");
+}
+
+/// The same two rules when an index serves the read, an index being a second copy of what a record holds, written
+/// by the same command.
+///
+/// Each asserts the plan reaches the index. A read planned as a scan of every record answers correctly for reasons
+/// that have nothing to do with an index, so without that the test could pass while covering nothing.
+#define CHECK_THE_PLAN_READS_AN_INDEX(query)                                                                     \
+  do {                                                                                                           \
+    auto plan = this->Execute("EXPLAIN " query);                                                                 \
+    auto reads_an_index = std::ranges::any_of(                                                                   \
+        plan, [](auto const &row) { return row[0].ValueString().find("ByLabelPropert") != std::string::npos; }); \
+    ASSERT_TRUE(reads_an_index) << "the read this covers was not planned against the index";                     \
+  } while (false)
+
+TYPED_TEST(QueryExecution, ACreatedRecordIsReadThroughAnIndex) {
+  this->Execute("CREATE INDEX ON :L(a)");
+  CHECK_THE_PLAN_READS_AN_INDEX("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m:L) WHERE m.a = 1 } AS e");
+  CHECK_A_CREATED_RECORD_IS_READ("CREATE (:L {a: 1}) RETURN EXISTS { MATCH (m:L) WHERE m.a = 1 } AS e");
+}
+
+TYPED_TEST(QueryExecution, ALaterWriteDoesNotReachAnEarlierProjectionThroughAnIndex) {
+  this->Execute("CREATE INDEX ON :L(p)");
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE (:L {p: 1}), (:L {p: 2})");
+
+  CHECK_THE_PLAN_READS_AN_INDEX(
+      "MATCH (a:L), (b:L) WHERE a.p > 0 AND b.p > 0 WITH a, b.p AS seen SET a.p = 99 "
+      "RETURN seen ORDER BY seen");
+  auto rows = this->Execute(
+      "MATCH (a:L), (b:L) WHERE a.p > 0 AND b.p > 0 WITH a, b.p AS seen SET a.p = 99 "
+      "RETURN seen ORDER BY seen");
+  ASSERT_EQ(rows.size(), 4U);
+  for (auto const &row : rows) {
+    EXPECT_NE(row[0].ValueInt(), 99) << "a write in a later clause reached an earlier indexed read";
+  }
+}
+
+/// A clause is given the writes of the clauses before it and none of the writes of those after,
+/// which decides both how many rows a write-then-read query produces and what a later branch of a
+/// union can see. The two shapes below are the worked examples of that rule, with the counts it
+/// gives.
+TYPED_TEST(QueryExecution, AReadAfterAWriteSeesItForEveryRow) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE (), ()");
+
+  // Each clause consumes every row before the next one starts, so the second match sees the two
+  // records the first create made as well as the two it started with, and pairs each of its four
+  // with the two rows reaching it.
+  auto rows = this->Execute("MATCH () CREATE () WITH * MATCH () CREATE () RETURN count(*) AS rows");
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0][0].ValueInt(), 8);
+
+  auto total = this->Execute("MATCH (n) RETURN count(n) AS total");
+  ASSERT_EQ(total.size(), 1U);
+  EXPECT_EQ(total[0][0].ValueInt(), 12);
+}
+
+TYPED_TEST(QueryExecution, ALaterUnionBranchSeesWhatAnEarlierOneWrote) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+
+  // The branches of a union are ordered, so the second one's match reaches the record the first
+  // one created and goes on to create a second record of its own.
+  this->Execute("CREATE (a:X) RETURN a AS column UNION MATCH (x:X) CREATE () RETURN x AS column");
+
+  auto total = this->Execute("MATCH (n) RETURN count(n) AS total");
+  ASSERT_EQ(total.size(), 1U);
+  EXPECT_EQ(total[0][0].ValueInt(), 2) << "the second branch did not see the first branch's record";
+
+  auto labelled = this->Execute("MATCH (n:X) RETURN count(n) AS x");
+  ASSERT_EQ(labelled.size(), 1U);
+  EXPECT_EQ(labelled[0][0].ValueInt(), 1);
+}
+
+/// A projection reads a record as the clauses before it left it, so a write in a later clause
+/// cannot change what it already projected, not even for a row that reaches the projection after
+/// that write has run for an earlier row.
+TYPED_TEST(QueryExecution, ALaterWriteDoesNotReachAnEarlierProjection) {
+  this->Execute("MATCH (n) DETACH DELETE n");
+  this->Execute("CREATE ({p: 1}), ({p: 2})");
+
+  // Both symbols range over both records, so the second row's projection reads a record the first
+  // row's write has already changed.
+  auto rows = this->Execute("MATCH (a),(b) WITH a, b.p AS seen SET a.p = 99 RETURN seen ORDER BY seen");
+  ASSERT_EQ(rows.size(), 4U);
+  for (auto const &row : rows) {
+    EXPECT_NE(row[0].ValueInt(), 99) << "a write in a later clause reached an earlier projection";
+  }
+}
+
+/// The same rule for a write that is not a clause of its own. A write inside a subquery or a
+/// FOREACH body is still a write of the clause that holds it, so a projection before it must not
+/// answer with what it left.
+#define CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION(tail)                                  \
+  do {                                                                                                 \
+    this->Execute("MATCH (n) DETACH DELETE n");                                                        \
+    this->Execute("CREATE ({p: 1}), ({p: 2})");                                                        \
+    auto rows = this->Execute("MATCH (a),(b) WITH a, b.p AS seen " tail " RETURN seen ORDER BY seen"); \
+    ASSERT_EQ(rows.size(), 4U);                                                                        \
+    for (auto const &row : rows) {                                                                     \
+      EXPECT_NE(row[0].ValueInt(), 99) << "a nested write reached an earlier projection";              \
+    }                                                                                                  \
+  } while (false)
+
+TYPED_TEST(QueryExecution, AWriteInASubqueryStaysOutOfAnEarlierProjection) {
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("CALL (a) { SET a.p = 99 }");
+}
+
+TYPED_TEST(QueryExecution, AWriteInAForeachStaysOutOfAnEarlierProjection) {
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("FOREACH (x IN [1] | SET a.p = 99)");
+}
+
+TYPED_TEST(QueryExecution, AWriteInABatchedSubqueryStaysOutOfAnEarlierProjection) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "a batched subquery is refused in this storage mode";
+  }
+  CHECK_A_NESTED_WRITE_STAYS_OUT_OF_AN_EARLIER_PROJECTION("CALL (a) { SET a.p = 99 } IN TRANSACTIONS OF 1 ROWS");
+}
+
 TYPED_TEST(QueryExecution, MissingOptionalIntoExpand) {
   // validating bug where expanding from Null (due to a preceeding optional
   // match) exhausts the expansion cursor, even if it's input is still not
@@ -537,13 +782,13 @@ TYPED_TEST(QueryExecution, AWriteAboveAFilterLeavesItsReadsAloneWithFlagOn) {
   do {                                                                                                          \
     this->Execute("MATCH (n) DETACH DELETE n");                                                                 \
     this->Execute("CREATE (a1 {id: 1}), (a2 {id: 2}), (b {p: 3}) CREATE (a1)-[:E]->(b) CREATE (a2)-[:E]->(b)"); \
-    /* The second path into b reaches it after the first path's write, which the projection returns  */         \
-    /* and the predicate below it never sees.                                                        */         \
+    /* The projection stands above the write, so it owes the written value. The predicate below      */         \
+    /* filled a slot with the old one, and answering 3 here would be that slot being reused.         */         \
     auto rows = this->Execute(                                                                                  \
         "MATCH (a)-[:E]->(b) WHERE a.id >= 1 AND b.p > 1 AND b.p < 10 "                                         \
-        "WITH b, b.p AS v SET b.p = 99 RETURN v ORDER BY v");                                                   \
+        "SET b.p = 99 WITH b, b.p AS v RETURN v ORDER BY v");                                                   \
     ASSERT_EQ(rows.size(), 2);                                                                                  \
-    EXPECT_EQ(rows[0][0].ValueInt(), 3);                                                                        \
+    EXPECT_EQ(rows[0][0].ValueInt(), 99);                                                                       \
     EXPECT_EQ(rows[1][0].ValueInt(), 99);                                                                       \
   } while (false)
 

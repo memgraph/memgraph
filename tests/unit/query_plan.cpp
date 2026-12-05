@@ -8409,7 +8409,23 @@ TYPED_TEST(TestPlanner, NestedVariableLengthComprehensionReadsViewOldUnderAViewN
       << "the nested expansion must start from the `x` its parent bound";
 }
 
-TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejected) {
+/// A comprehension whose pattern expands from a node a write of the same part bound is planned rather than
+/// refused, and the clause closes with a boundary that moves the command on. Without the boundary the pattern
+/// would be read at a state the write never reached, so its presence is what makes planning this correct.
+template <typename TPlanner>
+void ExpectAComprehensionWithItsBoundary(TPlanner &planner) {
+  auto *rollup = FindOpOfType<RollUpApply>(&planner.plan());
+  ASSERT_NE(rollup, nullptr) << "the comprehension should be planned";
+  ExpectCorrelatedBranch<ExpandVariable>(rollup);
+  // Searched from below the fold: the walker stops at the first operator with more than one input, which the
+  // fold itself is.
+  auto *accumulate = FindOpOfType<Accumulate>(rollup->input().get());
+  ASSERT_NE(accumulate, nullptr) << "the clause holding it should close with a boundary";
+  EXPECT_TRUE(accumulate->advance_command_) << "the boundary has to move the command on, or the pattern reads a "
+                                               "state the write never reached";
+}
+
+TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsGetsABoundary) {
   // Test CREATE (a) RETURN [(a)-[*1..2]->(x) | 1]
   // `a` does not exist under View::OLD and `ExpandVariable` cannot read View::NEW, so no plan can serve this. Reject at
   // planning time with a message naming the variable, rather than emit a plan that fails at runtime with
@@ -8424,14 +8440,8 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejecte
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("a"))), RETURN(pattern_comp, AS("l"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-    FAIL() << "expected the query to be rejected";
-  } catch (const memgraph::query::QueryException &e) {
-    // Naming the variable is what distinguishes this rejection from the `ExpandVariable` backstop, which cannot say
-    // which symbol is at fault. If this ever catches the backstop instead, the routing has regressed.
-    EXPECT_THAT(e.what(), ::testing::HasSubstr("'a'")) << "the rejection should name the variable, got: " << e.what();
-  }
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  ExpectAComprehensionWithItsBoundary(planner);
 }
 
 TYPED_TEST(TestPlanner, VariableLengthComprehensionOverAMatchedNodeAWriteReusesIsAccepted) {
@@ -8506,12 +8516,10 @@ TYPED_TEST(TestPlanner, QueryPartSymbolsSurviveASubquery) {
       CREATE(PATTERN(NODE("a"))), CALL_SUBQUERY(subquery), RETURN(pattern_comp, AS("l"), IDENT("c"), AS("c"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-    FAIL() << "expected the query to be rejected";
-  } catch (const memgraph::query::QueryException &e) {
-    EXPECT_THAT(e.what(), ::testing::HasSubstr("'a'")) << "the caller's write-bound symbols must survive the subquery";
-  }
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  // Had the subquery lost the caller's write-bound symbols, `a` would no longer look written and no boundary
+  // would be given, so this asserts the surviving as well as the planning.
+  ExpectAComprehensionWithItsBoundary(planner);
 }
 
 TYPED_TEST(TestPlanner, MergeOnMatchPlansAVariableLengthComprehensionWithViewOld) {
@@ -8568,8 +8576,8 @@ TYPED_TEST(TestPlanner, MergeOnMatchAfterAWriteStillRejectsAVariableLengthCompre
 
 TYPED_TEST(TestPlanner, MergeRestoresTheWriteBoundSymbolsItNarrowed) {
   // Test MERGE (b) ON MATCH SET b.prop = 1 RETURN [(b)-[*1..2]->(m) | 1]
-  // The ON MATCH narrowing is scoped to that branch. If it leaked, `b` would no longer look write-bound and the
-  // RETURN's comprehension would be planned instead of rejected.
+  // The ON MATCH narrowing is scoped to that branch, so the returning clause still sees `b` as written and owes
+  // its comprehension a boundary.
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
 
@@ -8583,12 +8591,10 @@ TYPED_TEST(TestPlanner, MergeRestoresTheWriteBoundSymbolsItNarrowed) {
                          RETURN(pattern_comp, AS("l"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-    FAIL() << "expected the query to be rejected";
-  } catch (const memgraph::query::QueryException &e) {
-    EXPECT_THAT(e.what(), ::testing::HasSubstr("'b'"));
-  }
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  // Had the ON MATCH narrowing leaked past its branch, `b` would no longer look written here and the returning
+  // clause would plan the comprehension with no boundary at all.
+  ExpectAComprehensionWithItsBoundary(planner);
 }
 
 TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnCreateIsPlannedInsideBranch) {
@@ -9657,6 +9663,45 @@ TYPED_TEST(TestPlanner, CachePropertiesAProjectionPassesOverWhatASlotAlreadyHold
 // A write names one property, so a slot holding another still holds what a read above the write
 // would have found, whichever view each reads at. Nothing in the plan's shape shows it, so what the
 // projection reads is the assertion.
+/// The command each clause reads at. A read has to see every write of the clauses before it, so the
+/// count moves on at a clause that writes and nowhere else: a run of clauses that only read shares
+/// one command, because nothing between them changes what a read of the graph answers.
+TYPED_TEST(TestPlanner, CommandOfEachClauseMovesOnOnlyAtAWrite) {
+  FakeDbAccessor dba;
+  auto prop = PROPERTY_PAIR(dba, "p");
+
+  auto const commands_of = [&](memgraph::query::CypherQuery *query) {
+    auto *single = query->single_query_;
+    return CommandOfEachClause(single->clauses_);
+  };
+
+  // Nothing writes, so every clause reads the same graph.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("n")))), ::testing::ElementsAre(0U, 0U));
+
+  // A run of reads still shares one, however long it is.
+  EXPECT_THAT(commands_of(QUERY(
+                  SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH("n", AS("n")), MATCH(PATTERN(NODE("m"))), RETURN("m")))),
+              ::testing::ElementsAre(0U, 0U, 0U, 0U));
+
+  // The write reads what was there before it; the clause after it reads what the write left.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CREATE(PATTERN(NODE("c"))), RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U));
+
+  // Each write moves it on once more.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                             SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1)),
+                                             SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(2)),
+                                             RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U, 2U));
+
+  // A clause that writes through a body of its own is a write of this command too.
+  EXPECT_THAT(commands_of(QUERY(SINGLE_QUERY(
+                  MATCH(PATTERN(NODE("n"))),
+                  FOREACH(NEXPR("x", LIST(LITERAL(1))), {SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1))}),
+                  RETURN("n")))),
+              ::testing::ElementsAre(0U, 0U, 1U));
+}
+
 TYPED_TEST(TestPlanner, CachePropertiesAProjectionTakesASlotWhenAWriteNamesAnotherProperty) {
   CachePropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
@@ -9671,10 +9716,12 @@ TYPED_TEST(TestPlanner, CachePropertiesAProjectionTakesASlotWhenAWriteNamesAnoth
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-  // The projection that reads the property is the one the write stands above.
+  // The projection that reads the property is the one the write stands above. Searched for rather
+  // than required to be the write's own input, because a clause boundary stands between them when
+  // the projection read out of a record the write goes on to change.
   auto *write = FindOpOfType<SetProperty>(&planner.plan());
   ASSERT_NE(write, nullptr) << "expected the write";
-  auto *projection = dynamic_cast<Produce *>(write->input_.get());
+  auto *projection = FindOpOfType<Produce>(write->input_.get());
   ASSERT_NE(projection, nullptr) << "expected the projection below the write";
 
   auto const projected =
