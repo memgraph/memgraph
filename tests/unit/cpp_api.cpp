@@ -29,7 +29,11 @@ struct CppApiTestFixture : public ::testing::Test {
  protected:
   void SetUp() override { mgp::MemoryDispatcher::Register(&memory); }
 
-  void TearDown() override { mgp::MemoryDispatcher::UnRegister(nullptr); }
+  void TearDown() override {
+    mgp::MemoryDispatcher::UnRegister(nullptr);
+    storage.reset();
+    std::filesystem::remove_all(data_directory);
+  }
 
   mgp_graph CreateGraph(memgraph::query::DbAccessor *db_acc) {
     // the execution context can be null as it shouldn't be used in these tests
@@ -69,7 +73,11 @@ struct CppApiTestFixture : public ::testing::Test {
     }
   }
 
-  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
+  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_cpp_api"};
+  memgraph::storage::Config config = memgraph::storage::Config{
+      .durability = {.storage_directory = data_directory},
+      .salient = {.name = memgraph::dbms::kDefaultDB},
+  };
   std::unique_ptr<memgraph::storage::Storage> storage{new StorageType(config)};
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
 
