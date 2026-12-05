@@ -172,11 +172,20 @@ class VMExecutor {
  private:
   void run_until_halt(MatchArena &arena, std::vector<PatternMatch> &results);
 
-  // Instruction is 6 bytes - pass by value for efficiency (fits in register)
+  // Instruction is 8 bytes - pass by value (fits in a register)
   [[gnu::always_inline]] void exec_load_child(Instruction instr) {
     auto const &enode = egraph_->get_enode(state_.enode_regs[instr.src]);
     // Future optimization: LOAD_CHILDREN instruction to batch get_enode calls
     state_.eclass_regs[instr.dst] = egraph_->find(enode.children()[instr.arg]);
+  }
+
+  [[gnu::always_inline]] void exec_load_child_bind(Instruction instr) {
+    exec_load_child(instr);
+    auto const eclass = state_.eclass_regs[instr.dst];
+    state_.slots[instr.aux] = eclass;
+    if constexpr (DevMode) {
+      collector_.on_bind(state_.pc, instr.aux, eclass);
+    }
   }
 
   [[gnu::always_inline]] void exec_get_enode_eclass(Instruction instr) {
@@ -215,24 +224,15 @@ class VMExecutor {
   /// Advance index-based parent iteration (for IterParents)
   [[nodiscard]] [[gnu::always_inline]] auto exec_next_parent(Instruction instr) -> bool;
 
-  [[nodiscard]] [[gnu::always_inline]] auto exec_check_symbol(Instruction instr) -> bool;
+  [[nodiscard]] [[gnu::always_inline]] auto exec_check_symbol_arity(Instruction instr) -> bool;
 
-  [[nodiscard]] [[gnu::always_inline]] auto exec_check_arity(Instruction instr) -> bool;
-
-  [[nodiscard]] [[gnu::always_inline]] auto exec_bind_slot(Instruction instr) -> bool;
+  [[gnu::always_inline]] void exec_bind_slot(Instruction instr);
 
   [[nodiscard]] [[gnu::always_inline]] auto exec_check_slot(Instruction instr) -> bool;
 
   [[nodiscard]] [[gnu::always_inline]] auto exec_check_eclass_eq(Instruction instr) -> bool;
 
   [[gnu::always_inline]] void exec_yield(Instruction instr, MatchArena &arena, std::vector<PatternMatch> &results);
-
-  [[gnu::always_inline]] void exec_mark_seen(Instruction instr) {
-    state_.mark_seen(instr.arg);
-    if constexpr (DevMode) {
-      collector_.on_mark_seen(state_.pc, instr.arg, state_.slots[instr.arg]);
-    }
-  }
 
   EGraphType const *egraph_;
   MatcherIndex<Symbol, Analysis> const *matcher_index_{nullptr};  // For IterSymbolEClasses
@@ -289,6 +289,7 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
   // Dispatch table - must match VMOp enum order exactly
   static constexpr void *dispatch_table[] = {
       &&op_LoadChild,
+      &&op_LoadChildBind,
       &&op_GetENodeEClass,
       &&op_IterENodes,
       &&op_NextENode,
@@ -298,12 +299,10 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
       &&op_NextSymbolEClass,
       &&op_IterParents,
       &&op_NextParent,
-      &&op_CheckSymbol,
-      &&op_CheckArity,
+      &&op_CheckSymbolArity,
       &&op_BindSlot,
       &&op_CheckSlot,
       &&op_CheckEClassEq,
-      &&op_MarkSeen,
       &&op_Jump,
       &&op_Yield,
       &&op_Halt,
@@ -312,23 +311,34 @@ void VMExecutor<Symbol, Analysis, DevMode>::run_until_halt(MatchArena &arena, st
   // Cache current instruction - fetched once per dispatch, used by all handlers
   Instruction instr;
 
+  // The program counter and the code base live in locals, so the compiler
+  // keeps them in registers; in VMState, each handler's stores forced them to
+  // be reloaded. state_.pc is written only when tracing, which reports it. No
+  // bounds check: CompiledMatcher checked when it was built that the bytecode
+  // cannot leave itself.
+  Instruction const *const code = code_.data();
+  std::size_t pc = state_.pc;
+
   // clang-format off
-#define DISPATCH()                                                        \
-  do {                                                                    \
-    assert(state_.pc < code_.size() && "PC out of bounds: bytecode bug"); \
-    if (state_.pc >= code_.size()) return;                                \
-    instr = code_[state_.pc];                                             \
-    if constexpr (DevMode) {                                              \
-      collector_.on_instruction(state_.pc, instr);                        \
-    }                                                                     \
-    goto *dispatch_table[static_cast<uint8_t>(instr.op)];                 \
+#define DISPATCH()                                                  \
+  do {                                                              \
+    assert(pc < code_.size() && "PC out of bounds: bytecode bug");  \
+    instr = code[pc];                                               \
+    if constexpr (DevMode) {                                        \
+      state_.pc = pc;                                               \
+      collector_.on_instruction(pc, instr);                         \
+    }                                                               \
+    goto *dispatch_table[static_cast<uint8_t>(instr.op)];           \
   } while (0)
 
-#define NEXT() do { ++state_.pc; DISPATCH(); } while (0)
-#define JUMP(target) do { state_.pc = (target); DISPATCH(); } while (0)
+#define NEXT() do { ++pc; DISPATCH(); } while (0)
+#define JUMP(target) do { pc = (target); DISPATCH(); } while (0)
+  // The hint keeps this a branch. Unhinted, clang may pick the next pc with a
+  // conditional move, which makes every later fetch wait for the condition's
+  // loads instead of running ahead on the branch predictor.
 #define NEXT_OR_JUMP(condition)                                                    \
   do {                                                                             \
-    if (condition) { NEXT(); } else {                                              \
+    if (__builtin_expect(static_cast<bool>(condition), 1)) { NEXT(); } else {      \
       if constexpr (DevMode) { collector_.on_backtrack(state_.pc, instr.target); } \
       JUMP(instr.target);                                                          \
     }                                                                              \
@@ -341,13 +351,17 @@ op_LoadChild:
   exec_load_child(instr);
   NEXT();
 
+op_LoadChildBind:
+  exec_load_child_bind(instr);
+  NEXT();
+
 op_GetENodeEClass:
   exec_get_enode_eclass(instr);
   NEXT();
 
 op_IterENodes:
   exec_iter_enodes(instr);
-  NEXT();
+  JUMP(pc + 2);  // past its NextENode
 
 op_NextENode:
   NEXT_OR_JUMP(exec_next_enode(instr));
@@ -370,14 +384,12 @@ op_IterParents:
 op_NextParent:
   NEXT_OR_JUMP(exec_next_parent(instr));
 
-op_CheckSymbol:
-  NEXT_OR_JUMP(exec_check_symbol(instr));
-
-op_CheckArity:
-  NEXT_OR_JUMP(exec_check_arity(instr));
+op_CheckSymbolArity:
+  NEXT_OR_JUMP(exec_check_symbol_arity(instr));
 
 op_BindSlot:
-  NEXT_OR_JUMP(exec_bind_slot(instr));
+  exec_bind_slot(instr);
+  NEXT();
 
 op_CheckSlot:
   NEXT_OR_JUMP(exec_check_slot(instr));
@@ -385,16 +397,12 @@ op_CheckSlot:
 op_CheckEClassEq:
   NEXT_OR_JUMP(exec_check_eclass_eq(instr));
 
-op_MarkSeen:
-  exec_mark_seen(instr);
-  NEXT();
-
 op_Jump:
   JUMP(instr.target);
 
 op_Yield:
   exec_yield(instr, arena, results);
-  NEXT();
+  JUMP(instr.target);
 
 op_Halt:
   if constexpr (DevMode) {
@@ -563,47 +571,35 @@ auto VMExecutor<Symbol, Analysis, DevMode>::exec_next_symbol_eclass(Instruction 
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
-auto VMExecutor<Symbol, Analysis, DevMode>::exec_check_symbol(Instruction instr) -> bool {
-  auto const &enode = egraph_->get_enode(state_.enode_regs[instr.src]);
+auto VMExecutor<Symbol, Analysis, DevMode>::exec_check_symbol_arity(Instruction instr) -> bool {
+  auto const enode_id = state_.enode_regs[instr.src];
+  auto const &enode = egraph_->get_enode(enode_id);
   if (enode.symbol() != symbols_[instr.arg]) {
     if constexpr (DevMode) {
-      collector_.on_check_symbol_miss(state_.pc, state_.enode_regs[instr.src], instr.arg);
+      collector_.on_check_symbol_miss(state_.pc, enode_id, instr.arg);
     }
     return false;
   }
-  if constexpr (DevMode) {
-    collector_.on_check_symbol_hit(state_.pc, state_.enode_regs[instr.src], instr.arg);
-  }
-  return true;
-}
-
-template <typename Symbol, typename Analysis, bool DevMode>
-auto VMExecutor<Symbol, Analysis, DevMode>::exec_check_arity(Instruction instr) -> bool {
-  auto const &enode = egraph_->get_enode(state_.enode_regs[instr.src]);
-  if (enode.arity() != instr.arg) {
+  if (enode.arity() != instr.dst) {
     if constexpr (DevMode) {
-      collector_.on_check_arity_fail(state_.pc, state_.enode_regs[instr.src], instr.arg, enode.arity());
+      collector_.on_check_arity_fail(state_.pc, enode_id, instr.dst, enode.arity());
     }
     return false;
   }
   if constexpr (DevMode) {
-    collector_.on_check_arity_pass(state_.pc, state_.enode_regs[instr.src], instr.arg);
+    collector_.on_check_symbol_hit(state_.pc, enode_id, instr.arg);
+    collector_.on_check_arity_pass(state_.pc, enode_id, instr.dst);
   }
   return true;
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
-auto VMExecutor<Symbol, Analysis, DevMode>::exec_bind_slot(Instruction instr) -> bool {
+void VMExecutor<Symbol, Analysis, DevMode>::exec_bind_slot(Instruction instr) {
   auto eclass = state_.eclass_regs[instr.src];
-  bool is_new = state_.try_bind(instr.arg, eclass);
+  state_.bind(instr.arg, eclass);
   if constexpr (DevMode) {
-    if (is_new) {
-      collector_.on_bind(state_.pc, instr.arg, eclass);
-    } else {
-      collector_.on_bind_duplicate(state_.pc, instr.arg, eclass);
-    }
+    collector_.on_bind(state_.pc, instr.arg, eclass);
   }
-  return is_new;
 }
 
 template <typename Symbol, typename Analysis, bool DevMode>
