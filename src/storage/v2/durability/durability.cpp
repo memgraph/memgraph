@@ -281,7 +281,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
                             utils::SkipListDb<Vertex> *vertices, NameIdMapper *name_id_mapper, bool properties_on_edges,
                             const std::optional<ParallelizedSchemaCreationInfo> &parallel_exec_info,
                             ProgressCallback const &on_progress) {
-  auto *mem_label_index = static_cast<LabelIndex *>(indices->label_index_.get());
+  auto *mem_label_index = indices->label_index_.get();
   auto updater = indices->MakeUpdater();
   // Recover label indices.
   {
@@ -320,7 +320,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
   }
 
   // Recover label+property indices.
-  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(indices->label_property_index_.get());
+  auto *mem_label_property_index = indices->label_property_index_.get();
   {
     spdlog::info("Recreating {} label+property indices from metadata.", indices_metadata.label_properties.size());
     for (auto const &[label, properties] : indices_metadata.label_properties) {
@@ -386,7 +386,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
   // Recover edge-type indices.
   {
     spdlog::info("Recreating {} edge-type indices from metadata.", indices_metadata.edge.size());
-    auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(indices->edge_type_index_.get());
+    auto *mem_edge_type_index = indices->edge_type_index_.get();
     MG_ASSERT(indices_metadata.edge.empty() || properties_on_edges,
               "Trying to recover edge type indices while properties on edges are disabled.");
 
@@ -404,7 +404,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
   spdlog::info("Recreating {} edge-type indices from metadata.", indices_metadata.edge_type_property.size());
   MG_ASSERT(indices_metadata.edge_type_property.empty() || properties_on_edges,
             "Trying to recover edge type+property indices while properties on edges are disabled.");
-  auto *mem_edge_type_property_index = static_cast<EdgeTypePropertyIndex *>(indices->edge_type_property_index_.get());
+  auto *mem_edge_type_property_index = indices->edge_type_property_index_.get();
   for (const auto &item : indices_metadata.edge_type_property) {
     // TODO: parallel execution
     if (!mem_edge_type_property_index->CreateIndexOnePass(
@@ -421,7 +421,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
   spdlog::info("Recreating {} global edge property indices from metadata.", indices_metadata.edge_property.size());
   MG_ASSERT(indices_metadata.edge_property.empty() || properties_on_edges,
             "Trying to recover global edge property indices while properties on edges are disabled.");
-  auto *mem_edge_property_index = static_cast<EdgePropertyIndex *>(indices->edge_property_index_.get());
+  auto *mem_edge_property_index = indices->edge_property_index_.get();
   for (const auto &property : indices_metadata.edge_property) {
     // TODO: parallel execution
     if (!mem_edge_property_index->CreateIndexOnePass(property, vertices->access(), updater, on_progress)) {
@@ -433,7 +433,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
 
   // Recover global vertex property indices.
   spdlog::info("Recreating {} global vertex property indices from metadata.", indices_metadata.vertex_property.size());
-  auto *mem_vertex_property_index = static_cast<VertexPropertyIndex *>(indices->vertex_property_index_.get());
+  auto *mem_vertex_property_index = indices->vertex_property_index_.get();
   for (const auto &property : indices_metadata.vertex_property) {
     if (!mem_vertex_property_index->CreateIndexOnePass(
             property, vertices->access(), parallel_exec_info, updater, on_progress)) {

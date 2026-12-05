@@ -410,13 +410,12 @@ class InMemoryStorage final : public Storage {
     }
 
     std::optional<storage::LabelIndexStats> GetIndexStats(const storage::LabelId &label) const override {
-      return static_cast<LabelIndex *>(storage_->indices_.label_index_.get())->GetIndexStats(label);
+      return storage_->indices_.label_index_->GetIndexStats(label);
     }
 
     auto GetIndexStats(const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const
         -> std::optional<storage::LabelPropertyIndexStats> override {
-      return static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
-          ->GetIndexStats(std::pair(label, properties));
+      return storage_->indices_.label_property_index_.get()->GetIndexStats(std::pair(label, properties));
     }
 
     void SetIndexStats(const storage::LabelId &label, const LabelIndexStats &stats) override;
