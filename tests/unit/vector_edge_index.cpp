@@ -926,7 +926,7 @@ class VectorEdgeIndexRecoveryTest : public testing::Test {
     active_indices_store_.WithLock([&](ActiveIndicesPtr &ai) {
       ai = std::make_shared<ActiveIndices>(std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
                                            std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypeIndex::ActiveIndices>(),
                                            std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
                                            std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
                                            std::make_shared<InMemoryVertexPropertyIndex::ActiveIndices>(),

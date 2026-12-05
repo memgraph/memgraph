@@ -41,10 +41,10 @@ using memgraph::storage::ActiveIndices;
 using memgraph::storage::ActiveIndicesPtr;
 using memgraph::storage::ActiveIndicesStore;
 using memgraph::storage::ActiveIndicesUpdater;
+using memgraph::storage::EdgeTypeIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
 using memgraph::storage::InMemoryEdgePropertyIndex;
-using memgraph::storage::InMemoryEdgeTypeIndex;
 using memgraph::storage::InMemoryEdgeTypePropertyIndex;
 using memgraph::storage::InMemoryLabelIndex;
 using memgraph::storage::InMemoryLabelPropertyIndex;
@@ -98,7 +98,7 @@ class SchemaCancellationTest : public ::testing::Test {
       ai = std::make_shared<ActiveIndices>(
           std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
+          std::make_shared<EdgeTypeIndex::ActiveIndices>(),
           std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
           std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
           std::make_shared<memgraph::storage::InMemoryVertexPropertyIndex::ActiveIndices>(),
