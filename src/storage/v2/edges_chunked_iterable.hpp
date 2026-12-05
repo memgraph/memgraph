@@ -28,7 +28,7 @@ class EdgesChunkedIterable final {
   Type type_;
 
   union {
-    InMemoryEdgeTypeIndex::ChunkedIterable in_memory_chunked_edges_by_type_;
+    EdgeTypeIndex::ChunkedIterable in_memory_chunked_edges_by_type_;
     InMemoryEdgeTypePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_type_property_;
     InMemoryEdgePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_property_;
   };
@@ -36,7 +36,7 @@ class EdgesChunkedIterable final {
   void Destroy() noexcept;
 
  public:
-  explicit EdgesChunkedIterable(InMemoryEdgeTypeIndex::ChunkedIterable);
+  explicit EdgesChunkedIterable(EdgeTypeIndex::ChunkedIterable);
   explicit EdgesChunkedIterable(InMemoryEdgeTypePropertyIndex::ChunkedIterable);
   explicit EdgesChunkedIterable(InMemoryEdgePropertyIndex::ChunkedIterable);
 
@@ -52,7 +52,7 @@ class EdgesChunkedIterable final {
     Type type_;
 
     union {
-      InMemoryEdgeTypeIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_it_;
+      EdgeTypeIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_it_;
       InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_property_it_;
       InMemoryEdgePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_property_it_;
     };
@@ -60,7 +60,7 @@ class EdgesChunkedIterable final {
     void Destroy() noexcept;
 
    public:
-    explicit Iterator(InMemoryEdgeTypeIndex::ChunkedIterable::Iterator);
+    explicit Iterator(EdgeTypeIndex::ChunkedIterable::Iterator);
     explicit Iterator(InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator);
     explicit Iterator(InMemoryEdgePropertyIndex::ChunkedIterable::Iterator);
 
