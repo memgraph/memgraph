@@ -268,7 +268,7 @@ struct Delta {
 
   // DELETE_DESERIALIZED_OBJECT is used to load data from disk committed by past txs.
   // Because of this object was created in past txs, we create timestamp by ourselves inside instead of having it from
-  // current tx. This timestamp we got from RocksDB timestamp stored in key.
+  // current tx.
   Delta(DeleteDeserializedObjectTag /*tag*/, uint64_t ts, std::optional<std::string_view> old_disk_key,
         utils::PageSlabMemoryResource *res)
       : commit_info(std::pmr::polymorphic_allocator<Delta>{res}.new_object<CommitInfo>(ts)),

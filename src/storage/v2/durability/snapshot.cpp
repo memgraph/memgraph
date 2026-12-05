@@ -14124,7 +14124,6 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
 
     // Write label indices statistics.
     {
-      // NOTE: On-disk does not support snapshots
       auto labels = transaction->active_indices_->label_->ListIndices(transaction->SnapshotVisibilityBound());
       const auto size_pos = snapshot.GetPosition();
       snapshot.WriteUint(0);  // Just a place holder
