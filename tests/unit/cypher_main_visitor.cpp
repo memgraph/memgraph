@@ -53,6 +53,7 @@
 
 #include "storage/v2/constraints/type_constraints_kind.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/string.hpp"
 #include "utils/variant_helpers.hpp"
 
@@ -401,14 +402,31 @@ std::string ThrownOnStackOf(size_t stack_bytes, std::function<void()> work) {
     }
     return nullptr;
   };
-  EXPECT_EQ(pthread_create(&tid, &attr, entry, &job), 0);
+  if (pthread_create(&tid, &attr, entry, &job) != 0) {
+    // Joining a thread that was never started is undefined, so say so and give back something no
+    // assertion below will mistake for a result.
+    pthread_attr_destroy(&attr);
+    ADD_FAILURE() << "could not start a thread with a stack of " << stack_bytes << " bytes";
+    return "<no thread>";
+  }
   pthread_join(tid, nullptr);
   pthread_attr_destroy(&attr);
   return job.thrown;
 }
 
+/// Comfortably more than any build needs for the nesting these tests parse, so that which side of
+/// the bound a query falls on does not move with the frame sizes a build happens to produce.
+constexpr size_t kAmpleStack = 64UL * 1024UL * 1024UL;
+constexpr size_t kTightStack = 512UL * 1024UL;
+
 std::string NestedParens(size_t depth) {
   return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
+}
+
+std::string NestedCallSubquery(size_t depth) {
+  std::string inner = "RETURN 1 AS x";
+  for (size_t i = 0; i < depth; ++i) inner = "CALL { " + inner + " } RETURN x";
+  return inner;
 }
 
 std::string NestedCase(size_t depth) {
@@ -427,14 +445,33 @@ void ParseAndBuild(const std::string &query) {
 }
 }  // namespace
 
+TEST(CypherMainVisitorStack, HeadroomNeverExceedsTheStackTheThreadHas) {
+  // A reading larger than the thread's whole stack would satisfy any reserve and leave the descent
+  // unbounded, so the headroom reported has to be something the thread could actually use.
+  size_t reported = 0;
+  ThrownOnStackOf(kTightStack, [&] { reported = memgraph::utils::StackHeadroom(); });
+
+  EXPECT_GT(reported, 0U);
+  EXPECT_LE(reported, kTightStack);
+}
+
 TEST(CypherMainVisitorStack, DepthAllowedFollowsTheStackAvailable) {
   // The nesting a thread can take depends on the stack that thread has, so the same query is
   // refused on a small stack and parsed on the usual one. A limit counting the query instead has
   // to answer both the same way, and is therefore wrong on one of them.
   auto const query = NestedParens(1000);
 
-  EXPECT_THAT(ThrownOnStackOf(512 * 1024, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
-  EXPECT_EQ(ThrownOnStackOf(8 * 1024 * 1024, [&] { ParseAndBuild(query); }), "");
+  EXPECT_THAT(ThrownOnStackOf(kTightStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+  EXPECT_EQ(ThrownOnStackOf(kAmpleStack, [&] { ParseAndBuild(query); }), "");
+}
+
+TEST(CypherMainVisitorStack, NestingOfClausesIsBoundedToo) {
+  // A nested subquery is a clause rather than an expression, so it recurses through the clause
+  // visitors without passing the expression chain. The parser takes this nesting, which leaves the
+  // walk that builds the AST to refuse it.
+  auto const query = NestedCallSubquery(10000);
+
+  EXPECT_THAT(ThrownOnStackOf(kAmpleStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
 }
 
 TEST(CypherMainVisitorStack, NestingThatCostsNoBracketsIsBoundedToo) {
@@ -443,8 +480,8 @@ TEST(CypherMainVisitorStack, NestingThatCostsNoBracketsIsBoundedToo) {
   // one as well.
   auto const query = NestedCase(400);
 
-  EXPECT_THAT(ThrownOnStackOf(512 * 1024, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
-  EXPECT_EQ(ThrownOnStackOf(8 * 1024 * 1024, [&] { ParseAndBuild(query); }), "");
+  EXPECT_THAT(ThrownOnStackOf(kTightStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+  EXPECT_EQ(ThrownOnStackOf(kAmpleStack, [&] { ParseAndBuild(query); }), "");
 }
 
 TEST_P(CypherMainVisitorTest, NestingTooDeep) {
@@ -453,9 +490,10 @@ TEST_P(CypherMainVisitorTest, NestingTooDeep) {
     return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
   };
 
-  // Modest nesting parses; nesting past what the stack can hold is refused rather than walked.
+  // Modest nesting parses; nesting past what the stack can hold is refused rather than walked. The
+  // depths are far from the bound on either side, since where the bound falls moves with the build.
   ASSERT_NO_THROW(ast_generator.ParseQuery(nested_parens(50)));
-  ASSERT_THROW(ast_generator.ParseQuery(nested_parens(4000)), NestingTooDeepException);
+  ASSERT_THROW(ast_generator.ParseQuery(nested_parens(20000)), NestingTooDeepException);
 }
 
 TEST_P(CypherMainVisitorTest, NestingTooDeepForTheParserItself) {

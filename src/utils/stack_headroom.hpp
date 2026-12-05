@@ -11,14 +11,23 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
-#include <optional>
 
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <pthread.h>
 #endif
 
 namespace memgraph::utils {
+
+/// A stack larger than this is not believed. An unlimited RLIMIT_STACK is reported as a size in the
+/// tens of terabytes, which would leave any reserve satisfied for ever.
+constexpr std::size_t kPlausibleMaxStack = 1UL << 30U;
+
+/// How far a descent may go when the stack it runs on cannot be measured, counted from where that
+/// descent started rather than from the stack's base. Conservative: a descent already some way down
+/// when it first asks gets less than this, which costs a refusal rather than a crash.
+constexpr std::size_t kAssumedUsableStack = 8UL << 20U;
 
 /// How much of this thread's stack is left below the caller.
 ///
@@ -27,49 +36,55 @@ namespace memgraph::utils {
 /// bound on the input needs a cost per element, and that cost is a property of the element rather
 /// than a constant.
 ///
-/// Returns nothing where the bounds cannot be read, so a caller that cannot find out imposes no
-/// limit rather than guessing one.
-inline auto StackHeadroom() -> std::optional<std::size_t> {
+/// Always answers, and never with more than it can account for: where the thread's own bounds are
+/// unreadable or implausible, what is left is counted from the first frame that asked.
+inline auto StackHeadroom() -> std::size_t {
+  // Not the address of a local: a sanitizer may place an address-taken local in its own shadow
+  // stack, off the real one, and the difference then says nothing about the stack.
+  auto const *here = static_cast<char const *>(__builtin_frame_address(0));
+
+  // Where this thread first asked, which bounds the descent even when nothing else does.
+  static thread_local char const *base = here;
+  auto const used_since_base = here < base ? static_cast<std::size_t>(base - here) : 0UL;
+  auto const from_base = used_since_base < kAssumedUsableStack ? kAssumedUsableStack - used_since_base : 0UL;
+
 #if defined(__linux__) || defined(__FreeBSD__)
-  // The bounds are a property of the thread, so they are read once and kept.
   struct Bounds {
     char const *lowest{nullptr};
+    std::size_t size{0};
     bool known{false};
   };
 
-  static thread_local Bounds bounds = [] {
+  static thread_local Bounds const bounds = [] {
     pthread_attr_t attr;
+    // FreeBSD reads into the attr and so requires it initialised; glibc initialises it itself.
+    pthread_attr_init(&attr);
 #if defined(__linux__)
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) return Bounds{};
+    auto const read = pthread_getattr_np(pthread_self(), &attr) == 0;
 #else
-    if (pthread_attr_get_np(pthread_self(), &attr) != 0) return Bounds{};
+    auto const read = pthread_attr_get_np(pthread_self(), &attr) == 0;
 #endif
     void *addr = nullptr;
     std::size_t size = 0;
-    auto const failed = pthread_attr_getstack(&attr, &addr, &size) != 0;
+    auto const got = read && pthread_attr_getstack(&attr, &addr, &size) == 0;
     pthread_attr_destroy(&attr);
-    if (failed || addr == nullptr) return Bounds{};
-    return Bounds{.lowest = static_cast<char const *>(addr), .known = true};
+    if (!got || addr == nullptr || size == 0 || size > kPlausibleMaxStack) return Bounds{};
+    return Bounds{.lowest = static_cast<char const *>(addr), .size = size, .known = true};
   }();
 
-  if (!bounds.known) return std::nullopt;
-
-  // The stack grows down on every platform this runs on, so a local sits above the lowest address
-  // the thread may use and the difference is what is left.
-  char probe = 0;
-  auto const *here = &probe;
-  if (here <= bounds.lowest) return 0;
-  return static_cast<std::size_t>(here - bounds.lowest);
-#else
-  return std::nullopt;
+  // The stack grows down on every platform this runs on, so a frame sits above the lowest address
+  // the thread may use. A frame outside the reported range means the two are not describing the
+  // same stack, and the range is no use whatever it says.
+  if (bounds.known && here > bounds.lowest && here <= bounds.lowest + bounds.size) {
+    return std::min(static_cast<std::size_t>(here - bounds.lowest), from_base);
+  }
 #endif
+
+  return from_base;
 }
 
-/// Whether fewer than `reserve` bytes of stack are left. False where the bounds cannot be read.
-inline bool StackHeadroomBelow(std::size_t reserve) {
-  auto const headroom = StackHeadroom();
-  return headroom.has_value() && *headroom < reserve;
-}
+/// Whether fewer than `reserve` bytes of stack are left.
+inline bool StackHeadroomBelow(std::size_t reserve) { return StackHeadroom() < reserve; }
 
 /// What to keep in hand when stopping a recursive descent over something a client sent. It has to
 /// cover the work still owed below the point the check refuses at, which for a descent that checks
