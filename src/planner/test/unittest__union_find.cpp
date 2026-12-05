@@ -11,6 +11,9 @@
 
 #include <gtest/gtest.h>
 
+#include <set>
+#include <vector>
+
 import memgraph.planner.core.union_find;
 
 namespace memgraph::planner::core {
@@ -77,6 +80,60 @@ TEST(Core_UnionFind, BulkUnionMultipleSets) {
   EXPECT_TRUE(uf.Connected(b1, c1));
   EXPECT_TRUE(uf.Connected(a2, b2));
   EXPECT_TRUE(uf.Connected(b2, c2));
+}
+
+TEST(Core_UnionFind, BulkUnionCountsOneMergePerSetAbsorbed) {
+  UnionFind uf;
+  UnionFindContext ctx;
+
+  // A rank-2 component, so that the bulk union below keeps it as the surviving
+  // root and the duplicated ids name a root that is absorbed.
+  auto b1 = uf.MakeSet();
+  auto b2 = uf.MakeSet();
+  auto b3 = uf.MakeSet();
+  auto b4 = uf.MakeSet();
+  uf.UnionSets(b1, b2);
+  uf.UnionSets(b3, b4);
+  uf.UnionSets(b1, b3);
+
+  auto a1 = uf.MakeSet();
+  auto a2 = uf.MakeSet();
+  uf.UnionSets(a1, a2);
+
+  EXPECT_EQ(uf.ComponentCount(), 2);
+
+  // Two of the three ids are already in one set, so one set is absorbed.
+  std::vector<UnionFind::id_t> ids = {a1, a2, b1};
+  uf.UnionSets(ids, ctx);
+
+  EXPECT_EQ(uf.ComponentCount(), 1);
+  EXPECT_TRUE(uf.Connected(a1, b4));
+}
+
+// ComponentCount is maintained as the unions happen, so it is checked against
+// the count a sweep of every element's root gives, over every bulk union of
+// three ids. The pre-unions leave unequal ranks, so the id given first is not
+// always the root that survives.
+TEST(Core_UnionFind, BulkUnionKeepsComponentCountAgreeingWithTheRoots) {
+  constexpr UnionFind::id_t kSize = 6;
+
+  for (UnionFind::id_t choice = 0; choice < kSize * kSize * kSize; ++choice) {
+    UnionFind uf;
+    UnionFindContext ctx;
+    for (UnionFind::id_t i = 0; i < kSize; ++i) uf.MakeSet();
+    uf.UnionSets(0, 1);
+    uf.UnionSets(2, 3);
+    uf.UnionSets(0, 2);
+
+    std::vector<UnionFind::id_t> ids = {static_cast<UnionFind::id_t>(choice % kSize),
+                                        static_cast<UnionFind::id_t>((choice / kSize) % kSize),
+                                        static_cast<UnionFind::id_t>(choice / (kSize * kSize))};
+    uf.UnionSets(ids, ctx);
+
+    std::set<UnionFind::id_t> roots;
+    for (UnionFind::id_t i = 0; i < kSize; ++i) roots.insert(uf.Find(i));
+    EXPECT_EQ(uf.ComponentCount(), roots.size()) << "bulk union of " << ids[0] << ", " << ids[1] << ", " << ids[2];
+  }
 }
 
 TEST(Core_UnionFind, UnionWithSelf) {
