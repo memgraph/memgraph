@@ -3139,6 +3139,70 @@ TYPED_TEST(QueryPlan, ExpandBothCycleEdgeCase) {
   EXPECT_EQ(1, PullAll(*r_.op_, &context));
 }
 
+TYPED_TEST(QueryPlan, ExpandVariableBothSelfLoopEdgeCase) {
+  // Each vertex carries a loop and a plain edge, and the two differ in which was added first,
+  // because an expansion yields them in that order and skipping the loop must not take the edge
+  // beside it. The edge types confine a walk to one vertex, so each order is counted on its own.
+  // The third carries two loops, the shape that puts another edge between a loop's two copies and
+  // so leaves the duplicate for this rule to refuse rather than edge-uniqueness.
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  auto loop_first = dba.InsertVertex();
+  auto loop_first_other = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&loop_first, &loop_first, dba.NameToEdgeType("loop_a")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&loop_first, &loop_first_other, dba.NameToEdgeType("to_a")).has_value());
+
+  auto two_loops = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&two_loops, &two_loops, dba.NameToEdgeType("loop_c1")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&two_loops, &two_loops, dba.NameToEdgeType("loop_c2")).has_value());
+
+  auto loop_last = dba.InsertVertex();
+  auto loop_last_other = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&loop_last, &loop_last_other, dba.NameToEdgeType("to_b")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&loop_last, &loop_last, dba.NameToEdgeType("loop_b")).has_value());
+
+  dba.AdvanceCommand();
+
+  auto count_walks = [&](const std::string &loop_type, const std::string &to_type, int64_t upper) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto expand = std::make_shared<ExpandVariable>(
+        n.op_,
+        n.sym_,
+        symbol_table.CreateSymbol("m", true),
+        symbol_table.CreateSymbol("r", true),
+        EdgeAtom::Type::DEPTH_FIRST,
+        EdgeAtom::Direction::BOTH,
+        std::vector<memgraph::storage::EdgeTypeId>{dba.NameToEdgeType(loop_type), dba.NameToEdgeType(to_type)},
+        false,
+        LITERAL(static_cast<int64_t>(1)),
+        LITERAL(upper),
+        false,
+        ExpansionLambda{
+            symbol_table.CreateSymbol("inner_edge", false), symbol_table.CreateSymbol("inner_node", false), nullptr},
+        std::nullopt,
+        std::nullopt,
+        nullptr);
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    return PullAll(*expand, &context);
+  };
+
+  // One hop from the looped vertex is the loop or the edge beside it, and one from the other
+  // vertex is that edge back.
+  EXPECT_EQ(3, count_walks("loop_a", "to_a", 1));
+  EXPECT_EQ(3, count_walks("loop_b", "to_b", 1));
+
+  // Two hops add the loop and the edge beside it taken in either order, and nothing else: every
+  // other continuation would reuse an edge.
+  EXPECT_EQ(5, count_walks("loop_a", "to_a", 2));
+  EXPECT_EQ(5, count_walks("loop_b", "to_b", 2));
+
+  // Two loops on one vertex are one path each, and two hops take them in either order.
+  EXPECT_EQ(2, count_walks("loop_c1", "loop_c2", 1));
+  EXPECT_EQ(4, count_walks("loop_c1", "loop_c2", 2));
+}
+
 TYPED_TEST(QueryPlan, EdgeFilter) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

@@ -2193,7 +2193,11 @@ class VertexExpansion {
  public:
   VertexExpansion() = default;
 
-  VertexExpansion(ExpandedEdges in, ExpandedEdges out) : in_(std::move(in)), out_(std::move(out)) {}
+  /// Both copies of a self-loop, the incoming one and the outgoing one, are the same path: a walk
+  /// over it lands back where it left whichever end it leaves by. `skip_out_self_loops` drops the
+  /// outgoing copy.
+  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops)
+      : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
 
   class Iterator {
    public:
@@ -2209,13 +2213,13 @@ class VertexExpansion {
     auto operator*() const -> value_type { return owner_->At(index_); }
 
     Iterator &operator++() {
-      ++index_;
+      index_ = owner_->WalkedFrom(index_ + 1);
       return *this;
     }
 
     Iterator operator++(int) {
       auto copy = *this;
-      ++index_;
+      ++*this;
       return copy;
     }
 
@@ -2226,11 +2230,9 @@ class VertexExpansion {
     std::size_t index_{0};
   };
 
-  auto begin() const -> Iterator { return Iterator{this, 0}; }
+  auto begin() const -> Iterator { return Iterator{this, WalkedFrom(0)}; }
 
-  auto end() const -> Iterator { return Iterator{this, size()}; }
-
-  auto size() const -> std::size_t { return in_.size() + out_.size(); }
+  auto end() const -> Iterator { return Iterator{this, in_.size() + out_.size()}; }
 
  private:
   /// The direction decides which end of the relationship a walk arrives at, so which of the two
@@ -2240,8 +2242,18 @@ class VertexExpansion {
     return {out_[index - in_.size()], EdgeAtom::Direction::OUT};
   }
 
+  /// The first offset at or after `index` that the walk visits: `index` itself, unless a skipped
+  /// edge sits there. Deciding on arrival keeps every offset an offset into the edges as expanded,
+  /// and costs only the edges the walk reaches rather than a pass over all of them.
+  auto WalkedFrom(std::size_t index) const -> std::size_t {
+    if (!skip_out_self_loops_ || index < in_.size()) return index;
+    while (index - in_.size() < out_.size() && out_.IsCycleAt(index - in_.size())) ++index;
+    return index;
+  }
+
   ExpandedEdges in_;
   ExpandedEdges out_;
+  bool skip_out_self_loops_{false};
 };
 
 /// A depth-first walk holds an iterator per depth and reads each across many pulls, so a range
@@ -2254,6 +2266,9 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
   auto in = ExpandedEdges{};
   auto out = ExpandedEdges{};
 
+  // The incoming edges have to be read first. Both reads spend one hops budget and truncate to a
+  // prefix when it runs out, which leaves the read after a truncation empty, so reading them this
+  // way round keeps in `in` every self-loop whose outgoing copy is skipped.
   if (direction != EdgeAtom::Direction::OUT) {
     auto edges_result = UnwrapEdgesResult(vertex.InEdges(view, edge_types, &context->hops_limit));
     context->number_of_hops += edges_result.expanded_count;
@@ -2266,7 +2281,7 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
     out = std::move(edges_result.edges);
   }
 
-  return VertexExpansion{std::move(in), std::move(out)};
+  return VertexExpansion{std::move(in), std::move(out), direction == EdgeAtom::Direction::BOTH};
 }
 
 }  // namespace
