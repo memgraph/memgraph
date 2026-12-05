@@ -71,6 +71,19 @@ def transaction_run(session, driver):
     assert check_md(tx_md) == 2, "metadata info error!"
 
 
+def summary_timings(session):
+    print("Checking summary timing metadata...")
+    result = session.run("UNWIND range(1, 1000) AS i RETURN i")
+    list(result)
+    summary = result.consume()
+    # The driver takes the first of these from the RUN summary and the second from the final PULL
+    # summary, so a value missing here means the server left it out of that message.
+    assert summary.result_available_after is not None, "result_available_after is missing"
+    assert summary.result_available_after >= 0, f"got {summary.result_available_after}"
+    assert summary.result_consumed_after is not None, "result_consumed_after is missing"
+    assert summary.result_consumed_after >= 0, f"got {summary.result_consumed_after}"
+
+
 def parse_metadata_to_dict(metadata_str):
     # Split the info string by commas to get key:val pairs
     key_val_pairs = metadata_str.split(",")
@@ -122,4 +135,5 @@ if __name__ == "__main__":
             md_lines = check_logs(session)
             assert md_lines - old_md_lines == 4, f"Found {md_lines - old_md_lines} metadata lines instead of 4"
             trace_off(session, old_log_level)
+            summary_timings(session)
     print("All ok!")

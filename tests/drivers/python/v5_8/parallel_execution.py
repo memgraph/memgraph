@@ -41,9 +41,8 @@ def setup_data(session):
 
 
 def assert_read_only_summary(summary):
-    # Two independent server-side durations in whole milliseconds: making the result available,
-    # and consuming it. The driver reads the first from the RUN summary and the second from the
-    # final PULL summary, so a missing value here means the server omitted it from that message.
+    # The driver reads the first of these from the RUN summary and the second from the final PULL
+    # summary, so a value missing here means the server left it out of that message.
     assert summary.result_available_after is not None, "result_available_after is None (missing from server response)"
     assert (
         summary.result_available_after >= 0
