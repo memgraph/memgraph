@@ -33,7 +33,14 @@
 
 namespace memgraph::storage {
 
-class InMemoryLabelIndex : public LabelIndex {
+class LabelIndex {
+ public:
+  using AbortableInfo = LabelIndexAbortableInfo;
+  using AbortProcessor = LabelIndexAbortProcessor;
+  using ActiveIndices = LabelIndexActiveIndices;
+
+  friend struct LabelIndexActiveIndices;
+
   struct Entry {
     Vertex *vertex;
     uint64_t timestamp;
@@ -46,7 +53,7 @@ class InMemoryLabelIndex : public LabelIndex {
   };
 
  public:
-  explicit InMemoryLabelIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
+  explicit LabelIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
 
   struct IndividualIndex {
     explicit IndividualIndex() : skiplist{} {}
@@ -181,47 +188,7 @@ class InMemoryLabelIndex : public LabelIndex {
     Gid max_gid_;
   };
 
-  struct ActiveIndices : LabelIndex::ActiveIndices {
-    ActiveIndices(std::shared_ptr<const IndexContainer> index_container = std::make_shared<IndexContainer>())
-        : index_container_{std::move(index_container)} {}
-
-    /// @throw std::bad_alloc
-    void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx) override;
-
-    // Not used for in-memory
-    void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_after_update, const Transaction &tx) override {};
-
-    bool IndexExists(LabelId label) const override;
-
-    bool IndexReady(LabelId label) const override;
-
-    std::vector<LabelId> ListIndices(uint64_t start_timestamp) const override;
-
-    uint64_t ApproximateVertexCount(LabelId label) const override;
-
-    /// Surgical removal of entries that was inserted this transaction
-    void AbortEntries(AbortableInfo const &, uint64_t start_timestamp) override;
-
-    Iterable Vertices(LabelId label, View view, Storage *storage, Transaction *transaction);
-
-    Iterable Vertices(LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
-                      Transaction *transaction);
-
-    ChunkedIterable ChunkedVertices(LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
-                                    Storage *storage, Transaction *transaction, size_t num_chunks);
-
-    auto GetAbortProcessor() const -> AbortProcessor override;
-
-   private:
-    auto BuildIndexedLabels() const -> std::vector<LabelId>;
-
-    std::shared_ptr<IndexContainer const> index_container_;
-    // Built from index_container_, which never changes here, so concurrent aborts share one build.
-    mutable std::once_flag indexed_labels_built_;
-    mutable std::vector<LabelId> indexed_labels_;
-  };
-
-  auto GetActiveIndices() const -> std::shared_ptr<LabelIndex::ActiveIndices> override;
+  auto GetActiveIndices() const -> std::shared_ptr<LabelIndex::ActiveIndices>;
 
   auto RegisterIndex(LabelId, ActiveIndicesUpdater const &updater) -> bool;
   auto PopulateIndex(LabelId label, utils::SkipListDb<Vertex>::Accessor vertices,
@@ -241,7 +208,7 @@ class InMemoryLabelIndex : public LabelIndex {
 
   bool DeleteIndexStats(const storage::LabelId &label);
 
-  void DropGraphClearIndices() override;
+  void DropGraphClearIndices();
 
  private:
   auto CleanupAllIndices() -> void;
@@ -254,6 +221,56 @@ class InMemoryLabelIndex : public LabelIndex {
   utils::Synchronized<std::shared_ptr<std::vector<AllIndicesEntry> const>, utils::WritePrioritizedRWLock> all_indices_{
       std::make_shared<std::vector<AllIndicesEntry> const>()};
   utils::Synchronized<std::map<LabelId, storage::LabelIndexStats>, utils::ReadPrioritizedRWLock> stats_;
+};
+
+/// One transaction's view of these indexes, fixed when it started.
+struct LabelIndexActiveIndices {
+  using AbortableInfo = LabelIndexAbortableInfo;
+  using AbortProcessor = LabelIndexAbortProcessor;
+  using AllIndicesEntry = LabelIndex::AllIndicesEntry;
+  using ChunkedIterable = LabelIndex::ChunkedIterable;
+  using Entry = LabelIndex::Entry;
+  using IndexContainer = LabelIndex::IndexContainer;
+  using IndividualIndex = LabelIndex::IndividualIndex;
+  using Iterable = LabelIndex::Iterable;
+
+  LabelIndexActiveIndices(std::shared_ptr<const IndexContainer> index_container = std::make_shared<IndexContainer>())
+      : index_container_{std::move(index_container)} {}
+
+  /// @throw std::bad_alloc
+  void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx);
+
+  // Not used for in-memory
+  void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_after_update, const Transaction &tx) {};
+
+  bool IndexExists(LabelId label) const;
+
+  bool IndexReady(LabelId label) const;
+
+  std::vector<LabelId> ListIndices(uint64_t start_timestamp) const;
+
+  uint64_t ApproximateVertexCount(LabelId label) const;
+
+  /// Surgical removal of entries that was inserted this transaction
+  void AbortEntries(AbortableInfo const &, uint64_t start_timestamp);
+
+  Iterable Vertices(LabelId label, View view, Storage *storage, Transaction *transaction);
+
+  Iterable Vertices(LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
+                    Transaction *transaction);
+
+  ChunkedIterable ChunkedVertices(LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
+                                  Storage *storage, Transaction *transaction, size_t num_chunks);
+
+  auto GetAbortProcessor() const -> AbortProcessor;
+
+ private:
+  auto BuildIndexedLabels() const -> std::vector<LabelId>;
+
+  std::shared_ptr<IndexContainer const> index_container_;
+  // Built from index_container_, which never changes here, so concurrent aborts share one build.
+  mutable std::once_flag indexed_labels_built_;
+  mutable std::vector<LabelId> indexed_labels_;
 };
 
 }  // namespace memgraph::storage

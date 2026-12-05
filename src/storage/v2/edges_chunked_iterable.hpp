@@ -29,16 +29,16 @@ class EdgesChunkedIterable final {
 
   union {
     EdgeTypeIndex::ChunkedIterable in_memory_chunked_edges_by_type_;
-    InMemoryEdgeTypePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_type_property_;
-    InMemoryEdgePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_property_;
+    EdgeTypePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_type_property_;
+    EdgePropertyIndex::ChunkedIterable in_memory_chunked_edges_by_property_;
   };
 
   void Destroy() noexcept;
 
  public:
   explicit EdgesChunkedIterable(EdgeTypeIndex::ChunkedIterable);
-  explicit EdgesChunkedIterable(InMemoryEdgeTypePropertyIndex::ChunkedIterable);
-  explicit EdgesChunkedIterable(InMemoryEdgePropertyIndex::ChunkedIterable);
+  explicit EdgesChunkedIterable(EdgeTypePropertyIndex::ChunkedIterable);
+  explicit EdgesChunkedIterable(EdgePropertyIndex::ChunkedIterable);
 
   EdgesChunkedIterable(const EdgesChunkedIterable &) = delete;
   EdgesChunkedIterable &operator=(const EdgesChunkedIterable &) = delete;
@@ -53,16 +53,16 @@ class EdgesChunkedIterable final {
 
     union {
       EdgeTypeIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_it_;
-      InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_property_it_;
-      InMemoryEdgePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_property_it_;
+      EdgeTypePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_type_property_it_;
+      EdgePropertyIndex::ChunkedIterable::Iterator in_memory_chunked_by_property_it_;
     };
 
     void Destroy() noexcept;
 
    public:
     explicit Iterator(EdgeTypeIndex::ChunkedIterable::Iterator);
-    explicit Iterator(InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator);
-    explicit Iterator(InMemoryEdgePropertyIndex::ChunkedIterable::Iterator);
+    explicit Iterator(EdgeTypePropertyIndex::ChunkedIterable::Iterator);
+    explicit Iterator(EdgePropertyIndex::ChunkedIterable::Iterator);
 
     Iterator(const Iterator &);
     Iterator &operator=(const Iterator &);
