@@ -984,7 +984,7 @@ build_memgraph () {
   echo "Setting up Conan environment..."
   docker exec -u mg "$build_container" bash -c "$CMD_START && python3 -m venv env"
   CMD_START="$CMD_START && source ./env/bin/activate"
-  docker exec -u mg "$build_container" bash -c "$CMD_START && pip install --only-binary :all: 'conan>=2.26.0'"
+  docker exec -u mg "$build_container" bash -c "$CMD_START && source $MGBUILD_ROOT_DIR/environment/util.sh && retry_install install_conan requirements.txt --only-binary :all:"
 
   # Check if a conan profile exists and create one if needed
   docker exec -u mg "$build_container" bash -c "$CMD_START && conan profile detect --force"

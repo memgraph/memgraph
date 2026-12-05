@@ -1,1 +1,6 @@
-conan>=2.26.0
+# The build's conan. Pinned so that a revision builds with the conan it was
+# tested against, and so that a dependency pip cannot find is reported as
+# itself rather than as a conflict against every conan version in a range.
+# Raising it is a deliberate change, verified against conan_config and the
+# vendored recipes.
+conan==2.35.0

@@ -184,6 +184,9 @@ function retry_install() {
         # in the install_* functions: one ending in a plain `echo` always looks
         # like a success and would never be retried.
         status=0
+        # A callee that reads a cache needs to know which attempt it is on, so
+        # that it can bypass a cached failure rather than repeat it.
+        export RETRY_INSTALL_ATTEMPT="$attempt"
         "$@" || status=$?
         if [[ "$status" -eq 0 ]]; then
             echo "retry_install: '$*' succeeded on attempt $attempt/$attempts"
@@ -399,6 +402,25 @@ function install_node() {
       nvm use "$1"
       nvm alias default "$1"
     ' bash "$node_version" "$MG_NVM_VERSION" "$MG_NVM_INSTALL_SHA256" "$MG_NVM_COMMIT"
+}
+
+# Install conan into the active virtualenv.
+#
+# Usage: retry_install install_conan <requirements file> [extra pip args...]
+#
+# pip serves the index from its HTTP cache, so an index response that resolved
+# to nothing is reused by the attempt that follows it. Attempts past the first
+# bypass the cache to get a fresh answer.
+function install_conan() {
+    local requirements="${1:-requirements.txt}"
+    shift || true
+    local -a pip_args=(--disable-pip-version-check --retries 5 --timeout 30)
+
+    if [[ "${RETRY_INSTALL_ATTEMPT:-1}" -gt 1 ]]; then
+        pip_args+=(--no-cache-dir)
+    fi
+
+    pip install "${pip_args[@]}" "$@" -r "$requirements" && command -v conan >/dev/null
 }
 
 # Resolve a Python interpreter >= 3.10 and print its absolute path. Some
