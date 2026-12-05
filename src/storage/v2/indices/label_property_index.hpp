@@ -360,46 +360,26 @@ struct PropertiesPermutationHelper {
 using LabelPropertyIndexAbortableInfo =
     std::map<LabelId, std::map<PropertiesPaths const *, std::vector<std::pair<IndexOrderedValuesVector, Vertex *>>>>;
 
-class LabelPropertyIndex {
- public:
-  // Because of composite index we need to track more info
-  struct IndexInfo {
-    PropertiesPaths const *new_properties_;
-    PropertiesPermutationHelper const *helper_;
+// A composite index is identified by more than its label, so what an abort has to look up is the
+// property paths and the permutation that reads them. Named here rather than inside the index
+// because this header's own abort lookup holds them, and the index is defined elsewhere.
+struct LabelPropertyIndexInfo {
+  PropertiesPaths const *new_properties_;
+  PropertiesPermutationHelper const *helper_;
 
-    friend auto operator<=>(IndexInfo const &, IndexInfo const &) = default;
-  };
-
-  using AbortableInfo = LabelPropertyIndexAbortableInfo;
-  using AbortProcessor = LabelPropertyIndexAbortProcessor;
-  using ActiveIndices = LabelPropertyIndexActiveIndices;
-
-  LabelPropertyIndex() = default;
-  LabelPropertyIndex(const LabelPropertyIndex &) = delete;
-  LabelPropertyIndex(LabelPropertyIndex &&) = delete;
-  LabelPropertyIndex &operator=(const LabelPropertyIndex &) = delete;
-  LabelPropertyIndex &operator=(LabelPropertyIndex &&) = delete;
-
-  virtual ~LabelPropertyIndex() = default;
-
-  struct DropResult {
-    bool dropped_asc = false;
-    bool dropped_desc = false;
-
-    explicit operator bool() const { return dropped_asc || dropped_desc; }
-  };
-
-  virtual void DropGraphClearIndices() = 0;
-  virtual auto GetActiveIndices() const -> std::shared_ptr<ActiveIndices> = 0;
+  friend auto operator<=>(LabelPropertyIndexInfo const &, LabelPropertyIndexInfo const &) = default;
 };
+
+// Defined beside the skip lists it is made of, so a caller naming it here takes on none of them.
+class LabelPropertyIndex;
 
 /// Which indexes a label or a property appears in, so that an aborting transaction can find the
 /// entries it has to undo without looking through every index. It points into the set of indexes
 /// it was built from and is owned by that set, so it is built once and shared by every abort that
 /// runs against the same set.
 struct LabelPropertyIndexAbortLookup {
-  std::map<LabelId, std::map<PropertyId, std::vector<LabelPropertyIndex::IndexInfo>>> l2p;
-  std::map<PropertyId, std::map<LabelId, std::vector<LabelPropertyIndex::IndexInfo>>> p2l;
+  std::map<LabelId, std::map<PropertyId, std::vector<LabelPropertyIndexInfo>>> l2p;
+  std::map<PropertyId, std::map<LabelId, std::vector<LabelPropertyIndexInfo>>> p2l;
 };
 
 struct LabelPropertyIndexAbortProcessor {
@@ -413,39 +393,6 @@ struct LabelPropertyIndexAbortProcessor {
 
   // collection
   LabelPropertyIndexAbortableInfo cleanup_collection;
-};
-
-struct LabelPropertyIndexActiveIndices {
-  virtual ~LabelPropertyIndexActiveIndices() = default;
-
-  virtual void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx) = 0;
-
-  virtual void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_after_update, const Transaction &tx) = 0;
-
-  virtual void UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value, const PropertyValue &new_value,
-                                   Vertex *vertex, const Transaction &tx) = 0;
-
-  virtual bool IndexReady(LabelId label, std::span<PropertyPath const> properties) const = 0;
-
-  virtual bool IndexExists(LabelId label, std::span<PropertyPath const> properties) const = 0;
-
-  virtual auto RelevantLabelPropertiesIndicesInfo(std::span<LabelId const> labels,
-                                                  std::span<PropertyPath const> properties) const
-      -> std::vector<LabelPropertiesIndicesInfo> = 0;
-
-  virtual auto ListIndices(uint64_t start_timestamp) const -> std::vector<LabelPropertyIndexEntry> = 0;
-
-  virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties) const -> uint64_t = 0;
-
-  virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                      std::span<PropertyValue const> values) const -> uint64_t = 0;
-
-  virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                      std::span<PropertyValueRange const> bounds) const -> uint64_t = 0;
-
-  virtual auto GetAbortProcessor() const -> LabelPropertyIndexAbortProcessor = 0;
-
-  virtual void AbortEntries(LabelPropertyIndexAbortableInfo const &info, uint64_t start_timestamp) = 0;
 };
 
 }  // namespace memgraph::storage

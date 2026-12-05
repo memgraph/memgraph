@@ -89,7 +89,8 @@ class InMemoryStorage final : public Storage {
 
   friend class LabelIndex;
   friend struct LabelIndexActiveIndices;
-  friend class InMemoryLabelPropertyIndex;
+  friend class LabelPropertyIndex;
+  friend struct LabelPropertyIndexActiveIndices;
   friend class EdgeTypeIndex;
   friend struct EdgeTypeIndexActiveIndices;
   friend class EdgeTypePropertyIndex;
@@ -414,7 +415,7 @@ class InMemoryStorage final : public Storage {
 
     auto GetIndexStats(const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const
         -> std::optional<storage::LabelPropertyIndexStats> override {
-      return static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
+      return static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
           ->GetIndexStats(std::pair(label, properties));
     }
 

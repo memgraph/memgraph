@@ -46,10 +46,10 @@ using memgraph::storage::EdgeTypeIndex;
 using memgraph::storage::EdgeTypePropertyIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
-using memgraph::storage::InMemoryLabelPropertyIndex;
 using memgraph::storage::InMemoryUniqueConstraints;
 using memgraph::storage::LabelId;
 using memgraph::storage::LabelIndex;
+using memgraph::storage::LabelPropertyIndex;
 using memgraph::storage::PopulateCancel;
 using memgraph::storage::PropertyId;
 using memgraph::storage::PropertyValue;
@@ -96,7 +96,7 @@ class SchemaCancellationTest : public ::testing::Test {
   void InitActiveIndicesStore() {
     active_indices_store_.WithLock([](ActiveIndicesPtr &ai) {
       ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypeIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgePropertyIndex::ActiveIndices>(),

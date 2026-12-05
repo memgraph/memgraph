@@ -29,7 +29,7 @@ uint64_t Indices::RemoveObsoleteVertexEntries(Storage *storage, uint64_t oldest_
                                               std::stop_token token, IndexArming const &arming) const {
   auto swept = static_cast<LabelIndex *>(label_index_.get())
                    ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += static_cast<InMemoryLabelPropertyIndex *>(label_property_index_.get())
+  swept += static_cast<LabelPropertyIndex *>(label_property_index_.get())
                ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
   swept += static_cast<VertexPropertyIndex *>(vertex_property_index_.get())
                ->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
@@ -57,7 +57,7 @@ void Indices::RemoveEdgesFromVectorEdgeIndices(std::span<Edge *const> edges_to_r
 
 void Indices::DropGraphClearIndices() {
   static_cast<LabelIndex *>(label_index_.get())->DropGraphClearIndices();
-  static_cast<InMemoryLabelPropertyIndex *>(label_property_index_.get())->DropGraphClearIndices();
+  static_cast<LabelPropertyIndex *>(label_property_index_.get())->DropGraphClearIndices();
   static_cast<EdgeTypeIndex *>(edge_type_index_.get())->DropGraphClearIndices();
   static_cast<EdgeTypePropertyIndex *>(edge_type_property_index_.get())->DropGraphClearIndices();
   static_cast<EdgePropertyIndex *>(edge_property_index_.get())->DropGraphClearIndices();
@@ -151,7 +151,7 @@ Indices::Indices(const Config &config, utils::MemoryTracker *db_embedding_memory
       vector_index_(db_embedding_memory_tracker),
       vector_edge_index_(db_embedding_memory_tracker) {
   label_index_ = std::make_unique<LabelIndex>(active_label_indices);
-  label_property_index_ = std::make_unique<InMemoryLabelPropertyIndex>(active_label_property_indices);
+  label_property_index_ = std::make_unique<LabelPropertyIndex>(active_label_property_indices);
   edge_type_index_ = std::make_unique<EdgeTypeIndex>(active_edge_type_indices);
   edge_type_property_index_ = std::make_unique<EdgeTypePropertyIndex>(active_edge_type_property_indices);
   edge_property_index_ = std::make_unique<EdgePropertyIndex>(active_edge_property_indices);

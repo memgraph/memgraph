@@ -14150,7 +14150,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     }
 
     auto *inmem_active_indices =
-        static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction->active_indices_->label_properties_.get());
+        static_cast<LabelPropertyIndex::ActiveIndices *>(transaction->active_indices_->label_properties_.get());
 
     auto const write_label_property_indices = [&](auto const &label_property) {
       snapshot.WriteUint(label_property.size());
@@ -14167,7 +14167,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     };
 
     auto const write_label_property_stats = [&](auto const &asc, auto const &desc) {
-      auto *inmem_index = static_cast<InMemoryLabelPropertyIndex *>(storage->indices_.label_property_index_.get());
+      auto *inmem_index = static_cast<LabelPropertyIndex *>(storage->indices_.label_property_index_.get());
       const auto size_pos = snapshot.GetPosition();
       snapshot.WriteUint(0);  // placeholder — not every index has stats
       unsigned i = 0;

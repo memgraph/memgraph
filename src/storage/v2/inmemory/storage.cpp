@@ -542,7 +542,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
 
       // Indices
       static_cast<LabelIndex *>(indices_.label_index_.get())->RunGC();
-      static_cast<InMemoryLabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
+      static_cast<LabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
       static_cast<EdgeTypeIndex *>(indices_.edge_type_index_.get())->RunGC();
       static_cast<EdgeTypePropertyIndex *>(indices_.edge_type_property_index_.get())->RunGC();
       static_cast<EdgePropertyIndex *>(indices_.edge_property_index_.get())->RunGC();
@@ -2074,8 +2074,7 @@ auto InMemoryStorage::InMemoryAccessor::CreateIndex(LabelId label, PropertiesPat
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating label-property index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_property_index->RegisterIndex(label, properties, updater, storage_->name_id_mapper_.get(), order)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2316,8 +2315,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label-property index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
+  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
 
   // Spelled out rather than going through DropIndexOnCommit, whose comment gives the sequence and
@@ -2802,7 +2800,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
     LabelId label, std::span<storage::PropertyPath const> properties,
     std::span<storage::PropertyValueRange const> property_ranges, View view, IndexOrder order) {
   auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+      static_cast<LabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
   return active_indices->Vertices(label, properties, property_ranges, view, storage_, &transaction_, order);
 }
 
@@ -2826,7 +2824,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
     std::span<storage::PropertyValueRange const> property_ranges, View view, size_t num_chunks, IndexOrder order) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+      static_cast<LabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
   return active_indices->ChunkedVertices(
       label, properties, property_ranges, std::move(vertices_acc), view, storage_, &transaction_, num_chunks, order);
 }
@@ -5782,7 +5780,7 @@ void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &la
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label,
                                                       std::span<storage::PropertyPath const> properties,
                                                       const LabelPropertyIndexStats &stats) {
-  static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
+  static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
       ->SetIndexStats(label, properties, stats);
   transaction_.md_deltas.emplace_back(
       MetadataDelta::label_property_index_stats_set, label, std::vector(properties.begin(), properties.end()), stats);
@@ -5797,8 +5795,7 @@ bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::Lab
 
 std::vector<std::pair<LabelId, std::vector<PropertyPath>>>
 InMemoryStorage::InMemoryAccessor::DeleteLabelPropertyIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_prop_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *in_mem_label_prop_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
   auto res = in_mem_label_prop_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_property_index_stats_clear, label);
   return res;
