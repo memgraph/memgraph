@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <exception>
 #include <map>
 #include <optional>
@@ -101,17 +102,53 @@ inline std::pair<std::string, std::string> ExceptionToErrorMessage(const std::ex
           "should be in database logs."};
 }
 
+// Bolt v3 renamed the two per-statement timings; a client speaking an earlier version expects the
+// original names.
+template <typename TSession>
+const char *TimeToAvailableKey(const TSession &session) {
+  return session.version_.major < 3 ? "result_available_after" : "t_first";
+}
+
+template <typename TSession>
+const char *TimeToConsumedKey(const TSession &session) {
+  return session.version_.major < 3 ? "result_consumed_after" : "t_last";
+}
+
+// Bolt carries both timings as a whole number of milliseconds, truncated.
+inline int64_t AsMilliseconds(std::chrono::steady_clock::duration duration) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+}
+
+// A RUN starts a new statement, so both of its timings start over.
+template <typename TSession>
+void StartStatementTiming(TSession &session) {
+  session.run_started_ = std::chrono::steady_clock::now();
+  session.consumed_for_ = {};
+}
+
 namespace details {
 
 template <bool is_pull, typename TSession>
 State HandlePullDiscard(TSession &session, std::optional<int> n, std::optional<int> qid) {
   try {
     map_t summary;
+    const auto consume_started = std::chrono::steady_clock::now();
     if constexpr (is_pull) {
       // Pull can throw.
       summary = session.Pull(n, qid);
     } else {
       summary = session.Discard(n, qid);
+    }
+    session.consumed_for_ += std::chrono::steady_clock::now() - consume_started;
+
+    auto has_more_it = summary.find("has_more");
+    const bool has_more =
+        has_more_it != summary.end() && has_more_it->second.IsBool() && has_more_it->second.ValueBool();
+
+    if (!has_more) {
+      // This summary ends the result stream, so it is the one that reports the whole consumption.
+      summary.insert_or_assign(TimeToConsumedKey(session), Value{AsMilliseconds(session.consumed_for_)});
+      session.consumed_for_ = {};
     }
 
     if (!session.encoder_.MessageSuccess(summary)) {
@@ -119,12 +156,7 @@ State HandlePullDiscard(TSession &session, std::optional<int> n, std::optional<i
       return State::Close;
     }
 
-    auto has_more_it = summary.find("has_more");
-    if (has_more_it != summary.end() && has_more_it->second.IsBool() && has_more_it->second.ValueBool()) {
-      return State::Result;
-    }
-
-    return State::Idle;
+    return has_more ? State::Result : State::Idle;
   } catch (const std::exception &e) {
     return HandleFailure(session, e);
   }
@@ -229,6 +261,10 @@ State HandlePrepare(TSession &session) {
         data.emplace("qid", Value{*qid});
       }
     }
+    // Results are produced on demand, so the client may start consuming as soon as this reply
+    // reaches it; the time reported here is what the server spent getting to that point.
+    data.emplace(TimeToAvailableKey(session),
+                 Value{AsMilliseconds(std::chrono::steady_clock::now() - session.run_started_)});
 
     // Send the header.
     if (!session.encoder_.MessageSuccess(data)) {
@@ -274,6 +310,8 @@ State HandleRunV1(TSession &session, const State state, const Marker marker) {
 
   // Increment number of queries in the metrics
   IncrementQueryMetrics(session);
+
+  StartStatementTiming(session);
 
   try {
     // Split in 2 parts: Parsing and Preparing
@@ -332,6 +370,8 @@ State HandleRunV4(TSession &session, const State state, const Marker marker) {
 
   // Increment number of queries in the metrics
   IncrementQueryMetrics(session);
+
+  StartStatementTiming(session);
 
   try {
     // Split in 2 parts: Parsing and Preparing
