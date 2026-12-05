@@ -1137,7 +1137,7 @@ uint64_t LabelPropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t ol
 
 template <typename EntryT>
 LabelPropertyIndex::Iterable<EntryT>::Iterator::Iterator(Iterable *self,
-                                                         typename utils::SkipListDb<EntryT>::Iterator index_iterator)
+                                                         utils::SkipListDb<EntryT>::Iterator index_iterator)
     : self_(self),
       index_iterator_(index_iterator),
       current_vertex_accessor_(nullptr, self_->storage_, nullptr),
@@ -1146,7 +1146,7 @@ LabelPropertyIndex::Iterable<EntryT>::Iterator::Iterator(Iterable *self,
 }
 
 template <typename EntryT>
-typename LabelPropertyIndex::Iterable<EntryT>::Iterator &LabelPropertyIndex::Iterable<EntryT>::Iterator::operator++() {
+LabelPropertyIndex::Iterable<EntryT>::Iterator &LabelPropertyIndex::Iterable<EntryT>::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
@@ -1190,7 +1190,7 @@ void LabelPropertyIndex::Iterable<EntryT>::Iterator::AdvanceUntilValid() {
 }
 
 template <typename EntryT>
-LabelPropertyIndex::Iterable<EntryT>::Iterable(typename utils::SkipListDb<EntryT>::Accessor index_accessor,
+LabelPropertyIndex::Iterable<EntryT>::Iterable(utils::SkipListDb<EntryT>::Accessor index_accessor,
                                                utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor,
                                                LabelId label, PropertiesPaths const *properties,
                                                PropertiesPermutationHelper const *permutation_helper,
@@ -1211,7 +1211,7 @@ LabelPropertyIndex::Iterable<EntryT>::Iterable(typename utils::SkipListDb<EntryT
 }
 
 template <typename EntryT>
-typename LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::begin() {
+LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::begin() {
   if (!bounds_valid_) return {this, index_accessor_.end()};
   auto index_iterator = index_accessor_.begin();
   if constexpr (EntryT::kOrder == IndexOrder::DESC) {
@@ -1229,7 +1229,7 @@ typename LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iter
 }
 
 template <typename EntryT>
-typename LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::end() {
+LabelPropertyIndex::Iterable<EntryT>::Iterator LabelPropertyIndex::Iterable<EntryT>::end() {
   return {this, index_accessor_.end()};
 }
 
