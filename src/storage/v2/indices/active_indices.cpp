@@ -11,6 +11,8 @@
 
 #include "storage/v2/indices/active_indices.hpp"
 
+#include <algorithm>
+
 // Each snapshot is read here rather than in the header, which is what lets a caller hold the
 // composite without taking on any index's internals.
 #include "storage/v2/inmemory/edge_property_index.hpp"
@@ -23,37 +25,25 @@
 namespace memgraph::storage {
 
 bool ActiveIndices::CheckIndicesAreReady(IndicesCollection const &required_indices) const {
-  // label
-  for ([[maybe_unused]] auto const &label : required_indices.label_) {
-    if (!label_->IndexReady(label)) return false;
-  }
+  auto const ready = [](auto const &indices, auto &&...key) { return indices->IndexReady(key...); };
 
-  // label + properties
-  for (auto const &[label, properties] : required_indices.label_properties_) {
-    if (!label_properties_->IndexReady(label, properties)) return false;
-  }
-
-  // edge type
-  for (auto const edge_type : required_indices.edge_type_) {
-    if (!edge_type_->IndexReady(edge_type)) return false;
-  }
-
-  // edge type + property
-  for (auto const &[edge_type, property] : required_indices.edge_type_properties_) {
-    if (!edge_type_properties_->IndexReady(edge_type, property)) return false;
-  }
-
-  // edge property
-  for (auto const property : required_indices.edge_property_) {
-    if (!edge_property_->IndexReady(property)) return false;
-  }
-
-  // vertex property
-  for (auto const property : required_indices.vertex_property_) {
-    if (!vertex_property_->IndexReady(property)) return false;
-  }
-
-  return true;
+  return std::ranges::all_of(required_indices.label_, [&](auto const &label) { return ready(label_, label); }) &&
+         std::ranges::all_of(required_indices.label_properties_,
+                             [&](auto const &entry) {
+                               auto const &[label, properties] = entry;
+                               return ready(label_properties_, label, properties);
+                             }) &&
+         std::ranges::all_of(required_indices.edge_type_,
+                             [&](auto const edge_type) { return ready(edge_type_, edge_type); }) &&
+         std::ranges::all_of(required_indices.edge_type_properties_,
+                             [&](auto const &entry) {
+                               auto const &[edge_type, property] = entry;
+                               return ready(edge_type_properties_, edge_type, property);
+                             }) &&
+         std::ranges::all_of(required_indices.edge_property_,
+                             [&](auto const property) { return ready(edge_property_, property); }) &&
+         std::ranges::all_of(required_indices.vertex_property_,
+                             [&](auto const property) { return ready(vertex_property_, property); });
 }
 
 }  // namespace memgraph::storage
