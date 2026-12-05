@@ -41,15 +41,15 @@ using memgraph::storage::ActiveIndices;
 using memgraph::storage::ActiveIndicesPtr;
 using memgraph::storage::ActiveIndicesStore;
 using memgraph::storage::ActiveIndicesUpdater;
+using memgraph::storage::EdgePropertyIndex;
+using memgraph::storage::EdgeTypeIndex;
+using memgraph::storage::EdgeTypePropertyIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
-using memgraph::storage::InMemoryEdgePropertyIndex;
-using memgraph::storage::InMemoryEdgeTypeIndex;
-using memgraph::storage::InMemoryEdgeTypePropertyIndex;
-using memgraph::storage::InMemoryLabelIndex;
-using memgraph::storage::InMemoryLabelPropertyIndex;
 using memgraph::storage::InMemoryUniqueConstraints;
 using memgraph::storage::LabelId;
+using memgraph::storage::LabelIndex;
+using memgraph::storage::LabelPropertyIndex;
 using memgraph::storage::PopulateCancel;
 using memgraph::storage::PropertyId;
 using memgraph::storage::PropertyValue;
@@ -95,18 +95,17 @@ class SchemaCancellationTest : public ::testing::Test {
 
   void InitActiveIndicesStore() {
     active_indices_store_.WithLock([](ActiveIndicesPtr &ai) {
-      ai = std::make_shared<ActiveIndices>(
-          std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
-          std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::InMemoryVertexPropertyIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::TextIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::TextEdgeIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::PointIndexStorage::ActiveIndices>(),
-          std::make_shared<memgraph::storage::VectorIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::VectorEdgeIndex::ActiveIndices>());
+      ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypeIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VertexPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::TextIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::TextEdgeIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::PointIndexStorage::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VectorIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VectorEdgeIndex::ActiveIndices>());
     });
   }
 
@@ -188,7 +187,7 @@ TEST_F(SchemaCancellationTest, TypeConstraintCancels) {
 }
 
 TEST_F(SchemaCancellationTest, LabelIndexParallelPopulationCancels) {
-  InMemoryLabelIndex label_idx;
+  LabelIndex label_idx;
   auto updater = ActiveIndicesUpdater{active_indices_store_};
   ASSERT_TRUE(label_idx.RegisterIndex(label_, updater));
 
@@ -199,7 +198,7 @@ TEST_F(SchemaCancellationTest, LabelIndexParallelPopulationCancels) {
 }
 
 TEST_F(SchemaCancellationTest, LabelIndexParallelPopulationCompletesWithoutCancellation) {
-  InMemoryLabelIndex label_idx;
+  LabelIndex label_idx;
   auto updater = ActiveIndicesUpdater{active_indices_store_};
   ASSERT_TRUE(label_idx.RegisterIndex(label_, updater));
 

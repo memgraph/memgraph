@@ -80,13 +80,10 @@ auto Edges_ActionMethod(TSmallVector &edges, std::vector<EdgeTypeId> const &edge
               if (!predicate(delta)) return;
               // Add the edge because we don't see the removal.
               auto link = std::tuple{delta.vertex_edge.edge_type, delta.vertex_edge.vertex.Get(), delta.vertex_edge.edge};
-              /// NOTE: For in_memory_storage, link should never exist but for on_disk storage it is possible that
-              /// after edge deletion, in the same txn, user requests loading from disk. Then edge will already exist
-              /// in out_edges struct.
-              auto link_exists = std::ranges::contains(edges, link);
-              if (!link_exists) {
-                edges.push_back(link);
-              }
+              /// A delta chain adds any one edge once, so this scans nothing in a release build. The label
+              /// case above asserts the same invariant.
+              DMG_ASSERT(!std::ranges::contains(edges, link), "Invalid database state!");
+              edges.push_back(link);
           }
       ),
       ActionMethod <(dir == EdgeDirection::IN) ? REMOVE_IN_EDGE : REMOVE_OUT_EDGE> (
@@ -116,13 +113,10 @@ auto Edges_ActionMethod(TSmallVector &edges, EdgeTypeId edge_type) {
               if (!predicate(delta)) return;
               // Add the edge because we don't see the removal.
               auto link = std::tuple{delta.vertex_edge.edge_type, delta.vertex_edge.vertex.Get(), delta.vertex_edge.edge};
-              /// NOTE: For in_memory_storage, link should never exist but for on_disk storage it is possible that
-              /// after edge deletion, in the same txn, user requests loading from disk. Then edge will already exist
-              /// in out_edges struct.
-              auto link_exists = std::ranges::contains(edges, link);
-              if (!link_exists) {
-                edges.push_back(link);
-              }
+              /// A delta chain adds any one edge once, so this scans nothing in a release build. The label
+              /// case above asserts the same invariant.
+              DMG_ASSERT(!std::ranges::contains(edges, link), "Invalid database state!");
+              edges.push_back(link);
           }
       ),
       ActionMethod <(dir == EdgeDirection::IN) ? REMOVE_IN_EDGE : REMOVE_OUT_EDGE> (
@@ -149,13 +143,10 @@ auto Edges_ActionMethod(TSmallVector &edges) {
           [&](Delta const &delta) {
               // Add the edge because we don't see the removal.
               auto link = std::tuple{delta.vertex_edge.edge_type, delta.vertex_edge.vertex.Get(), delta.vertex_edge.edge};
-              /// NOTE: For in_memory_storage, link should never exist but for on_disk storage it is possible that
-              /// after edge deletion, in the same txn, user requests loading from disk. Then edge will already exist
-              /// in out_edges struct.
-              auto link_exists = std::ranges::contains(edges, link);
-              if (!link_exists) {
-                edges.push_back(link);
-              }
+              /// A delta chain adds any one edge once, so this scans nothing in a release build. The label
+              /// case above asserts the same invariant.
+              DMG_ASSERT(!std::ranges::contains(edges, link), "Invalid database state!");
+              edges.push_back(link);
           }
       ),
       ActionMethod <(dir == EdgeDirection::IN) ? REMOVE_IN_EDGE : REMOVE_OUT_EDGE> (

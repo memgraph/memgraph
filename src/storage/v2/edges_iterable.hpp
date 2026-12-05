@@ -17,7 +17,7 @@
 
 namespace memgraph::storage {
 
-class InMemoryEdgeTypeIndex;
+class EdgeTypeIndex;
 
 class EdgesIterable final {
   enum class Type { BY_EDGE_TYPE_IN_MEMORY, BY_EDGE_TYPE_PROPERTY_IN_MEMORY, BY_EDGE_PROPERTY_IN_MEMORY };
@@ -25,17 +25,17 @@ class EdgesIterable final {
   Type type_;
 
   union {
-    InMemoryEdgeTypeIndex::Iterable in_memory_edges_by_edge_type_;
-    InMemoryEdgeTypePropertyIndex::Iterable in_memory_edges_by_edge_type_property_;
-    InMemoryEdgePropertyIndex::Iterable in_memory_edges_by_edge_property_;
+    EdgeTypeIndex::Iterable in_memory_edges_by_edge_type_;
+    EdgeTypePropertyIndex::Iterable in_memory_edges_by_edge_type_property_;
+    EdgePropertyIndex::Iterable in_memory_edges_by_edge_property_;
   };
 
   void Destroy() noexcept;
 
  public:
-  explicit EdgesIterable(InMemoryEdgeTypeIndex::Iterable);
-  explicit EdgesIterable(InMemoryEdgeTypePropertyIndex::Iterable);
-  explicit EdgesIterable(InMemoryEdgePropertyIndex::Iterable);
+  explicit EdgesIterable(EdgeTypeIndex::Iterable);
+  explicit EdgesIterable(EdgeTypePropertyIndex::Iterable);
+  explicit EdgesIterable(EdgePropertyIndex::Iterable);
 
   EdgesIterable(const EdgesIterable &) = delete;
   EdgesIterable &operator=(const EdgesIterable &) = delete;
@@ -49,17 +49,17 @@ class EdgesIterable final {
     Type type_;
 
     union {
-      InMemoryEdgeTypeIndex::Iterable::Iterator in_memory_edges_by_edge_type_;
-      InMemoryEdgeTypePropertyIndex::Iterable::Iterator in_memory_edges_by_edge_type_property_;
-      InMemoryEdgePropertyIndex::Iterable::Iterator in_memory_edges_by_edge_property_;
+      EdgeTypeIndex::Iterable::Iterator in_memory_edges_by_edge_type_;
+      EdgeTypePropertyIndex::Iterable::Iterator in_memory_edges_by_edge_type_property_;
+      EdgePropertyIndex::Iterable::Iterator in_memory_edges_by_edge_property_;
     };
 
     void Destroy() noexcept;
 
    public:
-    explicit Iterator(InMemoryEdgeTypeIndex::Iterable::Iterator);
-    explicit Iterator(InMemoryEdgeTypePropertyIndex::Iterable::Iterator);
-    explicit Iterator(InMemoryEdgePropertyIndex::Iterable::Iterator);
+    explicit Iterator(EdgeTypeIndex::Iterable::Iterator);
+    explicit Iterator(EdgeTypePropertyIndex::Iterable::Iterator);
+    explicit Iterator(EdgePropertyIndex::Iterable::Iterator);
 
     Iterator(const Iterator &);
     Iterator &operator=(const Iterator &);
