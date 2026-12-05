@@ -76,8 +76,21 @@ void EndMigration(const std::filesystem::path &data_directory);
 /// Labels, property keys and edge types are carried across by name: the ids baked into the on-disk
 /// encoding were handed out by a mapper private to that database, and mean nothing to `storage`.
 ///
+/// Refuses a storage that already holds a graph, so the two are never merged.
+///
 /// @throw utils::BasicException if the on-disk data cannot be read.
-ImportedGraph Import(const std::filesystem::path &source_directory, InMemoryStorage &storage);
+ImportedGraph ImportGraph(const std::filesystem::path &source_directory, InMemoryStorage &storage);
+
+/// Recreates the indexes and constraints recorded under `source_directory`.
+///
+/// Separate from the graph because the two commit separately, so a migration interrupted between
+/// them resumes at this step alone. A definition already present is left as it is, which is what a
+/// resumed migration finds for each one it got through before being interrupted.
+///
+/// Runs after the graph so a constraint is validated once against the finished data.
+///
+/// @throw utils::BasicException if a definition is recorded but cannot be recreated.
+void ImportSchema(const std::filesystem::path &source_directory, InMemoryStorage &storage);
 
 /// Moves the RocksDB directories under `kArchiveDirectory` inside the data directory and answers
 /// where they went.

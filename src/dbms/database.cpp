@@ -32,6 +32,7 @@
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
+#include "utils/exceptions.hpp"
 
 template struct memgraph::utils::Gatekeeper<memgraph::dbms::Database>;
 
@@ -233,19 +234,30 @@ Database::Database(storage::Config config)
       const bool imported_already = underway && in_memory.Access(storage::READ)->ApproximateVertexCount() != 0;
 
       if (!underway) migration::BeginMigration(data_directory);
-      if (waiting) migration::Archive(data_directory);
+      // Archived whatever is still sitting in the data directory, which is the whole of it on a
+      // first attempt and whatever an interrupted one did not get to. Gating this on the one
+      // directory detection looks at would skip the rest after an interrupted archive, and the
+      // import would then read a database missing the directories its schema was recorded in.
+      migration::Archive(data_directory);
 
       storage::disk_migration::ImportedGraph imported;
-      if (!imported_already) {
-        try {
-          imported = migration::Import(archive, in_memory);
-        } catch (...) {
-          // Back to exactly the state before the attempt, so fixing what refused the import and
-          // restarting is enough, and nothing is left claiming a migration is in flight.
-          migration::Restore(archive, data_directory);
-          migration::EndMigration(data_directory);
-          throw;
+      try {
+        // The graph and the schema commit separately, so each is skipped only once it is there: the
+        // graph when a previous attempt committed it, a definition when a previous attempt made it.
+        if (!imported_already) imported = migration::ImportGraph(archive, in_memory);
+        migration::ImportSchema(archive, in_memory);
+        // Durable before the marker says the migration is done, whatever this database's durability
+        // settings would otherwise have written and whenever they would have written it.
+        if (!in_memory.CreateSnapshot(true, "on-disk migration").has_value()) {
+          throw utils::BasicException(
+              "Cannot migrate the on-disk database: the imported graph could not be made durable.");
         }
+      } catch (...) {
+        // The directories go back so a retry finds them. The marker stays: it is the only record
+        // that a graph found here next time is one this migration put there, and clearing it would
+        // leave a committed graph indistinguishable from one the data directory already had.
+        migration::Restore(archive, data_directory);
+        throw;
       }
 
       migration::EndMigration(data_directory);

@@ -162,13 +162,21 @@ class OnDiskDatabase {
   template <typename Visitor>
   void ForEach(size_t family, Visitor &&visit) const {
     const std::string read_ts = utils::StringTimestamp(std::numeric_limits<uint64_t>::max());
-    rocksdb::Slice ts{read_ts};
+    const rocksdb::Slice ts{read_ts};
     rocksdb::ReadOptions read_opts;
     read_opts.timestamp = &ts;
 
     auto it = std::unique_ptr<rocksdb::Iterator>(kvstore_.db_->NewIterator(read_opts, handles_[family]));
     for (it->SeekToFirst(); it->Valid(); it->Next()) {
       visit(it->key().ToString(), it->value().ToString());
+    }
+    // An iterator reports a read that failed by going invalid, the same way it reports reaching the
+    // end, and tells the two apart only through its status. Taking the end for granted would import
+    // however much was read before the failure and record that as the whole graph.
+    if (const auto status = it->status(); !status.ok()) {
+      throw utils::BasicException("Cannot migrate the on-disk database at '{}': reading it stopped partway: {}",
+                                  main_storage_.string(),
+                                  status.ToString());
     }
   }
 
@@ -198,10 +206,7 @@ std::string_view EdgePropertyBuffer(std::string_view value) {
 }
 
 /// Recreates the indexes and constraints the on-disk database recorded.
-///
-/// Each one needs its own unique-access transaction, and all of them run after the data so the
-/// constraints are validated once against the finished graph rather than row by row.
-void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage, const PersistedNames &names) {
+void ImportSchemaFrom(const OnDiskDirectories &directories, InMemoryStorage &storage, const PersistedNames &names) {
   const DurableMetadata metadata{directories.Durability()};
 
   const auto in_own_transaction = [&storage](auto &&define) {
@@ -212,13 +217,20 @@ void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage
     }
   };
 
+  // What a resumed migration finds for every definition it got through before it was interrupted.
+  // An index says so itself; a constraint reports it as any other definition failure, so those are
+  // looked up instead of being told apart from the error.
+  const auto index_accepted = [](auto &&result) {
+    return result.has_value() || std::holds_alternative<IndexDefinitionAlreadyExistsError>(result.error());
+  };
+
   const auto fail = [](std::string_view what) {
     throw utils::BasicException("Cannot migrate the on-disk database: failed to recreate {}.", what);
   };
 
   for (const auto &label : metadata.LoadLabelIndexInfoIfExists().value_or(std::vector<std::string>{})) {
     in_own_transaction([&](Storage::Accessor &acc) {
-      if (!acc.CreateIndex(acc.NameToLabel(names[label])).has_value()) fail("a label index");
+      if (!index_accepted(acc.CreateIndex(acc.NameToLabel(names[label])))) fail("a label index");
     });
   }
 
@@ -241,7 +253,7 @@ void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage
       continue;
     }
     in_own_transaction([&](Storage::Accessor &acc) {
-      if (!acc.CreateIndex(acc.NameToLabel(*label), {PropertyPath{acc.NameToProperty(*property)}}).has_value()) {
+      if (!index_accepted(acc.CreateIndex(acc.NameToLabel(*label), {PropertyPath{acc.NameToProperty(*property)}}))) {
         fail("a label-property index");
       }
     });
@@ -250,10 +262,11 @@ void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage
   for (const auto &entry : metadata.LoadExistenceConstraintInfoIfExists().value_or(std::vector<std::string>{})) {
     const auto parts = utils::Split(entry, ",");
     in_own_transaction([&](Storage::Accessor &acc) {
-      if (!acc.CreateExistenceConstraint(acc.NameToLabel(names[parts.at(0)]), acc.NameToProperty(names[parts.at(1)]))
-               .has_value()) {
-        fail("an existence constraint");
-      }
+      const auto label = acc.NameToLabel(names[parts.at(0)]);
+      const auto property = acc.NameToProperty(names[parts.at(1)]);
+      const auto present = acc.ListAllConstraints().existence;
+      if (std::ranges::contains(present, std::pair{label, property})) return;
+      if (!acc.CreateExistenceConstraint(label, property).has_value()) fail("an existence constraint");
     });
   }
 
@@ -265,9 +278,10 @@ void ImportSchema(const OnDiskDirectories &directories, InMemoryStorage &storage
       for (const auto &property : std::span{parts}.subspan(1)) {
         properties.insert(acc.NameToProperty(names[property]));
       }
-      if (!acc.CreateUniqueConstraint(acc.NameToLabel(names[parts.at(0)]), properties).has_value()) {
-        fail("a unique constraint");
-      }
+      const auto label = acc.NameToLabel(names[parts.at(0)]);
+      const auto present = acc.ListAllConstraints().unique;
+      if (std::ranges::contains(present, std::pair{label, properties})) return;
+      if (!acc.CreateUniqueConstraint(label, properties).has_value()) fail("a unique constraint");
     });
   }
 }
@@ -280,7 +294,12 @@ bool HasOnDiskGraph(const std::filesystem::path &data_directory) {
 
 RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noexcept {
   try {
-    const DurableMetadata metadata{OnDiskDirectories{source_directory}.Durability()};
+    // Reading opens a store that creates what it cannot find, and this runs before the directories
+    // are archived. Creating one here would leave something in the way of the directory that is
+    // about to be moved into its place.
+    const auto durability = OnDiskDirectories{source_directory}.Durability();
+    if (!utils::DirExists(durability)) return {};
+    const DurableMetadata metadata{durability};
     return {.vertices = metadata.LoadVertexCountIfExists(), .edges = metadata.LoadEdgeCountIfExists()};
   } catch (...) {
     // Read to tell the operator how much there is before the attempt. Not knowing is a worse
@@ -290,7 +309,11 @@ RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noe
 }
 
 bool MigrationUnderway(const std::filesystem::path &data_directory) {
-  return std::filesystem::exists(data_directory / kArchiveDirectory / kIncompleteMarker);
+  // Asked of every database that opens, so a directory it cannot read answers no rather than
+  // stopping the database from opening. A migration that was underway is found on a later startup
+  // once whatever made the directory unreadable is dealt with.
+  std::error_code ignored;
+  return std::filesystem::exists(data_directory / kArchiveDirectory / kIncompleteMarker, ignored);
 }
 
 void BeginMigration(const std::filesystem::path &data_directory) {
@@ -302,13 +325,23 @@ void BeginMigration(const std::filesystem::path &data_directory) {
         "Cannot start migrating the on-disk database: cannot create '{}': {}", archive.string(), error.message());
   }
 
+  // Every step is checked: a marker that was not written, or was written and not flushed, leaves a
+  // migration nothing can tell was interrupted, which is the one outcome with no way back.
   const auto marker = archive / kIncompleteMarker;
+  const auto refuse = [&marker](std::string_view step) {
+    throw utils::BasicException("Cannot start migrating the on-disk database: cannot {} '{}'.", step, marker.string());
+  };
+
   utils::OutputFile file;
   file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING);
-  file.Write(
-      "A migration out of the withdrawn on-disk storage mode is underway. While this file is here the directories "
-      "beside it hold the only copy of that data, and the database will resume the migration when it next starts.\n");
-  file.Sync();
+  if (!file.Write("A migration out of the withdrawn on-disk storage mode is underway. While this file is here the "
+                  "directories "
+                  "beside it hold the only copy of that data, and the database will resume the migration when it next "
+                  "starts.\n")
+           .has_value()) {
+    refuse("write");
+  }
+  if (!file.Sync().has_value()) refuse("flush");
   file.Close();
 }
 
@@ -358,7 +391,7 @@ void Restore(const std::filesystem::path &archive_directory, const std::filesyst
   }
 }
 
-ImportedGraph Import(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
+ImportedGraph ImportGraph(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
   ImportedGraph imported;
 
   auto accessor = storage.UniqueAccess();
@@ -443,8 +476,12 @@ ImportedGraph Import(const std::filesystem::path &source_directory, InMemoryStor
   }
   accessor.reset();
 
-  ImportSchema(directories, storage, names);
   return imported;
+}
+
+void ImportSchema(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
+  const OnDiskDirectories directories{source_directory};
+  ImportSchemaFrom(directories, storage, PersistedNames{directories.IdNameMapper()});
 }
 
 }  // namespace memgraph::storage::disk_migration
