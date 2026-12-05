@@ -155,7 +155,12 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
     }
   }
 
-  bolt_map_t Discard(std::optional<int> /*unused*/, std::optional<int> /*unused*/) { return {}; }
+  bolt_map_t Discard(std::optional<int> /*unused*/, std::optional<int> /*unused*/) {
+    if (query_ == kQuerySlowPull) {
+      std::this_thread::sleep_for(kServerDelay);
+    }
+    return {};
+  }
 
   void BeginTransaction(const bolt_map_t &extra) {
     if (extra.contains("tx_metadata")) {
@@ -280,6 +285,7 @@ inline constexpr uint8_t init_resp[] = {0x00, 0x18, 0xb1, 0x70, 0xa1, 0x8d, 0x63
 inline constexpr uint8_t run_req_header[] = {0xb3, 0x10, 0xd1};
 inline constexpr uint8_t pullall_req[] = {0xb1, 0x3f, 0xa0};
 inline constexpr uint8_t pull_one_req[] = {0xb1, 0x3f, 0xa1, 0x81, 0x6e, 0x01};
+inline constexpr uint8_t discardall_req[] = {0xb1, 0x2f, 0xa0};
 inline constexpr uint8_t reset_req[] = {0xb0, 0x0f};
 inline constexpr uint8_t goodbye[] = {0xb0, 0x02};
 inline constexpr uint8_t rollback[] = {0xb0, 0x13};
@@ -356,7 +362,27 @@ void CheckSuccessMessage(std::vector<uint8_t> &output, bool clear = true) {
   }
 }
 
-// Reads the metadata map out of a SUCCESS message that starts at the front of `output`.
+// Splits `output` into the messages it frames: each is a run of chunks, ended by an empty one.
+std::vector<std::vector<uint8_t>> FramedMessages(std::span<uint8_t const> output) {
+  std::vector<std::vector<uint8_t>> messages;
+  std::vector<uint8_t> current;
+  for (size_t i = 0; i + 2 <= output.size();) {
+    const uint16_t len = (static_cast<uint16_t>(output[i]) << 8) | output[i + 1];
+    i += 2;
+    if (len == 0) {
+      messages.push_back(std::move(current));
+      current.clear();
+      continue;
+    }
+    if (i + len > output.size()) break;
+    current.insert(current.end(), output.begin() + i, output.begin() + i + len);
+    i += len;
+  }
+  return messages;
+}
+
+// Reads the metadata map out of the last SUCCESS message in `output`, which for a single command
+// is the summary of whatever it did, whether or not records preceded it.
 bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
   class SpanBuffer {
    public:
@@ -373,13 +399,15 @@ bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
     std::span<uint8_t const> data_;
   };
 
-  // Two bytes of chunk header, then the struct marker and the SUCCESS signature.
-  EXPECT_GE(output.size(), 5);
-  if (output.size() < 5) return {};
-  EXPECT_EQ(output[2], 0xB1);
-  EXPECT_EQ(output[3], 0x70);
+  std::vector<uint8_t> success;
+  for (auto &message : FramedMessages(output)) {
+    // A message is a struct marker, a signature, then the fields; 0x70 signatures SUCCESS.
+    if (message.size() >= 2 && message[1] == 0x70) success = std::move(message);
+  }
+  EXPECT_FALSE(success.empty()) << "no SUCCESS message in the output";
+  if (success.size() < 3) return {};
 
-  SpanBuffer buffer{output.subspan(4)};
+  SpanBuffer buffer{std::span<uint8_t const>{success}.subspan(2)};
   memgraph::communication::bolt::Decoder<SpanBuffer> decoder{buffer};
   Value metadata;
   EXPECT_TRUE(decoder.ReadValue(&metadata, Value::Type::Map));
@@ -1580,10 +1608,98 @@ TEST(BoltSession, BatchedPullsReportTotalTimeSpentConsuming) {
   EXPECT_FALSE(DecodeSuccessMetadata(output).contains("t_last"));
   output.clear();
 
-  // The summary that closes the stream covers both batches.
   ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
   ASSERT_EQ(session.state_, State::Idle);
   EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), 2 * kServerDelay.count());
+}
+
+TEST(BoltSession, DiscardSummaryReportsTimeSpentConsuming) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::discardall_req, sizeof(v4::discardall_req));
+
+  // Throwing a result away consumes it, so the discard summary reports the time that took.
+  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, TimingsAreReportedOnAVersionFiveConnection) {
+  INIT_VARS;
+
+  const uint8_t v5_handshake_req[] = {0x60, 0x60, 0xb0, 0x17, 0x00, 0x03, 0x03, 0x07, 0x00, 0x03,
+                                      0x03, 0x06, 0x00, 0x03, 0x03, 0x05, 0x00, 0x03, 0x03, 0x04};
+  const uint8_t v5_handshake_resp[] = {0x00, 0x00, 0x02, 0x05};
+  ExecuteHandshake(input_stream, session, output, v5_handshake_req, v5_handshake_resp);
+  ASSERT_EQ(session.version_.major, 5);
+
+  // From v5.1 the client authenticates with LOGON after HELLO, and only then may it run a query.
+  const uint8_t hello[] = {
+      0xb1, 0x01, 0xa1, 0x8a, 0x75, 0x73, 0x65, 0x72, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x84, 0x74, 0x65, 0x73, 0x74};
+  ExecuteCommand(input_stream, session, hello, sizeof(hello));
+  ASSERT_EQ(session.state_, State::Init);
+  const uint8_t logon[] = {0xb1, 0x6a, 0xa0};
+  ExecuteCommand(input_stream, session, logon, sizeof(logon));
+  ASSERT_EQ(session.state_, State::Idle);
+  output.clear();
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_first"), 0);
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, EachStatementReportsOnlyItsOwnConsumption) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  ASSERT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  output.clear();
+
+  // A second statement consumes nothing, so its own summary reports none of the first one's time.
+  WriteRunRequest(input_stream, kQuerySlowPrepare, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_LT(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, AbandonedStreamIsNotChargedToTheNextStatement) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  // Consume one batch, then walk away from the rest: no summary ends this stream, so nothing
+  // reports the time that batch took.
+  WriteRunRequest(input_stream, kQuerySlowPullTwice, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
+  ASSERT_EQ(session.state_, State::Result);
+  ExecuteCommand(input_stream, session, v4::reset_req, sizeof(v4::reset_req));
+  ASSERT_EQ(session.state_, State::Idle);
+  output.clear();
+
+  WriteRunRequest(input_stream, kQuerySlowPrepare, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_LT(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
 }
 
 TEST(BoltSession, TimingsUseTheirPreV3NamesOnAPreV3Connection) {
