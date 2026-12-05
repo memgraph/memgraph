@@ -61,11 +61,11 @@ using memgraph::storage::EdgeTypeIndex;
 using memgraph::storage::EdgeTypePropertyIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
-using memgraph::storage::InMemoryLabelPropertyIndex;
 using memgraph::storage::InMemoryStorage;
 using memgraph::storage::InMemoryUniqueConstraints;
 using memgraph::storage::LabelId;
 using memgraph::storage::LabelIndex;
+using memgraph::storage::LabelPropertyIndex;
 using memgraph::storage::Point2d;
 using memgraph::storage::PointIndexStorage;
 using memgraph::storage::ProgressCallback;
@@ -132,7 +132,7 @@ class SnapshotRpcProgressTest : public ::testing::Test {
   void InitActiveIndicesStore() {
     active_indices_store_.WithLock([](ActiveIndicesPtr &ai) {
       ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypeIndex::ActiveIndices>(),
                                            std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
                                            std::make_shared<EdgePropertyIndex::ActiveIndices>(),
@@ -227,7 +227,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelIndexMultiThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedNoVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -243,7 +243,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedNoVertices) 
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -267,7 +267,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexSingleThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop_a = PropertyId::FromUint(1);
@@ -299,7 +299,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexSingleThreadedVertices) 
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexMultiThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -325,7 +325,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexMultiThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexMultiThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop_a = PropertyId::FromUint(1);

@@ -64,7 +64,7 @@ class DeltaGenerator final {
                        gen->storage_mode_, memgraph::storage::PointIndexStorage{}.CreatePointIndexContext(),
                        std::make_shared<memgraph::storage::ActiveIndices>(
                            std::make_unique<memgraph::storage::LabelIndex::ActiveIndices>(),
-                           std::make_unique<memgraph::storage::InMemoryLabelPropertyIndex::ActiveIndices>(),
+                           std::make_unique<memgraph::storage::LabelPropertyIndex::ActiveIndices>(),
                            std::make_unique<memgraph::storage::EdgeTypeIndex::ActiveIndices>(),
                            std::make_unique<memgraph::storage::EdgeTypePropertyIndex::ActiveIndices>(),
                            std::make_unique<memgraph::storage::EdgePropertyIndex::ActiveIndices>(),
