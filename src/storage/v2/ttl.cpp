@@ -172,6 +172,13 @@ void TTL::Configure(bool should_run_edge_ttl) {
 
   info_.should_run_edge_ttl = should_run_edge_ttl;
 
+  // Recovery replays what a snapshot recorded, which can ask for edge TTL on an instance that no
+  // longer stores edge properties. Edge TTL has nothing to read then.
+  if (info_.should_run_edge_ttl && !storage_ptr_->config_.salient.items.properties_on_edges) {
+    spdlog::warn("Memgraph configuration doesn't support edge TTL. Edge TTL will be disabled.");
+    info_.should_run_edge_ttl = false;
+  }
+
   auto ttl_job = [this]() {
     const memory::DbArenaScope db_arena_scope{storage_ptr_->DbArenaPool()};
     // Skip the run when TTL may not delete, such as on a replica or without a valid license
