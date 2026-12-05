@@ -42,7 +42,10 @@ class ConstraintsTest : public testing::Test {
  public:
   explicit ConstraintsTest(bool delta_on_identical_property_update = true) {
     /// TODO: andi How to make this better? Because currentlly for every test changed you need to create a configuration
-    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
+    config_ = memgraph::storage::Config{
+        .durability = {.storage_directory = data_directory_},
+        .salient = {.name = memgraph::dbms::kDefaultDB},
+    };
     config_.salient.items.delta_on_identical_property_update = delta_on_identical_property_update;
     db_gk_.emplace(config_);
     auto db_acc_opt = db_gk_->access();
@@ -61,6 +64,7 @@ class ConstraintsTest : public testing::Test {
     db_arena_scope_.reset();
     db_acc_.reset();
     db_gk_.reset();
+    std::filesystem::remove_all(data_directory_);
   }
 
   auto CreateConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
@@ -80,6 +84,8 @@ class ConstraintsTest : public testing::Test {
   }
 
   Storage *storage;
+  std::filesystem::path data_directory_{std::filesystem::temp_directory_path() /
+                                        "MG_tests_unit_storage_v2_constraints"};
   memgraph::storage::Config config_;
   std::optional<memgraph::dbms::DatabaseAccess> db_acc_;
   std::optional<memgraph::utils::Gatekeeper<memgraph::dbms::Database>> db_gk_;
