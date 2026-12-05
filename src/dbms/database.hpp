@@ -148,11 +148,6 @@ class Database {
   DatabaseInfo GetInfo() const;
 
   /**
-   * @brief Switch storage to OnDisk
-   *
-   */
-
-  /**
    * @brief Returns the raw TriggerStore pointer
    *
    * @return query::TriggerStore*

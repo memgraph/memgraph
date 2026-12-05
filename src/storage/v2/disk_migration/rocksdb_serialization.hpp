@@ -292,7 +292,9 @@ inline storage::PropertyStore DeserializePropertiesFromLabelPropertyIndexStorage
   return DeserializePropertiesFromAuxiliaryStorages(value);
 }
 
-/// TODO: (andi): This can potentially be a problem on big-endian machines.
+/// Writes the native byte order, which is the order the on-disk mode wrote and so the order its
+/// timestamps have to be read back in. An archive is therefore readable only on a machine of the
+/// same endianness as the one that wrote it.
 inline void PutFixed64(std::string *dst, uint64_t value) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
   dst->append(const_cast<const char *>(reinterpret_cast<char *>(&value)), sizeof(value));
