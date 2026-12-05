@@ -122,14 +122,14 @@ void AdvanceUntilValid_(auto &index_iterator, auto end, Vertex *&current_vertex,
 }
 }  // namespace
 
-InMemoryVertexPropertyIndex::IndividualIndex::~IndividualIndex() = default;
+VertexPropertyIndex::IndividualIndex::~IndividualIndex() = default;
 
-void InMemoryVertexPropertyIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
+void VertexPropertyIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
   status_.Commit(commit_timestamp);
   gauge_ = metrics::ScopedGauge{gauge.gauge};
 }
 
-bool InMemoryVertexPropertyIndex::RegisterIndex(PropertyId property, ActiveIndicesUpdater const &updater) {
+bool VertexPropertyIndex::RegisterIndex(PropertyId property, ActiveIndicesUpdater const &updater) {
   return index_.WithLock([&](std::shared_ptr<IndicesContainer const> &indices_container) {
     if (indices_container->indices_.contains(property)) return false;
     utils::MemoryTracker::OutOfMemoryExceptionEnabler const oom_exception;
@@ -149,14 +149,14 @@ bool InMemoryVertexPropertyIndex::RegisterIndex(PropertyId property, ActiveIndic
   });
 }
 
-bool InMemoryVertexPropertyIndex::PublishIndex(PropertyId property, uint64_t commit_timestamp) {
+bool VertexPropertyIndex::PublishIndex(PropertyId property, uint64_t commit_timestamp) {
   auto index = GetIndividualIndex(property);
   if (!index) return false;
   index->Publish(commit_timestamp, gauge_);
   return true;
 }
 
-bool InMemoryVertexPropertyIndex::CreateIndexOnePass(
+bool VertexPropertyIndex::CreateIndexOnePass(
     PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
     std::optional<durability::ParallelizedSchemaCreationInfo> const &parallel_exec_info,
     ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress) {
@@ -171,7 +171,7 @@ bool InMemoryVertexPropertyIndex::CreateIndexOnePass(
   return PublishIndex(property, 0);
 }
 
-auto InMemoryVertexPropertyIndex::PopulateIndex(
+auto VertexPropertyIndex::PopulateIndex(
     PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
     std::optional<durability::ParallelizedSchemaCreationInfo> const &parallel_exec_info,
     ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress, Transaction const *tx,
@@ -204,7 +204,7 @@ auto InMemoryVertexPropertyIndex::PopulateIndex(
   return {};
 }
 
-auto InMemoryVertexPropertyIndex::DropIndex(PropertyId property, ActiveIndicesUpdater const &updater)
+auto VertexPropertyIndex::DropIndex(PropertyId property, ActiveIndicesUpdater const &updater)
     -> std::shared_ptr<IndividualIndex> {
   auto evicted = index_.WithLock(
       [&](std::shared_ptr<IndicesContainer const> &indices_container) -> std::shared_ptr<IndividualIndex> {
@@ -222,18 +222,18 @@ auto InMemoryVertexPropertyIndex::DropIndex(PropertyId property, ActiveIndicesUp
   return evicted;
 }
 
-bool InMemoryVertexPropertyIndex::ActiveIndices::IndexExists(PropertyId property) const {
+bool VertexPropertyIndexActiveIndices::IndexExists(PropertyId property) const {
   return index_container_->indices_.contains(property);
 }
 
-bool InMemoryVertexPropertyIndex::ActiveIndices::IndexReady(PropertyId property) const {
+bool VertexPropertyIndexActiveIndices::IndexReady(PropertyId property) const {
   auto const &indices = index_container_->indices_;
   auto it = indices.find(property);
   if (it == indices.end()) return false;
   return it->second->status_.IsReady();
 }
 
-std::vector<PropertyId> InMemoryVertexPropertyIndex::ActiveIndices::ListIndices(uint64_t start_timestamp) const {
+std::vector<PropertyId> VertexPropertyIndexActiveIndices::ListIndices(uint64_t start_timestamp) const {
   auto ret = std::vector<PropertyId>{};
   ret.reserve(index_container_->indices_.size());
   for (auto const &[property, index] : index_container_->indices_) {
@@ -244,8 +244,8 @@ std::vector<PropertyId> InMemoryVertexPropertyIndex::ActiveIndices::ListIndices(
   return ret;
 }
 
-void InMemoryVertexPropertyIndex::ActiveIndices::UpdateOnSetProperty(PropertyId property, PropertyValue value,
-                                                                     Vertex *vertex, uint64_t timestamp) {
+void VertexPropertyIndexActiveIndices::UpdateOnSetProperty(PropertyId property, PropertyValue value, Vertex *vertex,
+                                                           uint64_t timestamp) {
   if (value.IsNull()) {
     return;
   }
@@ -257,15 +257,15 @@ void InMemoryVertexPropertyIndex::ActiveIndices::UpdateOnSetProperty(PropertyId 
   acc.insert({.value = std::move(value), .vertex = vertex, .timestamp = timestamp});
 }
 
-uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(PropertyId property) const {
+uint64_t VertexPropertyIndexActiveIndices::ApproximateVertexCount(PropertyId property) const {
   if (auto it = index_container_->indices_.find(property); it != index_container_->indices_.end()) {
     return it->second->skip_list_.size();
   }
   return 0U;
 }
 
-uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(PropertyId property,
-                                                                            PropertyValue const &value) const {
+uint64_t VertexPropertyIndexActiveIndices::ApproximateVertexCount(PropertyId property,
+                                                                  PropertyValue const &value) const {
   auto it = index_container_->indices_.find(property);
   MG_ASSERT(it != index_container_->indices_.end(), "Index for vertex property {} doesn't exist", property.AsUint());
   auto acc = it->second->skip_list_.access();
@@ -279,7 +279,7 @@ uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(Prop
       utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
 }
 
-uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(
+uint64_t VertexPropertyIndexActiveIndices::ApproximateVertexCount(
     PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
     std::optional<utils::Bound<PropertyValue>> const &upper) const {
   auto it = index_container_->indices_.find(property);
@@ -289,8 +289,8 @@ uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(
   return acc.estimate_range_count(lower, upper, utils::SkipListLayerForCountEstimation(acc.size()));
 }
 
-uint64_t InMemoryVertexPropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
-                                                            std::stop_token token, IndexArming const &arming) {
+uint64_t VertexPropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
+                                                    std::stop_token token, IndexArming const &arming) {
   auto maybe_stop = utils::ResettableCounter(2048);
 
   CleanupAllIndices();
@@ -339,14 +339,14 @@ uint64_t InMemoryVertexPropertyIndex::RemoveObsoleteEntries(Storage *storage, ui
       });
 }
 
-void InMemoryVertexPropertyIndex::DropGraphClearIndices() {
+void VertexPropertyIndex::DropGraphClearIndices() {
   index_.WithLock([](std::shared_ptr<IndicesContainer const> &index) { index = std::make_shared<IndicesContainer>(); });
   all_indices_.WithLock([](std::shared_ptr<std::vector<AllIndicesEntry> const> &all_indices) {
     all_indices = std::make_shared<std::vector<AllIndicesEntry>>();
   });
 }
 
-void InMemoryVertexPropertyIndex::RunGC() {
+void VertexPropertyIndex::RunGC() {
   CleanupAllIndices();
 
   auto cpy = all_indices_.ReadCopy();
@@ -355,10 +355,10 @@ void InMemoryVertexPropertyIndex::RunGC() {
   }
 }
 
-InMemoryVertexPropertyIndex::Iterable::Iterable(
-    utils::SkipListDb<InMemoryVertexPropertyIndex::Entry>::Accessor index_accessor,
-    utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyId property, PropertyValueRange const &range,
-    View view, Storage *storage, Transaction *transaction, Gid max_gid)
+VertexPropertyIndex::Iterable::Iterable(utils::SkipListDb<VertexPropertyIndex::Entry>::Accessor index_accessor,
+                                        utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyId property,
+                                        PropertyValueRange const &range, View view, Storage *storage,
+                                        Transaction *transaction, Gid max_gid)
     : pin_accessor_(std::move(vertex_accessor)),
       index_accessor_(std::move(index_accessor)),
       property_(property),
@@ -373,19 +373,19 @@ InMemoryVertexPropertyIndex::Iterable::Iterable(
       transaction_(transaction),
       max_gid_(max_gid) {}
 
-InMemoryVertexPropertyIndex::Iterable::Iterator::Iterator(
-    Iterable *self, utils::SkipListDb<InMemoryVertexPropertyIndex::Entry>::Iterator index_iterator)
+VertexPropertyIndex::Iterable::Iterator::Iterator(
+    Iterable *self, utils::SkipListDb<VertexPropertyIndex::Entry>::Iterator index_iterator)
     : self_(self), index_iterator_(index_iterator), current_accessor_(nullptr, self_->storage_, nullptr) {
   AdvanceUntilValid();
 }
 
-InMemoryVertexPropertyIndex::Iterable::Iterator &InMemoryVertexPropertyIndex::Iterable::Iterator::operator++() {
+VertexPropertyIndex::Iterable::Iterator &VertexPropertyIndex::Iterable::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
 }
 
-void InMemoryVertexPropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
+void VertexPropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
   AdvanceUntilValid_(index_iterator_,
                      self_->index_accessor_.end(),
                      current_vertex_,
@@ -400,7 +400,7 @@ void InMemoryVertexPropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
                      self_->value_predicate_.get());
 }
 
-InMemoryVertexPropertyIndex::Iterable InMemoryVertexPropertyIndex::ActiveIndices::Vertices(
+VertexPropertyIndex::Iterable VertexPropertyIndexActiveIndices::Vertices(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
     std::optional<utils::Bound<PropertyValue>> const &lower_bound,
     std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view, Storage *storage,
@@ -413,7 +413,7 @@ InMemoryVertexPropertyIndex::Iterable InMemoryVertexPropertyIndex::ActiveIndices
                   transaction);
 }
 
-InMemoryVertexPropertyIndex::Iterable InMemoryVertexPropertyIndex::ActiveIndices::Vertices(
+VertexPropertyIndex::Iterable VertexPropertyIndexActiveIndices::Vertices(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyValueRange const &range,
     View view, Storage *storage, Transaction *transaction) {
   auto it = index_container_->indices_.find(property);
@@ -429,7 +429,7 @@ InMemoryVertexPropertyIndex::Iterable InMemoryVertexPropertyIndex::ActiveIndices
           max_gid};
 }
 
-InMemoryVertexPropertyIndex::ChunkedIterable InMemoryVertexPropertyIndex::ActiveIndices::ChunkedVertices(
+VertexPropertyIndex::ChunkedIterable VertexPropertyIndexActiveIndices::ChunkedVertices(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
     std::optional<utils::Bound<PropertyValue>> const &lower_bound,
     std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view, Storage *storage,
@@ -443,7 +443,7 @@ InMemoryVertexPropertyIndex::ChunkedIterable InMemoryVertexPropertyIndex::Active
                          num_chunks);
 }
 
-InMemoryVertexPropertyIndex::ChunkedIterable InMemoryVertexPropertyIndex::ActiveIndices::ChunkedVertices(
+VertexPropertyIndex::ChunkedIterable VertexPropertyIndexActiveIndices::ChunkedVertices(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyValueRange const &range,
     View view, Storage *storage, Transaction *transaction, size_t num_chunks) {
   auto it = index_container_->indices_.find(property);
@@ -460,7 +460,7 @@ InMemoryVertexPropertyIndex::ChunkedIterable InMemoryVertexPropertyIndex::Active
           max_gid};
 }
 
-VertexPropertyIndex::AbortProcessor InMemoryVertexPropertyIndex::ActiveIndices::GetAbortProcessor() const {
+VertexPropertyIndex::AbortProcessor VertexPropertyIndexActiveIndices::GetAbortProcessor() const {
   // Built from the indexes and nothing else, and they do not change while this snapshot of them
   // is in use, so every abort running against the same snapshot shares one.
   std::call_once(indexed_built_, [this] {
@@ -469,8 +469,8 @@ VertexPropertyIndex::AbortProcessor InMemoryVertexPropertyIndex::ActiveIndices::
   return AbortProcessor{indexed_};
 }
 
-void InMemoryVertexPropertyIndex::ActiveIndices::AbortEntries(VertexPropertyIndex::AbortableInfo const &info,
-                                                              uint64_t start_timestamp) {
+void VertexPropertyIndexActiveIndices::AbortEntries(VertexPropertyIndex::AbortableInfo const &info,
+                                                    uint64_t start_timestamp) {
   for (auto const &[property, vertices] : info) {
     auto const it = index_container_->indices_.find(property);
     DMG_ASSERT(it != index_container_->indices_.end());
@@ -482,11 +482,11 @@ void InMemoryVertexPropertyIndex::ActiveIndices::AbortEntries(VertexPropertyInde
   }
 }
 
-std::shared_ptr<VertexPropertyIndex::ActiveIndices> InMemoryVertexPropertyIndex::GetActiveIndices() const {
+std::shared_ptr<VertexPropertyIndex::ActiveIndices> VertexPropertyIndex::GetActiveIndices() const {
   return std::make_shared<ActiveIndices>(index_.ReadCopy());
 }
 
-auto InMemoryVertexPropertyIndex::GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex> {
+auto VertexPropertyIndex::GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex> {
   return index_.WithReadLock(
       [&](std::shared_ptr<IndicesContainer const> const &index) -> std::shared_ptr<IndividualIndex> {
         auto it = index->indices_.find(property);
@@ -496,12 +496,12 @@ auto InMemoryVertexPropertyIndex::GetIndividualIndex(PropertyId property) const 
       });
 }
 
-void InMemoryVertexPropertyIndex::CleanupAllIndices() {
+void VertexPropertyIndex::CleanupAllIndices() {
   storage::CleanupAllIndices(all_indices_, [](AllIndicesEntry const &e) { return e.second.use_count(); });
 }
 
-InMemoryVertexPropertyIndex::ChunkedIterable::ChunkedIterable(
-    utils::SkipListDb<InMemoryVertexPropertyIndex::Entry>::Accessor index_accessor,
+VertexPropertyIndex::ChunkedIterable::ChunkedIterable(
+    utils::SkipListDb<VertexPropertyIndex::Entry>::Accessor index_accessor,
     utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyId property, PropertyValueRange const &range,
     View view, Storage *storage, Transaction *transaction, size_t num_chunks, Gid max_gid)
     : pin_accessor_(std::move(vertex_accessor)),
@@ -526,9 +526,9 @@ InMemoryVertexPropertyIndex::ChunkedIterable::ChunkedIterable(
       chunks_, [](auto const &a, auto const &b) { return a.vertex == b.vertex && a.value == b.value; });
 }
 
-void InMemoryVertexPropertyIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
+void VertexPropertyIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
   AdvanceUntilValid_(index_iterator_,
-                     utils::SkipListDb<InMemoryVertexPropertyIndex::Entry>::ChunkedIterator{},
+                     utils::SkipListDb<VertexPropertyIndex::Entry>::ChunkedIterator{},
                      current_vertex_,
                      current_accessor_,
                      self_->storage_,

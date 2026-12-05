@@ -184,9 +184,8 @@ void AdvanceUntilValid_(auto &index_iterator, auto end, EdgeRef &current_edge, E
 }
 }  // namespace
 
-bool InMemoryEdgePropertyIndex::CreateIndexOnePass(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
-                                                   ActiveIndicesUpdater const &updater,
-                                                   ProgressCallback const &on_progress) {
+bool EdgePropertyIndex::CreateIndexOnePass(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
+                                           ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress) {
   auto res = RegisterIndex(property, updater);
   if (!res) return false;
   auto res2 = PopulateIndex(property, std::move(vertices), updater, on_progress);
@@ -198,7 +197,7 @@ bool InMemoryEdgePropertyIndex::CreateIndexOnePass(PropertyId property, utils::S
   return PublishIndex(property, 0);
 }
 
-bool InMemoryEdgePropertyIndex::RegisterIndex(PropertyId property, ActiveIndicesUpdater const &updater) {
+bool EdgePropertyIndex::RegisterIndex(PropertyId property, ActiveIndicesUpdater const &updater) {
   return index_.WithLock([&](std::shared_ptr<IndicesContainer const> &indices_container) {
     if (indices_container->indices_.find(property) != indices_container->indices_.cend()) return false;
     utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
@@ -218,9 +217,9 @@ bool InMemoryEdgePropertyIndex::RegisterIndex(PropertyId property, ActiveIndices
   });
 }
 
-auto InMemoryEdgePropertyIndex::PopulateIndex(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
-                                              ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress,
-                                              Transaction const *tx, CheckCancelFunction cancel_check)
+auto EdgePropertyIndex::PopulateIndex(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
+                                      ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress,
+                                      Transaction const *tx, CheckCancelFunction cancel_check)
     -> std::expected<void, IndexPopulateError> {
   auto index = GetIndividualIndex(property);
   if (!index) {
@@ -254,21 +253,21 @@ auto InMemoryEdgePropertyIndex::PopulateIndex(PropertyId property, utils::SkipLi
   return {};
 }
 
-bool InMemoryEdgePropertyIndex::PublishIndex(PropertyId property, uint64_t commit_timestamp) {
+bool EdgePropertyIndex::PublishIndex(PropertyId property, uint64_t commit_timestamp) {
   auto index = GetIndividualIndex(property);
   if (!index) return false;
   index->Publish(commit_timestamp, gauge_);
   return true;
 }
 
-void InMemoryEdgePropertyIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
+void EdgePropertyIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
   status_.Commit(commit_timestamp);
   gauge_ = metrics::ScopedGauge{gauge.gauge};
 }
 
-InMemoryEdgePropertyIndex::IndividualIndex::~IndividualIndex() = default;
+EdgePropertyIndex::IndividualIndex::~IndividualIndex() = default;
 
-auto InMemoryEdgePropertyIndex::DropIndex(PropertyId property, ActiveIndicesUpdater const &updater)
+auto EdgePropertyIndex::DropIndex(PropertyId property, ActiveIndicesUpdater const &updater)
     -> std::shared_ptr<IndividualIndex> {
   auto evicted = index_.WithLock(
       [&](std::shared_ptr<IndicesContainer const> &indices_container) -> std::shared_ptr<IndividualIndex> {
@@ -286,19 +285,19 @@ auto InMemoryEdgePropertyIndex::DropIndex(PropertyId property, ActiveIndicesUpda
   return evicted;
 }
 
-bool InMemoryEdgePropertyIndex::ActiveIndices::IndexExists(PropertyId property) const {
+bool EdgePropertyIndexActiveIndices::IndexExists(PropertyId property) const {
   auto const &indices = index_container_->indices_;
   return indices.contains(property);
 }
 
-bool InMemoryEdgePropertyIndex::ActiveIndices::IndexReady(PropertyId property) const {
+bool EdgePropertyIndexActiveIndices::IndexReady(PropertyId property) const {
   auto const &indices = index_container_->indices_;
   auto it = indices.find(property);
   if (it == indices.end()) return false;
   return it->second->status_.IsReady();
 }
 
-std::vector<PropertyId> InMemoryEdgePropertyIndex::ActiveIndices::ListIndices(uint64_t start_timestamp) const {
+std::vector<PropertyId> EdgePropertyIndexActiveIndices::ListIndices(uint64_t start_timestamp) const {
   auto ret = std::vector<PropertyId>{};
   ret.reserve(index_container_->indices_.size());
   for (auto const &[property, index] : index_container_->indices_) {
@@ -309,8 +308,8 @@ std::vector<PropertyId> InMemoryEdgePropertyIndex::ActiveIndices::ListIndices(ui
   return ret;
 }
 
-uint64_t InMemoryEdgePropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
-                                                          std::stop_token token, IndexArming const &arming) {
+uint64_t EdgePropertyIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
+                                                  std::stop_token token, IndexArming const &arming) {
   auto maybe_stop = utils::ResettableCounter(2048);
 
   CleanupAllIndices();
@@ -361,9 +360,9 @@ uint64_t InMemoryEdgePropertyIndex::RemoveObsoleteEntries(Storage *storage, uint
       });
 }
 
-void InMemoryEdgePropertyIndex::ActiveIndices::UpdateOnSetProperty(Vertex *from_vertex, Vertex *to_vertex, Edge *edge,
-                                                                   EdgeTypeId edge_type, PropertyId property,
-                                                                   PropertyValue value, uint64_t timestamp) {
+void EdgePropertyIndexActiveIndices::UpdateOnSetProperty(Vertex *from_vertex, Vertex *to_vertex, Edge *edge,
+                                                         EdgeTypeId edge_type, PropertyId property, PropertyValue value,
+                                                         uint64_t timestamp) {
   if (value.IsNull()) {
     return;
   }
@@ -375,7 +374,7 @@ void InMemoryEdgePropertyIndex::ActiveIndices::UpdateOnSetProperty(Vertex *from_
   acc.insert({value, from_vertex, to_vertex, edge, edge_type, timestamp});
 }
 
-uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(PropertyId property) const {
+uint64_t EdgePropertyIndexActiveIndices::ApproximateEdgeCount(PropertyId property) const {
   if (auto it = index_container_->indices_.find(property); it != index_container_->indices_.end()) {
     return it->second->skip_list_.size();
   }
@@ -383,8 +382,7 @@ uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(Property
   return 0U;
 }
 
-uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(PropertyId property,
-                                                                        const PropertyValue &value) const {
+uint64_t EdgePropertyIndexActiveIndices::ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const {
   auto it = index_container_->indices_.find(property);
   MG_ASSERT(it != index_container_->indices_.end(), "Index for edge property {} doesn't exist", property.AsUint());
   auto acc = it->second->skip_list_.access();
@@ -402,7 +400,7 @@ uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(Property
       utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
 }
 
-uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(
+uint64_t EdgePropertyIndexActiveIndices::ApproximateEdgeCount(
     PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
     const std::optional<utils::Bound<PropertyValue>> &upper) const {
   auto it = index_container_->indices_.find(property);
@@ -412,26 +410,26 @@ uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(
   return acc.estimate_range_count(lower, upper, utils::SkipListLayerForCountEstimation(acc.size()));
 }
 
-void InMemoryEdgePropertyIndex::DropGraphClearIndices() {
+void EdgePropertyIndex::DropGraphClearIndices() {
   index_.WithLock([](std::shared_ptr<IndicesContainer const> &index) { index = std::make_shared<IndicesContainer>(); });
   all_indices_.WithLock([](std::shared_ptr<std::vector<AllIndicesEntry> const> &all_indices) {
     all_indices = std::make_unique<std::vector<AllIndicesEntry>>();
   });
 }
 
-InMemoryEdgePropertyIndex::Iterable::Iterable(
-    utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::Accessor index_accessor,
-    utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin, PropertyId property,
-    const std::optional<utils::Bound<PropertyValue>> &lower_bound,
-    const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
-    Transaction *transaction, Gid max_gid)
+EdgePropertyIndex::Iterable::Iterable(utils::SkipListDb<EdgePropertyIndex::Entry>::Accessor index_accessor,
+                                      utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin,
+                                      PropertyId property,
+                                      const std::optional<utils::Bound<PropertyValue>> &lower_bound,
+                                      const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view,
+                                      Storage *storage, Transaction *transaction, Gid max_gid)
     : Iterable(std::move(index_accessor), std::move(vertex_accessor), std::move(edge_pin), property,
                PropertyValueRange::Bounded(lower_bound, upper_bound), view, storage, transaction, max_gid) {}
 
-InMemoryEdgePropertyIndex::Iterable::Iterable(
-    utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::Accessor index_accessor,
-    utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin, PropertyId property,
-    PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction, Gid max_gid)
+EdgePropertyIndex::Iterable::Iterable(utils::SkipListDb<EdgePropertyIndex::Entry>::Accessor index_accessor,
+                                      utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin,
+                                      PropertyId property, PropertyValueRange const &range, View view, Storage *storage,
+                                      Transaction *transaction, Gid max_gid)
     : pin_accessor_edge_(std::move(edge_pin)),
       pin_accessor_vertex_(std::move(vertex_accessor)),
       index_accessor_(std::move(index_accessor)),
@@ -448,8 +446,8 @@ InMemoryEdgePropertyIndex::Iterable::Iterable(
       transaction_(transaction),
       max_gid_(max_gid) {}
 
-InMemoryEdgePropertyIndex::Iterable::Iterator::Iterator(
-    Iterable *self, utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::Iterator index_iterator)
+EdgePropertyIndex::Iterable::Iterator::Iterator(Iterable *self,
+                                                utils::SkipListDb<EdgePropertyIndex::Entry>::Iterator index_iterator)
     : self_(self),
       index_iterator_(index_iterator),
       current_edge_(nullptr),
@@ -457,13 +455,13 @@ InMemoryEdgePropertyIndex::Iterable::Iterator::Iterator(
   AdvanceUntilValid();
 }
 
-InMemoryEdgePropertyIndex::Iterable::Iterator &InMemoryEdgePropertyIndex::Iterable::Iterator::operator++() {
+EdgePropertyIndex::Iterable::Iterator &EdgePropertyIndex::Iterable::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
 }
 
-void InMemoryEdgePropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
+void EdgePropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
   AdvanceUntilValid_(index_iterator_,
                      self_->index_accessor_.end(),
                      current_edge_,
@@ -478,7 +476,7 @@ void InMemoryEdgePropertyIndex::Iterable::Iterator::AdvanceUntilValid() {
                      self_->value_predicate_.get());
 }
 
-void InMemoryEdgePropertyIndex::RunGC() {
+void EdgePropertyIndex::RunGC() {
   // Remove indicies that are not used by any txn
   CleanupAllIndices();
 
@@ -489,7 +487,7 @@ void InMemoryEdgePropertyIndex::RunGC() {
   }
 }
 
-InMemoryEdgePropertyIndex::Iterable InMemoryEdgePropertyIndex::ActiveIndices::Edges(
+EdgePropertyIndex::Iterable EdgePropertyIndexActiveIndices::Edges(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyValueRange const &range,
     View view, Storage *storage, Transaction *transaction) {
   auto it = index_container_->indices_.find(property);
@@ -508,7 +506,7 @@ InMemoryEdgePropertyIndex::Iterable InMemoryEdgePropertyIndex::ActiveIndices::Ed
           max_gid};
 }
 
-InMemoryEdgePropertyIndex::Iterable InMemoryEdgePropertyIndex::ActiveIndices::Edges(
+EdgePropertyIndex::Iterable EdgePropertyIndexActiveIndices::Edges(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
     const std::optional<utils::Bound<PropertyValue>> &lower_bound,
     const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
@@ -530,7 +528,7 @@ InMemoryEdgePropertyIndex::Iterable InMemoryEdgePropertyIndex::ActiveIndices::Ed
           max_gid};
 }
 
-InMemoryEdgePropertyIndex::ChunkedIterable InMemoryEdgePropertyIndex::ActiveIndices::ChunkedEdges(
+EdgePropertyIndex::ChunkedIterable EdgePropertyIndexActiveIndices::ChunkedEdges(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, PropertyValueRange const &range,
     View view, Storage *storage, Transaction *transaction, size_t num_chunks) {
   auto it = index_container_->indices_.find(property);
@@ -550,7 +548,7 @@ InMemoryEdgePropertyIndex::ChunkedIterable InMemoryEdgePropertyIndex::ActiveIndi
           max_gid};
 }
 
-InMemoryEdgePropertyIndex::ChunkedIterable InMemoryEdgePropertyIndex::ActiveIndices::ChunkedEdges(
+EdgePropertyIndex::ChunkedIterable EdgePropertyIndexActiveIndices::ChunkedEdges(
     PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
     const std::optional<utils::Bound<PropertyValue>> &lower_bound,
     const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
@@ -573,15 +571,15 @@ InMemoryEdgePropertyIndex::ChunkedIterable InMemoryEdgePropertyIndex::ActiveIndi
           max_gid};
 }
 
-EdgePropertyIndex::AbortProcessor InMemoryEdgePropertyIndex::ActiveIndices::GetAbortProcessor() const {
+EdgePropertyIndex::AbortProcessor EdgePropertyIndexActiveIndices::GetAbortProcessor() const {
   std::call_once(indexed_built_, [this] {
     indexed_ = SortedUniqueIds(index_container_->indices_ | std::views::keys | ranges::to_vector);
   });
   return AbortProcessor{indexed_};
 }
 
-void InMemoryEdgePropertyIndex::ActiveIndices::AbortEntries(EdgePropertyIndex::AbortableInfo const &info,
-                                                            uint64_t start_timestamp) {
+void EdgePropertyIndexActiveIndices::AbortEntries(EdgePropertyIndex::AbortableInfo const &info,
+                                                  uint64_t start_timestamp) {
   for (auto const &[property, edges] : info) {
     auto const it = index_container_->indices_.find(property);
     DMG_ASSERT(it != index_container_->indices_.end());
@@ -594,11 +592,11 @@ void InMemoryEdgePropertyIndex::ActiveIndices::AbortEntries(EdgePropertyIndex::A
   }
 }
 
-std::shared_ptr<EdgePropertyIndex::ActiveIndices> InMemoryEdgePropertyIndex::GetActiveIndices() const {
+std::shared_ptr<EdgePropertyIndex::ActiveIndices> EdgePropertyIndex::GetActiveIndices() const {
   return std::make_shared<ActiveIndices>(index_.ReadCopy());
 }
 
-auto InMemoryEdgePropertyIndex::GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex> {
+auto EdgePropertyIndex::GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex> {
   return index_.WithReadLock(
       [&](std::shared_ptr<IndicesContainer const> const &index) -> std::shared_ptr<IndividualIndex> {
         auto it = index->indices_.find(property);
@@ -608,12 +606,12 @@ auto InMemoryEdgePropertyIndex::GetIndividualIndex(PropertyId property) const ->
       });
 }
 
-void InMemoryEdgePropertyIndex::CleanupAllIndices() {
+void EdgePropertyIndex::CleanupAllIndices() {
   storage::CleanupAllIndices(all_indices_, [](AllIndicesEntry const &e) { return e.second.use_count(); });
 }
 
-InMemoryEdgePropertyIndex::ChunkedIterable::ChunkedIterable(
-    utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::Accessor index_accessor,
+EdgePropertyIndex::ChunkedIterable::ChunkedIterable(
+    utils::SkipListDb<EdgePropertyIndex::Entry>::Accessor index_accessor,
     utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin, PropertyId property,
     const std::optional<utils::Bound<PropertyValue>> &lower_bound,
     const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
@@ -622,8 +620,8 @@ InMemoryEdgePropertyIndex::ChunkedIterable::ChunkedIterable(
                       PropertyValueRange::Bounded(lower_bound, upper_bound), view, storage, transaction, num_chunks,
                       max_gid) {}
 
-InMemoryEdgePropertyIndex::ChunkedIterable::ChunkedIterable(
-    utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::Accessor index_accessor,
+EdgePropertyIndex::ChunkedIterable::ChunkedIterable(
+    utils::SkipListDb<EdgePropertyIndex::Entry>::Accessor index_accessor,
     utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin, PropertyId property,
     PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction, size_t num_chunks,
     Gid max_gid)
@@ -653,11 +651,11 @@ InMemoryEdgePropertyIndex::ChunkedIterable::ChunkedIterable(
       chunks_, [](const auto &a, const auto &b) { return a.edge == b.edge && a.value == b.value; });
 }
 
-void InMemoryEdgePropertyIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
+void EdgePropertyIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
   // NOTE: Using the skiplist end here to not store the end iterator in the class
   // The higher level != end will still be correct
   AdvanceUntilValid_(index_iterator_,
-                     utils::SkipListDb<InMemoryEdgePropertyIndex::Entry>::ChunkedIterator{},
+                     utils::SkipListDb<EdgePropertyIndex::Entry>::ChunkedIterator{},
                      current_edge_,
                      current_edge_accessor_,
                      self_->storage_,

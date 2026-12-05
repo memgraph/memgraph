@@ -541,12 +541,12 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       CollectGarbage(std::move(main_guard), periodic);
 
       // Indices
-      static_cast<InMemoryLabelIndex *>(indices_.label_index_.get())->RunGC();
-      static_cast<InMemoryLabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
-      static_cast<InMemoryEdgeTypeIndex *>(indices_.edge_type_index_.get())->RunGC();
-      static_cast<InMemoryEdgeTypePropertyIndex *>(indices_.edge_type_property_index_.get())->RunGC();
-      static_cast<InMemoryEdgePropertyIndex *>(indices_.edge_property_index_.get())->RunGC();
-      static_cast<InMemoryVertexPropertyIndex *>(indices_.vertex_property_index_.get())->RunGC();
+      static_cast<LabelIndex *>(indices_.label_index_.get())->RunGC();
+      static_cast<LabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
+      static_cast<EdgeTypeIndex *>(indices_.edge_type_index_.get())->RunGC();
+      static_cast<EdgeTypePropertyIndex *>(indices_.edge_type_property_index_.get())->RunGC();
+      static_cast<EdgePropertyIndex *>(indices_.edge_property_index_.get())->RunGC();
+      static_cast<VertexPropertyIndex *>(indices_.vertex_property_index_.get())->RunGC();
 
       // Constraints
       static_cast<InMemoryUniqueConstraints *>(constraints_.unique_constraints_.get())->RunGC();
@@ -2041,7 +2041,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
             "Creating label index requires a unique or read only access to the storage!");
 
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get());
+  auto *mem_label_index = static_cast<LabelIndex *>(storage_->indices_.label_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_index->RegisterIndex(label, updater)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2074,8 +2074,7 @@ auto InMemoryStorage::InMemoryAccessor::CreateIndex(LabelId label, PropertiesPat
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating label-property index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_property_index->RegisterIndex(label, properties, updater, storage_->name_id_mapper_.get(), order)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2126,7 +2125,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Create index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<InMemoryEdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_index->RegisterIndex(edge_type, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2161,7 +2160,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     return std::unexpected{IndexDefinitionConfigError{}};
   }
   auto *mem_edge_type_property_index =
-      static_cast<InMemoryEdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+      static_cast<EdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_property_index->RegisterIndex(edge_type, property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2196,8 +2195,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to create the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_property_index =
-      static_cast<InMemoryEdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = static_cast<EdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2225,7 +2223,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
             "Creating global vertex property index requires unique or read-only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
   auto *mem_vertex_property_index =
-      static_cast<InMemoryVertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+      static_cast<VertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_vertex_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2298,7 +2296,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<InMemoryLabelIndex *>(in_memory->indices_.label_index_.get());
+  auto *mem_label_index = static_cast<LabelIndex *>(in_memory->indices_.label_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_label_index, updater, label);
   if (!present && absent == AbsentIndex::kFails) {
@@ -2317,8 +2315,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label-property index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
+  auto *mem_label_property_index = static_cast<LabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
 
   // Spelled out rather than going through DropIndexOnCommit, whose comment gives the sequence and
@@ -2369,7 +2366,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping edge-type index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<InMemoryEdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_type_index, updater, edge_type);
@@ -2392,7 +2389,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     return std::unexpected{IndexDefinitionConfigError{}};
   }
   auto *mem_edge_type_property_index =
-      static_cast<InMemoryEdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+      static_cast<EdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(
       transaction_, *storage_->invalidator_, mem_edge_type_property_index, updater, edge_type, property);
@@ -2414,8 +2411,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     return std::unexpected{IndexDefinitionConfigError{}};
   }
 
-  auto *mem_edge_property_index =
-      static_cast<InMemoryEdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = static_cast<EdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_property_index, updater, property);
@@ -2433,7 +2429,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
             "Dropping global vertex property index requires unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
   auto *mem_vertex_property_index =
-      static_cast<InMemoryVertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+      static_cast<VertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_vertex_property_index, updater, property);
@@ -2796,7 +2792,7 @@ std::expected<void, StorageTypeConstraintDroppingError> InMemoryStorage::InMemor
 }
 
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(LabelId label, View view) {
-  auto *active_indices = static_cast<InMemoryLabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
+  auto *active_indices = static_cast<LabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
   return VerticesIterable(active_indices->Vertices(label, view, storage_, &transaction_));
 }
 
@@ -2804,7 +2800,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
     LabelId label, std::span<storage::PropertyPath const> properties,
     std::span<storage::PropertyValueRange const> property_ranges, View view, IndexOrder order) {
   auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+      static_cast<LabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
   return active_indices->Vertices(label, properties, property_ranges, view, storage_, &transaction_, order);
 }
 
@@ -2818,7 +2814,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(View 
 VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(LabelId label, View view,
                                                                            size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryLabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
+  auto *active_indices = static_cast<LabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
   return VerticesChunkedIterable(
       active_indices->ChunkedVertices(label, std::move(vertices_acc), view, storage_, &transaction_, num_chunks));
 }
@@ -2828,7 +2824,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
     std::span<storage::PropertyValueRange const> property_ranges, View view, size_t num_chunks, IndexOrder order) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+      static_cast<LabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
   return active_indices->ChunkedVertices(
       label, properties, property_ranges, std::move(vertices_acc), view, storage_, &transaction_, num_chunks, order);
 }
@@ -2837,7 +2833,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(Prope
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_, num_chunks));
 }
@@ -2847,7 +2843,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(Prope
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesChunkedIterable(active_indices->ChunkedVertices(property,
                                                                  std::move(vertex_acc),
                                                                  utils::MakeBoundInclusive(value),
@@ -2863,7 +2859,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
     const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), lower_bound, upper_bound, view, storage_, &transaction_, num_chunks));
 }
@@ -2871,7 +2867,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesIterable(active_indices->Vertices(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2880,7 +2876,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property
                                                              View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesIterable(active_indices->Vertices(property,
                                                    std::move(vertex_acc),
                                                    utils::MakeBoundInclusive(value),
@@ -2895,7 +2891,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
     std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesIterable(active_indices->Vertices(
       property, std::move(vertex_acc), lower_bound, upper_bound, view, storage_, &transaction_));
 }
@@ -2904,7 +2900,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property
                                                              View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesIterable(
       active_indices->Vertices(property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
@@ -2914,22 +2910,21 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(Prope
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+      static_cast<VertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), range, view, storage_, &transaction_, num_chunks));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
+  auto *active_indices = static_cast<EdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
   return EdgesIterable(active_indices->Edges(edge_type, std::move(vertex_acc), view, storage_, &transaction_));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices =
+      static_cast<EdgeTypePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_properties_.get());
   return EdgesIterable(active_indices->Edges(
       edge_type, property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2937,8 +2932,8 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property,
                                                        PropertyValueRange const &range, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices =
+      static_cast<EdgeTypePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_properties_.get());
   return EdgesIterable(
       active_indices->Edges(edge_type, property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
@@ -2946,8 +2941,8 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property,
                                                        const PropertyValue &value, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices =
+      static_cast<EdgeTypePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_properties_.get());
   return EdgesIterable(active_indices->Edges(edge_type,
                                              property,
                                              std::move(vertex_acc),
@@ -2961,7 +2956,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *mem_edge_property_active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesIterable(mem_edge_property_active_indices->Edges(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2970,14 +2965,14 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, Prop
                                                        View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesIterable(active_indices->Edges(property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, const PropertyValue &value, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *mem_edge_property_active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesIterable(mem_edge_property_active_indices->Edges(property,
                                                                std::move(vertex_acc),
                                                                utils::MakeBoundInclusive(value),
@@ -2990,8 +2985,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, cons
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId edge_type, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
+  auto *active_indices = static_cast<EdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
   return EdgesChunkedIterable(
       active_indices->ChunkedEdges(edge_type, std::move(vertices_acc), view, storage_, &transaction_, num_chunks));
 }
@@ -3000,8 +2994,8 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId 
                                                                      PropertyValueRange const &range, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices =
+      static_cast<EdgeTypePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_properties_.get());
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       edge_type, property, std::move(vertices_acc), range, view, storage_, &transaction_, num_chunks));
 }
@@ -3011,7 +3005,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       property, std::move(vertices_acc), range, view, storage_, &transaction_, num_chunks));
 }
@@ -3019,8 +3013,8 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId edge_type, PropertyId property,
                                                                      View view, size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices =
+      static_cast<EdgeTypePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_properties_.get());
   return EdgesChunkedIterable(active_indices->ChunkedEdges(edge_type,
                                                            property,
                                                            std::move(vertices_acc),
@@ -3036,7 +3030,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       property, std::move(vertices_acc), std::nullopt, std::nullopt, view, storage_, &transaction_, num_chunks));
 }
@@ -3045,7 +3039,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
                                                                      View view, size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
   auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+      static_cast<EdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
   return EdgesChunkedIterable(active_indices->ChunkedEdges(property,
                                                            std::move(vertices_acc),
                                                            utils::MakeBoundInclusive(value),
@@ -5779,21 +5773,21 @@ void InMemoryStorage::InMemoryAccessor::DropAllConstraints() {
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label, const LabelIndexStats &stats) {
-  static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get())->SetIndexStats(label, stats);
+  static_cast<LabelIndex *>(storage_->indices_.label_index_.get())->SetIndexStats(label, stats);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_set, label, stats);
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label,
                                                       std::span<storage::PropertyPath const> properties,
                                                       const LabelPropertyIndexStats &stats) {
-  static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
+  static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
       ->SetIndexStats(label, properties, stats);
   transaction_.md_deltas.emplace_back(
       MetadataDelta::label_property_index_stats_set, label, std::vector(properties.begin(), properties.end()), stats);
 }
 
 bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_index = static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get());
+  auto *in_mem_label_index = static_cast<LabelIndex *>(storage_->indices_.label_index_.get());
   auto res = in_mem_label_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_clear, label);
   return res;
@@ -5801,8 +5795,7 @@ bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::Lab
 
 std::vector<std::pair<LabelId, std::vector<PropertyPath>>>
 InMemoryStorage::InMemoryAccessor::DeleteLabelPropertyIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_prop_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *in_mem_label_prop_index = static_cast<LabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
   auto res = in_mem_label_prop_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_property_index_stats_clear, label);
   return res;
