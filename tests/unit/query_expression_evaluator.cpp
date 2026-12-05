@@ -21,7 +21,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include "disk_test_utils.hpp"
 #include "query/context.hpp"
 #include "query/db_accessor.hpp"
 #include "query/frontend/ast/ast.hpp"
@@ -37,7 +36,6 @@
 #include "query/virtual_edge.hpp"
 #include "query/virtual_graph.hpp"
 #include "query/virtual_node.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/enum.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
@@ -60,8 +58,6 @@ namespace {
 template <typename StorageType>
 class ExpressionEvaluatorTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "expression_evaluator";
-
   memgraph::storage::Config config;
   std::unique_ptr<memgraph::storage::Storage> db;
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba;
@@ -77,18 +73,11 @@ class ExpressionEvaluatorTest : public ::testing::Test {
   ExpressionEvaluator eval{&frame, execution_context, memgraph::storage::View::OLD};
 
   ExpressionEvaluatorTest()
-      : config(disk_test_utils::GenerateOnDiskConfig(testSuite)),
-        db(new StorageType(config)),
+      : db(new StorageType(config)),
         storage_dba(db->Access(memgraph::storage::WRITE)),
         dba(storage_dba.get()),
         execution_context{.db_accessor = &dba,
                           .evaluation_context = {.memory = &mem, .timestamp = memgraph::query::QueryTimestamp()}} {}
-
-  ~ExpressionEvaluatorTest() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
 
   Identifier *CreateIdentifierWithValue(std::string name, const TypedValue &value) {
     auto id = storage.template Create<Identifier>(name, true);
@@ -120,8 +109,7 @@ class ExpressionEvaluatorTest : public ::testing::Test {
   }
 };
 
-// using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
-using StorageTypes = ::testing::Types<memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ExpressionEvaluatorTest, StorageTypes);
 
 TYPED_TEST(ExpressionEvaluatorTest, OrOperator) {

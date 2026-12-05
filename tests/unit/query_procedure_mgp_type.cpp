@@ -15,31 +15,25 @@
 
 #include <gtest/gtest.h>
 
+#include "dbms/constants.hpp"
 #include "query/procedure/cypher_types.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/enum.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 
-#include "disk_test_utils.hpp"
 #include "test_utils.hpp"
 
 template <typename StorageType>
 class CypherType : public testing::Test {
  public:
-  const std::string testSuite = "query_procedure_mgp_type";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(CypherType, StorageTypes);
 
 TYPED_TEST(CypherType, PresentableNameSimpleTypes) {

@@ -17,7 +17,7 @@
 #include "auth/exceptions.hpp"
 #include "auth/models.hpp"
 #include "auth_test_utils.hpp"
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "glue/auth_checker.hpp"
 
 #include "license/license.hpp"
@@ -25,7 +25,6 @@
 #include "query/query_user.hpp"
 #include "query_plan_common.hpp"
 #include "storage/v2/config.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/view.hpp"
 
@@ -33,9 +32,7 @@
 template <typename StorageType>
 class FineGrainedAuthCheckerFixture : public testing::Test {
  protected:
-  const std::string testSuite = "auth_checker";
-
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -60,14 +57,10 @@ class FineGrainedAuthCheckerFixture : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(FineGrainedAuthCheckerFixture, StorageTypes);
 
 TYPED_TEST(FineGrainedAuthCheckerFixture, GrantedAllLabels) {

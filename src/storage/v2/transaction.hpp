@@ -138,10 +138,10 @@ struct AsyncIndexHelper {
 
 struct Transaction {
   Transaction(uint64_t transaction_id, uint64_t start_timestamp, IsolationLevel isolation_level,
-              StorageMode storage_mode, bool edge_import_mode_active, PointIndexContext point_index_ctx,
-              ActiveIndicesPtr active_indices, ActiveConstraintsPtr active_constraints,
-              AsyncIndexHelper async_index_helper = {}, std::optional<uint64_t> last_durable_ts = std::nullopt,
-              uint64_t last_durable_num_committed_txns = 0, metrics::GaugeHandle unreleased_delta_gauge = {})
+              StorageMode storage_mode, PointIndexContext point_index_ctx, ActiveIndicesPtr active_indices,
+              ActiveConstraintsPtr active_constraints, AsyncIndexHelper async_index_helper = {},
+              std::optional<uint64_t> last_durable_ts = std::nullopt, uint64_t last_durable_num_committed_txns = 0,
+              metrics::GaugeHandle unreleased_delta_gauge = {})
       : transaction_id(transaction_id),
         start_timestamp(start_timestamp),
         original_start_timestamp(start_timestamp),
@@ -151,7 +151,6 @@ struct Transaction {
         has_serialization_error(false),
         isolation_level(isolation_level),
         storage_mode(storage_mode),
-        edge_import_mode_active(edge_import_mode_active),
         active_constraints_{std::move(active_constraints)},
         // The parameter has been moved from by now, so these ids come from the member.
         constraint_verification_info{
@@ -168,12 +167,6 @@ struct Transaction {
                                                       .existence_labels =
                                                           active_constraints_->existence_->ConstrainedLabels()}}
                 : std::nullopt},
-        vertices_{(storage_mode == StorageMode::ON_DISK_TRANSACTIONAL)
-                      ? std::optional<utils::SkipListDb<Vertex>>{std::in_place}
-                      : std::nullopt},
-        edges_{(storage_mode == StorageMode::ON_DISK_TRANSACTIONAL)
-                   ? std::optional<utils::SkipListDb<Edge>>{std::in_place}
-                   : std::nullopt},
         point_index_ctx_{std::move(point_index_ctx)},
         point_index_change_collector_{point_index_ctx_},
         query_memory_tracker_{},
@@ -189,8 +182,6 @@ struct Transaction {
   Transaction &operator=(Transaction &&other) = delete;
 
   ~Transaction() = default;
-
-  bool IsDiskStorage() const { return storage_mode == StorageMode::ON_DISK_TRANSACTIONAL; }
 
   /// @throw std::bad_alloc if failed to create the `commit_info`
   void EnsureCommitInfoExists() {
@@ -304,7 +295,6 @@ struct Transaction {
   IndexArming index_arming{};
   IsolationLevel isolation_level{};
   StorageMode storage_mode{};
-  bool edge_import_mode_active{false};
 
   /// Concurrent safe constraints that existed at the beginning of the transaction
   /// Used for constraint validation during commit.

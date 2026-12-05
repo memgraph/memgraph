@@ -27,10 +27,12 @@
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "storage/v2/database_protector.hpp"
-#include "storage/v2/disk/storage.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
+#include "utils/exceptions.hpp"
 
 template struct memgraph::utils::Gatekeeper<memgraph::dbms::Database>;
 
@@ -183,22 +185,101 @@ Database::Database(storage::Config config)
     db_total_memory_tracker_.SetHardLimit(0);
   }
 
-  if (config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL || config.force_on_disk ||
-      utils::DirExists(config.disk.main_storage_directory)) {
-    config.salient.storage_mode = memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
-    storage_ = std::make_unique<storage::DiskStorage>(std::move(config),
-                                                      std::move(invalidator),
-                                                      metrics_.handles(),
-                                                      database_protector_factory,
-                                                      db_arena_.get(),
-                                                      &db_embedding_memory_tracker_);
-  } else {
+  {
+    // A data directory written by the withdrawn on-disk mode is carried into memory. The import
+    // has to be durable for the archived directory to be safe to leave behind, so such a database
+    // is served transactionally whatever it was configured as. Every other database keeps its
+    // configured mode: a withdrawn mode read back from a durability file has already been mapped
+    // to the transactional one on the way in.
+    namespace migration = storage::disk_migration;
+    const auto data_directory = config.durability.storage_directory;
+    const auto archive = data_directory / migration::kArchiveDirectory;
+    const bool waiting = migration::HasOnDiskGraph(data_directory);
+    const bool underway = migration::MigrationUnderway(data_directory);
+    const bool migrate = (waiting || underway) && FLAGS_storage_migrate_from_on_disk;
+
+    if (migrate) {
+      config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
+    }
+
     storage_ = dbms::CreateInMemoryStorage(std::move(config),
                                            std::move(invalidator),
                                            metrics_.handles(),
                                            database_protector_factory,
                                            db_arena_.get(),
                                            &db_embedding_memory_tracker_);
+
+    if (waiting && !FLAGS_storage_migrate_from_on_disk) {
+      spdlog::warn(
+          "Database '{}' holds data written by the on-disk storage mode, which has been removed, and is coming up "
+          "without it because --storage-migrate-from-on-disk is false. The files are untouched at '{}' and will be "
+          "read in on the first startup that allows it.",
+          storage_->name(),
+          data_directory.string());
+    } else if (migrate) {
+      auto &in_memory = static_cast<storage::InMemoryStorage &>(*storage_);
+      // Reported before the attempt, so an import that the memory limit stops has already said how
+      // much there was to read.
+      const auto recorded = migration::ReadRecordedSize(waiting ? data_directory : archive);
+      spdlog::info(
+          "Database '{}' is reading in a graph the on-disk storage mode left behind, recorded as holding {} "
+          "vertices and {} edges.",
+          in_memory.name(),
+          recorded.vertices ? std::to_string(*recorded.vertices) : "an unrecorded number of",
+          recorded.edges ? std::to_string(*recorded.edges) : "an unrecorded number of");
+
+      // A graph already here with no migration underway is the one case that cannot be resolved:
+      // the on-disk mode wrote no snapshots or WAL, so it was recovered from durability belonging
+      // to an earlier in-memory life of this directory, and Import refuses to merge the two.
+      const bool imported_already = underway && in_memory.Access(storage::READ)->ApproximateVertexCount() != 0;
+
+      if (!underway) migration::BeginMigration(data_directory);
+      // Archived whatever is still sitting in the data directory, which is the whole of it on a
+      // first attempt and whatever an interrupted one did not get to. Gating this on the one
+      // directory detection looks at would skip the rest after an interrupted archive, and the
+      // import would then read a database missing the directories its schema was recorded in.
+      migration::Archive(data_directory);
+
+      storage::disk_migration::ImportedGraph imported;
+      try {
+        // The graph and the schema commit separately, so each is skipped only once it is there: the
+        // graph when a previous attempt committed it, a definition when a previous attempt made it.
+        if (!imported_already) imported = migration::ImportGraph(archive, in_memory);
+        migration::ImportSchema(archive, in_memory);
+        // Durable before the marker says the migration is done, whatever this database's durability
+        // settings would otherwise have written and whenever they would have written it.
+        if (!in_memory.CreateSnapshot(true, "on-disk migration").has_value()) {
+          throw utils::BasicException(
+              "Cannot migrate the on-disk database: the imported graph could not be made durable.");
+        }
+      } catch (...) {
+        // The directories go back so a retry finds them. The marker stays: it is the only record
+        // that a graph found here next time is one this migration put there, and clearing it would
+        // leave a committed graph indistinguishable from one the data directory already had.
+        migration::Restore(archive, data_directory);
+        throw;
+      }
+
+      migration::EndMigration(data_directory);
+
+      if (imported_already) {
+        spdlog::warn(
+            "Database '{}' finished a migration out of the on-disk storage mode that an earlier startup had read in "
+            "but not recorded as done. The graph was already there; the original files have been kept, unread, at "
+            "'{}'.",
+            in_memory.name(),
+            archive.string());
+      } else {
+        spdlog::warn(
+            "Database '{}' held data written by the on-disk storage mode, which has been removed. Its {} vertices and "
+            "{} edges now live in memory and are served as IN_MEMORY_TRANSACTIONAL. The original files have been kept, "
+            "unread, at '{}'.",
+            in_memory.name(),
+            imported.vertices,
+            imported.edges,
+            archive.string());
+      }
+    }
   }
 
   // Recovery adopts the uuid of the snapshot or WAL it recovered from, which need not be the one the
@@ -242,19 +323,6 @@ void Database::StopAllBackgroundTasks() {
         discarded);
   }
   storage_->StopAllBackgroundTasks();
-}
-
-void Database::SwitchToOnDisk() {
-  // Preserve the database protector factory from the previous storage
-  // This ensures consistent behavior for async operations (indexer, TTL) across storage transitions
-  auto preserved_factory = storage_->get_database_protector_factory();
-  const memory::DbArenaScope db_arena_scope{this};
-  storage_ = std::make_unique<memgraph::storage::DiskStorage>(std::move(storage_->config_),
-                                                              std::make_unique<storage::PlanInvalidatorDefault>(),
-                                                              metrics_.handles(),
-                                                              preserved_factory,
-                                                              db_arena_.get(),
-                                                              &db_embedding_memory_tracker_);
 }
 
 }  // namespace memgraph::dbms

@@ -130,6 +130,8 @@ __pycache__/
 
 src/mage/python/mage/link_prediction/context/*
 mg_data/
+# Test binaries that take the default storage directory write it relative to the working directory.
+/storage/
 src/mage/python/mage/link_prediction/hyperparameter_tuning.py
 src/mage/python/mage/link_prediction/results.txt
 src/mage/python/mage/link_prediction/random_customer_results.txt

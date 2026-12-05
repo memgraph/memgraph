@@ -23,12 +23,10 @@
 #include "cache_properties_flag_guard.hpp"
 #include "communication/result_stream_faker.hpp"
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "query/auth_checker.hpp"
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/stream/streams.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 
@@ -61,11 +59,6 @@ class QueryExecutionFixture : public testing::Test {
       memgraph::storage::Config config{};
       config.salient.name = memgraph::dbms::kDefaultDB;
       config.durability.storage_directory = data_directory;
-      config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-      if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-        config.disk = disk_test_utils::GenerateOnDiskConfig(SuiteName()).disk;
-        config.force_on_disk = true;
-      }
       return config;
     }();  // iile
 
@@ -74,9 +67,7 @@ class QueryExecutionFixture : public testing::Test {
     auto db_acc_opt = db_gk->access();
     MG_ASSERT(db_acc_opt, "Failed to access db");
     auto &db_acc = *db_acc_opt;
-    MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+    MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
               "Wrong storage mode!");
     db_acc_ = std::move(db_acc);
     system_state.emplace();
@@ -106,9 +97,6 @@ class QueryExecutionFixture : public testing::Test {
     db_acc_.reset();
     db_gk.reset();
     repl_state.reset();
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(SuiteName());
-    }
     std::filesystem::remove_all(data_directory);
   }
 
@@ -175,4 +163,4 @@ class QueryExecutionFixture : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;

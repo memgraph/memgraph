@@ -13,6 +13,7 @@
 #include <range/v3/all.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <exception>
@@ -40,6 +41,7 @@
 #include "requests/requests.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/common_function_signatures.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
@@ -372,8 +374,6 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
       global_locker_(file_retainer_.AddLocker()) {
-  MG_ASSERT(config.salient.storage_mode != StorageMode::ON_DISK_TRANSACTIONAL,
-            "Invalid storage mode sent to InMemoryStorage constructor!");
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
@@ -3110,7 +3110,6 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
                                  start_timestamp,
                                  isolation_level,
                                  storage_mode,
-                                 false,
                                  *std::move(point_index_context),
                                  std::move(active_indices),
                                  std::move(active_constraints),
@@ -3946,7 +3945,10 @@ StorageInfo InMemoryStorage::GetBaseInfo() {
 #endif
     return dir;
   };
-  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory));
+  // What this storage occupies, which the archive a migration left behind is no part of: it holds
+  // a graph nothing serves, kept only so the operator still has it.
+  static constexpr std::array kNotThisStorages{disk_migration::kArchiveDirectory};
+  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory), kNotThisStorages);
   if (config_.salient.items.enable_schema_info) {
     const auto &[n_vertex, n_edge] = schema_info_.Size();
     info.schema_vertex_count = n_vertex;

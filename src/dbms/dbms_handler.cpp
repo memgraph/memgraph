@@ -46,7 +46,6 @@ namespace memgraph::dbms {
 namespace {
 #ifdef MG_ENTERPRISE
 void RefreshSnapshotSchedule(DatabaseAccess &db) {
-  if (db->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
   static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
 }
 
@@ -1155,8 +1154,6 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
     // the config: a tenant switched to IN_MEMORY_ANALYTICAL at runtime suppresses WAL
     // (InitializeWalFile() returns false for analytical) and pauses the snapshot runner, yet
     // IsDurabilityCompleteForSuspend() only inspects the creation-time config.
-    // Rejecting anything not in-memory transactional covers both ON_DISK_TRANSACTIONAL and
-    // IN_MEMORY_ANALYTICAL.
     if (st->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
       return std::unexpected{SuspendError::NOT_IN_MEMORY};
     }
@@ -1700,9 +1697,12 @@ nlohmann::json ToJson(const Statistics &stats) {
   res["databases"] = stats.num_databases;
   res["indices"] = stats.indices;
   res["constraints"] = stats.constraints;
-  res["storage_modes"] = {{storage::StorageModeToString(static_cast<storage::StorageMode>(0)), stats.storage_modes[0]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(1)), stats.storage_modes[1]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(2)), stats.storage_modes[2]}};
+  auto storage_modes = nlohmann::json::object();
+  for (std::size_t mode = 0; mode != stats.storage_modes.size(); ++mode) {
+    storage_modes[std::string{storage::StorageModeToString(static_cast<storage::StorageMode>(mode))}] =
+        stats.storage_modes[mode];
+  }
+  res["storage_modes"] = std::move(storage_modes);
   res["isolation_levels"] = {
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(0)), stats.isolation_levels[0]},
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(1)), stats.isolation_levels[1]},
