@@ -142,6 +142,12 @@ DEFINE_bool(storage_allow_recovery_failure, false,
             "process. Broken databases reject queries until recovered via RECOVER SNAPSHOT.");
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(storage_migrate_from_on_disk, true,
+            "Controls whether a database whose data directory was written by the removed on-disk storage mode is read "
+            "into memory on startup. If false, such a database comes up empty and its on-disk files are left exactly "
+            "where they are, which is the way to start an instance whose on-disk dataset does not fit in memory.");
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_uint64(storage_items_per_batch, memgraph::storage::Config::Durability().items_per_batch,
               "The number of edges and vertices stored in a batch in a snapshot file.");
 

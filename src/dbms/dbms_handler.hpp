@@ -45,6 +45,7 @@
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/storage.hpp"
 #ifdef MG_ENTERPRISE
 #include "dbms/database_handler.hpp"
@@ -1066,11 +1067,16 @@ class DbmsHandler {
     // Every directory the default database owns gets a symlink, which covers a data directory left
     // by the withdrawn on-disk storage mode: those directories were named explicitly here only so
     // that they could be linked before they existed, and nothing creates them any more.
-    // Some directories are redundant (skip those)
+    // Some directories are redundant (skip those), as is the archive a migration leaves behind,
+    // which holds data no database serves.
     std::vector<std::filesystem::path> to_link;
     using namespace std::string_view_literals;
-    constexpr std::array<std::string_view, 5> skip{
-        "audit_log"sv, "auth"sv, "databases"sv, "internal_modules"sv, "settings"sv};
+    constexpr std::array<std::string_view, 6> skip{"audit_log"sv,
+                                                   "auth"sv,
+                                                   "databases"sv,
+                                                   "internal_modules"sv,
+                                                   "settings"sv,
+                                                   storage::disk_migration::kArchiveDirectory};
     for (auto const &item : std::filesystem::directory_iterator{*dir}) {
       const auto dir_name = std::filesystem::relative(item.path(), item.path().parent_path());
       auto const dir_name_str = dir_name.string();
