@@ -15,35 +15,21 @@
 #include <cstddef>
 #include <vector>
 
-#include <boost/unordered/unordered_flat_set.hpp>
-
 #include "planner/pattern/match_storage.hpp"
 #include "planner/pattern/pattern.hpp"
 
 namespace memgraph::planner::core::pattern {
 
-/// Context for e-matching: arena for storing matches, processed set for deduplication.
+/// Context for e-matching: the arena a rule's matches are interned into.
 struct EMatchContext {
   auto arena() -> MatchArena & { return arena_; }
 
   [[nodiscard]] auto arena() const -> MatchArena const & { return arena_; }
 
-  void clear() {
-    arena_.clear();
-    processed_.clear();
-  }
-
-  /// Clear processed set but keep arena (for multi-pattern rules).
-  void clear_temporaries() { processed_.clear(); }
-
-  auto processed() -> boost::unordered_flat_set<EClassId> & { return processed_; }
-
-  /// Prepare context for matching a pattern with given number of variable slots.
-  void prepare_for_pattern(std::size_t /*num_slots*/) { processed_.clear(); }
+  void clear() { arena_.clear(); }
 
  private:
   MatchArena arena_;
-  boost::unordered_flat_set<EClassId> processed_;
 };
 
 /// A complete match from a rewrite rule - O(1) variable binding lookup via operator[].
