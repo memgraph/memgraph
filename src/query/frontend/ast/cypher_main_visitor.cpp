@@ -53,6 +53,7 @@
 #include "query/user_profile.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/string.hpp"
 #include "utils/typeinfo.hpp"
 
@@ -2038,6 +2039,12 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 }
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
+  // A query nested in a clause, such as a subquery, recurses through here rather than through the
+  // expression chain, so clause nesting needs its own stop. The parser takes this nesting further
+  // than this walk can, which leaves nothing before it to refuse the query.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   auto *single_query = storage_->Create<SingleQuery>();
   // Parsed as `WITH *`; kept so that refusals name the clause.
   std::vector<Clause const *> order_skip_limit_clauses;
@@ -3940,6 +3947,13 @@ antlrcpp::Any CypherMainVisitor::visitVariableExpansion(MemgraphCypher::Variable
 }
 
 antlrcpp::Any CypherMainVisitor::visitExpression(MemgraphCypher::ExpressionContext *ctx) {
+  // Every level of nested expression passes through here on its way down the precedence chain, so
+  // this stops that family of nesting; a query nested in a clause is stopped in visitSingleQuery
+  // instead. What a level costs is a property of the construct rather than a constant, so the stack
+  // left is the only measure of how much further the walk can go.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   return std::any_cast<Expression *>(ctx->expression12()->accept(this));
 }
 

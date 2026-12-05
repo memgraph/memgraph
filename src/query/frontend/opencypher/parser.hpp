@@ -17,6 +17,7 @@
 #include "query/exceptions.hpp"
 #include "query/frontend/opencypher/generated/MemgraphCypher.h"
 #include "query/frontend/opencypher/generated/MemgraphCypherLexer.h"
+#include "utils/stack_headroom.hpp"
 #pragma pop_macro("EOF")  // bring EOF back
 
 #include <cstddef>
@@ -25,6 +26,21 @@
 #include <string_view>
 
 namespace memgraph::query::frontend::opencypher {
+
+/// A parser that stops before it runs out of stack. Every generated rule method enters through
+/// here, so no list of the constructs that nest has to be kept in step with the grammar: a
+/// parenthesis, a CASE and anything added later are all one rule invocation deeper.
+class BoundedMemgraphCypher : public antlropencypher::MemgraphCypher {
+ public:
+  using antlropencypher::MemgraphCypher::MemgraphCypher;
+
+  void enterRule(antlr4::ParserRuleContext *localctx, size_t state, size_t ruleIndex) override {
+    if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+      throw NestingTooDeepException("Query is nested too deeply to parse.");
+    }
+    antlropencypher::MemgraphCypher::enterRule(localctx, state, ruleIndex);
+  }
+};
 
 /**
  * Generates openCypher AST
@@ -125,7 +141,7 @@ class Parser {
   antlr4::CommonTokenStream tokens_{&lexer_};
 
   // generate ast
-  antlropencypher::MemgraphCypher parser_{&tokens_};
+  BoundedMemgraphCypher parser_{&tokens_};
   antlr4::tree::ParseTree *tree_ = nullptr;
 };
 }  // namespace memgraph::query::frontend::opencypher
