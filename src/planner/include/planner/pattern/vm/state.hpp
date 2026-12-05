@@ -206,7 +206,8 @@ struct VMState {
       yielded = decltype(yielded)(0, fresh, fresh);
     }
     auto const match = arena.intern(slots);
-    if (yielded.insert(match).second) return match;
+    auto const [_, first_time] = yielded.insert(match);
+    if (first_time) return match;
     arena.discard_last(slots.size());
     return std::nullopt;
   }
