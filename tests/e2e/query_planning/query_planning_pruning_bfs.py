@@ -218,7 +218,7 @@ def test_correctness_undirected_self_loop_is_one_path(memgraph):
     memgraph.drop_database()
     memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP_A]->(a), (a)-[:LOOP_B]->(a);")
     results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..1]-(x) RETURN x.id AS id")
-    assert [r["id"] for r in results] == ["a", "a"], f"Expected one row per loop, got {results}"
+    assert sorted(r["id"] for r in results) == ["a", "a"], f"Expected one row per loop, got {results}"
 
 
 def test_correctness_undirected_self_loop_mid_walk_is_one_path(memgraph):
@@ -236,6 +236,18 @@ def test_correctness_undirected_self_loop_does_not_hide_the_edges_beside_it(memg
     memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP]->(a), (a)-[:TO]->(c:N {id: 'c'});")
     results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..1]-(x) RETURN x.id AS id")
     assert sorted(r["id"] for r in results) == ["a", "c"], f"Got {[r['id'] for r in results]}"
+
+
+def test_correctness_undirected_self_loop_survives_a_spent_hops_budget(memgraph):
+    """Dropping the outgoing copy of a loop is only sound while the incoming one
+    is there to drop it in favour of. A hops budget truncates an edge list to a
+    prefix, so 'a' carries the loop and one more incoming edge, and a budget of
+    one reaches the loop and stops."""
+    memgraph.drop_database()
+    memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP]->(a), (b:N {id: 'b'})-[:TO]->(a);")
+    query = "USING HOPS LIMIT 1 MATCH (a:N {id: 'a'})-[*1..1]-(x) RETURN x.id AS id"
+    results = fetch_depth_first(memgraph, query)
+    assert sorted(r["id"] for r in results) == ["a"], f"Got {[r['id'] for r in results]}"
 
 
 def test_correctness_directed_self_loop_is_one_path(memgraph):

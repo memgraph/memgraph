@@ -2245,6 +2245,9 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
   auto in = ExpandedEdges{};
   auto out = ExpandedEdges{};
 
+  // The incoming edges have to be read first. Both reads spend one hops budget and truncate to a
+  // prefix when it runs out, which leaves the read after a truncation empty, so reading them this
+  // way round keeps in `in` every self-loop whose outgoing copy is skipped.
   if (direction != EdgeAtom::Direction::OUT) {
     auto edges_result = UnwrapEdgesResult(vertex.InEdges(view, edge_types, &context->hops_limit));
     context->number_of_hops += edges_result.expanded_count;
