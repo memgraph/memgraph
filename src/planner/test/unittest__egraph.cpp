@@ -1268,4 +1268,35 @@ TEST(EGraph_EdgeCases, ValidateCongruenceClosureDetectsFailure) {
   EXPECT_EQ(egraph.find(fa), egraph.find(fb));
 }
 
+// Elements keep their addresses across every segment boundary growth
+// crosses, every index reads the element pushed at it, and clear() destroys
+// each element exactly once and leaves the vector reusable.
+TEST(StableVector, ElementsStayPutAndIndexAcrossSegments) {
+  struct Counted {
+    int value;
+    int *destroyed;
+
+    ~Counted() { ++*destroyed; }
+  };
+
+  int destroyed = 0;
+  constexpr int kCount = 5000;  // spans many doubling segments
+  StableVector<Counted, 2> vec;
+  std::vector<Counted const *> addresses;
+  for (int i = 0; i < kCount; ++i) {
+    addresses.push_back(&vec.emplace_back(i, &destroyed));
+  }
+  ASSERT_EQ(vec.size(), static_cast<std::size_t>(kCount));
+  for (int i = 0; i < kCount; ++i) {
+    EXPECT_EQ(&vec[i], addresses[i]);
+    EXPECT_EQ(vec[i].value, i);
+  }
+
+  vec.clear();
+  EXPECT_EQ(destroyed, kCount);
+  EXPECT_EQ(vec.size(), 0U);
+  vec.emplace_back(7, &destroyed);
+  EXPECT_EQ(vec[0].value, 7);
+}
+
 }  // namespace memgraph::planner::core
