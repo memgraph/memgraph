@@ -84,7 +84,8 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
   in_memory_config.durability.storage_directory = working_directory / "in_memory";
   memgraph::storage::InMemoryStorage mem{in_memory_config};
 
-  const auto imported = memgraph::storage::disk_migration::Import(data_directory, mem);
+  const auto imported = memgraph::storage::disk_migration::ImportGraph(data_directory, mem);
+  memgraph::storage::disk_migration::ImportSchema(data_directory, mem);
   EXPECT_EQ(imported.vertices, 3);
   EXPECT_EQ(imported.edges, 2);
 
@@ -162,6 +163,30 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
                   acc->NameToLabel("Person"), std::set<memgraph::storage::PropertyId>{acc->NameToProperty("email")})));
 }
 
+// Both questions are asked of every database that opens, including every one that never had
+// anything to do with the withdrawn mode. A data directory that cannot be read answers neither,
+// and has to say so rather than stopping the database from opening at all.
+TEST(OnDiskGraphDetection, AnswersWithoutThrowingWhenTheDirectoryCannotBeRead) {
+  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unreadable";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+
+  struct Restore {
+    std::filesystem::path path;
+
+    ~Restore() {
+      std::error_code ignored;
+      std::filesystem::permissions(path, std::filesystem::perms::owner_all, ignored);
+      std::filesystem::remove_all(path, ignored);
+    }
+  } const restore{root};
+
+  std::filesystem::permissions(root, std::filesystem::perms::none);
+
+  EXPECT_NO_THROW({ (void)memgraph::storage::disk_migration::HasOnDiskGraph(root); });
+  EXPECT_NO_THROW({ (void)memgraph::storage::disk_migration::MigrationUnderway(root); });
+}
+
 // Detection sees the directory, not a readable database inside it, so the import has to survive
 // being pointed at one it cannot open and say which directory refused.
 TEST(OnDiskImport, ReportsADirectoryItCannotOpen) {
@@ -174,9 +199,98 @@ TEST(OnDiskImport, ReportsADirectoryItCannotOpen) {
   config.durability.storage_directory = root / "in_memory";
   memgraph::storage::InMemoryStorage mem{config};
 
-  EXPECT_THROW(memgraph::storage::disk_migration::Import(root, mem), memgraph::utils::BasicException);
+  EXPECT_THROW(memgraph::storage::disk_migration::ImportGraph(root, mem), memgraph::utils::BasicException);
 
   std::filesystem::remove_all(root);
+}
+
+// Archiving the original is only safe if what replaced it is written down. Whether a database
+// writes anything down is settled before it is constructed, and settled as "no" for an analytical
+// one, so a migration has to put that right rather than inherit it.
+TEST_F(FrozenFixtureTest, TheMigratedGraphOutlivesTheProcessWhateverDurabilityWasConfigured) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL;
+  config.durability.snapshot_wal_mode = memgraph::storage::Config::Durability::SnapshotWalMode::DISABLED;
+  config.durability.recover_on_startup = true;
+
+  {
+    memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+    auto db_acc = gatekeeper.access();
+    ASSERT_TRUE(db_acc.has_value());
+  }
+
+  ASSERT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory))
+      << "the original has been archived, so it is no longer there to fall back on";
+
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> reopened{config};
+  auto db_acc = reopened.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  size_t vertices = 0;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    (void)vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 3) << "the graph must still be here, having been read in by the previous process";
+}
+
+// The graph and the schema commit separately, so a startup can die between them. The next one
+// finds a graph already there and must finish the schema rather than deciding there is nothing
+// left to do, or refusing because a graph it cannot account for is present.
+TEST_F(FrozenFixtureTest, FinishesTheSchemaWhenAnEarlierStartupCommittedOnlyTheGraph) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  // What a startup killed between the two commits leaves: marked, archived, graph in, schema not.
+  memgraph::storage::disk_migration::BeginMigration(data_directory);
+  const auto archive = memgraph::storage::disk_migration::Archive(data_directory);
+  {
+    memgraph::storage::Config seed{};
+    memgraph::storage::UpdatePaths(seed, data_directory);
+    memgraph::storage::InMemoryStorage mem{seed};
+    memgraph::storage::disk_migration::ImportGraph(archive, mem);
+    ASSERT_TRUE(mem.CreateSnapshot(true, "test").has_value()) << "the graph has to be here on the next open";
+  }
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value()) << "a graph an earlier startup committed must not stop this one";
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  EXPECT_THAT(acc->ListAllIndices().label, ::testing::ElementsAre(acc->NameToLabel("Person")))
+      << "the schema the earlier startup never got to must be recreated";
+  EXPECT_FALSE(memgraph::storage::disk_migration::MigrationUnderway(data_directory));
+}
+
+// Detection looks at one of the eight directories, so an archive interrupted partway leaves that
+// one moved and the rest behind. Archiving only when that one is still there would read a database
+// whose schema was recorded in directories left outside the archive.
+TEST_F(FrozenFixtureTest, FinishesAnArchiveAnEarlierStartupLeftPartlyDone) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  memgraph::storage::disk_migration::BeginMigration(data_directory);
+  const auto archive = data_directory / memgraph::storage::disk_migration::kArchiveDirectory;
+  std::filesystem::rename(data_directory / "rocksdb_main_storage", archive / "rocksdb_main_storage");
+  ASSERT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory))
+      << "the directory detection keys on has already moved";
+  ASSERT_TRUE(std::filesystem::exists(data_directory / "rocksdb_durability"))
+      << "while the one holding the schema has not";
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  EXPECT_THAT(acc->ListAllIndices().label, ::testing::ElementsAre(acc->NameToLabel("Person")))
+      << "the schema must survive an archive that was interrupted";
+  EXPECT_EQ(acc->ListAllConstraints().existence.size(), 1U);
 }
 
 // A migration that cannot read the data must leave it where the next attempt will look, so that
@@ -244,7 +358,7 @@ TEST_F(FrozenFixtureTest, RefusesToImportOnTopOfAGraphThatIsAlreadyThere) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  EXPECT_THROW(memgraph::storage::disk_migration::Import(data_directory, mem), memgraph::utils::BasicException);
+  EXPECT_THROW(memgraph::storage::disk_migration::ImportGraph(data_directory, mem), memgraph::utils::BasicException);
 }
 
 // A startup killed after the archive but before the import committed leaves the data in the

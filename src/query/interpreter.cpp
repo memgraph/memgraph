@@ -6136,7 +6136,7 @@ PreparedQuery PrepareTtlQuery(ParsedQuery parsed_query, bool in_explicit_transac
           auto ttl_start_time = ttl_query->specific_time_->Accept(evaluator);
           start_time = ttl_start_time.ValueString();
         }
-        bool run_edge_ttl = db_acc->config().salient.items.properties_on_edges;
+        const bool run_edge_ttl = db_acc->config().salient.items.properties_on_edges;
         auto ttl_info = storage::ttl::TtlInfo{period, start_time, run_edge_ttl};
         // TTL could already be configured; use the present config if no user-defined config
         info = "Starting time-to-live worker. Will be executed";
@@ -6938,7 +6938,7 @@ PreparedQuery PrepareDropGraphQuery(ParsedQuery parsed_query, CurrentDB &current
       .rw_type = RWType::NONE};
 }
 
-PreparedQuery PrepareEdgeImportModeQuery(ParsedQuery parsed_query, CurrentDB & /*current_db*/) {
+PreparedQuery PrepareEdgeImportModeQuery(ParsedQuery /*parsed_query*/, CurrentDB & /*current_db*/) {
   // The edge import mode only ever applied to the on-disk storage mode, which has been removed.
   throw EdgeImportModeRemovedException();
 }
