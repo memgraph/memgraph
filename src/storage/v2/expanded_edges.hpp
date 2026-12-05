@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <iterator>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -113,6 +114,15 @@ class ExpandedEdges {
   /// The edge comes back by value, because there is none to refer to until it is asked for, so
   /// `auto &edge = edges[0]` has nothing to bind to and must be `auto`.
   auto operator[](std::size_t index) const -> EdgeAccessor { return At(index); }
+
+  /// Whether the edge at `index` has the vertex this expanded from at both of its ends. The triple
+  /// names the far end, so this is the near one, and answering from the triple leaves the edge
+  /// unbuilt: worth it where the answer decides whether the edge is looked at at all.
+  auto IsCycleAt(std::size_t index) const -> bool {
+    if (!from_triples_) [[unlikely]]
+      return materialised_[index].IsCycle();
+    return std::get<1>(triples_[index]) == from_;
+  }
 
   /// The edges `keep` accepts, held the same way: deciding means looking at every edge, but what
   /// comes back still builds its accessors when they are looked at.

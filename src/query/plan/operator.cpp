@@ -2226,7 +2226,7 @@ class VertexExpansion {
   /// and costs only the edges the walk reaches rather than a pass over all of them.
   auto WalkedFrom(std::size_t index) const -> std::size_t {
     if (!skip_out_self_loops_ || index < in_.size()) return index;
-    while (index - in_.size() < out_.size() && out_[index - in_.size()].IsCycle()) ++index;
+    while (index - in_.size() < out_.size() && out_.IsCycleAt(index - in_.size())) ++index;
     return index;
   }
 
