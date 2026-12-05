@@ -1116,7 +1116,13 @@ add_unit_test(storage_v2_storage_mode
 add_unit_test(storage_v2_schema_info
     SOURCES storage_v2_schema_info.cpp
     LINK_TARGETS mg::storage storage_test_utils
-    TEST_PROPERTIES COST 70
+    TEST_PROPERTIES COST 35
+)
+
+add_unit_test(storage_v2_schema_info_concurrency
+    SOURCES storage_v2_schema_info_concurrency.cpp
+    LINK_TARGETS mg::storage storage_test_utils
+    TEST_PROPERTIES COST 12
 )
 
 add_unit_test(storage_v2_config
