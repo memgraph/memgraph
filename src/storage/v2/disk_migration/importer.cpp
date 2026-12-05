@@ -333,7 +333,9 @@ void BeginMigration(const std::filesystem::path &data_directory) {
   };
 
   utils::OutputFile file;
-  file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING);
+  // Checked before anything is written: writing to a file that was never opened asserts, which
+  // would take the process down in place of the refusal this reports.
+  if (!file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING).has_value()) refuse("create");
   if (!file.Write("A migration out of the withdrawn on-disk storage mode is underway. While this file is here the "
                   "directories "
                   "beside it hold the only copy of that data, and the database will resume the migration when it next "
