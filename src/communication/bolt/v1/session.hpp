@@ -194,14 +194,14 @@ class Session {
   State state_{State::Handshake};
   bool at_least_one_run_{false};
 
-  // Bolt reports two server-side durations per statement: how long it took to make the result
-  // available for consumption, sent with the RUN summary, and how long consuming it took, sent
-  // with the summary that ends the result stream. Both are measured here, where the messages are
+  // Bolt reports two server-side durations per statement, both measured where the messages are
   // handled, so each covers everything the client waited on between its request and our reply.
-  std::chrono::steady_clock::time_point run_started_{};
-  // Accumulated over the PULL/DISCARD messages that have consumed the statement started by the
-  // most recent RUN, so a result fetched in several batches reports the total rather than the
-  // last batch. Client think-time between batches stays out of it.
+  // One pair serves the whole session because a RUN is only accepted from State::Idle, so at most
+  // one statement is ever open; letting a client open a second stream by qid would need a pair per
+  // statement.
+  std::chrono::steady_clock::time_point statement_started_{};
+  // Summed over the PULL and DISCARD messages that consumed the open statement. A client's own
+  // pauses between batches stay out of it.
   std::chrono::steady_clock::duration consumed_for_{};
 
   struct Version {
