@@ -2172,9 +2172,9 @@ class VertexExpansion {
  public:
   VertexExpansion() = default;
 
-  /// An expansion that reads both directions finds a self-loop twice, once at each end, and a walk
-  /// over it arrives at the same vertex either way. `skip_out_self_loops` drops the outgoing copy,
-  /// leaving one path per loop.
+  /// Both copies of a self-loop, the incoming one and the outgoing one, are the same path: a walk
+  /// over it lands back where it left whichever end it leaves by. `skip_out_self_loops` drops the
+  /// outgoing copy.
   VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops)
       : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
 

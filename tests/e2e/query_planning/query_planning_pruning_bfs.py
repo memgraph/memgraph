@@ -207,11 +207,11 @@ def test_correctness_undirected_matches_depth_first(memgraph):
     assert {r["id"] for r in pruning} == {r["id"] for r in dfs}, f"pruning={pruning} dfs={dfs}"
 
 
-# === Undirected expansion: a self-loop is one path, not two ===
+# === Undirected expansion: a self-loop is one path ===
 #
-# Reading both directions reaches a self-loop twice, once at each end, and
-# either way the walk arrives back where it started, so the two findings are the
-# same path and only one of them is a row.
+# Each graph below gives the loop a sibling edge. Edge-uniqueness refuses a
+# repeat of the edge the row before used, so two copies of the loop arriving
+# together are indistinguishable from one however the expansion yields them.
 
 
 def test_correctness_undirected_self_loop_is_one_path(memgraph):
@@ -222,10 +222,7 @@ def test_correctness_undirected_self_loop_is_one_path(memgraph):
 
 
 def test_correctness_undirected_self_loop_mid_walk_is_one_path(memgraph):
-    """A loop the walk arrives at is one path as one on the source is. 'b' needs
-    the second incoming edge: edge-uniqueness rejects a repeat of the edge the
-    row before used, which hides a duplicate that lands straight after its
-    first copy, and the sibling edge is what separates the two."""
+    """The loop is reached part way along the walk rather than at its source."""
     memgraph.drop_database()
     memgraph.execute("CREATE (a:N {id: 'a'})-[:TO]->(b:N {id: 'b'}), (b)-[:LOOP]->(b), (d:N {id: 'd'})-[:OTHER]->(b);")
     results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..2]-(x) RETURN x.id AS id")

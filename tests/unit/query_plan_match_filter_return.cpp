@@ -3140,10 +3140,11 @@ TYPED_TEST(QueryPlan, ExpandBothCycleEdgeCase) {
 }
 
 TYPED_TEST(QueryPlan, ExpandVariableBothSelfLoopEdgeCase) {
-  // A walk over a self-loop arrives where it set off, whichever end it leaves by, so the two ends
-  // an undirected expansion reads it from are one path rather than two. The edges beside a loop
-  // must still be walked, so each vertex here carries one of each, and the two differ in the order
-  // the loop was added in: the edge types keep the pair the walk starts from to one of them.
+  // Each vertex carries a loop and a plain edge, and the two differ in which was added first,
+  // because an expansion yields them in that order and skipping the loop must not take the edge
+  // beside it. The edge types confine a walk to one vertex, so each order is counted on its own.
+  // The third carries two loops, the shape that puts another edge between a loop's two copies and
+  // so leaves the duplicate for this rule to refuse rather than edge-uniqueness.
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
