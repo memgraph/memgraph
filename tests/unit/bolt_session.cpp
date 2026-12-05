@@ -399,10 +399,11 @@ bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
     std::span<uint8_t const> data_;
   };
 
+  constexpr auto kSuccess = std::to_underlying(memgraph::communication::bolt::Signature::Success);
   std::vector<uint8_t> success;
   for (auto &message : FramedMessages(output)) {
-    // A message is a struct marker, a signature, then the fields; 0x70 signatures SUCCESS.
-    if (message.size() >= 2 && message[1] == 0x70) success = std::move(message);
+    // A message is a struct marker, then its signature, then the fields.
+    if (message.size() >= 2 && message[1] == kSuccess) success = std::move(message);
   }
   EXPECT_FALSE(success.empty()) << "no SUCCESS message in the output";
   if (success.size() < 3) return {};
@@ -416,7 +417,7 @@ bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
 }
 
 // The milliseconds reported under `key`, or -1 when the key is absent.
-int64_t TimingMetadata(const bolt_map_t &metadata, const std::string &key) {
+int64_t ReportedMilliseconds(const bolt_map_t &metadata, const std::string &key) {
   auto it = metadata.find(key);
   if (it == metadata.end()) return -1;
   EXPECT_TRUE(it->second.IsInt()) << key << " must be an integer number of milliseconds";
@@ -1568,7 +1569,7 @@ TEST(BoltSession, RunSummaryReportsTimeUntilResultAvailable) {
   session.Execute();
 
   const auto metadata = DecodeSuccessMetadata(output);
-  EXPECT_GE(TimingMetadata(metadata, "t_first"), kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(metadata, "t_first"), kServerDelay.count());
   // Consumption has not been asked for yet, so there is nothing to report about it.
   EXPECT_FALSE(metadata.contains("t_last"));
 }
@@ -1586,7 +1587,7 @@ TEST(BoltSession, PullSummaryReportsTimeSpentConsuming) {
   ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
 
   const auto metadata = DecodeSuccessMetadata(output);
-  EXPECT_GE(TimingMetadata(metadata, "t_last"), kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(metadata, "t_last"), kServerDelay.count());
   // The time to make the result available belongs to the RUN summary alone.
   EXPECT_FALSE(metadata.contains("t_first"));
 }
@@ -1610,7 +1611,7 @@ TEST(BoltSession, BatchedPullsReportTotalTimeSpentConsuming) {
 
   ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
   ASSERT_EQ(session.state_, State::Idle);
-  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), 2 * kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), 2 * kServerDelay.count());
 }
 
 TEST(BoltSession, DiscardSummaryReportsTimeSpentConsuming) {
@@ -1626,7 +1627,7 @@ TEST(BoltSession, DiscardSummaryReportsTimeSpentConsuming) {
   ExecuteCommand(input_stream, session, v4::discardall_req, sizeof(v4::discardall_req));
 
   // Throwing a result away consumes it, so the discard summary reports the time that took.
-  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
 }
 
 TEST(BoltSession, TimingsAreReportedOnAVersionFiveConnection) {
@@ -1650,11 +1651,11 @@ TEST(BoltSession, TimingsAreReportedOnAVersionFiveConnection) {
 
   WriteRunRequest(input_stream, kQuerySlowPull, true);
   session.Execute();
-  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_first"), 0);
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_first"), 0);
   output.clear();
 
   ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
-  EXPECT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
 }
 
 TEST(BoltSession, EachStatementReportsOnlyItsOwnConsumption) {
@@ -1667,7 +1668,7 @@ TEST(BoltSession, EachStatementReportsOnlyItsOwnConsumption) {
   session.Execute();
   output.clear();
   ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
-  ASSERT_GE(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  ASSERT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
   output.clear();
 
   // A second statement consumes nothing, so its own summary reports none of the first one's time.
@@ -1675,7 +1676,7 @@ TEST(BoltSession, EachStatementReportsOnlyItsOwnConsumption) {
   session.Execute();
   output.clear();
   ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
-  EXPECT_LT(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  EXPECT_LT(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
 }
 
 TEST(BoltSession, AbandonedStreamIsNotChargedToTheNextStatement) {
@@ -1699,7 +1700,7 @@ TEST(BoltSession, AbandonedStreamIsNotChargedToTheNextStatement) {
   session.Execute();
   output.clear();
   ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
-  EXPECT_LT(TimingMetadata(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  EXPECT_LT(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
 }
 
 TEST(BoltSession, TimingsUseTheirPreV3NamesOnAPreV3Connection) {
@@ -1713,14 +1714,14 @@ TEST(BoltSession, TimingsUseTheirPreV3NamesOnAPreV3Connection) {
   session.Execute();
 
   const auto run_metadata = DecodeSuccessMetadata(output);
-  EXPECT_GE(TimingMetadata(run_metadata, "result_available_after"), kServerDelay.count());
+  EXPECT_GE(ReportedMilliseconds(run_metadata, "result_available_after"), kServerDelay.count());
   EXPECT_FALSE(run_metadata.contains("t_first"));
   output.clear();
 
   ExecuteCommand(input_stream, session, pullall_req, sizeof(pullall_req));
 
   const auto pull_metadata = DecodeSuccessMetadata(output);
-  EXPECT_GE(TimingMetadata(pull_metadata, "result_consumed_after"), 0);
+  EXPECT_GE(ReportedMilliseconds(pull_metadata, "result_consumed_after"), 0);
   EXPECT_FALSE(pull_metadata.contains("t_last"));
 }
 
