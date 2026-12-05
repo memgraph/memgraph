@@ -206,12 +206,21 @@ struct VMState {
   /// saved and restored the loop's registers each time.
   [[nodiscard]] [[gnu::always_inline]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
     if (layout->arena != &arena) [[unlikely]] {
+      // Offsets into another arena resolve to nothing, so drop them before
+      // anything hashes one. The set destroys its keys without consulting the
+      // hasher, which is what makes dropping them safe.
       yielded.clear();
       layout->arena = &arena;
     }
+    // Clearing the arena while the set still holds offsets leaves every key
+    // naming a row past the end of the pool, and only the order of the
+    // caller's calls keeps the two apart: the arena is cleared between
+    // executions, where the reset has already emptied the set.
+    assert((yielded.empty() || arena.size() != 0) &&
+           "the match arena was cleared while the yielded set still held offsets into it");
     auto const match = arena.intern(slots);
     if (yielded.insert(match).second) return match;
-    arena.discard_last(slots.size());
+    arena.discard_last(match, slots.size());
     return std::nullopt;
   }
 
@@ -225,6 +234,7 @@ inline void VMState::reset(VMStateConfig const &cfg) {
 
   assert(cfg.num_eclass_regs <= eclass_regs.size() && cfg.num_enode_regs <= enode_regs.size());
 
+  // Clearing keeps the buckets, so a long pass pays for its capacity once.
   yielded.clear();
   layout->width = cfg.num_slots;
 }

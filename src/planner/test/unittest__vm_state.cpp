@@ -53,6 +53,42 @@ TEST(PatternVM_State, YieldsEachTupleOnce) {
   EXPECT_FALSE(state.yield_into(arena).has_value());
 }
 
+// A reset gives up the arena along with the offsets into it, so the pool a
+// rule reuses may be cleared between two executions. This is the order the
+// engine runs them in.
+TEST(PatternVM_State, ArenaMayBeClearedAcrossAReset) {
+  auto state = TwoSlotState();
+  pattern::MatchArena arena;
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
+  ASSERT_TRUE(state.yield_into(arena).has_value());
+
+  state.reset({.num_eclass_regs = 1, .num_enode_regs = 1, .num_slots = 2});
+  arena.clear();
+
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
+  auto const again = state.yield_into(arena);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_EQ(arena.bindings(*again, 2)[1], EClassId{200});
+}
+
+#ifndef NDEBUG
+// A yield reports an arena cleared while the set it indexes is non-empty.
+TEST(PatternVM_State, ClearingTheArenaMidExecutionIsRejected) {
+  auto state = TwoSlotState();
+  pattern::MatchArena arena;
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
+  ASSERT_TRUE(state.yield_into(arena).has_value());
+
+  arena.clear();
+
+  state.bind(1, EClassId{201});
+  EXPECT_DEATH((void)state.yield_into(arena), "yielded set still held offsets");
+}
+#endif
+
 TEST(PatternVM_State, TuplesCompareSlotBySlot) {
   auto state = TwoSlotState();
   pattern::MatchArena arena;
