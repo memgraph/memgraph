@@ -19,12 +19,17 @@
 #include <utility>
 
 #include "dbms/database.hpp"
+#include "dbms/database_info.hpp"
+#include "flags/general.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
+#include "tests/test_commit_args_helper.hpp"
+#include "utils/exceptions.hpp"
 #include "utils/gatekeeper.hpp"
+#include "utils/stat.hpp"
 
 using memgraph::storage::Gid;
 using memgraph::storage::PropertyValue;
@@ -155,6 +160,175 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
   EXPECT_THAT(constraints.unique,
               ::testing::ElementsAre(std::make_pair(
                   acc->NameToLabel("Person"), std::set<memgraph::storage::PropertyId>{acc->NameToProperty("email")})));
+}
+
+// Detection sees the directory, not a readable database inside it, so the import has to survive
+// being pointed at one it cannot open and say which directory refused.
+TEST(OnDiskImport, ReportsADirectoryItCannotOpen) {
+  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unopenable";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root / "rocksdb_main_storage");
+  ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root));
+
+  memgraph::storage::Config config{};
+  config.durability.storage_directory = root / "in_memory";
+  memgraph::storage::InMemoryStorage mem{config};
+
+  EXPECT_THROW(memgraph::storage::disk_migration::Import(root, mem), memgraph::utils::BasicException);
+
+  std::filesystem::remove_all(root);
+}
+
+// A migration that cannot read the data must leave it where the next attempt will look, so that
+// fixing whatever refused the import and restarting is enough.
+TEST(OnDiskImport, AFailedMigrationLeavesTheDataToBeFoundAgain) {
+  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_failed_migration";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root / "rocksdb_main_storage");
+  ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root));
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, root);
+  bool refused = false;
+  try {
+    memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+    auto db_acc = gatekeeper.access();
+  } catch (const memgraph::utils::BasicException &) {
+    refused = true;
+  }
+  EXPECT_TRUE(refused) << "a database whose on-disk data cannot be read must not open silently";
+
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root))
+      << "the on-disk data must be back where a retry looks for it";
+
+  std::filesystem::remove_all(root);
+}
+
+// Only a database carrying on-disk data has its storage mode decided for it. Any other database
+// keeps the mode it was configured with, which is the only record of an analytical tenant.
+TEST(DatabaseStorageMode, OpeningADatabaseKeepsItsConfiguredMode) {
+  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_mode";
+  std::filesystem::remove_all(root);
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, root);
+  config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL;
+
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  EXPECT_EQ(db_acc->get()->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL);
+
+  std::filesystem::remove_all(root);
+}
+
+// The on-disk mode wrote no snapshots or WAL, so in-memory durability in the same data directory
+// is left over from an earlier in-memory life of it, and recovery replays it before the import
+// runs. Merging the two would hand back data the operator deleted, and whether the gids happen to
+// collide decides only whether they are told. The import refuses a target that already holds a
+// graph.
+TEST_F(FrozenFixtureTest, RefusesToImportOnTopOfAGraphThatIsAlreadyThere) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  memgraph::storage::Config in_memory_config{};
+  in_memory_config.durability.storage_directory = working_directory / "in_memory";
+  memgraph::storage::InMemoryStorage mem{in_memory_config};
+  {
+    // A gid far above any the fixture uses. A colliding one would be refused by the gid check
+    // alone, which is luck rather than a decision, and says nothing about the case that silently
+    // merges.
+    auto acc = mem.UniqueAccess();
+    auto *repl_acc = static_cast<memgraph::storage::ReplicationAccessor *>(acc.get());
+    ASSERT_TRUE(repl_acc->CreateVertexEx(memgraph::storage::Gid::FromUint(1'000'000)).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  EXPECT_THROW(memgraph::storage::disk_migration::Import(data_directory, mem), memgraph::utils::BasicException);
+}
+
+// A startup killed after the archive but before the import committed leaves the data in the
+// archive and nothing in the data directory to find. The marker is what the next startup reads to
+// know the migration is owed, and it finishes it rather than coming up empty.
+TEST_F(FrozenFixtureTest, ResumesAMigrationAnEarlierStartupDidNotFinish) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  // Exactly what the interrupted startup had done: marked, archived, nothing imported.
+  memgraph::storage::disk_migration::BeginMigration(data_directory);
+  const auto archive = memgraph::storage::disk_migration::Archive(data_directory);
+  ASSERT_FALSE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory))
+      << "the interrupted state is one where nothing is left to find in the data directory";
+  ASSERT_TRUE(memgraph::storage::disk_migration::MigrationUnderway(data_directory));
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  size_t vertices = 0;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    (void)vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 3) << "the owed migration must be finished, not skipped";
+  EXPECT_FALSE(memgraph::storage::disk_migration::MigrationUnderway(data_directory))
+      << "and recorded as done, so the next startup does not look again";
+}
+
+// An on-disk dataset too large to read into memory needs a way to start the instance at all. The
+// data is left where it is, so a later startup with more memory still finds it.
+TEST_F(FrozenFixtureTest, LeavesTheDataAloneWhenMigrationIsTurnedOff) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+  const auto main_storage_directory = data_directory / "rocksdb_main_storage";
+
+  const bool previous = FLAGS_storage_migrate_from_on_disk;
+  FLAGS_storage_migrate_from_on_disk = false;
+
+  struct Restore {
+    bool to;
+
+    ~Restore() { FLAGS_storage_migrate_from_on_disk = to; }
+  } const restore{previous};
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  size_t vertices = 0;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    (void)vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 0) << "nothing was read in";
+  EXPECT_TRUE(std::filesystem::exists(main_storage_directory)) << "and nothing was moved";
+  EXPECT_FALSE(memgraph::storage::disk_migration::MigrationUnderway(data_directory))
+      << "a migration that was never started must not look interrupted";
+}
+
+// The archive is kept for the operator, not served, so what the database reports using on disk is
+// what its own in-memory durability occupies. Counting the archive would report a migrated
+// database as holding the whole dataset twice.
+TEST_F(FrozenFixtureTest, ReportedDiskUsageLeavesOutTheArchive) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  const auto archive = data_directory / memgraph::storage::disk_migration::kArchiveDirectory;
+  const auto archived_bytes = memgraph::utils::GetDirDiskUsage<false>(archive);
+  ASSERT_GT(archived_bytes, 0U) << "nothing was archived, so the exclusion would be untested";
+
+  const auto reported = db_acc->get()->GetInfo().storage_info.disk_usage;
+  EXPECT_LT(reported, memgraph::utils::GetDirDiskUsage<false>(data_directory))
+      << "the archived bytes must not be reported as the database's own";
 }
 
 TEST_F(FrozenFixtureTest, ADatabaseOpeningOverItMigratesAndArchivesIt) {

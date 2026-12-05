@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string_view>
 
 namespace memgraph::storage {
@@ -20,12 +21,23 @@ class InMemoryStorage;
 }  // namespace memgraph::storage
 
 // Reads a graph left behind by the withdrawn on-disk storage mode so it can be served from memory.
-// Read-only: the RocksDB directories are never written to, and the caller archives them once the
-// import succeeds.
+// Read-only: the RocksDB directories are never written to.
 //
-// Every function here takes the database's data directory. The on-disk mode kept its directories
-// directly inside it under fixed names, so they are derived rather than configured, and no caller
-// can point a migration at data the database does not own.
+// Every function here takes a directory holding the on-disk layout. The on-disk mode kept its
+// directories directly inside the data directory under fixed names, so they are derived rather than
+// configured, and no caller can point a migration at data the database does not own.
+//
+// A migration either happened or it did not, and a startup interrupted anywhere resolves to one of
+// those. Three pieces of durable state decide which, and a caller reads all three:
+//
+//   * the RocksDB directories sitting in the data directory: a migration is waiting to start;
+//   * the marker inside the archive: a migration started and has not been seen to finish;
+//   * whether the storage recovered a graph: the import's single transaction either committed or
+//     it did not, and nothing in between is durable.
+//
+// The marker is what makes the last of those readable. Without it a recovered graph is ambiguous,
+// because the on-disk mode wrote no snapshots or WAL and a data directory can still hold some from
+// an earlier in-memory life of it.
 namespace memgraph::storage::disk_migration {
 
 struct ImportedGraph {
@@ -33,26 +45,59 @@ struct ImportedGraph {
   uint64_t edges{0};
 };
 
+/// What the on-disk mode last recorded holding, read without opening the graph.
+///
+/// Answers nothing for a database whose metadata is unreadable or predates the counters, so a
+/// caller cannot treat a missing answer as an empty graph.
+struct RecordedSize {
+  std::optional<uint64_t> vertices;
+  std::optional<uint64_t> edges;
+};
+
+RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noexcept;
+
 /// Whether `data_directory` holds an on-disk graph at all.
 bool HasOnDiskGraph(const std::filesystem::path &data_directory);
 
-/// Replays that graph into `storage`, preserving vertex and edge gids.
+/// Whether a migration of `data_directory` started and was not seen through.
+bool MigrationUnderway(const std::filesystem::path &data_directory);
+
+/// Records that one is about to start, before anything is moved or written.
+///
+/// @throw utils::BasicException if the marker cannot be written, which is refused rather than
+/// risked: a migration nothing can tell was interrupted is the one outcome with no way back.
+void BeginMigration(const std::filesystem::path &data_directory);
+
+/// Records that one finished, and is the step that makes it so.
+void EndMigration(const std::filesystem::path &data_directory);
+
+/// Replays the graph under `source_directory` into `storage`, preserving vertex and edge gids.
 ///
 /// Labels, property keys and edge types are carried across by name: the ids baked into the on-disk
 /// encoding were handed out by a mapper private to that database, and mean nothing to `storage`.
 ///
 /// @throw utils::BasicException if the on-disk data cannot be read.
-ImportedGraph Import(const std::filesystem::path &data_directory, InMemoryStorage &storage);
+ImportedGraph Import(const std::filesystem::path &source_directory, InMemoryStorage &storage);
 
-/// Moves the imported RocksDB directories under `kArchiveDirectory` inside the data directory and
-/// answers where they went.
+/// Moves the RocksDB directories under `kArchiveDirectory` inside the data directory and answers
+/// where they went.
 ///
 /// They are kept rather than deleted: this is the operator's only copy of a format nothing can read
-/// any more. Moving them also stops the next startup finding a graph it would import a second time.
+/// any more. Moving them also stops a later startup finding a graph it would import a second time.
 ///
 /// @throw utils::BasicException if a directory cannot be moved.
 std::filesystem::path Archive(const std::filesystem::path &data_directory);
 
+/// Moves them back out of `archive_directory`, undoing an `Archive` whose import then failed.
+///
+/// Reports rather than throws: it runs while an import failure is already being reported, and the
+/// import's own error is the one the operator needs.
+void Restore(const std::filesystem::path &archive_directory, const std::filesystem::path &data_directory) noexcept;
+
 constexpr std::string_view kArchiveDirectory = "migrated_on_disk_storage";
+
+/// Inside the archive rather than beside it, so that everything a migration leaves in the data
+/// directory is the one directory callers already leave out of what the database owns.
+constexpr std::string_view kIncompleteMarker = ".incomplete";
 
 }  // namespace memgraph::storage::disk_migration

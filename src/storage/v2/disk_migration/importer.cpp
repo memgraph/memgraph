@@ -278,6 +278,51 @@ bool HasOnDiskGraph(const std::filesystem::path &data_directory) {
   return utils::DirExists(OnDiskDirectories{data_directory}.MainStorage());
 }
 
+RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noexcept {
+  try {
+    const DurableMetadata metadata{OnDiskDirectories{source_directory}.Durability()};
+    return {.vertices = metadata.LoadVertexCountIfExists(), .edges = metadata.LoadEdgeCountIfExists()};
+  } catch (...) {
+    // Read to tell the operator how much there is before the attempt. Not knowing is a worse
+    // message, never a reason to refuse the migration.
+    return {};
+  }
+}
+
+bool MigrationUnderway(const std::filesystem::path &data_directory) {
+  return std::filesystem::exists(data_directory / kArchiveDirectory / kIncompleteMarker);
+}
+
+void BeginMigration(const std::filesystem::path &data_directory) {
+  const auto archive = data_directory / kArchiveDirectory;
+  std::error_code error;
+  std::filesystem::create_directories(archive, error);
+  if (error) {
+    throw utils::BasicException(
+        "Cannot start migrating the on-disk database: cannot create '{}': {}", archive.string(), error.message());
+  }
+
+  const auto marker = archive / kIncompleteMarker;
+  utils::OutputFile file;
+  file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING);
+  file.Write(
+      "A migration out of the withdrawn on-disk storage mode is underway. While this file is here the directories "
+      "beside it hold the only copy of that data, and the database will resume the migration when it next starts.\n");
+  file.Sync();
+  file.Close();
+}
+
+void EndMigration(const std::filesystem::path &data_directory) {
+  const auto marker = data_directory / kArchiveDirectory / kIncompleteMarker;
+  std::error_code error;
+  std::filesystem::remove(marker, error);
+  if (error) {
+    // The graph is committed and the directories are archived, so the migration is done whatever
+    // happens to the marker. Left behind, it only costs the next startup a look at an empty graph.
+    spdlog::warn("Cannot remove '{}': {}. Remove it by hand.", marker.string(), error.message());
+  }
+}
+
 std::filesystem::path Archive(const std::filesystem::path &data_directory) {
   const auto archive = data_directory / kArchiveDirectory;
   std::error_code error;
@@ -291,24 +336,54 @@ std::filesystem::path Archive(const std::filesystem::path &data_directory) {
     if (!utils::DirExists(directory)) continue;
     std::filesystem::rename(directory, archive / directory.filename(), error);
     if (error) {
-      throw utils::BasicException(
-          "Cannot archive the migrated on-disk directory '{}': {}", directory.string(), error.message());
+      throw utils::BasicException("Cannot archive the on-disk directory '{}': {}", directory.string(), error.message());
     }
   }
   return archive;
 }
 
-ImportedGraph Import(const std::filesystem::path &data_directory, InMemoryStorage &storage) {
-  const OnDiskDirectories directories{data_directory};
-  const OnDiskDatabase on_disk{directories};
-  const PersistedNames names{directories.IdNameMapper()};
+void Restore(const std::filesystem::path &archive_directory, const std::filesystem::path &data_directory) noexcept {
+  for (const auto &archived : OnDiskDirectories{archive_directory}.All()) {
+    if (!utils::DirExists(archived)) continue;
+    std::error_code error;
+    std::filesystem::rename(archived, data_directory / archived.filename(), error);
+    if (error) {
+      spdlog::error(
+          "Cannot move the on-disk directory '{}' back to '{}': {}. Move it by hand before restarting, or "
+          "the data it holds will not be migrated.",
+          archived.string(),
+          data_directory.string(),
+          error.message());
+    }
+  }
+}
 
+ImportedGraph Import(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
   ImportedGraph imported;
 
   auto accessor = storage.UniqueAccess();
   // CreateVertexEx is how replication applies a graph whose gids were chosen elsewhere; it is
   // exposed on this accessor alone. The cast matches how the replication handlers reach it.
   auto *acc = static_cast<ReplicationAccessor *>(accessor.get());
+
+  // The gids come from the on-disk graph, so a target that already holds one would be merged with
+  // it, and only a gid that happens to be taken would say so. The on-disk mode wrote no snapshots
+  // or WAL of its own, so a target holding a graph means the data directory also carries in-memory
+  // durability from an earlier life, and which of the two the operator wants is not ours to guess.
+  if (const auto vertices = accessor->ApproximateVertexCount(), edges = accessor->ApproximateEdgeCount();
+      vertices != 0 || edges != 0) {
+    throw utils::BasicException(
+        "Cannot migrate the on-disk database at '{}': the database already holds {} vertices and {} edges recovered "
+        "from its own snapshots or WAL, and merging the two would invent a graph that never existed. Move either the "
+        "on-disk directories or the snapshot and WAL directories aside, then restart.",
+        source_directory.string(),
+        vertices,
+        edges);
+  }
+
+  const OnDiskDirectories directories{source_directory};
+  const OnDiskDatabase on_disk{directories};
+  const PersistedNames names{directories.IdNameMapper()};
 
   const auto set_properties = [&](auto &element, std::string_view buffer) {
     for (const auto &[property_id, value] : PropertyStore::CreateFromBuffer(buffer).Properties()) {
