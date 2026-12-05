@@ -3298,9 +3298,9 @@ TEST_F(AuthWithStorage, MultipleRoles) {
 
   const auto &roles = retrieved_user->roles();
   ASSERT_EQ(roles.size(), 3);
-  ASSERT_TRUE(std::find(roles.rolenames().begin(), roles.rolenames().end(), "role1") != roles.rolenames().end());
-  ASSERT_TRUE(std::find(roles.rolenames().begin(), roles.rolenames().end(), "role2") != roles.rolenames().end());
-  ASSERT_TRUE(std::find(roles.rolenames().begin(), roles.rolenames().end(), "role3") != roles.rolenames().end());
+  ASSERT_TRUE(std::ranges::contains(roles.rolenames(), "role1"));
+  ASSERT_TRUE(std::ranges::contains(roles.rolenames(), "role2"));
+  ASSERT_TRUE(std::ranges::contains(roles.rolenames(), "role3"));
 
   // Test removing a specific role
   retrieved_user->RemoveRole("role2");
