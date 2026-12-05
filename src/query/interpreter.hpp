@@ -880,19 +880,6 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
       maybe_summary.emplace(std::move(query_execution->summary));
       captured_query_string = std::move(query_execution->query_string);
 
-      // Expose the standard Bolt timing metadata in integer milliseconds. Keep
-      // the existing seconds-based engine timings for backwards compatibility.
-      auto duration_milliseconds = [&](const char *key) -> int64_t {
-        auto it = maybe_summary->find(key);
-        if (it == maybe_summary->end() || !it->second.IsDouble()) return 0;
-        return static_cast<int64_t>(it->second.ValueDouble() * 1000.0);
-      };
-      const auto parsing_and_planning_ms = duration_milliseconds("parsing_time") +
-                                           duration_milliseconds("planning_time");
-      const auto plan_execution_ms = duration_milliseconds("plan_execution_time");
-      maybe_summary->insert_or_assign("t_first", parsing_and_planning_ms);
-      maybe_summary->insert_or_assign("t_last", parsing_and_planning_ms + plan_execution_ms);
-
       // Evaluate the gate now, while the renderer's DbAccessor is alive (Commit /
       // ResetInterpreter tear it down). For autocommit, emit is deferred to after
       // Commit() so a commit failure is logged as failed, not slow.
