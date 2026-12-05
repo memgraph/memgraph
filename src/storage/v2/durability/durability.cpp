@@ -386,7 +386,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
   // Recover edge-type indices.
   {
     spdlog::info("Recreating {} edge-type indices from metadata.", indices_metadata.edge.size());
-    auto *mem_edge_type_index = static_cast<InMemoryEdgeTypeIndex *>(indices->edge_type_index_.get());
+    auto *mem_edge_type_index = static_cast<EdgeTypeIndex *>(indices->edge_type_index_.get());
     MG_ASSERT(indices_metadata.edge.empty() || properties_on_edges,
               "Trying to recover edge type indices while properties on edges are disabled.");
 

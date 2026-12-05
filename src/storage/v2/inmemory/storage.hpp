@@ -89,7 +89,8 @@ class InMemoryStorage final : public Storage {
 
   friend class InMemoryLabelIndex;
   friend class InMemoryLabelPropertyIndex;
-  friend class InMemoryEdgeTypeIndex;
+  friend class EdgeTypeIndex;
+  friend struct EdgeTypeIndexActiveIndices;
   friend class InMemoryEdgeTypePropertyIndex;
   friend class InMemoryEdgePropertyIndex;
   friend class InMemoryVertexPropertyIndex;

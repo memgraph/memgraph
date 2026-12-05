@@ -56,10 +56,10 @@ using memgraph::storage::CoordinateReferenceSystem;
 using memgraph::storage::Edge;
 using memgraph::storage::EdgeRef;
 using memgraph::storage::EdgeTypeId;
+using memgraph::storage::EdgeTypeIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
 using memgraph::storage::InMemoryEdgePropertyIndex;
-using memgraph::storage::InMemoryEdgeTypeIndex;
 using memgraph::storage::InMemoryEdgeTypePropertyIndex;
 using memgraph::storage::InMemoryLabelIndex;
 using memgraph::storage::InMemoryLabelPropertyIndex;
@@ -134,7 +134,7 @@ class SnapshotRpcProgressTest : public ::testing::Test {
       ai = std::make_shared<ActiveIndices>(
           std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
+          std::make_shared<EdgeTypeIndex::ActiveIndices>(),
           std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
           std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
           std::make_shared<memgraph::storage::InMemoryVertexPropertyIndex::ActiveIndices>(),
@@ -488,7 +488,7 @@ TEST_F(SnapshotRpcProgressTest, SnapshotRpcTimeout) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedNoVertices) {
-  InMemoryEdgeTypeIndex etype_idx;
+  EdgeTypeIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -501,7 +501,7 @@ TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedNoVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedVerticesEdges) {
-  InMemoryEdgeTypeIndex etype_idx;
+  EdgeTypeIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
