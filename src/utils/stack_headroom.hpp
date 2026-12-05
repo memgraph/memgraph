@@ -23,9 +23,9 @@ namespace memgraph::utils {
 /// How much of this thread's stack is left below the caller.
 ///
 /// A recursive walk over something a client sends has to be bounded by the stack it actually has,
-/// which varies with the thread, the build and whether a sanitizer is instrumenting the frames.
-/// Counting the input instead needs a cost per element, and that cost differs by more than an order
-/// of magnitude between the constructs a query can nest.
+/// which varies with the thread, the build and whether a sanitizer is instrumenting the frames. A
+/// bound on the input needs a cost per element, and that cost is a property of the element rather
+/// than a constant.
 ///
 /// Returns nothing where the bounds cannot be read, so a caller that cannot find out imposes no
 /// limit rather than guessing one.
