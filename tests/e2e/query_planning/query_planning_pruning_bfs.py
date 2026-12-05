@@ -108,21 +108,6 @@ def test_pruning_bfs_undirected(memgraph):
     assert "PruningBFSExpand" in ops, f"Expected PruningBFSExpand in plan, got: {plan}"
 
 
-def test_undirected_variable_length_does_not_duplicate_self_loops(memgraph):
-    memgraph.drop_database()
-    memgraph.execute(
-        "CREATE (a:Node {id: 1}), "
-        "(a)-[:LOOP_A]->(a), "
-        "(a)-[:LOOP_B]->(a);"
-    )
-    results = list(
-        memgraph.execute_and_fetch(
-            "MATCH (a:Node)-[:LOOP_A|LOOP_B*1..1]-(b) RETURN count(*) AS count"
-        )
-    )
-    assert results == [{"count": 2}]
-
-
 # === A lower bound above one is walked depth-first ===
 
 
@@ -220,6 +205,50 @@ def test_correctness_undirected_matches_depth_first(memgraph):
     pruning = fetch_pruning(memgraph, "MATCH (a:N {id: 'a'})-[*..3]-(x) RETURN DISTINCT x.id AS id")
     dfs = fetch_depth_first(memgraph, "MATCH p=(a:N {id: 'a'})-[*1..3]-(x) RETURN DISTINCT x.id AS id")
     assert {r["id"] for r in pruning} == {r["id"] for r in dfs}, f"pruning={pruning} dfs={dfs}"
+
+
+# === Undirected expansion: a self-loop is one path, not two ===
+#
+# Reading both directions reaches a self-loop twice, once at each end, and
+# either way the walk arrives back where it started, so the two findings are the
+# same path and only one of them is a row.
+
+
+def test_correctness_undirected_self_loop_is_one_path(memgraph):
+    memgraph.drop_database()
+    memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP_A]->(a), (a)-[:LOOP_B]->(a);")
+    results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..1]-(x) RETURN x.id AS id")
+    assert [r["id"] for r in results] == ["a", "a"], f"Expected one row per loop, got {results}"
+
+
+def test_correctness_undirected_self_loop_mid_walk_is_one_path(memgraph):
+    """A loop the walk arrives at is one path as one on the source is. 'b' needs
+    the second incoming edge: edge-uniqueness rejects a repeat of the edge the
+    row before used, which hides a duplicate that lands straight after its
+    first copy, and the sibling edge is what separates the two."""
+    memgraph.drop_database()
+    memgraph.execute("CREATE (a:N {id: 'a'})-[:TO]->(b:N {id: 'b'}), (b)-[:LOOP]->(b), (d:N {id: 'd'})-[:OTHER]->(b);")
+    results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..2]-(x) RETURN x.id AS id")
+    assert sorted(r["id"] for r in results) == ["b", "b", "d"], f"Got {[r['id'] for r in results]}"
+
+
+def test_correctness_undirected_self_loop_does_not_hide_the_edges_beside_it(memgraph):
+    """Dropping the outgoing copy of a loop must leave the outgoing edges that
+    are not loops, whichever order the expansion returns them in."""
+    memgraph.drop_database()
+    memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP]->(a), (a)-[:TO]->(c:N {id: 'c'});")
+    results = fetch_depth_first(memgraph, "MATCH (a:N {id: 'a'})-[*1..1]-(x) RETURN x.id AS id")
+    assert sorted(r["id"] for r in results) == ["a", "c"], f"Got {[r['id'] for r in results]}"
+
+
+def test_correctness_directed_self_loop_is_one_path(memgraph):
+    """A directed expansion reaches the loop from one end only, so the rule for
+    the undirected one must not take that row away."""
+    memgraph.drop_database()
+    memgraph.execute("CREATE (a:N {id: 'a'}), (a)-[:LOOP]->(a);")
+    for arrow in ["-[*1..1]->", "<-[*1..1]-"]:
+        results = fetch_depth_first(memgraph, f"MATCH (a:N {{id: 'a'}}){arrow}(x) RETURN x.id AS id")
+        assert [r["id"] for r in results] == ["a"], f"For {arrow}, got {[r['id'] for r in results]}"
 
 
 # === Plan shape tests: rewrite should NOT fire ===

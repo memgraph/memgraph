@@ -2172,7 +2172,10 @@ class VertexExpansion {
  public:
   VertexExpansion() = default;
 
-  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops = false)
+  /// An expansion that reads both directions finds a self-loop twice, once at each end, and a walk
+  /// over it arrives at the same vertex either way. `skip_out_self_loops` drops the outgoing copy,
+  /// leaving one path per loop.
+  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops)
       : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
 
   class Iterator {
@@ -2189,13 +2192,13 @@ class VertexExpansion {
     auto operator*() const -> value_type { return owner_->At(index_); }
 
     Iterator &operator++() {
-      ++index_;
+      index_ = owner_->WalkedFrom(index_ + 1);
       return *this;
     }
 
     Iterator operator++(int) {
       auto copy = *this;
-      ++index_;
+      ++*this;
       return copy;
     }
 
@@ -2206,30 +2209,25 @@ class VertexExpansion {
     std::size_t index_{0};
   };
 
-  auto begin() const -> Iterator { return Iterator{this, 0}; }
+  auto begin() const -> Iterator { return Iterator{this, WalkedFrom(0)}; }
 
-  auto end() const -> Iterator { return Iterator{this, size()}; }
-
-  auto size() const -> std::size_t {
-    if (!skip_out_self_loops_) return in_.size() + out_.size();
-    return in_.size() + std::ranges::count_if(out_, [](const auto &edge) { return edge.From() != edge.To(); });
-  }
+  auto end() const -> Iterator { return Iterator{this, in_.size() + out_.size()}; }
 
  private:
   /// The direction decides which end of the relationship a walk arrives at, so which of the two
   /// an offset lands in decides where it goes next.
   auto At(std::size_t index) const -> std::pair<EdgeAccessor, EdgeAtom::Direction> {
     if (index < in_.size()) return {in_[index], EdgeAtom::Direction::IN};
-    auto out_index = index - in_.size();
-    if (skip_out_self_loops_) {
-      for (std::size_t physical_index = 0; physical_index < out_.size(); ++physical_index) {
-        const auto &edge = out_[physical_index];
-        if (edge.From() == edge.To()) continue;
-        if (out_index-- == 0) return {edge, EdgeAtom::Direction::OUT};
-      }
-      DMG_ASSERT(false, "Expanded edge index is out of bounds");
-    }
-    return {out_[out_index], EdgeAtom::Direction::OUT};
+    return {out_[index - in_.size()], EdgeAtom::Direction::OUT};
+  }
+
+  /// The first offset at or after `index` that the walk visits: `index` itself, unless a skipped
+  /// edge sits there. Deciding on arrival keeps every offset an offset into the edges as expanded,
+  /// and costs only the edges the walk reaches rather than a pass over all of them.
+  auto WalkedFrom(std::size_t index) const -> std::size_t {
+    if (!skip_out_self_loops_ || index < in_.size()) return index;
+    while (index - in_.size() < out_.size() && out_[index - in_.size()].IsCycle()) ++index;
+    return index;
   }
 
   ExpandedEdges in_;
