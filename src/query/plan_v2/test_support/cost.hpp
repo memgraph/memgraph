@@ -28,11 +28,17 @@ namespace memgraph::query::plan::v2::test {
 /// frontier, so a test can assert a cost trait's emitted alternatives directly
 /// (their `required` / `introduces` / `cardinality`) rather than inferring them
 /// from the built v1 plan. Construct on the stack; it owns everything the
-/// frontier views reference, so it must not be moved while in use.
+/// frontier views reference, so it must not be moved while in use. Every
+/// frontier it computes must be an antichain: a comparable pair is a cost
+/// trait that changed alternatives without re-pruning.
 class CostHarness {
  public:
   CostHarness(egraph &e, eclass root) : in_{e} {
     (void)planner::core::extract::ComputeFrontiers(in_.core, in_.cost_ctx(), to_core(root), frontier_context_);
+    for (auto const &[id, frontier] : frontier_context_.frontier_map) {
+      MG_ASSERT(
+          !frontier || frontier->is_antichain(), "CostHarness: the frontier of eclass {} is not pruned", id.value_of());
+    }
   }
 
   CostHarness(CostHarness const &) = delete;
