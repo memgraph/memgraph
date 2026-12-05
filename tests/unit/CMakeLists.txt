@@ -124,7 +124,7 @@ add_unit_test(query_plan_pruning_bfs
 
 add_unit_test(query_plan_pruning_bfs_answers
     SOURCES query_plan_pruning_bfs_answers.cpp
-    LINK_TARGETS mg-query mg-glue disk_test_utils
+    LINK_TARGETS mg-query mg-glue
 )
 
 add_unit_test(query_cost_estimator
