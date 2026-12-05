@@ -282,6 +282,16 @@ using TestTypes = ::testing::Types<std::tuple<memgraph::storage::InMemoryStorage
                                    std::tuple<memgraph::storage::InMemoryStorage, std::false_type>>;
 TYPED_TEST_SUITE(TTLFixture, TestTypes);
 
+// Edge TTL needs properties on edges to find what to expire. Recovery replays the flag a snapshot
+// recorded, so a database can ask for edge TTL on an instance that no longer stores edge
+// properties, and asking has to be refused rather than obeyed.
+TYPED_TEST(TTLFixture, EdgeTtlIsRefusedWithoutPropertiesOnEdges) {
+  this->ttl_->Enable();
+  this->ttl_->Configure(true);
+
+  EXPECT_EQ(this->ttl_->Config().should_run_edge_ttl, this->HasPropOnEdge());
+}
+
 TYPED_TEST(TTLFixture, EnableTest) {
   const auto period = std::chrono::days(1);
   const auto start_time = std::chrono::system_clock::now();
