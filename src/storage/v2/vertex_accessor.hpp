@@ -51,11 +51,15 @@ class VertexAccessor final {
   VertexAccessor(Vertex *vertex, Storage *storage, Transaction *transaction, bool for_deleted = false)
       : vertex_(vertex), storage_(storage), transaction_(transaction), for_deleted_(for_deleted) {}
 
+  static std::optional<VertexAccessor> Create(Vertex *vertex, Storage *storage, Transaction *transaction,
+                                              BeforeCommand coordinate);
   static std::optional<VertexAccessor> Create(Vertex *vertex, Storage *storage, Transaction *transaction, View view);
 
+  static bool IsVisible(Vertex const *vertex, Transaction const *transaction, BeforeCommand coordinate);
   static bool IsVisible(Vertex const *vertex, Transaction const *transaction, View view);
 
   /// @return true if the object is visible from the current transaction
+  bool IsVisible(BeforeCommand coordinate) const;
   bool IsVisible(View view) const;
 
   /// Add a label and return `true` if insertion took place.
@@ -68,15 +72,18 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<bool> RemoveLabel(LabelId label);
 
+  Result<bool> HasLabel(LabelId label, BeforeCommand coordinate) const;
   Result<bool> HasLabel(LabelId label, View view) const;
 
   /// Whether the vertex carries any label, which is all the `%` label wildcard asks. Reads the labels in
   /// place when no delta applies, so it need not build the set to find it non-empty.
+  Result<bool> HasAnyLabel(BeforeCommand coordinate) const;
   Result<bool> HasAnyLabel(View view) const;
 
   /// @throw std::bad_alloc
   /// @throw std::length_error if the resulting vector exceeds
   ///        std::vector::max_size().
+  Result<VertexKey> Labels(BeforeCommand coordinate) const;
   Result<VertexKey> Labels(View view) const;
 
   /// Set a property value and return the old value.
@@ -98,6 +105,14 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
+  /// Like GetProperty, naming which of this transaction's own commands the read may see rather than
+  /// choosing between this command and the one before it.
+  ///
+  /// Does not use the transaction's delta-chain cache, which is keyed by view. What that cache
+  /// should be keyed by once a read can name any coordinate is an open question, so this replays
+  /// the chain every time and is not yet a path to read a hot vertex through.
+  Result<PropertyValue> GetProperty(PropertyId property, BeforeCommand coordinate) const;
+
   /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
   /// @throw std::bad_alloc
   Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
@@ -108,16 +123,17 @@ class VertexAccessor final {
  private:
   /// For kCompact, a non-null `on_locked(const PropertyValue &)` sees the raw value under the vertex lock.
   template <bool kCompact, typename OnLocked>
-  Result<PropertyValue> GetPropertyImpl(PropertyId property, View view, OnLocked &&on_locked) const;
+  Result<PropertyValue> GetPropertyImpl(PropertyId property, BeforeCommand coordinate, OnLocked &&on_locked) const;
 
   template <bool kCompact>
-  Result<std::map<PropertyId, PropertyValue>> PropertiesImpl(View view) const;
+  Result<std::map<PropertyId, PropertyValue>> PropertiesImpl(BeforeCommand coordinate) const;
 
  public:
   /// Returns the size of the encoded vertex property in bytes.
   Result<uint64_t> GetPropertySize(PropertyId property, View view) const;
 
   /// @throw std::bad_alloc
+  Result<std::map<PropertyId, PropertyValue>> Properties(BeforeCommand coordinate) const;
   Result<std::map<PropertyId, PropertyValue>> Properties(View view) const;
 
   /// Like Properties, with `EmbeddingRead::Reference` for every property at once.
@@ -130,6 +146,10 @@ class VertexAccessor final {
   ///
   /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
   /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
+  Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
+                                  BeforeCommand coordinate) const;
+
   template <EmbeddingRead kEmbeddings>
   Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
                                   View view) const;
@@ -158,8 +178,10 @@ class VertexAccessor final {
                                              const VertexAccessor *destination = nullptr,
                                              HopsLimit *hops_limit = nullptr) const;
 
+  Result<size_t> InDegree(BeforeCommand coordinate) const;
   Result<size_t> InDegree(View view) const;
 
+  Result<size_t> OutDegree(BeforeCommand coordinate) const;
   Result<size_t> OutDegree(View view) const;
 
   Gid Gid() const noexcept { return vertex_->gid; }

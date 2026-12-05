@@ -1104,7 +1104,7 @@ DiskStorage::DiskAccessor::DetachDelete(std::vector<VertexAccessor *> nodes, std
   auto *disk_storage = static_cast<DiskStorage *>(storage_);
   for (const auto &vertex : deleted_vertices) {
     transaction_.vertices_to_delete_.emplace(vertex.vertex_->gid.ToString(), utils::SerializeVertex(*vertex.vertex_));
-    transaction_.manyDeltasCache.Invalidate(vertex.vertex_);
+    transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), vertex.vertex_);
     disk_storage->vertex_count_.fetch_sub(1, std::memory_order_acq_rel);
   }
 
@@ -1114,8 +1114,10 @@ DiskStorage::DiskAccessor::DetachDelete(std::vector<VertexAccessor *> nodes, std
     const auto dst_vertex_gid = edge.to_vertex_->gid.ToString();
     transaction_.edges_to_delete_.emplace(ser_edge_gid, std::make_pair(src_vertex_gid, dst_vertex_gid));
 
-    transaction_.manyDeltasCache.Invalidate(edge.from_vertex_, edge.edge_type_, EdgeDirection::OUT);
-    transaction_.manyDeltasCache.Invalidate(edge.to_vertex_, edge.edge_type_, EdgeDirection::IN);
+    transaction_.manyDeltasCache.Invalidate(
+        transaction_.OpenCoordinate(), edge.from_vertex_, edge.edge_type_, EdgeDirection::OUT);
+    transaction_.manyDeltasCache.Invalidate(
+        transaction_.OpenCoordinate(), edge.to_vertex_, edge.edge_type_, EdgeDirection::IN);
     transaction_.RemoveModifiedEdge(edge.Gid());
   }
 
@@ -1155,8 +1157,8 @@ Result<EdgeAccessor> DiskStorage::DiskAccessor::CreateEdge(VertexAccessor *from,
   CreateAndLinkDelta(&transaction_, to_vertex, Delta::RemoveInEdgeTag(), edge_type, from_vertex, edge);
   to_vertex->in_edges.emplace_back(edge_type, from_vertex, edge);
 
-  transaction_.manyDeltasCache.Invalidate(from_vertex, edge_type, EdgeDirection::OUT);
-  transaction_.manyDeltasCache.Invalidate(to_vertex, edge_type, EdgeDirection::IN);
+  transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), from_vertex, edge_type, EdgeDirection::OUT);
+  transaction_.manyDeltasCache.Invalidate(transaction_.OpenCoordinate(), to_vertex, edge_type, EdgeDirection::IN);
 
   if (storage_->config_.salient.items.enable_schema_metadata) {
     storage_->stored_edge_types_.try_insert(edge_type);
@@ -1598,8 +1600,8 @@ std::optional<EdgeAccessor> DiskStorage::CreateEdgeFromDisk(const VertexAccessor
     spdlog::trace("Edge {} added to in edges of vertex with gid {}", gid.ToString(), to_vertex->gid.AsUint());
     from_vertex->out_edges.emplace_back(edge_type, to_vertex, edge);
     to_vertex->in_edges.emplace_back(edge_type, from_vertex, edge);
-    transaction->manyDeltasCache.Invalidate(from_vertex, edge_type, EdgeDirection::OUT);
-    transaction->manyDeltasCache.Invalidate(to_vertex, edge_type, EdgeDirection::IN);
+    transaction->manyDeltasCache.Invalidate(transaction->OpenCoordinate(), from_vertex, edge_type, EdgeDirection::OUT);
+    transaction->manyDeltasCache.Invalidate(transaction->OpenCoordinate(), to_vertex, edge_type, EdgeDirection::IN);
   }
 
   return EdgeAccessor(edge, edge_type, from_vertex, to_vertex, this, transaction);

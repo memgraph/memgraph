@@ -216,8 +216,10 @@ utils::QueryMemoryTracker &Storage::Accessor::GetTransactionMemoryTracker() {
 }
 
 void Storage::Accessor::AdvanceCommand() {
-  transaction_.manyDeltasCache.Clear();  // TODO: Just invalidate the View::OLD cache, NEW should still be fine
   ++transaction_.command_id;
+  // What the newer view answered a moment ago is what the older view answers now: both name the
+  // deltas below this command, so those entries stand. Nothing can ask for the ones below it.
+  transaction_.manyDeltasCache.RetireBelow(transaction_.command_id);
   transaction_.point_index_ctx_.AdvanceCommand(transaction_.point_index_change_collector_);
 }
 
