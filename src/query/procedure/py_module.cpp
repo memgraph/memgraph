@@ -11,6 +11,7 @@
 
 #include "query/procedure/py_module.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <sstream>
@@ -1314,16 +1315,16 @@ std::optional<py::ExceptionInfo> AddMultipleRecordsFromPython(mgp_result *result
   result->rows.reserve(len);
   // This proved to be good enough constant not to lose performance on transformation
   static constexpr auto del_cnt{100'000};
-  for (Py_ssize_t i = 0, curr_item = 0; i < len; ++i, ++curr_item) {
-    py::Object py_record(PySequence_GetItem(py_seq.Ptr(), curr_item));
-    if (!py_record) return py::FetchError();
-    auto maybe_exc = AddRecordFromPython(result, py_record, graph, memory);
-    if (maybe_exc) return maybe_exc;
-    // Once PySequence_DelSlice deletes "transformed" objects, starting index is 0 again.
-    if (i && i % del_cnt == 0) {
-      PySequence_DelSlice(py_seq.Ptr(), 0, del_cnt);
-      curr_item = -1;
+  for (Py_ssize_t processed = 0; processed < len;) {
+    const auto current_batch_size = std::min(del_cnt, len - processed);
+    for (Py_ssize_t i = 0; i < current_batch_size; ++i) {
+      py::Object py_record(PySequence_GetItem(py_seq.Ptr(), i));
+      if (!py_record) return py::FetchError();
+      auto maybe_exc = AddRecordFromPython(result, py_record, graph, memory);
+      if (maybe_exc) return maybe_exc;
     }
+    PySequence_DelSlice(py_seq.Ptr(), 0, current_batch_size);
+    processed += current_batch_size;
   }
   // Clear at the end what left
   PySequence_DelSlice(py_seq.Ptr(), 0, PySequence_Size(py_seq.Ptr()));
