@@ -38,6 +38,7 @@ class DurableMetadata {
   std::optional<uint64_t> LoadEdgeCountIfExists() const;
   std::optional<std::vector<std::string>> LoadLabelIndexInfoIfExists() const;
   std::optional<std::vector<std::string>> LoadLabelPropertyIndexInfoIfExists() const;
+  std::optional<std::vector<std::string>> LoadTextIndexInfoIfExists() const;
   std::optional<std::vector<std::string>> LoadExistenceConstraintInfoIfExists() const;
   std::optional<std::vector<std::string>> LoadUniqueConstraintInfoIfExists() const;
 

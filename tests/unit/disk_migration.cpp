@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -21,9 +22,13 @@
 #include "dbms/database.hpp"
 #include "dbms/database_info.hpp"
 #include "flags/general.hpp"
+#include "kvstore/kvstore.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/disk_migration/importer.hpp"
+#include "storage/v2/disk_migration/rocksdb_serialization.hpp"
+#include "storage/v2/disk_migration/rocksdb_storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/property_store.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
 #include "tests/test_commit_args_helper.hpp"
@@ -74,7 +79,112 @@ class FrozenFixtureTest : public ::testing::Test {
   }
 
   void TearDown() override { std::filesystem::remove_all(working_directory); }
+
+  // The frozen fixture carries only scalar properties, and the mode that wrote it is gone, so a
+  // value holding ids of its own has to be put there the way that mode would have: a vertex row
+  // keyed "<labels>|<gid>" whose value is a property buffer, and a name for every id in it.
+  //
+  // The ids are chosen above anything the fixture used, so a key carried across unchanged names
+  // nothing at all rather than happening to name something.
+  static constexpr uint64_t kNestedGid = 900'001;
+  static constexpr uint64_t kNestedId = 900;
+  static constexpr uint64_t kInnerId = 901;
+  static constexpr uint64_t kDeepId = 902;
+  static constexpr uint64_t kLeafId = 903;
+
+  void WriteAVertexCarryingNestedProperties(const std::filesystem::path &data_directory) {
+    using memgraph::storage::PropertyId;
+    using memgraph::storage::PropertyValue;
+
+    {
+      memgraph::kvstore::KVStore names{data_directory / "rocksdb_id_name_mapper"};
+      ASSERT_TRUE(names.Put(std::to_string(kNestedId), "nested"));
+      ASSERT_TRUE(names.Put(std::to_string(kInnerId), "inner"));
+      ASSERT_TRUE(names.Put(std::to_string(kDeepId), "deep"));
+      ASSERT_TRUE(names.Put(std::to_string(kLeafId), "leaf"));
+    }
+
+    memgraph::storage::PropertyStore store;
+    ASSERT_TRUE(store.SetProperty(
+        PropertyId::FromUint(kNestedId),
+        PropertyValue(PropertyValue::map_t{{PropertyId::FromUint(kInnerId), PropertyValue(int64_t{7})}})));
+    ASSERT_TRUE(store.SetProperty(PropertyId::FromUint(kDeepId),
+                                  PropertyValue(PropertyValue::list_t{PropertyValue(PropertyValue::map_t{
+                                      {PropertyId::FromUint(kLeafId), PropertyValue(std::string{"x"})}})})));
+
+    memgraph::storage::RocksDBStorage on_disk;
+    on_disk.options_.create_if_missing = false;
+    on_disk.options_.comparator = new memgraph::storage::ComparatorWithU64TsImpl();
+    on_disk.options_.compression = rocksdb::kNoCompression;
+    on_disk.options_.wal_recovery_mode = rocksdb::WALRecoveryMode::kPointInTimeRecovery;
+    on_disk.options_.wal_dir = data_directory / "rocksdb_wal";
+    on_disk.options_.wal_compression = rocksdb::kNoCompression;
+
+    std::vector<rocksdb::ColumnFamilyDescriptor> families;
+    for (const auto *name : {"vertex", "edge", "default", "out_edges", "in_edges"}) {
+      families.emplace_back(name, on_disk.options_);
+    }
+
+    std::vector<rocksdb::ColumnFamilyHandle *> handles;
+    auto status = rocksdb::TransactionDB::Open(on_disk.options_,
+                                               rocksdb::TransactionDBOptions(),
+                                               (data_directory / "rocksdb_main_storage").string(),
+                                               families,
+                                               &handles,
+                                               &on_disk.db_);
+    ASSERT_TRUE(status.ok()) << status.ToString();
+
+    const auto timestamp = memgraph::utils::StringTimestamp(1'000'000);
+    status = on_disk.db_->Put(rocksdb::WriteOptions(),
+                              handles.front(),
+                              "|" + memgraph::storage::Gid::FromUint(kNestedGid).ToString(),
+                              rocksdb::Slice{timestamp},
+                              store.StringBuffer());
+    EXPECT_TRUE(status.ok()) << status.ToString();
+
+    for (auto *handle : handles) on_disk.db_->DestroyColumnFamilyHandle(handle);
+  }
 };
+
+// A property value holds ids of its own: a map keys its entries by property ids, and a list can
+// hold maps. Those ids are the on-disk database's, so a value stored unchanged keys its entries by
+// whatever the receiving mapper has since given those numbers, which is a different name or no
+// name at all.
+TEST_F(FrozenFixtureTest, ReadsTheKeysInsideAPropertyValueUnderTheirOwnNames) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+  WriteAVertexCarryingNestedProperties(data_directory);
+
+  memgraph::storage::Config in_memory_config{};
+  in_memory_config.durability.storage_directory = working_directory / "in_memory";
+  memgraph::storage::InMemoryStorage mem{in_memory_config};
+  ASSERT_EQ(memgraph::storage::disk_migration::ImportGraph(data_directory, mem).vertices, 4);
+
+  auto acc = mem.Access(memgraph::storage::READ);
+  auto vertex = acc->FindVertex(memgraph::storage::Gid::FromUint(kNestedGid), View::NEW);
+  ASSERT_TRUE(vertex.has_value());
+  auto properties = vertex->Properties(View::NEW);
+  ASSERT_TRUE(properties.has_value());
+
+  std::map<std::string, PropertyValue> by_name;
+  for (const auto &[id, value] : *properties) by_name.emplace(acc->PropertyToName(id), value);
+
+  ASSERT_TRUE(by_name.contains("nested"));
+  const auto &nested = by_name["nested"];
+  ASSERT_TRUE(nested.IsMap());
+  ASSERT_EQ(nested.ValueMap().size(), 1U);
+  EXPECT_EQ(acc->PropertyToName(nested.ValueMap().begin()->first), "inner");
+  EXPECT_EQ(nested.ValueMap().begin()->second, PropertyValue(int64_t{7}));
+
+  ASSERT_TRUE(by_name.contains("deep"));
+  const auto &deep = by_name["deep"];
+  ASSERT_TRUE(deep.IsList());
+  ASSERT_EQ(deep.ValueList().size(), 1U);
+  ASSERT_TRUE(deep.ValueList().front().IsMap());
+  const auto &leaf = deep.ValueList().front().ValueMap();
+  ASSERT_EQ(leaf.size(), 1U);
+  EXPECT_EQ(acc->PropertyToName(leaf.begin()->first), "leaf") << "a map inside a list is reached the same way";
+  EXPECT_EQ(leaf.begin()->second, PropertyValue(std::string{"x"}));
+}
 
 TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
   const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
@@ -282,6 +392,7 @@ TEST_F(FrozenFixtureTest, FinishesTheSchemaWhenAnEarlierStartupCommittedOnlyTheG
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value()) << "a graph an earlier startup committed must not stop this one";
@@ -308,6 +419,7 @@ TEST_F(FrozenFixtureTest, FinishesAnArchiveAnEarlierStartupLeftPartlyDone) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());
@@ -328,6 +440,7 @@ TEST(OnDiskImport, AFailedMigrationLeavesTheDataToBeFoundAgain) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, root);
+  config.durability.recover_on_startup = true;
   bool refused = false;
   try {
     memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
@@ -386,6 +499,85 @@ TEST_F(FrozenFixtureTest, RefusesToImportOnTopOfAGraphThatIsAlreadyThere) {
   EXPECT_THROW(memgraph::storage::disk_migration::ImportGraph(data_directory, mem), memgraph::utils::BasicException);
 }
 
+// Refusing has to leave the data directory as it was found. A migration recorded as started and
+// then refused reads, on the next startup, as one an earlier startup imported and did not record:
+// the recovered graph is taken for the imported one, and the on-disk data is archived unread.
+TEST_F(FrozenFixtureTest, RefusingAnImportLeavesNothingBehindThatWouldSkipItNextTime) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  // An earlier in-memory life of this data directory, which recovery replays before the import.
+  {
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, data_directory);
+    memgraph::storage::InMemoryStorage mem{config};
+    {
+      auto acc = mem.Access(memgraph::storage::WRITE);
+      acc->CreateVertex();
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    ASSERT_TRUE(mem.CreateSnapshot(true, "an earlier in-memory life").has_value());
+  }
+
+  const auto open_over_it = [&data_directory] {
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, data_directory);
+    config.durability.recover_on_startup = true;
+    memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+    auto db_acc = gatekeeper.access();
+  };
+
+  EXPECT_THROW(open_over_it(), memgraph::utils::BasicException);
+  EXPECT_FALSE(memgraph::storage::disk_migration::MigrationUnderway(data_directory))
+      << "a migration that never began must not be recorded as underway";
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory))
+      << "and the on-disk data must still be where the next attempt looks";
+
+  EXPECT_THROW(open_over_it(), memgraph::utils::BasicException)
+      << "the second startup must refuse for the same reason, not archive the data unread";
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory));
+}
+
+// Removing the marker is how a finished migration was recorded, so a removal that fails leaves a
+// finished migration looking owed. Every later startup then redefines the schema the operator has
+// since changed, and one that finds the graph emptied imports the archive over it again.
+TEST_F(FrozenFixtureTest, DoesNotRunAgainOnceTheMigrationHasFinished) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  const auto open_over_it = [&data_directory](auto &&use) {
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, data_directory);
+    config.durability.recover_on_startup = true;
+    config.durability.snapshot_on_exit = true;
+    memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+    auto db_acc = gatekeeper.access();
+    ASSERT_TRUE(db_acc.has_value());
+    use(*db_acc->get()->storage());
+  };
+
+  open_over_it([](memgraph::storage::Storage &storage) {
+    auto acc = storage.UniqueAccess();
+    ASSERT_TRUE(acc->DropIndex(acc->NameToLabel("Person")).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  });
+
+  // What a removal that failed leaves behind.
+  const auto marker = data_directory / memgraph::storage::disk_migration::kArchiveDirectory /
+                      memgraph::storage::disk_migration::kIncompleteMarker;
+  std::ofstream{marker} << "a marker that could not be removed\n";
+  ASSERT_TRUE(std::filesystem::exists(marker));
+
+  open_over_it([](memgraph::storage::Storage &storage) {
+    auto acc = storage.Access(memgraph::storage::READ);
+    EXPECT_TRUE(acc->ListAllIndices().label.empty()) << "a finished migration must not define the schema again";
+    size_t vertices = 0;
+    for (auto vertex : acc->Vertices(View::NEW)) {
+      (void)vertex;
+      ++vertices;
+    }
+    EXPECT_EQ(vertices, 3) << "nor import the archive a second time";
+  });
+}
+
 // A startup killed after the archive but before the import committed leaves the data in the
 // archive and nothing in the data directory to find. The marker is what the next startup reads to
 // know the migration is owed, and it finishes it rather than coming up empty.
@@ -401,6 +593,7 @@ TEST_F(FrozenFixtureTest, ResumesAMigrationAnEarlierStartupDidNotFinish) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());
@@ -433,6 +626,7 @@ TEST_F(FrozenFixtureTest, LeavesTheDataAloneWhenMigrationIsTurnedOff) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());
@@ -449,6 +643,31 @@ TEST_F(FrozenFixtureTest, LeavesTheDataAloneWhenMigrationIsTurnedOff) {
       << "a migration that was never started must not look interrupted";
 }
 
+// The import is safe to archive the original behind only because it is made durable. An instance
+// that does not read its durability back gets the graph for one run and an empty database after
+// it, and nothing looks at the archive again. The data is left where it is instead.
+TEST_F(FrozenFixtureTest, LeavesTheDataAloneWhenRecoveryIsTurnedOff) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  memgraph::storage::Config config{};
+  memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = false;
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+  auto db_acc = gatekeeper.access();
+  ASSERT_TRUE(db_acc.has_value());
+
+  auto acc = db_acc->get()->storage()->Access(memgraph::storage::READ);
+  size_t vertices = 0;
+  for (auto vertex : acc->Vertices(View::NEW)) {
+    (void)vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 0) << "nothing was read in";
+  EXPECT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(data_directory)) << "and nothing was moved";
+  EXPECT_FALSE(memgraph::storage::disk_migration::MigrationUnderway(data_directory))
+      << "a migration that was never started must not look interrupted";
+}
+
 // The archive is kept for the operator, not served, so what the database reports using on disk is
 // what its own in-memory durability occupies. Counting the archive would report a migrated
 // database as holding the whole dataset twice.
@@ -457,6 +676,7 @@ TEST_F(FrozenFixtureTest, ReportedDiskUsageLeavesOutTheArchive) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());
@@ -477,6 +697,7 @@ TEST_F(FrozenFixtureTest, ADatabaseOpeningOverItMigratesAndArchivesIt) {
 
   memgraph::storage::Config config{};
   memgraph::storage::UpdatePaths(config, data_directory);
+  config.durability.recover_on_startup = true;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
   auto db_acc = gatekeeper.access();
   ASSERT_TRUE(db_acc.has_value());

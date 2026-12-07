@@ -21,7 +21,11 @@ class InMemoryStorage;
 }  // namespace memgraph::storage
 
 // Reads a graph left behind by the withdrawn on-disk storage mode so it can be served from memory.
-// Read-only: the RocksDB directories are never written to.
+//
+// Nothing here writes to that graph, but reading it opens the RocksDB directories the way that
+// mode did, and RocksDB recovers as it opens: the write-ahead log is folded into the table files
+// and the manifest is rewritten. What is archived afterwards is the database RocksDB recovered,
+// not the bytes that were there. An operator who wants those copies the directories first.
 //
 // Every function here takes a directory holding the on-disk layout. The on-disk mode kept its
 // directories directly inside the data directory under fixed names, so they are derived rather than
@@ -69,7 +73,20 @@ bool MigrationUnderway(const std::filesystem::path &data_directory);
 void BeginMigration(const std::filesystem::path &data_directory);
 
 /// Records that one finished, and is the step that makes it so.
+///
+/// @throw utils::BasicException if that cannot be recorded. A migration whose completion went
+/// unrecorded reads as one still owed, and every later startup then defines the schema again over
+/// whatever the operator has since changed.
 void EndMigration(const std::filesystem::path &data_directory);
+
+/// Refuses a storage that already holds a graph of its own, which cannot be migrated into.
+///
+/// Separate from the import so a caller can ask before it records a migration as started: a
+/// migration marked and then refused reads, next time, as one that imported the graph already
+/// there and did not get to record it.
+///
+/// @throw utils::BasicException naming what the storage holds.
+void RefuseAStorageThatAlreadyHoldsAGraph(const std::filesystem::path &source_directory, InMemoryStorage &storage);
 
 /// Replays the graph under `source_directory` into `storage`, preserving vertex and edge gids.
 ///
@@ -112,5 +129,11 @@ constexpr std::string_view kArchiveDirectory = "migrated_on_disk_storage";
 /// Inside the archive rather than beside it, so that everything a migration leaves in the data
 /// directory is the one directory callers already leave out of what the database owns.
 constexpr std::string_view kIncompleteMarker = ".incomplete";
+
+/// Completion is recorded by writing this, not by removing `kIncompleteMarker`: a removal that
+/// fails leaves a finished migration looking owed, and there is nothing left to say otherwise.
+/// With both present the migration is done, which is what an interruption between the two steps
+/// leaves behind.
+constexpr std::string_view kCompletedMarker = ".migrated";
 
 }  // namespace memgraph::storage::disk_migration

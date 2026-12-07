@@ -122,7 +122,8 @@ class PersistedNames {
 /// The timestamp comparator and point-in-time WAL recovery are both load-bearing: without the
 /// comparator every read misses, and without the recovery mode writes that never left the WAL are
 /// lost. Both are reproduced here rather than approximated with a read-only open, which would have
-/// to replay the WAL itself to be trusted. Nothing is written back.
+/// to replay the WAL itself to be trusted. Nothing here writes to the database, but opening it
+/// this way lets RocksDB recover it as it always does, which rewrites the directory.
 class OnDiskDatabase {
  public:
   explicit OnDiskDatabase(const OnDiskDirectories &directories) : main_storage_{directories.MainStorage()} {
@@ -259,6 +260,33 @@ void ImportSchemaFrom(const OnDiskDirectories &directories, InMemoryStorage &sto
     });
   }
 
+  // Stored as "<name>,<label id>,<property id>,..." for however many properties the index spans.
+  // Dropping one never removed its entry, because the removal matched the whole entry against the
+  // index name alone, so what is recorded is every text index the database ever had. Recreating
+  // them would bring back the dropped ones, and an index over a licensed feature is not something
+  // to recreate on the operator's behalf regardless, so each is reported and left out.
+  for (const auto &entry : metadata.LoadTextIndexInfoIfExists().value_or(std::vector<std::string>{})) {
+    const auto parts = utils::Split(entry, ",");
+    const auto label = parts.size() >= 3 ? names.TryGet(parts[1]) : std::nullopt;
+    if (!label) {
+      spdlog::warn("Migrating the on-disk database: dropping a text index the on-disk storage mode recorded as '{}'.",
+                   entry);
+      continue;
+    }
+    std::vector<std::string> properties;
+    for (const auto &property : std::span{parts}.subspan(2)) {
+      properties.push_back(names.TryGet(property).value_or(property));
+    }
+    spdlog::warn(
+        "Migrating the on-disk database: dropping the text index '{}'. Recreate it with CREATE TEXT INDEX {} ON "
+        ":{}({}), if it is one you still want: the on-disk mode did not record text indexes being dropped, so this "
+        "may be one that was.",
+        parts[0],
+        parts[0],
+        *label,
+        utils::Join(properties, ", "));
+  }
+
   for (const auto &entry : metadata.LoadExistenceConstraintInfoIfExists().value_or(std::vector<std::string>{})) {
     const auto parts = utils::Split(entry, ",");
     in_own_transaction([&](Storage::Accessor &acc) {
@@ -313,8 +341,31 @@ bool MigrationUnderway(const std::filesystem::path &data_directory) {
   // stopping the database from opening. A migration that was underway is found on a later startup
   // once whatever made the directory unreadable is dealt with.
   std::error_code ignored;
-  return std::filesystem::exists(data_directory / kArchiveDirectory / kIncompleteMarker, ignored);
+  const auto archive = data_directory / kArchiveDirectory;
+  return std::filesystem::exists(archive / kIncompleteMarker, ignored) &&
+         !std::filesystem::exists(archive / kCompletedMarker, ignored);
 }
+
+namespace {
+
+/// Writes a marker, checking every step. One that was not written, or was written and left in the
+/// page cache, records nothing a crash will find, and a migration nothing can tell the state of is
+/// the one outcome with no way back.
+void WriteMarker(const std::filesystem::path &marker, std::string_view text, std::string_view refusal) {
+  const auto refuse = [&](std::string_view step) {
+    throw utils::BasicException("{}: cannot {} '{}'.", refusal, step, marker.string());
+  };
+
+  utils::OutputFile file;
+  // Checked before anything is written: writing to a file that was never opened asserts, which
+  // would take the process down in place of the refusal this reports.
+  if (!file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING).has_value()) refuse("create");
+  if (!file.Write(text).has_value()) refuse("write");
+  if (!file.Sync().has_value()) refuse("flush");
+  file.Close();
+}
+
+}  // namespace
 
 void BeginMigration(const std::filesystem::path &data_directory) {
   const auto archive = data_directory / kArchiveDirectory;
@@ -325,35 +376,39 @@ void BeginMigration(const std::filesystem::path &data_directory) {
         "Cannot start migrating the on-disk database: cannot create '{}': {}", archive.string(), error.message());
   }
 
-  // Every step is checked: a marker that was not written, or was written and not flushed, leaves a
-  // migration nothing can tell was interrupted, which is the one outcome with no way back.
-  const auto marker = archive / kIncompleteMarker;
-  const auto refuse = [&marker](std::string_view step) {
-    throw utils::BasicException("Cannot start migrating the on-disk database: cannot {} '{}'.", step, marker.string());
-  };
-
-  utils::OutputFile file;
-  // Checked before anything is written: writing to a file that was never opened asserts, which
-  // would take the process down in place of the refusal this reports.
-  if (!file.Open(marker, utils::OutputFile::Mode::OVERWRITE_EXISTING).has_value()) refuse("create");
-  if (!file.Write("A migration out of the withdrawn on-disk storage mode is underway. While this file is here the "
-                  "directories "
-                  "beside it hold the only copy of that data, and the database will resume the migration when it next "
-                  "starts.\n")
-           .has_value()) {
-    refuse("write");
+  // An earlier migration of this data directory recorded itself finished here. Left in place, it
+  // would say this one finished too, the moment this one is interrupted.
+  const auto completed = archive / kCompletedMarker;
+  std::filesystem::remove(completed, error);
+  if (error) {
+    throw utils::BasicException(
+        "Cannot start migrating the on-disk database: cannot remove '{}': {}", completed.string(), error.message());
   }
-  if (!file.Sync().has_value()) refuse("flush");
-  file.Close();
+
+  WriteMarker(archive / kIncompleteMarker,
+              "A migration out of the withdrawn on-disk storage mode is underway. While this file is here with no "
+              "'.migrated' beside it, the directories here hold the only copy of that data, and the database will "
+              "resume the migration when it next starts.\n",
+              "Cannot start migrating the on-disk database");
 }
 
 void EndMigration(const std::filesystem::path &data_directory) {
-  const auto marker = data_directory / kArchiveDirectory / kIncompleteMarker;
+  const auto archive = data_directory / kArchiveDirectory;
+  // Finishing is recorded by writing this rather than by removing the other, and in that order: a
+  // removal that fails leaves a finished migration looking owed, with nothing left to say
+  // otherwise, and every later startup then defines the schema again over whatever the operator
+  // has changed since.
+  WriteMarker(archive / kCompletedMarker,
+              "The migration out of the withdrawn on-disk storage mode finished. The directories here are what that "
+              "mode left behind, kept because nothing reads the format any more. The database does not read them "
+              "again.\n",
+              "Cannot record the on-disk migration as finished");
+
+  const auto marker = archive / kIncompleteMarker;
   std::error_code error;
   std::filesystem::remove(marker, error);
   if (error) {
-    // The graph is committed and the directories are archived, so the migration is done whatever
-    // happens to the marker. Left behind, it only costs the next startup a look at an empty graph.
+    // Completion is recorded beside it, so removing this one only tidies up.
     spdlog::warn("Cannot remove '{}': {}. Remove it by hand.", marker.string(), error.message());
   }
 }
@@ -393,37 +448,63 @@ void Restore(const std::filesystem::path &archive_directory, const std::filesyst
   }
 }
 
+void RefuseAStorageThatAlreadyHoldsAGraph(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
+  // The gids come from the on-disk graph, so a target that already holds one would be merged with
+  // it, and only a gid that happens to be taken would say so. The on-disk mode wrote no snapshots
+  // or WAL of its own, so a target holding a graph means the data directory also carries in-memory
+  // durability from an earlier life, and which of the two the operator wants is not ours to guess.
+  auto accessor = storage.Access(READ);
+  const auto vertices = accessor->ApproximateVertexCount();
+  const auto edges = accessor->ApproximateEdgeCount();
+  if (vertices == 0 && edges == 0) return;
+
+  throw utils::BasicException(
+      "Cannot migrate the on-disk database at '{}': the database already holds {} vertices and {} edges recovered "
+      "from its own snapshots or WAL, and merging the two would invent a graph that never existed. Move either the "
+      "on-disk directories or the snapshot and WAL directories aside, then restart.",
+      source_directory.string(),
+      vertices,
+      edges);
+}
+
 ImportedGraph ImportGraph(const std::filesystem::path &source_directory, InMemoryStorage &storage) {
   ImportedGraph imported;
+
+  RefuseAStorageThatAlreadyHoldsAGraph(source_directory, storage);
 
   auto accessor = storage.UniqueAccess();
   // CreateVertexEx is how replication applies a graph whose gids were chosen elsewhere; it is
   // exposed on this accessor alone. The cast matches how the replication handlers reach it.
   auto *acc = static_cast<ReplicationAccessor *>(accessor.get());
 
-  // The gids come from the on-disk graph, so a target that already holds one would be merged with
-  // it, and only a gid that happens to be taken would say so. The on-disk mode wrote no snapshots
-  // or WAL of its own, so a target holding a graph means the data directory also carries in-memory
-  // durability from an earlier life, and which of the two the operator wants is not ours to guess.
-  if (const auto vertices = accessor->ApproximateVertexCount(), edges = accessor->ApproximateEdgeCount();
-      vertices != 0 || edges != 0) {
-    throw utils::BasicException(
-        "Cannot migrate the on-disk database at '{}': the database already holds {} vertices and {} edges recovered "
-        "from its own snapshots or WAL, and merging the two would invent a graph that never existed. Move either the "
-        "on-disk directories or the snapshot and WAL directories aside, then restart.",
-        source_directory.string(),
-        vertices,
-        edges);
-  }
-
   const OnDiskDirectories directories{source_directory};
   const OnDiskDatabase on_disk{directories};
   const PersistedNames names{directories.IdNameMapper()};
 
+  const auto property_of = [&](PropertyId stored) { return acc->NameToProperty(names[stored.ToString()]); };
+
+  // A value carries ids of its own: a map keys its entries by property ids, and a list can hold
+  // maps. Those ids mean what the on-disk mapper said they meant, so one stored as it was found
+  // keys its entry by whatever name the receiving mapper has given that number.
+  const auto remap = [&property_of](this auto const &self, const PropertyValue &value) -> PropertyValue {
+    if (value.IsList()) {
+      PropertyValue::list_t list;
+      list.reserve(value.ValueList().size());
+      for (const auto &element : value.ValueList()) list.push_back(self(element));
+      return PropertyValue{std::move(list)};
+    }
+    if (value.IsMap()) {
+      PropertyValue::map_t map;
+      map.reserve(value.ValueMap().size());
+      for (const auto &[key, element] : value.ValueMap()) map.emplace(property_of(key), self(element));
+      return PropertyValue{std::move(map)};
+    }
+    return value;
+  };
+
   const auto set_properties = [&](auto &element, std::string_view buffer) {
     for (const auto &[property_id, value] : PropertyStore::CreateFromBuffer(buffer).Properties()) {
-      const auto property = acc->NameToProperty(names[property_id.ToString()]);
-      if (!element.SetProperty(property, value).has_value()) {
+      if (!element.SetProperty(property_of(property_id), remap(value)).has_value()) {
         throw utils::BasicException("Cannot migrate the on-disk database: failed to set a property.");
       }
     }

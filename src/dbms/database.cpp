@@ -196,7 +196,18 @@ Database::Database(storage::Config config)
     const auto archive = data_directory / migration::kArchiveDirectory;
     const bool waiting = migration::HasOnDiskGraph(data_directory);
     const bool underway = migration::MigrationUnderway(data_directory);
-    const bool migrate = (waiting || underway) && FLAGS_storage_migrate_from_on_disk;
+    const bool anything_to_migrate = waiting || underway;
+
+    // Both refusals leave the directories where they are, so a startup that allows the migration
+    // still finds them. Durability is what makes archiving the originals safe, and an instance
+    // that does not read its own durability back would hold the graph for one run and come up
+    // empty after it, with nothing looking at the archive again.
+    const std::string_view refusal =
+        !FLAGS_storage_migrate_from_on_disk ? "--storage-migrate-from-on-disk is false"
+        : !config.durability.recover_on_startup
+            ? "--data-recovery-on-startup is false, and a graph read into memory under it would not survive a restart"
+            : std::string_view{};
+    const bool migrate = anything_to_migrate && refusal.empty();
 
     if (migrate) {
       config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
@@ -209,12 +220,13 @@ Database::Database(storage::Config config)
                                            db_arena_.get(),
                                            &db_embedding_memory_tracker_);
 
-    if (waiting && !FLAGS_storage_migrate_from_on_disk) {
+    if (anything_to_migrate && !migrate) {
       spdlog::warn(
           "Database '{}' holds data written by the on-disk storage mode, which has been removed, and is coming up "
-          "without it because --storage-migrate-from-on-disk is false. The files are untouched at '{}' and will be "
-          "read in on the first startup that allows it.",
+          "without it because {}. The files are untouched at '{}' and will be read in on the first startup that "
+          "allows it.",
           storage_->name(),
+          refusal,
           data_directory.string());
     } else if (migrate) {
       auto &in_memory = static_cast<storage::InMemoryStorage &>(*storage_);
@@ -230,7 +242,13 @@ Database::Database(storage::Config config)
 
       // A graph already here with no migration underway is the one case that cannot be resolved:
       // the on-disk mode wrote no snapshots or WAL, so it was recovered from durability belonging
-      // to an earlier in-memory life of this directory, and Import refuses to merge the two.
+      // to an earlier in-memory life of this directory, and the two must not be merged. Refused
+      // before anything is recorded or moved, because a migration marked as started and then
+      // refused reads, next time, as one that imported this graph and did not get to say so.
+      if (!underway) migration::RefuseAStorageThatAlreadyHoldsAGraph(data_directory, in_memory);
+
+      // With a migration underway, a graph here is the one its import committed, and what is left
+      // to do is the schema.
       const bool imported_already = underway && in_memory.Access(storage::READ)->ApproximateVertexCount() != 0;
 
       if (!underway) migration::BeginMigration(data_directory);
@@ -265,15 +283,15 @@ Database::Database(storage::Config config)
       if (imported_already) {
         spdlog::warn(
             "Database '{}' finished a migration out of the on-disk storage mode that an earlier startup had read in "
-            "but not recorded as done. The graph was already there; the original files have been kept, unread, at "
-            "'{}'.",
+            "but not recorded as done. The graph was already there. The files that mode wrote are kept at '{}', as "
+            "RocksDB recovered them when they were read, and are not read again.",
             in_memory.name(),
             archive.string());
       } else {
         spdlog::warn(
             "Database '{}' held data written by the on-disk storage mode, which has been removed. Its {} vertices and "
-            "{} edges now live in memory and are served as IN_MEMORY_TRANSACTIONAL. The original files have been kept, "
-            "unread, at '{}'.",
+            "{} edges now live in memory and are served as IN_MEMORY_TRANSACTIONAL. The files that mode wrote are "
+            "kept at '{}', as RocksDB recovered them when they were read, and are not read again.",
             in_memory.name(),
             imported.vertices,
             imported.edges,

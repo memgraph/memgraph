@@ -81,6 +81,10 @@ std::optional<std::vector<std::string>> DurableMetadata::LoadLabelPropertyIndexI
   return LoadInfoFromAuxiliaryStorages(kLabelPropertyIndexStr);
 }
 
+std::optional<std::vector<std::string>> DurableMetadata::LoadTextIndexInfoIfExists() const {
+  return LoadInfoFromAuxiliaryStorages(kTextIndexStr);
+}
+
 std::optional<std::vector<std::string>> DurableMetadata::LoadExistenceConstraintInfoIfExists() const {
   return LoadInfoFromAuxiliaryStorages(kExistenceConstraintsStr);
 }
