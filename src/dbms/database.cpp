@@ -220,7 +220,19 @@ Database::Database(storage::Config config)
                                            db_arena_.get(),
                                            &db_embedding_memory_tracker_);
 
-    if (anything_to_migrate && !migrate) {
+    if (underway && !migrate) {
+      // The escape hatch out of a migration that keeps failing, so it has to leave the migration
+      // exactly as it found it. What the database serves here is whatever that migration had
+      // committed, which can be its graph without the indexes and constraints that go with it.
+      spdlog::warn(
+          "Database '{}' is coming up in the middle of a migration out of the on-disk storage mode, which is not "
+          "being finished because {}. What it holds is whatever that migration committed, which may be a graph "
+          "without the indexes and constraints the on-disk database had. The on-disk files are at '{}', and the "
+          "first startup that allows the migration finishes it.",
+          storage_->name(),
+          refusal,
+          (data_directory / migration::kArchiveDirectory).string());
+    } else if (anything_to_migrate && !migrate) {
       spdlog::warn(
           "Database '{}' holds data written by the on-disk storage mode, which has been removed, and is coming up "
           "without it because {}. The files are untouched at '{}' and will be read in on the first startup that "

@@ -668,6 +668,40 @@ TEST_F(FrozenFixtureTest, LeavesTheDataAloneWhenRecoveryIsTurnedOff) {
       << "a migration that was never started must not look interrupted";
 }
 
+// Turning the migration off is the way out of one that keeps failing, so it has to leave the
+// migration where it stands. Clearing the marker or moving the archive back would turn the escape
+// hatch into the thing that loses the data.
+TEST_F(FrozenFixtureTest, TurningMigrationOffLeavesOneAlreadyUnderwayWhereItStands) {
+  const auto data_directory = DataDirectoryHoldingACopyOfTheFixture();
+
+  // Marked and archived, with nothing imported: an interrupted startup.
+  memgraph::storage::disk_migration::BeginMigration(data_directory);
+  const auto archive = memgraph::storage::disk_migration::Archive(data_directory);
+  ASSERT_TRUE(memgraph::storage::disk_migration::MigrationUnderway(data_directory));
+
+  const bool previous = FLAGS_storage_migrate_from_on_disk;
+  FLAGS_storage_migrate_from_on_disk = false;
+
+  struct Restore {
+    bool to;
+
+    ~Restore() { FLAGS_storage_migrate_from_on_disk = to; }
+  } const restore{previous};
+
+  {
+    memgraph::storage::Config config{};
+    memgraph::storage::UpdatePaths(config, data_directory);
+    config.durability.recover_on_startup = true;
+    memgraph::utils::Gatekeeper<memgraph::dbms::Database> gatekeeper{config};
+    auto db_acc = gatekeeper.access();
+    ASSERT_TRUE(db_acc.has_value());
+  }
+
+  EXPECT_TRUE(memgraph::storage::disk_migration::MigrationUnderway(data_directory))
+      << "the migration must still be owed";
+  EXPECT_TRUE(std::filesystem::exists(archive / "rocksdb_main_storage")) << "and its data must still be in the archive";
+}
+
 // The archive is kept for the operator, not served, so what the database reports using on disk is
 // what its own in-memory durability occupies. Counting the archive would report a migrated
 // database as holding the whole dataset twice.
