@@ -181,10 +181,7 @@ namespace impl {
 struct ScanMayMeetWritesChecker : ReadWriteTypeChecker {
   using ReadWriteTypeChecker::PreVisit;
 
-  bool PreVisit(PeriodicCommit & /*op*/) override { return RenewsTheSnapshot(); }
-
- private:
-  bool RenewsTheSnapshot() {
+  bool PreVisit(PeriodicCommit & /*op*/) override {
     UpdateType(RWType::RW);
     return false;
   }
@@ -200,13 +197,6 @@ bool CanSeekBesideLabelDisjunction(LogicalOperator &root, TDbAccessor *db) {
   return checker.type == ReadWriteTypeChecker::RWType::NONE || checker.type == ReadWriteTypeChecker::RWType::R;
 }
 
-/// How a rewriter may seek beside a label disjunction: set once per query, copied into every branch rewriter.
-struct SeekPolicy {
-  bool allow_or_label_property_seek{false};
-  // USING PARALLEL EXECUTION: unlike the rewriter's parallel_execution, it stays true in branches.
-  bool parallel_query{false};
-};
-
 struct HashPair {
   template <class T1, class T2>
   std::size_t operator()(const std::pair<T1, T2> &pair) const {
@@ -219,7 +209,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
  public:
   IndexLookupRewriter(SymbolTable *symbol_table, AstStorage *ast_storage, TDbAccessor *db, IndexHints index_hints,
                       const Parameters &parameters, bool parallel_execution = false,
-                      std::unordered_set<Symbol> inherited_bound_symbols = {}, SeekPolicy seek_policy = {})
+                      std::unordered_set<Symbol> inherited_bound_symbols = {}, bool or_seek_allowed = false)
       : symbol_table_(symbol_table),
         ast_storage_(ast_storage),
         db_(db),
@@ -227,7 +217,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         parameters_(parameters),
         order_by_eliminator_(db, prev_ops_, parallel_execution),
         inherited_bound_symbols_(std::move(inherited_bound_symbols)),
-        seek_policy_(seek_policy) {}
+        or_seek_allowed_(or_seek_allowed) {}
 
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
@@ -980,7 +970,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Enclosing scope's symbols: live on the frame, but not produced by this branch, so they must stay
   // out of the plan - ModifiedSymbols has consumers that read it as "produced by this subtree".
   std::unordered_set<Symbol> const inherited_bound_symbols_;
-  SeekPolicy const seek_policy_;
+  // Whether this query may seek beside a label disjunction: set once per query, copied into every branch rewriter.
+  bool const or_seek_allowed_;
 
   struct LabelPropertyIndex {
     LabelIx label;
@@ -1050,7 +1041,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   void RewriteBranch(std::shared_ptr<LogicalOperator> *branch, std::unordered_set<Symbol> inherited = {}) {
     inherited.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
     IndexLookupRewriter<TDbAccessor> rewriter(
-        symbol_table_, ast_storage_, db_, index_hints_, parameters_, false, std::move(inherited), seek_policy_);
+        symbol_table_, ast_storage_, db_, index_hints_, parameters_, false, std::move(inherited), or_seek_allowed_);
     (*branch)->Accept(rewriter);
     if (rewriter.new_root_) {
       *branch = rewriter.new_root_;
@@ -1528,56 +1519,33 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return best_group;
   }
 
-  // The scan FindBestScanByIndex builds without the seek: the best label scan, else the OR-group union, either
-  // replaced by a vertex-property scan of vertex_prop_count rows when that is cheaper.
-  struct ScanWithoutSeek {
-    const Symbol &symbol;
-    const std::unordered_set<Symbol> &bound_symbols;
-    const std::unordered_set<LabelIx> &labels;
-    const std::vector<std::vector<LabelIx>> &or_labels;
-    std::optional<int64_t> vertex_prop_count;
-  };
-
-  // Beside a label disjunction an unhinted seek can be vetoed; a seek that is not must beat the scan without it.
-  bool SeekBeatsScanWithoutIt(const LabelPropertyIndex &seek, const ScanWithoutSeek &scan, bool meets_expansion) {
-    int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, GetLabel(seek.label), seek.properties) ? 1 : 0;
-    if (seek_hints == 0 && SeekIsVetoed(seek, meets_expansion)) return false;
-    return SeekCostsLess(seek, seek_hints, scan);
-  }
-
-  // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
-  // A parallel IN seek builds index chunks and hands them to every worker once per list element.
-  bool SeekIsVetoed(const LabelPropertyIndex &seek, bool meets_expansion) const {
-    return meets_expansion ||
-           (seek_policy_.parallel_query && std::ranges::any_of(seek.filters, [](FilterInfo const &f) {
-              return f.property_filter->type_ == PropertyFilter::Type::IN;
-            }));
-  }
-
-  // Whether the seek costs less than the scan without it, or ties and narrows the index. More hints win first,
-  // as in FindBestIndexGroup.
-  bool SeekCostsLess(const LabelPropertyIndex &seek, int64_t seek_hints, const ScanWithoutSeek &scan) {
+  // Beside a label disjunction the seek must beat the scan taken without it: more hints first, as in
+  // FindBestIndexGroup, then fewer rows; on a tie only a narrowing seek wins, as IS NOT NULL reads every row.
+  bool OrSeekWins(const LabelPropertyIndex &seek, const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols,
+                  const std::unordered_set<LabelIx> &labels, const std::vector<std::vector<LabelIx>> &or_labels,
+                  std::optional<int64_t> vertex_prop_count) {
+    auto const seek_label = GetLabel(seek.label);
+    int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
+    // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
+    if (seek_hints == 0 && ExpansionMeetsNode(symbol)) return false;
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
-    int64_t const seek_count = db_->VerticesCount(GetLabel(seek.label), seek.properties);
-    // IS NOT NULL reads the whole index: on a tie it reads as many rows as the scan, each one dearer.
+    int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
     bool const narrows = !std::ranges::all_of(seek.filters, [](FilterInfo const &filter) {
       return filter.property_filter->type_ == PropertyFilter::Type::IS_NOT_NULL;
     });
-    auto const seek_wins = [&](int64_t hints, int64_t count) {
-      if (scan.vertex_prop_count && *scan.vertex_prop_count < count) count = *scan.vertex_prop_count;
-      if (seek_hints != hints) return seek_hints > hints;
-      return seek_count < count || (narrows && seek_count == count);
-    };
-    if (!scan.labels.empty()) {
-      if (auto const label = FindBestLabelIndex(scan.labels)) {
-        auto const label_id = GetLabel(*label);
-        return seek_wins(index_hints_.HasLabelIndex(db_, label_id) ? 1 : 0, db_->VerticesCount(label_id));
-      }
+    int64_t scan_hints = 0;
+    int64_t scan_count = std::numeric_limits<int64_t>::max();
+    // The seek's label is one of labels, so labels is never empty here.
+    if (auto const label = FindBestLabelIndex(labels)) {
+      scan_hints = index_hints_.HasLabelIndex(db_, GetLabel(*label)) ? 1 : 0;
+      scan_count = db_->VerticesCount(GetLabel(*label));
+    } else if (auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels); !group.indices.empty()) {
+      scan_hints = group.num_of_index_hints;
+      scan_count = group.vertex_count;
     }
-    auto const group = FindBestIndexGroup(scan.symbol, scan.bound_symbols, scan.or_labels);
-    if (!group.indices.empty()) return seek_wins(group.num_of_index_hints, group.vertex_count);
-    // No label or group index to scan: seek_wins folds in the vertex-property scan, else the scan reads every vertex.
-    return seek_wins(0, std::numeric_limits<int64_t>::max());
+    if (vertex_prop_count) scan_count = std::min(scan_count, *vertex_prop_count);
+    if (seek_hints != scan_hints) return seek_hints > scan_hints;
+    return seek_count < scan_count || (narrows && seek_count == scan_count);
   }
 
   // Whether an expansion of this query part starts or ends at the node: the variable-start planner may have
@@ -2069,17 +2037,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         // Use label+property index if we satisfy max_vertex_count.
         (!max_vertex_count || *max_vertex_count >= found_index->vertex_count) &&
         (or_labels.empty() ||
-         (seek_policy_.allow_or_label_property_seek &&
-          SeekBeatsScanWithoutIt(
-              *found_index,
-              ScanWithoutSeek{.symbol = node_symbol,
-                              .bound_symbols = bound_symbols,
-                              .labels = labels,
-                              .or_labels = or_labels,
-                              .vertex_prop_count = vertex_prop_result
-                                                       ? std::optional{vertex_prop_result->estimated_count}
-                                                       : std::nullopt},
-              ExpansionMeetsNode(node_symbol))))) {
+         (or_seek_allowed_ &&
+          OrSeekWins(*found_index,
+                     node_symbol,
+                     bound_symbols,
+                     labels,
+                     or_labels,
+                     vertex_prop_result ? std::optional{vertex_prop_result->estimated_count} : std::nullopt)))) {
       // When a selected filter is IS_NOT_NULL but a string predicate (CONTAINS/ENDS_WITH/REGEX)
       // exists for the same property, upgrade to the string predicate. Both scan the same index
       // range, but the string predicate attaches a ValuePredicate enabling index skip scan.
@@ -2277,13 +2241,10 @@ std::unique_ptr<LogicalOperator> RewriteWithIndexLookup(std::unique_ptr<LogicalO
                                                         SymbolTable *symbol_table, AstStorage *ast_storage,
                                                         TDbAccessor *db, IndexHints index_hints,
                                                         const Parameters &parameters, bool parallel_execution = false) {
-  auto const seek_policy =
-      // Parallel execution keeps the label scan: a parallel seek builds index chunks once per IN element.
-      impl::SeekPolicy{
-          .allow_or_label_property_seek = !parallel_execution && impl::CanSeekBesideLabelDisjunction(*root_op, db),
-          .parallel_query = parallel_execution};
+  // Parallel execution keeps the label scan: a parallel seek builds index chunks once per IN element.
+  bool const or_seek_allowed = !parallel_execution && impl::CanSeekBesideLabelDisjunction(*root_op, db);
   impl::IndexLookupRewriter<TDbAccessor> rewriter(
-      symbol_table, ast_storage, db, index_hints, parameters, parallel_execution, {}, seek_policy);
+      symbol_table, ast_storage, db, index_hints, parameters, parallel_execution, {}, or_seek_allowed);
   root_op->Accept(rewriter);
   if (rewriter.new_root_) {
     // The root operator was removed (e.g., OrderBy elimination or Filter removal).
