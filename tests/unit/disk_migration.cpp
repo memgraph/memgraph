@@ -12,6 +12,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -40,12 +41,20 @@ using memgraph::storage::Gid;
 using memgraph::storage::PropertyValue;
 using memgraph::storage::View;
 
+// A fixed path under the temporary directory belongs to every process running this binary at once,
+// and two of them part-way through the same directory take each other's files away. Naming them
+// after the process keeps each run's to itself.
+std::filesystem::path TestDirectory(std::string_view name) {
+  return std::filesystem::temp_directory_path() /
+         ("MG_tests_unit_" + std::string{name} + "_" + std::to_string(::getpid()));
+}
+
 // The on-disk directories are derived from the data directory rather than configured, so the
 // detection can only ever look inside the directory it is given: a RocksDB directory of the same
 // name elsewhere belongs to another database and is unreachable from here.
 TEST(OnDiskGraphDetection, LooksOnlyInsideTheGivenDataDirectory) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_detection";
-  const auto elsewhere = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_detection_elsewhere";
+  const auto root = TestDirectory("disk_detection");
+  const auto elsewhere = TestDirectory("disk_detection_elsewhere");
   std::filesystem::remove_all(root);
   std::filesystem::remove_all(elsewhere);
   std::filesystem::create_directories(root);
@@ -66,8 +75,7 @@ TEST(OnDiskGraphDetection, LooksOnlyInsideTheGivenDataDirectory) {
 // be regenerated: treat a failure here as a change in the importer, never as a stale fixture.
 class FrozenFixtureTest : public ::testing::Test {
  protected:
-  std::filesystem::path working_directory =
-      std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_frozen";
+  std::filesystem::path working_directory = TestDirectory("disk_migration_frozen");
 
   // Copied before use: opening the database recovers its WAL, which writes to the directory.
   std::filesystem::path DataDirectoryHoldingACopyOfTheFixture() {
@@ -280,7 +288,7 @@ TEST_F(FrozenFixtureTest, ImportsTheGraphTheOnDiskModeWrote) {
 // startup that cannot record it must say so and stop. Writing to a file that could not be opened
 // asserts rather than reporting, which would take the process down instead.
 TEST(OnDiskMigrationMarker, RefusesWhenItCannotBeRecorded) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unwritable_marker";
+  const auto root = TestDirectory("disk_unwritable_marker");
   std::filesystem::remove_all(root);
   const auto archive = root / memgraph::storage::disk_migration::kArchiveDirectory;
   std::filesystem::create_directories(archive);
@@ -302,7 +310,7 @@ TEST(OnDiskMigrationMarker, RefusesWhenItCannotBeRecorded) {
 }
 
 TEST(OnDiskGraphDetection, AnswersWithoutThrowingWhenTheDirectoryCannotBeRead) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unreadable";
+  const auto root = TestDirectory("disk_unreadable");
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root);
 
@@ -325,7 +333,7 @@ TEST(OnDiskGraphDetection, AnswersWithoutThrowingWhenTheDirectoryCannotBeRead) {
 // Detection sees the directory, not a readable database inside it, so the import has to survive
 // being pointed at one it cannot open and say which directory refused.
 TEST(OnDiskImport, ReportsADirectoryItCannotOpen) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_unopenable";
+  const auto root = TestDirectory("disk_unopenable");
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root / "rocksdb_main_storage");
   ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root));
@@ -433,7 +441,7 @@ TEST_F(FrozenFixtureTest, FinishesAnArchiveAnEarlierStartupLeftPartlyDone) {
 // A migration that cannot read the data must leave it where the next attempt will look, so that
 // fixing whatever refused the import and restarting is enough.
 TEST(OnDiskImport, AFailedMigrationLeavesTheDataToBeFoundAgain) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_failed_migration";
+  const auto root = TestDirectory("disk_failed_migration");
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root / "rocksdb_main_storage");
   ASSERT_TRUE(memgraph::storage::disk_migration::HasOnDiskGraph(root));
@@ -459,7 +467,7 @@ TEST(OnDiskImport, AFailedMigrationLeavesTheDataToBeFoundAgain) {
 // Only a database carrying on-disk data has its storage mode decided for it. Any other database
 // keeps the mode it was configured with, which is the only record of an analytical tenant.
 TEST(DatabaseStorageMode, OpeningADatabaseKeepsItsConfiguredMode) {
-  const auto root = std::filesystem::temp_directory_path() / "MG_tests_unit_disk_migration_mode";
+  const auto root = TestDirectory("disk_migration_mode");
   std::filesystem::remove_all(root);
 
   memgraph::storage::Config config{};

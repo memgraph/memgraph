@@ -12,12 +12,12 @@
 #pragma once
 
 #include <cstdint>
-#include <set>
-
 #include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "kvstore/kvstore.hpp"
-#include "storage/v2/id_types.hpp"
-#include "storage/v2/indices/text_index_utils.hpp"
 
 namespace memgraph::storage {
 
@@ -33,7 +33,6 @@ class DurableMetadata {
 
   ~DurableMetadata() = default;
 
-  std::optional<uint64_t> LoadTimestampIfExists() const;
   std::optional<uint64_t> LoadVertexCountIfExists() const;
   std::optional<uint64_t> LoadEdgeCountIfExists() const;
   std::optional<std::vector<std::string>> LoadLabelIndexInfoIfExists() const;
@@ -41,26 +40,6 @@ class DurableMetadata {
   std::optional<std::vector<std::string>> LoadTextIndexInfoIfExists() const;
   std::optional<std::vector<std::string>> LoadExistenceConstraintInfoIfExists() const;
   std::optional<std::vector<std::string>> LoadUniqueConstraintInfoIfExists() const;
-
-  void UpdateMetaData(uint64_t timestamp, uint64_t vertex_count, uint64_t edge_count);
-
-  bool PersistLabelIndexCreation(LabelId label);
-
-  bool PersistLabelIndexDeletion(LabelId label);
-
-  bool PersistLabelPropertyIndexAndExistenceConstraintCreation(LabelId label, PropertyId property,
-                                                               const std::string &key);
-
-  bool PersistLabelPropertyIndexAndExistenceConstraintDeletion(LabelId label, PropertyId property,
-                                                               const std::string &key);
-
-  bool PersistTextIndexCreation(const storage::TextIndexSpec &text_index);
-
-  bool PersistTextIndexDeletion(std::string_view index_name);
-
-  bool PersistUniqueConstraintCreation(LabelId label, const std::set<PropertyId> &properties);
-
-  bool PersistUniqueConstraintDeletion(LabelId label, const std::set<PropertyId> &properties);
 
  private:
   std::optional<uint64_t> LoadPropertyIfExists(const std::string &property) const;

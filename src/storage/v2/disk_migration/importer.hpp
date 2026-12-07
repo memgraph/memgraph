@@ -58,13 +58,13 @@ struct RecordedSize {
   std::optional<uint64_t> edges;
 };
 
-RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noexcept;
+[[nodiscard]] RecordedSize ReadRecordedSize(const std::filesystem::path &source_directory) noexcept;
 
 /// Whether `data_directory` holds an on-disk graph at all.
-bool HasOnDiskGraph(const std::filesystem::path &data_directory);
+[[nodiscard]] bool HasOnDiskGraph(const std::filesystem::path &data_directory);
 
 /// Whether a migration of `data_directory` started and was not seen through.
-bool MigrationUnderway(const std::filesystem::path &data_directory);
+[[nodiscard]] bool MigrationUnderway(const std::filesystem::path &data_directory);
 
 /// Records that one is about to start, before anything is moved or written.
 ///

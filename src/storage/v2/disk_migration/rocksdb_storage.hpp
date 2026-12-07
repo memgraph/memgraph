@@ -26,8 +26,8 @@
 
 namespace memgraph::storage {
 
-/// Wraps RocksDB objects inside a struct. Vertex_chandle and edge_chandle are column family handles that may be
-/// nullptr. In that case client should take care about them.
+/// Owns the handle to an archived on-disk database and the comparator it has to be opened with.
+/// A reader supplies its own column family handles, which it has to destroy before this goes.
 struct RocksDBStorage {
   explicit RocksDBStorage();
 
@@ -46,11 +46,6 @@ struct RocksDBStorage {
   rocksdb::Options options_;
   // A failed open leaves this untouched, and the destructor runs either way.
   rocksdb::TransactionDB *db_ = nullptr;
-  rocksdb::ColumnFamilyHandle *vertex_chandle = nullptr;
-  rocksdb::ColumnFamilyHandle *edge_chandle = nullptr;
-  rocksdb::ColumnFamilyHandle *default_chandle = nullptr;
-  rocksdb::ColumnFamilyHandle *out_edges_chandle = nullptr;
-  rocksdb::ColumnFamilyHandle *in_edges_chandle = nullptr;
 };
 
 /// RocksDB comparator that compares keys with timestamps.
