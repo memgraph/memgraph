@@ -114,20 +114,6 @@ void EraseEntriesAtKey(Acc &acc, IndexOrderedValuesVector const &values, Vertex 
   }
 }
 
-// The indexed values as `transaction` sees them, in `Extract` order. One more walk of the chain,
-// so it runs only to fill the cache after a long walk that rejected an entry.
-auto VisibleValues(Vertex const &vertex, PropertiesPermutationHelper const &helper, Transaction const *transaction,
-                   View view) -> std::vector<PropertyValue> {
-  auto guard = std::shared_lock{vertex.lock};
-  auto values = helper.Extract(vertex.properties);
-  auto const *delta = vertex.delta();
-  if (!vertex.has_uncommitted_non_sequential_deltas()) guard.unlock();
-  ApplyDeltasForRead(transaction, delta, view, [&](Delta const &delta) {
-    DeltaDispatch(delta, utils::ChainedOverloaded{PropertyValuesUpdate_ActionMethod(helper, values)});
-  });
-  return values;
-}
-
 // The index entries of one (values, vertex) run differ only in timestamp.
 bool SameRun(auto const &entry, auto const &other) {
   return entry.vertex == other.vertex && std::ranges::equal(entry.values, other.values);
@@ -151,8 +137,6 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
   has_label = std::ranges::contains(vertex.labels, label);
   if (!delta && !has_label) return false;
   helper.MatchesValues(vertex.properties, values, current_values_equal_to_value);
-  auto const visible_with_label = [&] { return exists && !deleted && has_label; };
-  auto const values_match = [&] { return std::ranges::all_of(current_values_equal_to_value, std::identity{}); };
 
   // If vertex has non-sequential deltas, hold lock while applying them
   if (!vertex.has_uncommitted_non_sequential_deltas()) {
@@ -216,28 +200,19 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
       cache.StoreDeleted(view, &vertex, deleted);
       cache.StoreHasLabel(view, &vertex, label, has_label);
 
-      // A rejected entry caches the reader's own values, not the entry's: every other entry of this
-      // vertex, whatever its values, is then answered here instead of by another walk.
-      auto const visible = visible_with_label() && !values_match()
-                               ? std::optional{VisibleValues(vertex, helper, transaction, view)}
-                               : std::nullopt;
-
       // Caching does not work with nested property indices, because at
       // this point we've discarded the map except for the bottom-most
       // value. We cannot cache the map `a` if all we have is the value
       // `a.b.c`.
       for (auto &&[pos, property_path, value] : helper.WithPropertyId(values)) {
-        if (property_path.get().size() != 1) continue;
-        if (visible) {
-          cache.StoreProperty(view, &vertex, property_path.get()[0], (*visible)[pos]);
-        } else if (current_values_equal_to_value[pos]) {
+        if (property_path.get().size() == 1 && current_values_equal_to_value[pos]) {
           cache.StoreProperty(view, &vertex, property_path.get()[0], value.get());
         }
       }
     }
   }
 
-  return visible_with_label() && values_match();
+  return exists && !deleted && has_label && std::ranges::all_of(current_values_equal_to_value, std::identity{});
 }
 
 /// Helper function for label-properties index garbage collection. Returns true if
