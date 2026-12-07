@@ -17,6 +17,7 @@
 #include <filesystem>
 
 #include "dbms/constants.hpp"
+#include "schema_info_churn.hpp"
 #include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
@@ -34,20 +35,18 @@
 
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
-constexpr auto testSuite = "storage_v2_schema_info";
-const std::filesystem::path storage_directory{std::filesystem::temp_directory_path() / testSuite};
 
-struct InMemTransactional {};
-
-struct InMemAnalytical {};
+std::filesystem::path SchemaInfoStorageDirectory() {
+  return std::filesystem::temp_directory_path() / "storage_v2_schema_info";
+}
 
 template <typename StorageType>
 class SchemaInfoTest : public testing::Test {
  protected:
   void SetUp() override {
-    std::filesystem::remove_all(storage_directory);
+    std::filesystem::remove_all(SchemaInfoStorageDirectory());
     config_.salient.name = memgraph::dbms::kDefaultDB;
-    memgraph::storage::UpdatePaths(config_, storage_directory);
+    memgraph::storage::UpdatePaths(config_, SchemaInfoStorageDirectory());
     config_.durability.snapshot_wal_mode =
         memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config_.salient.items.properties_on_edges = false;
@@ -59,7 +58,7 @@ class SchemaInfoTest : public testing::Test {
   }
 
   void TearDown() override {
-    std::filesystem::remove_all(storage_directory);
+    std::filesystem::remove_all(SchemaInfoStorageDirectory());
     this->storage.reset(nullptr);
   }
 
@@ -70,38 +69,6 @@ class SchemaInfoTest : public testing::Test {
                        : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
                                                                           : StorageMode::IN_MEMORY_ANALYTICAL)};
 };
-
-template <typename StorageType>
-class SchemaInfoTestWEdgeProp : public testing::Test {
- protected:
-  void SetUp() override {
-    std::filesystem::remove_all(storage_directory);
-    config_.salient.name = memgraph::dbms::kDefaultDB;
-    memgraph::storage::UpdatePaths(config_, storage_directory);
-    config_.durability.snapshot_wal_mode =
-        memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-    config_.salient.items.properties_on_edges = true;
-    config_.salient.storage_mode = mode;
-    config_.salient.items.enable_schema_info = true;
-
-    // TODO OnDisk not supported at this time
-    this->storage = std::make_unique<memgraph::storage::InMemoryStorage>(config_);
-  }
-
-  void TearDown() override {
-    std::filesystem::remove_all(storage_directory);
-    this->storage.reset(nullptr);
-  }
-
-  memgraph::storage::Config config_;
-  std::unique_ptr<memgraph::storage::Storage> storage;
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage>
-                       ? StorageMode::ON_DISK_TRANSACTIONAL
-                       : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
-                                                                          : StorageMode::IN_MEMORY_ANALYTICAL)};
-};
-
-using StorageTypes = ::testing::Types<InMemTransactional, InMemAnalytical>;
 
 TEST(SchemaInfoContext, ConfrontJSON) {
   {
@@ -2341,6 +2308,13 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, BigCommit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
+namespace {
+
+using namespace std::chrono_literals;
+
+}  // namespace
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto *in_memory = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
   auto &schema_info = in_memory->schema_info_;
@@ -2350,37 +2324,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
   auto p1 = in_memory->NameToProperty("p1");
   auto e1 = in_memory->NameToEdgeType("E1");
 
-  // Empty
   {
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_TRUE(json["nodes"].empty());
     ASSERT_TRUE(json["edges"].empty());
   }
 
-  // setup CREATE ()-[:E]->();
-  // Running 2 write threads 1 read thread
-  // t1 modify from and/or to labels
-  // t2 modify edge property
-  // t3 read schema
-
-  Gid from_gid;
-  Gid to_gid;
-  std::atomic<Gid> edge_gid;
-
-  // SETUP
-  {
-    auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->CreateVertex();
-    auto v2 = acc->CreateVertex();
-    auto edge = acc->CreateEdge(&v1, &v2, e1);
-    ASSERT_TRUE(edge.has_value());
-    from_gid = v1.Gid();
-    to_gid = v2.Gid();
-    edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
+  const auto pair = CreateEdgePair(*in_memory, e1);
+  std::atomic<Gid> edge_gid = pair.edge;
   std::atomic_bool running = true;
+
+  // Each writer paces itself, so the schema spends most of the run settled rather than in flight.
+  static constexpr auto kWriteCadence = 1ms;
 
   auto modify_labels = [&]() {
     uint8_t i = 0;
@@ -2389,28 +2344,17 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
       auto acc = in_memory->Access(memgraph::storage::WRITE);
       bool can_commit = true;
       if (i % 2 == 0) {
-        auto v = acc->FindVertex(from_gid, View::NEW);
-        ASSERT_TRUE(v);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        if (labels->empty()) {
-          can_commit &= v->AddLabel(l1).has_value();
-        } else {
-          can_commit &= v->RemoveLabel(l1).has_value();
-        }
+        auto from = acc->FindVertex(pair.from, View::NEW);
+        ASSERT_TRUE(from);
+        can_commit &= ToggleLabel(*from, l1);
       }
       if (i % 3 == 0) {
-        auto v = acc->FindVertex(to_gid, View::NEW);
-        const auto labels = v->Labels(View::NEW);
-        if (!labels) continue;
-        if (labels->empty()) {
-          can_commit &= v->AddLabel(l2).has_value();
-        } else {
-          can_commit &= v->RemoveLabel(l2).has_value();
-        }
+        auto to = acc->FindVertex(pair.to, View::NEW);
+        ASSERT_TRUE(to);
+        can_commit &= ToggleLabel(*to, l2);
       }
       if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
@@ -2424,15 +2368,11 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
         if (!edge) continue;  // Other thread could delete the edge
         const auto props = edge->Properties(View::NEW);
         if (!props) continue;
-        bool can_commit = true;
-        if (props->empty()) {
-          can_commit = edge->SetProperty(p1, PropertyValue{""}).has_value();
-        } else {
-          can_commit = edge->ClearProperties().has_value();
-        }
+        const bool can_commit =
+            props->empty() ? edge->SetProperty(p1, PropertyValue{""}).has_value() : edge->ClearProperties().has_value();
         if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
@@ -2453,121 +2393,36 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
             can_commit &= edge->SetProperty(p1, PropertyValue{true}).has_value();
           }
           if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-        } else if (in_memory->storage_mode_ ==
-                   memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {  // Analytical doesn't support mt
-                                                                               // deletion/modification
-          // Delete/Create edge
+        } else if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
+          // Analytical doesn't support multi-threaded deletion/modification
           auto acc = in_memory->Access(memgraph::storage::WRITE);
           auto edge = acc->FindEdge(edge_gid, View::NEW);
           bool can_commit = true;
-          if (edge) {  // Edge exists, delete it
+          if (edge) {
             can_commit = acc->DeleteEdge(&*edge).has_value();
-          } else {  // Edge doesn't exist, create it
-            auto v1 = acc->FindVertex(from_gid, View::NEW);
-            ASSERT_TRUE(v1);
-            auto v2 = acc->FindVertex(to_gid, View::NEW);
-            ASSERT_TRUE(v2);
-            auto edge = acc->CreateEdge(&*v1, &*v2, e1);
-            if (!edge) continue;
-            edge_gid = edge->Gid();
+          } else {
+            auto from = acc->FindVertex(pair.from, View::NEW);
+            ASSERT_TRUE(from);
+            auto to = acc->FindVertex(pair.to, View::NEW);
+            ASSERT_TRUE(to);
+            auto recreated = acc->CreateEdge(&*from, &*to, e1);
+            if (!recreated) continue;
+            edge_gid = recreated->Gid();
           }
           if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
         }
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 
   auto read_schema = [&]() {
     auto stop = memgraph::utils::OnScopeExit{[&]() { running = false; }};
-    uint16_t i = 0;
-    while (i++ < 15000) {
-      const auto json = in_memory->schema_info_.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
-      // Possible schemas:
-      static const auto no_labels_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto from_label_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto to_label_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_no_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto no_labels_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto no_labels_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto no_labels_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":2,"labels":[],"properties":[]}]})");
-      static const auto from_label_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto from_label_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto from_label_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":[],"properties":[{"count" : 1, "filling_factor" : 100.0, "key" :
-          "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L1"],"properties":[]}]})");
-      static const auto to_label_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto to_label_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto to_label_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":[],"type":"E1"}],"nodes":[{"count":1,"labels":[],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "String"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop2 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Integer"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-      static const auto both_labels_w_prop3 = nlohmann::json::parse(
-          R"({"edges":[{"count":1,"end_node_labels":["L2"],"properties":[{"count" : 1, "filling_factor" : 100.0,
-          "key" : "p1", "types" : [ {"count" : 1, "type" : "Boolean"}
-          ]}],"start_node_labels":["L1"],"type":"E1"}],"nodes":[{"count":1,"labels":["L1"],"properties":[]},{"count":1,"labels":["L2"],"properties":[]}]})");
-
-      static const std::array<nlohmann::json, 16> possible_schemas = {no_labels_no_prop,
-                                                                      from_label_no_prop,
-                                                                      to_label_no_prop,
-                                                                      both_labels_no_prop,
-                                                                      no_labels_w_prop,
-                                                                      from_label_w_prop,
-                                                                      to_label_w_prop,
-                                                                      both_labels_w_prop,
-                                                                      no_labels_w_prop2,
-                                                                      from_label_w_prop2,
-                                                                      to_label_w_prop2,
-                                                                      both_labels_w_prop2,
-                                                                      no_labels_w_prop3,
-                                                                      from_label_w_prop3,
-                                                                      to_label_w_prop3,
-                                                                      both_labels_w_prop3};
-
-      auto itr = std::find_if(possible_schemas.begin(), possible_schemas.end(), [&json](auto &in) {
-        // Support no edges as well
-        if (json["edges"].empty()) {
-          return ConfrontJSON(json["nodes"], in["nodes"]);
-        }
-        return ConfrontJSON(json, in);
-      });
-
-      ASSERT_NE(itr, possible_schemas.end()) << json;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto settled = SettledSchemas();
+    for (uint16_t i = 0; i < 15000; ++i) {
+      const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
+      ASSERT_TRUE(MatchesASettledSchema(json, settled)) << json;
+      std::this_thread::sleep_for(kWriteCadence);
     }
   };
 

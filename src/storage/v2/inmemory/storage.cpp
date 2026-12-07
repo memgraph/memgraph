@@ -1460,7 +1460,7 @@ void InMemoryStorage::InMemoryAccessor::PublishCommit(uint64_t const durability_
   mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
 
   if (config_.enable_schema_info) {
-    mem_storage->ProcessPendingSchemaUpdates(durability_commit_timestamp);
+    mem_storage->ProcessPendingSchemaUpdates(durability_commit_timestamp, engine_guard);
   }
 
   CheckForFastDiscardOfDeltas();
@@ -2004,9 +2004,15 @@ void InMemoryStorage::InMemoryAccessor::FinalizeTransaction() {
   }
 }
 
-void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
+void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts,
+                                                  std::unique_lock<utils::SpinLock> const &engine_guard) {
+  // The single boundary below covers whatever this call drains, which holds only while one commit
+  // applies at a time. That is what this lock gives, so it is required rather than incidental.
+  DMG_ASSERT(engine_guard.owns_lock() && engine_guard.mutex() == &engine_lock_,
+             "Applying schema updates requires engine_lock_ held");
   std::vector<SchemaUpdateData> to_process;
   uint64_t new_last_processed = 0;
+  uint64_t applying_bound = std::numeric_limits<uint64_t>::max();
 
   // Process in commit timestamp order, bounded by the `up_to_commit_ts`
   // timestamp
@@ -2015,6 +2021,7 @@ void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
 
     auto it = pending_schema_updates_.upper_bound(last_processed_commit_ts_);
     while (it != pending_schema_updates_.end() && it->first <= up_to_commit_ts) {
+      applying_bound = std::min(applying_bound, it->second.snapshot_bound);
       to_process.push_back(std::move(it->second));
       new_last_processed = it->first;
       it = pending_schema_updates_.erase(it);
@@ -2022,8 +2029,20 @@ void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
 
     if (!to_process.empty()) {
       last_processed_commit_ts_ = new_last_processed;
+      // Recorded under the same lock that removes the entries, so the collector never reads a
+      // moment where neither the queue nor this bound reports them. A re-entrant drain would
+      // overwrite the boundary and uncover the chains the outer one is still walking.
+      DMG_ASSERT(!applying_schema_bound_.has_value(), "Schema updates are being applied twice over");
+      applying_schema_bound_ = applying_bound;
     }
   }
+
+  if (to_process.empty()) return;
+
+  auto const release_bound = utils::OnScopeExit{[this]() {
+    std::scoped_lock const lock{schema_queue_mutex_};
+    applying_schema_bound_.reset();
+  }};
 
   for (auto &update : to_process) {
     schema_info_.ProcessTransaction(update.schema_diff,
@@ -3353,21 +3372,20 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   uint64_t oldest_active_start_timestamp = commit_log_->OldestActive();
   uint64_t const raw_oldest_active = oldest_active_start_timestamp;
 
-  // Also consider unprocessed schema updates as a safety horizon.
+  // Also consider schema updates that have not been applied yet as a safety horizon.
   // `pending_schema_updates_` contains raw pointers to vertices (in SchemaInfoEdge.from/.to
   // and SchemaInfoPostProcess.vertex_cache). We cannot delete these vertices until their
   // schema updates have been processed.
   if (config_.salient.items.enable_schema_info) {
     std::lock_guard<std::mutex> const lock{schema_queue_mutex_};
-    if (!pending_schema_updates_.empty()) {
-      // snapshot_bound is the earliest reconstruction boundary still queued: each update walks
-      // version chains down to ts < snapshot_bound, so no delta at or above that point may be unlinked.
-      uint64_t min_queued_bound = std::numeric_limits<uint64_t>::max();
-      for (const auto &[commit_ts, update_data] : pending_schema_updates_) {
-        min_queued_bound = std::min(min_queued_bound, update_data.snapshot_bound);
-      }
-      oldest_active_start_timestamp = std::min(min_queued_bound, oldest_active_start_timestamp);
+    // snapshot_bound is the earliest reconstruction boundary of any update not yet applied,
+    // including one part-way through: each update walks version chains down to ts < snapshot_bound,
+    // so no delta at or above that point may be unlinked.
+    uint64_t min_unapplied_bound = applying_schema_bound_.value_or(std::numeric_limits<uint64_t>::max());
+    for (const auto &[commit_ts, update_data] : pending_schema_updates_) {
+      min_unapplied_bound = std::min(min_unapplied_bound, update_data.snapshot_bound);
     }
+    oldest_active_start_timestamp = std::min(min_unapplied_bound, oldest_active_start_timestamp);
   }
 
   // Horizon for the unlink gate, chain trim and index/constraint sweeps. A txn that began inside the front
