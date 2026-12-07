@@ -1321,11 +1321,13 @@ class FakeDbAccessor {
     // Return a small non-zero default for cost estimation heuristics
     // This prevents ShouldUseSTShortestPath from returning false early
     // A value of 1 allows the heuristics to work while being minimal
-    return 1;
+    return vertices_count_;
   }
 
   /// A real mapper, so the planner can resolve a filter's value without a storage accessor.
   auto GetNameIdMapper() const -> memgraph::storage::NameIdMapper * { return &name_id_mapper_; }
+
+  void SetVerticesCount(int64_t count) { vertices_count_ = count; }
 
   bool IsSnapshotStable() const { return snapshot_stable_; }
 
@@ -1359,6 +1361,7 @@ class FakeDbAccessor {
   std::unordered_map<memgraph::storage::PropertyId, int64_t> edge_property_index_;
   std::unordered_map<memgraph::storage::PropertyId, int64_t> vertex_property_index_;
   bool snapshot_stable_{true};
+  int64_t vertices_count_{1};
 };
 
 /// Every operator type in the plan, through every branch, fold and subquery.
