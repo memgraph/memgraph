@@ -183,8 +183,6 @@ struct ScanMayMeetWritesChecker : ReadWriteTypeChecker {
 
   bool PreVisit(PeriodicCommit & /*op*/) override { return RenewsTheSnapshot(); }
 
-  bool PreVisit(PeriodicSubquery & /*op*/) override { return RenewsTheSnapshot(); }
-
  private:
   bool RenewsTheSnapshot() {
     UpdateType(RWType::RW);
@@ -2280,8 +2278,10 @@ std::unique_ptr<LogicalOperator> RewriteWithIndexLookup(std::unique_ptr<LogicalO
                                                         TDbAccessor *db, IndexHints index_hints,
                                                         const Parameters &parameters, bool parallel_execution = false) {
   auto const seek_policy =
-      impl::SeekPolicy{.allow_or_label_property_seek = impl::CanSeekBesideLabelDisjunction(*root_op, db),
-                       .parallel_query = parallel_execution};
+      // Parallel execution keeps the label scan: a parallel seek builds index chunks once per IN element.
+      impl::SeekPolicy{
+          .allow_or_label_property_seek = !parallel_execution && impl::CanSeekBesideLabelDisjunction(*root_op, db),
+          .parallel_query = parallel_execution};
   impl::IndexLookupRewriter<TDbAccessor> rewriter(
       symbol_table, ast_storage, db, index_hints, parameters, parallel_execution, {}, seek_policy);
   root_op->Accept(rewriter);
