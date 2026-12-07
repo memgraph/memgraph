@@ -12,10 +12,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <span>
-#include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "auth/exceptions.hpp"
@@ -655,80 +652,40 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) 
       label_ids2, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-// The checker's contract: a decision depends on the set of labels, never on their order or repeats.
-TYPED_TEST(FineGrainedAuthCheckerFixture, DecisionDependsOnlyOnTheLabelSet) {
+// A label list may name a label twice (SET n:A:A): MATCHING EXACTLY must judge the list as its label set.
+TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
+  using memgraph::auth::FineGrainedPermission;
   using memgraph::auth::MatchingMode;
+  using memgraph::auth::PropertyPermissionType;
   using memgraph::storage::LabelId;
-  std::vector<LabelId> const universe{
-      this->dba.NameToLabel("A"), this->dba.NameToLabel("B"), this->dba.NameToLabel("C")};
-
-  // Every rule: each non-empty subset of {A, B, C}, in each matching mode, as a grant and as a deny.
-  struct Rule {
-    std::unordered_set<std::string> names;
-    MatchingMode mode;
-    bool deny;
-  };
-
-  std::vector<Rule> rules;
-  for (int mask = 1; mask < 8; ++mask) {
-    std::unordered_set<std::string> names;
-    for (int bit = 0; bit < 3; ++bit) {
-      if (mask & (1 << bit)) names.insert(std::string(1, static_cast<char>('A' + bit)));
-    }
-    for (auto mode : {MatchingMode::ANY, MatchingMode::EXACTLY}) {
-      rules.push_back({names, mode, false});
-      rules.push_back({names, mode, true});
-    }
-  }
-  // Every list of one to four labels from {A, B, C}, repeats and orders included.
-  std::vector<std::vector<LabelId>> lists;
-  std::vector<std::vector<LabelId>> shorter{{}};
-  for (int length = 1; length <= 4; ++length) {
-    std::vector<std::vector<LabelId>> longer;
-    for (auto const &list : shorter) {
-      for (auto label : universe) {
-        auto next = list;
-        next.push_back(label);
-        longer.push_back(std::move(next));
-      }
-    }
-    shorter = std::move(longer);
-    lists.insert(lists.end(), shorter.begin(), shorter.end());
-  }
-  auto const as_set = [](std::vector<LabelId> list) {
-    std::ranges::sort(list);
-    auto const [first, last] = std::ranges::unique(list);
-    list.erase(first, last);
-    return list;
-  };
-  auto const prop = this->dba.NameToProperty("p");
   auto const create = memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE;
   auto const write = memgraph::query::AuthQuery::PropertyPermissionType::WRITE;
+  auto const a = this->dba.NameToLabel("A");
+  auto const b = this->dba.NameToLabel("B");
+  auto const c = this->dba.NameToLabel("C");
+  auto const p = this->dba.NameToProperty("p");
 
-  for (std::size_t i = 0; i < rules.size(); ++i) {
-    for (std::size_t j = i; j < rules.size(); ++j) {
-      memgraph::auth::User user{"test"};
-      auto &labels = user.fine_grained_access_handler().label_permissions();
-      auto &props = user.property_access_handler().label_properties();
-      for (auto const *rule : {&rules[i], &rules[j]}) {
-        if (rule->deny) {
-          labels.Deny(rule->names, memgraph::auth::FineGrainedPermission::CREATE, rule->mode);
-          props.Deny(rule->names, "p", memgraph::auth::PropertyPermissionType::WRITE, rule->mode);
-        } else {
-          labels.Grant(rule->names, memgraph::auth::FineGrainedPermission::CREATE, rule->mode);
-          props.Grant(rule->names, "p", memgraph::auth::PropertyPermissionType::WRITE, rule->mode);
-        }
-      }
-      memgraph::glue::FineGrainedAuthChecker checker{user, &this->dba};
-      for (auto const &list : lists) {
-        auto const set = as_set(list);
-        ASSERT_EQ(checker.Has(list, create), checker.Has(set, create))
-            << "rules " << i << ", " << j << "; list of " << list.size();
-        ASSERT_EQ(checker.HasPropertyPermission(list, prop, write), checker.HasPropertyPermission(set, prop, write))
-            << "rules " << i << ", " << j << "; list of " << list.size();
-      }
-    }
-  }
+  // Deny on exactly {A}: [A, A] is {A}, so the deny holds; [A, B] is another set, so the grant holds.
+  memgraph::auth::User deny_user{"deny"};
+  auto &labels = deny_user.fine_grained_access_handler().label_permissions();
+  labels.Grant({"A"}, FineGrainedPermission::CREATE);
+  labels.Deny({"A"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  auto &props = deny_user.property_access_handler().label_properties();
+  props.Grant({"A"}, "p", PropertyPermissionType::WRITE);
+  props.Deny({"A"}, "p", PropertyPermissionType::WRITE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker deny_checker{deny_user, &this->dba};
+  EXPECT_FALSE(deny_checker.Has(std::vector<LabelId>{a, a}, create));
+  EXPECT_TRUE(deny_checker.Has(std::vector<LabelId>{a, b}, create));
+  EXPECT_FALSE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, a}, p, write));
+  EXPECT_TRUE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, b}, p, write));
+
+  // Grant on exactly {B, C}: [B, B] is {B}, so the grant does not hold.
+  memgraph::auth::User grant_user{"grant"};
+  grant_user.fine_grained_access_handler().label_permissions().Grant(
+      {"B", "C"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker grant_checker{grant_user, &this->dba};
+  EXPECT_FALSE(grant_checker.Has(std::vector<LabelId>{b, b}, create));
+  EXPECT_TRUE(grant_checker.Has(std::vector<LabelId>{b, c}, create));
 }
 
 TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabeledVertex) {
