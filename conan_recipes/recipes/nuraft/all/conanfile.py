@@ -56,7 +56,7 @@ class NuRaftConan(ConanFile):
 
     def requirements(self):
         if Version(self.version) < 3:
-            self.requires("openssl/[>=1.1 <4]")
+            self.requires("openssl/[>=1.1 <5]")
         if self.options.asio == "boost":
             self.requires("boost/1.81.0")
         elif Version(self.version) >= 3:

@@ -93,6 +93,8 @@ class Memgraph(ConanFile):
         # pulling liburing into the static link; flip to True (pulls
         # liburing via Conan) to opt back in.
         "rocksdb/*:with_liburing": False,
+        # Only prometheus-cpp core is used; with_pull drags in civetweb, which lacks OpenSSL 4 support.
+        "prometheus-cpp/*:with_pull": False,
         "openssl/*:shared": True,
         "zlib/*:shared": True,
     }
@@ -135,7 +137,7 @@ class Memgraph(ConanFile):
         self.requires("nuraft/2.1.0-memgraph")
         # Whether this is shared is set by "openssl/*:shared" in default_options, not here.
         # Do not remove `override=True`: it pins one OpenSSL version across the graph.
-        self.requires("openssl/3.0.18", override=True)
+        self.requires("openssl/4.0.4", override=True)
         self.requires("protobuf/3.21.12")
         self.requires("pulsar-client-cpp/4.0.0-memgraph")
         self.requires("range-v3/0.12.0")
@@ -148,8 +150,10 @@ class Memgraph(ConanFile):
         self.requires("prometheus-cpp/1.3.0")
 
         # Version overrides — pin transitive dependency versions
-        self.requires("libcurl/8.17.0", override=True)
+        self.requires("libcurl/8.23.0", override=True)
         self.requires("snappy/1.2.1", override=True)
+        # ConanCenter's s2n (<= 1.7.7) predates upstream OpenSSL 4 support; aws-c-io pins 1.5.27.
+        self.requires("s2n/1.7.15-memgraph", override=True)
 
     def build_requirements(self):
         self.tool_requires("cmake/4.3.3")  # cmake >= 4.4.0 shows scary errors about modules - TODO(matt): fix

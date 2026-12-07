@@ -1,0 +1,3 @@
+versions:
+  "1.7.15-memgraph":
+    folder: all
