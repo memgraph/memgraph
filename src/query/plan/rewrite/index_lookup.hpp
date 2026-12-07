@@ -1535,6 +1535,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     });
     int64_t scan_hints = 0;
     int64_t scan_count = std::numeric_limits<int64_t>::max();
+    bool union_unwinds_in = false;  // a union that seeks the same list per label pays per element too
     // The seek's label is one of labels, so labels is never empty here.
     if (auto const label = FindBestLabelIndex(labels)) {
       scan_hints = index_hints_.HasLabelIndex(db_, GetLabel(*label)) ? 1 : 0;
@@ -1542,10 +1543,55 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     } else if (auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels); !group.indices.empty()) {
       scan_hints = group.num_of_index_hints;
       scan_count = group.vertex_count;
+      union_unwinds_in = std::ranges::any_of(group.indices, [](auto const &index) {
+        auto const *member = std::get_if<LabelPropertyIndex>(&index);
+        return member && std::ranges::any_of(member->filters, IsInFilter);
+      });
     }
-    if (vertex_prop_count) scan_count = std::min(scan_count, *vertex_prop_count);
+    if (vertex_prop_count && *vertex_prop_count < scan_count) {
+      scan_count = *vertex_prop_count;
+      union_unwinds_in = false;
+    }
     if (seek_hints != scan_hints) return seek_hints > scan_hints;
+    if (auto const lookups = InLookups(seek.filters); lookups && *lookups > 1 && !union_unwinds_in) {
+      // Without an index scan the seek competes with ScanAll over every vertex.
+      auto const scanned = scan_count == std::numeric_limits<int64_t>::max() ? db_->VerticesCount() : scan_count;
+      if (*lookups > (scanned - 1) / kInLookupCost) return false;
+    }
     return seek_count < scan_count || (narrows && seek_count == scan_count);
+  }
+
+  // One index lookup per IN list element costs about 12 scanned vertices when it finds its vertex
+  // (measured against label scans that reject early); the scan builds each list once.
+  static constexpr int64_t kInLookupCost = 12;
+
+  static bool IsInFilter(FilterInfo const &filter) {
+    return filter.property_filter && filter.property_filter->type_ == PropertyFilter::Type::IN;
+  }
+
+  // The lookups a seek's IN filters make: the product of the list lengths, 1 without IN; nullopt when a length
+  // is unknown at plan time (a variable, a property, a function call).
+  std::optional<int64_t> InLookups(std::vector<FilterInfo> const &filters) const {
+    int64_t lookups = 1;
+    for (auto const &filter : filters | std::views::filter(IsInFilter)) {
+      auto const length = PlanTimeListLength(filter.property_filter->value_);
+      if (!length) return std::nullopt;
+      lookups = *length != 0 && lookups > std::numeric_limits<int64_t>::max() / *length
+                    ? std::numeric_limits<int64_t>::max()
+                    : lookups * *length;
+    }
+    return lookups;
+  }
+
+  // The length of a literal list, or of a list parameter's value (null counts as empty), at plan time.
+  std::optional<int64_t> PlanTimeListLength(Expression *list) const {
+    if (auto const *literal = utils::Downcast<ListLiteral>(list))
+      return static_cast<int64_t>(literal->elements_.size());
+    auto const *param = utils::Downcast<ParameterLookup>(list);
+    auto const *value = param ? parameters_.MaybeAtTokenPosition(param->token_position_) : nullptr;
+    if (value && value->IsAnyList()) return static_cast<int64_t>(value->ListSize());
+    if (value && value->IsNull()) return 0;
+    return std::nullopt;
   }
 
   // Whether an expansion of this query part starts or ends at the node: the variable-start planner may have
