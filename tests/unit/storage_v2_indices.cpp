@@ -1507,10 +1507,12 @@ TEST(LabelPropertyIndexRejectedRun, ACachedMissingLabelRejectsTheVertexsOtherEnt
     return CountRows(reader->Vertices(
         label, std::array{PropertyPath{prop}}, std::array{pvr::Equal(PropertyValue(value))}, View::OLD));
   };
+  auto const &cache = reader->GetTransaction()->manyDeltasCache;
   EXPECT_EQ(seek(1), 0);
+  ASSERT_EQ(cache.GetHasLabel(View::OLD, vertex, label), std::optional{false});
   EXPECT_EQ(seek(5), 0);
-  // A walk at 5 matches the value the vertex holds and caches it.
-  EXPECT_FALSE(reader->GetTransaction()->manyDeltasCache.GetProperty(View::OLD, vertex, prop).has_value());
+  // Without the cached return, a walk at 5 would match the value the vertex holds and cache it.
+  EXPECT_FALSE(cache.GetProperty(View::OLD, vertex, prop).has_value());
 }
 
 // A reader checks a run of entries that differ only in timestamp once, not once per entry:
