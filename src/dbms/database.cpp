@@ -202,11 +202,13 @@ Database::Database(storage::Config config)
     // still finds them. Durability is what makes archiving the originals safe, and an instance
     // that does not read its own durability back would hold the graph for one run and come up
     // empty after it, with nothing looking at the archive again.
-    const std::string_view refusal =
-        !FLAGS_storage_migrate_from_on_disk ? "--storage-migrate-from-on-disk is false"
-        : !config.durability.recover_on_startup
-            ? "--data-recovery-on-startup is false, and a graph read into memory under it would not survive a restart"
-            : std::string_view{};
+    const auto refusal = [&config]() -> std::string_view {
+      if (!FLAGS_storage_migrate_from_on_disk) return "--storage-migrate-from-on-disk is false";
+      if (!config.durability.recover_on_startup) {
+        return "--data-recovery-on-startup is false, and a graph read into memory under it would not survive a restart";
+      }
+      return {};
+    }();
     const bool migrate = anything_to_migrate && refusal.empty();
 
     if (migrate) {

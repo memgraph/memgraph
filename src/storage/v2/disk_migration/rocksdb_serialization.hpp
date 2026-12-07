@@ -34,7 +34,7 @@ struct StartEndPositions {
 
 template <typename T>
 inline std::string_view FindPartOfStringView(const std::string_view str, const char delim, T partNumber) {
-  StartEndPositions startEndPos{0, 0};
+  StartEndPositions startEndPos{.start = 0, .end = 0};
   for (int i = 0; i < partNumber; ++i) {
     startEndPos.start = startEndPos.end;
     startEndPos.end = str.find(delim, startEndPos.start);

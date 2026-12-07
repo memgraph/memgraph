@@ -50,7 +50,7 @@ ComparatorWithU64TsImpl::ComparatorWithU64TsImpl()
 }
 
 int ComparatorWithU64TsImpl::Compare(const rocksdb::Slice &a, const rocksdb::Slice &b) const {
-  int ret = CompareWithoutTimestamp(a, b);
+  const int ret = CompareWithoutTimestamp(a, b);
   if (ret != 0) {
     return ret;
   }
@@ -65,18 +65,18 @@ int ComparatorWithU64TsImpl::CompareWithoutTimestamp(const rocksdb::Slice &a, bo
   const size_t ts_sz = timestamp_size();
   assert(!a_has_ts || a.size() >= ts_sz);
   assert(!b_has_ts || b.size() >= ts_sz);
-  rocksdb::Slice lhsUserKey = a_has_ts ? StripTimestampFromUserKey(a, ts_sz) : a;
-  rocksdb::Slice rhsUserKey = b_has_ts ? StripTimestampFromUserKey(b, ts_sz) : b;
-  rocksdb::Slice lhsGid = ExtractGidFromUserKey(lhsUserKey);
-  rocksdb::Slice rhsGid = ExtractGidFromUserKey(rhsUserKey);
+  const rocksdb::Slice lhsUserKey = a_has_ts ? StripTimestampFromUserKey(a, ts_sz) : a;
+  const rocksdb::Slice rhsUserKey = b_has_ts ? StripTimestampFromUserKey(b, ts_sz) : b;
+  const rocksdb::Slice lhsGid = ExtractGidFromUserKey(lhsUserKey);
+  const rocksdb::Slice rhsGid = ExtractGidFromUserKey(rhsUserKey);
   return cmp_without_ts_->Compare(lhsGid, rhsGid);
 }
 
 int ComparatorWithU64TsImpl::CompareTimestamp(const rocksdb::Slice &ts1, const rocksdb::Slice &ts2) const {
   assert(ts1.size() == sizeof(uint64_t));
   assert(ts2.size() == sizeof(uint64_t));
-  uint64_t lhs = utils::DecodeFixed64(ts1.data());
-  uint64_t rhs = utils::DecodeFixed64(ts2.data());
+  const uint64_t lhs = utils::DecodeFixed64(ts1.data());
+  const uint64_t rhs = utils::DecodeFixed64(ts2.data());
   if (lhs < rhs) {
     return -1;
   }
