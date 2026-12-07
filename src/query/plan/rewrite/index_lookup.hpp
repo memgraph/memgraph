@@ -1522,8 +1522,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   struct ScanByIndexResult;
 
-  // Beside a label disjunction the seek may replace only a full scan, then must beat it: more hints first, as in
-  // FindBestIndexGroup, then fewer rows; on a tie only a narrowing seek wins, as IS NOT NULL reads every row.
+  // Beside a label disjunction the seek may replace only a label scan, a union of label scans or ScanAll, and must
+  // read fewer rows; an index hint outranks this, as in FindBestIndexGroup. On a tie only a narrowing seek wins.
   bool OrSeekWins(const LabelPropertyIndex &seek, const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols,
                   const std::unordered_set<LabelIx> &labels, const std::vector<std::vector<LabelIx>> &or_labels,
                   ScanByIndexResult const *vertex_prop) {
@@ -1531,12 +1531,9 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     int64_t const seek_hints = index_hints_.HasLabelPropertiesIndex(db_, seek_label, seek.properties) ? 1 : 0;
     // Expansion cost ignores degree, so a seek at an expansion could steer the plan into a dense traversal.
     if (seek_hints == 0 && ExpansionMeetsNode(symbol)) return false;
-    // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
-    int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
     int64_t scan_hints = 0;
-    int64_t scan_count = std::numeric_limits<int64_t>::max();
-    // Whether the competing scan seeks by a filter: it reads only the matching entries, not its whole count.
-    bool scan_narrows = false;
+    int64_t scan_count = 0;
+    bool scan_label_only = true;
     // The seek's label is one of labels, so labels is never empty here.
     if (auto const label = FindBestLabelIndex(labels)) {
       scan_hints = index_hints_.HasLabelIndex(db_, GetLabel(*label)) ? 1 : 0;
@@ -1544,24 +1541,20 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     } else if (auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels); !group.indices.empty()) {
       scan_hints = group.num_of_index_hints;
       scan_count = group.vertex_count;
-      scan_narrows = std::ranges::any_of(group.indices, [](auto const &index) {
-        auto const *member = std::get_if<LabelPropertyIndex>(&index);
-        // A composite index counts every vertex holding any of its properties, more than IS NOT NULL reads.
-        return member && (member->properties.size() > 1 || Narrows(member->filters));
-      });
-    }
-    if (vertex_prop && vertex_prop->estimated_count < scan_count) {
-      scan_count = vertex_prop->estimated_count;
-      // FindBestVertexPropertyScan erases only the filter it scans by.
-      scan_narrows = Narrows(vertex_prop->metadata_.filters_to_erase);
+      scan_label_only =
+          std::ranges::all_of(group.indices, [](auto const &index) { return std::holds_alternative<LabelIx>(index); });
+    } else {
+      scan_count = db_->VerticesCount();
     }
     if (seek_hints != scan_hints) return seek_hints > scan_hints;
-    if (scan_narrows) return false;
-    if (auto const lookups = InLookups(seek.filters); lookups && *lookups > 1) {
-      // Without an index scan the seek competes with ScanAll over every vertex.
-      auto const scanned = scan_count == std::numeric_limits<int64_t>::max() ? db_->VerticesCount() : scan_count;
-      if (*lookups > (scanned - 1) / kInLookupCost) return false;
+    // A property-index scan may read fewer rows than its count shows, so it keeps its own plan.
+    if (!scan_label_only || (vertex_prop && vertex_prop->estimated_count < scan_count)) return false;
+    if (auto const lookups = InLookups(seek.filters);
+        lookups && *lookups > 1 && *lookups > (scan_count - 1) / kInLookupCost) {
+      return false;
     }
+    // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
+    int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
     return seek_count < scan_count || (Narrows(seek.filters) && seek_count == scan_count);
   }
 
