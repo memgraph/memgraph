@@ -17,7 +17,7 @@
 namespace memgraph::query::plan {
 
 // NOTE Currently just checks if the plan is parallelized, but its setup to be easily extended in the future
-struct ParallelChecker : public HierarchicalLogicalOperatorVisitor {
+struct ParallelChecker final : public HierarchicalLogicalOperatorVisitor {
  public:
   ParallelChecker() = default;
   ~ParallelChecker() override = default;
