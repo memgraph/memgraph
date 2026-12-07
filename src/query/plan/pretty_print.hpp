@@ -36,7 +36,7 @@ void PrettyPrint(const DbAccessor &dba, const LogicalOperator *plan_root, std::o
 void PrettyPrint(const DbAccessor *dba, const LogicalOperator *plan_root, std::ostream *out,
                  Parameters const *parameters = nullptr);
 
-struct PlanPrinter final : virtual HierarchicalLogicalOperatorVisitor {
+struct PlanPrinter final : HierarchicalLogicalOperatorVisitor {
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
   using HierarchicalLogicalOperatorVisitor::Visit;

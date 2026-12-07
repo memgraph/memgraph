@@ -16,7 +16,7 @@
 
 namespace memgraph::query::plan {
 
-struct UsedIndexChecker : public virtual HierarchicalLogicalOperatorVisitor {
+struct UsedIndexChecker : public HierarchicalLogicalOperatorVisitor {
   UsedIndexChecker() = default;
 
   UsedIndexChecker(const UsedIndexChecker &) = delete;

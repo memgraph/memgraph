@@ -83,7 +83,7 @@ class Checker {
 /// Container type alias for a list of type-erased checkers
 using Checkers = std::vector<Checker>;
 
-class PlanChecker : public virtual HierarchicalLogicalOperatorVisitor {
+class PlanChecker : public HierarchicalLogicalOperatorVisitor {
  public:
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;

@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -17,7 +17,7 @@
 namespace memgraph::query::plan {
 
 // NOTE Currently just checks if the plan is parallelized, but its setup to be easily extended in the future
-struct ParallelChecker : public virtual HierarchicalLogicalOperatorVisitor {
+struct ParallelChecker : public HierarchicalLogicalOperatorVisitor {
  public:
   ParallelChecker() = default;
   ~ParallelChecker() override = default;
