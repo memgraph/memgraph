@@ -6716,7 +6716,8 @@ TYPED_TEST(TestPlanner, ORLabelGroupWithoutLabelIndexesSeeks) {
     auto q = dba.Property("q");
     auto const q_pair = PROPERTY_PAIR(dba, "q");
     dba.SetIndexCount(label3_id, property.second, 1000);
-    // An equality on the global index is estimated at a quarter of it, 25 against the seek's 1000.
+    // ScanAll reads 2000 vertices; an equality on the global index is estimated at a quarter of it, 25.
+    dba.SetVerticesCount(2000);
     if (vertex_property) dba.SetVertexPropertyIndexCount(q, 100);
 
     auto lit_1 = LITERAL(1);
@@ -6942,10 +6943,9 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListTakesAUnionOfInSeeksAndKeepsTheSeekFor
   }
 }
 
-// The seek replaces only a union that reads whole indexes: a union seeking q by a list or a value takes its own
-// plan, whatever the seek's filter; IS NOT NULL members keep the seek. Red if a narrowing union is weighed by its
-// index counts (FB1a, FB1b, a seek without IN, a short list of repeated values).
-TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAUnionOfWholeIndexes) {
+// The seek replaces only a union of label scans: a union of property-index scans of q, by a list, a value or IS NOT
+// NULL, takes its own plan whatever the seek's filter. Red if a property-index union is weighed by its counts.
+TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesAUnionOfPropertyIndexScans) {
   for (int const seek_kind : {0, 1, 2}) {
     for (int const member_kind : {0, 1, 2}) {
       SCOPED_TRACE("seek " + std::to_string(seek_kind) + ", member " + std::to_string(member_kind));
@@ -6977,14 +6977,8 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAUnionOfWholeIndexes) {
       auto symbol_table = memgraph::query::MakeSymbolTable(query);
       auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-      auto const *seek = FindOpOfType<ScanAllByLabelProperties>(&planner.plan());
-      if (member_kind == 2) {
-        ASSERT_NE(seek, nullptr);
-        EXPECT_EQ(seek->label_, label3_id);
-      } else {
-        EXPECT_EQ(seek, nullptr);
-        EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
-      }
+      EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+      EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
     }
   }
 }
@@ -7049,9 +7043,9 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeekingUnion
   EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
 }
 
-// The seek replaces only a vertex-property scan of the whole property: one by a value, a range or a list takes its
-// own plan; IS NOT NULL keeps the seek. Red if a narrowing vertex-property scan is weighed by its estimate (FB1c).
-TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAVertexPropertyScanOfTheWholeProperty) {
+// A vertex-property scan cheaper than the label scan takes its own plan, by a value, a range, a list or IS NOT NULL.
+// Red if a cheaper vertex-property scan is weighed by its estimate (FB1c).
+TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACheaperVertexPropertyScan) {
   for (int const kind : {0, 1, 2, 3}) {
     SCOPED_TRACE(kind);
     FakeDbAccessor dba;
@@ -7080,14 +7074,8 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAVertexPropertyScanOfTheWhol
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
     auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-    auto const *seek = FindOpOfType<ScanAllByLabelProperties>(&planner.plan());
-    if (kind == 3) {
-      ASSERT_NE(seek, nullptr);
-      EXPECT_EQ(seek->label_, label3_id);
-    } else {
-      EXPECT_EQ(seek, nullptr);
-      EXPECT_NE(FindOpOfType<ScanAllByVertexProperty>(&planner.plan()), nullptr);
-    }
+    EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+    EXPECT_NE(FindOpOfType<ScanAllByVertexProperty>(&planner.plan()), nullptr);
   }
 }
 
