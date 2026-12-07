@@ -6989,6 +6989,66 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAUnionOfWholeIndexes) {
   }
 }
 
+// A composite index counts every vertex holding any of its properties, so an IS NOT NULL member reads fewer entries
+// than its count; and one narrowing member makes the union seek. Red if either union counts as whole indexes.
+TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
+  for (int const kind : {0, 1, 2}) {
+    SCOPED_TRACE(kind == 0 ? "composite, q IS NOT NULL" : kind == 1 ? "composite, q and r IS NOT NULL" : "mixed");
+    FakeDbAccessor dba;
+    auto label1_id = dba.Label("Label1");
+    auto label2_id = dba.Label("Label2");
+    auto label3_id = dba.Label("Label3");
+    auto prop = dba.Property("prop");
+    auto q = dba.Property("q");
+    auto r = dba.Property("r");
+    std::vector<ms::PropertyPath> const composite{ms::PropertyPath{q}, ms::PropertyPath{r}};
+    if (kind == 2) {
+      // Label1(q) seeks q = 1; Label2 has only a label index, which reads it whole.
+      dba.SetIndexCount(label1_id, q, 600);
+      dba.SetIndexCount(label2_id, 600);
+    } else {
+      dba.SetIndexCount(label1_id, composite, 600);
+      dba.SetIndexCount(label2_id, composite, 600);
+    }
+    dba.SetIndexCount(label3_id, prop, 10);
+
+    memgraph::query::Expression *q_filter = NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", q)));
+    if (kind == 2) q_filter = EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1));
+    auto *filter = AND(AND(this->OrLabelGroup("n"), EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1))), q_filter);
+    if (kind == 1) filter = AND(filter, NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+    EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
+  }
+}
+
+// A whole-property vertex-property scan (5000) dearer than the seeking union (1200) does not replace it, so the union
+// still refuses the seek. Red if the dearer scan's class overrides the union's.
+TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeekingUnion) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto prop = dba.Property("prop");
+  auto q = dba.Property("q");
+  auto r = dba.Property("r");
+  dba.SetIndexCount(dba.Label("Label1"), q, 600);
+  dba.SetIndexCount(dba.Label("Label2"), q, 600);
+  dba.SetIndexCount(label3_id, prop, 10);
+  dba.SetVertexPropertyIndexCount(r, 5000);
+
+  auto *q_filter = EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1));
+  auto *filter = AND(AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), q_filter),
+                     NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+  EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
+}
+
 // The seek replaces only a vertex-property scan of the whole property: one by a value, a range or a list takes its
 // own plan; IS NOT NULL keeps the seek. Red if a narrowing vertex-property scan is weighed by its estimate (FB1c).
 TYPED_TEST(TestPlanner, ORLabelGroupSeekReplacesOnlyAVertexPropertyScanOfTheWholeProperty) {
