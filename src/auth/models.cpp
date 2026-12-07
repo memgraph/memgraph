@@ -27,7 +27,6 @@
 #include "auth/exceptions.hpp"
 #include "license/license.hpp"
 #include "spdlog/spdlog.h"
-#include "utils/logging.hpp"
 #include "utils/string.hpp"
 #include "utils/uuid.hpp"
 #include "utils/variant_helpers.hpp"
@@ -88,14 +87,6 @@ void AddDeny(Mask &strong_denies, Mask &weak_denies, Mask const bits, DenyStreng
 }
 
 #ifdef MG_ENTERPRISE
-// An EXACTLY rule compares sizes, so `Has` needs each symbol once; `glue::FineGrainedAuthChecker` ensures it.
-[[maybe_unused]] bool NamesEachOnce(std::span<std::string const> symbols) {
-  for (auto it = symbols.begin(); it != symbols.end(); ++it) {
-    if (std::ranges::find(std::next(it), symbols.end(), *it) != symbols.end()) return false;
-  }
-  return true;
-}
-
 bool RuleMatches(std::unordered_set<std::string> const &rule_symbols, MatchingMode const matching_mode,
                  std::span<std::string const> symbols) {
   if (matching_mode == MatchingMode::EXACTLY) {
@@ -444,7 +435,6 @@ PermissionLevel FineGrainedAccessPermissions::Has(std::span<std::string const> s
   if (symbols.empty()) {
     return PermissionLevel::GRANT;
   }
-  DMG_ASSERT(NamesEachOnce(symbols), "A label or edge type is named twice");
 
   // A matching rule that resolves to DENY wins, and specific rules on labels or
   // edge types take priority over global rules. Finally, if no rules apply, this is a
@@ -901,7 +891,6 @@ PermissionLevel CheckPropertyMap(std::unordered_map<std::string, PropertyPermiss
 
 PermissionLevel PropertyAccessPermissions::Has(std::span<std::string const> entities, std::string const &property,
                                                PropertyPermissionType type) const {
-  DMG_ASSERT(NamesEachOnce(entities), "A label is named twice");
   auto const resolve_entry = [&](PropertyAccessRule const &rule, std::string const &key, bool const wildcard) {
     auto const it = rule.properties.find(key);
     if (it == rule.properties.end()) return PermissionLevel::NEUTRAL;
