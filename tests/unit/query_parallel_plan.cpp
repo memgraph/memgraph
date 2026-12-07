@@ -982,8 +982,8 @@ TYPED_TEST(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
   EXPECT_THAT(chain, testing::Not(testing::Contains("AggregateParallel")));
 }
 
-// A parallel IN seek builds index chunks and hands them to every worker once per list element, so beside a label
-// disjunction the label scan stays.
+// A parallel IN seek builds index chunks and hands them to every worker once per list element: beside a label
+// disjunction a parallel query keeps the label scan.
 TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
   LicenseWrapper license_wrapper;
   FakeDbAccessor dba;
@@ -992,7 +992,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
   auto label3_id = dba.Label("Label3");
   auto property = PROPERTY_PAIR(dba, "prop");
   dba.SetIndexCount(label3_id, 1000);
-  // Smaller than the label scan, so only the IN veto keeps the label scan.
+  // Smaller than the label scan, so only parallel execution keeps the label scan.
   dba.SetIndexCount(label3_id, property.second, 10);
   // USING PARALLEL EXECUTION MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop IN $0 RETURN n
   auto *query = PARALLEL_QUERY(
@@ -1009,8 +1009,8 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
               testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
 }
 
-// The veto is for IN alone: a parallel equality seek beside a label disjunction stays a seek.
-TYPED_TEST(TestPlanner, LabelDisjunctionEqualitySeeksUnderParallelExecution) {
+// Parallel execution keeps the label scan for every predicate, as master does, not only for IN.
+TYPED_TEST(TestPlanner, LabelDisjunctionEqualityKeepsTheLabelScanUnderParallelExecution) {
   LicenseWrapper license_wrapper;
   FakeDbAccessor dba;
   dba.Label("Label1");
@@ -1028,11 +1028,15 @@ TYPED_TEST(TestPlanner, LabelDisjunctionEqualitySeeksUnderParallelExecution) {
                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  EXPECT_THAT(MainChain(&planner.plan()), testing::Contains(testing::HasSubstr("ByLabelProperties")));
+  auto const chain = MainChain(&planner.plan());
+  EXPECT_THAT(chain, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
+  EXPECT_THAT(chain,
+              testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
 }
 
-// A hint on the seek's index lifts the IN veto, as it lifts the expansion veto.
-TYPED_TEST(TestPlanner, LabelDisjunctionHintedInListSeeksUnderParallelExecution) {
+// Under parallel execution a hint on the seek's index does not bring the seek back: a parallel IN seek costs more
+// than the label scan, and master ignores the hint here too.
+TYPED_TEST(TestPlanner, LabelDisjunctionHintedInListKeepsTheLabelScanUnderParallelExecution) {
   LicenseWrapper license_wrapper;
   FakeDbAccessor dba;
   dba.Label("Label1");
@@ -1055,7 +1059,10 @@ TYPED_TEST(TestPlanner, LabelDisjunctionHintedInListSeeksUnderParallelExecution)
       .property_ixs_ = {memgraph::query::PropertyIxPath{this->storage.GetPropertyIx("prop")}}};
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, {hint});
-  EXPECT_THAT(MainChain(&planner.plan()), testing::Contains(testing::HasSubstr("ByLabelProperties")));
+  auto const chain = MainChain(&planner.plan());
+  EXPECT_THAT(chain, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
+  EXPECT_THAT(chain,
+              testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
 }
 
 // A CALL branch gets its own rewriter, which must still know the query runs in parallel.
