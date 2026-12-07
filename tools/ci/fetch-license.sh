@@ -25,7 +25,7 @@ fi
 payload=$(python3 -c 'import json, socket; print(json.dumps({"organizationName": "CI - " + socket.gethostname()}))')
 # The Authorization header is passed on stdin (-H @-) so the token never appears in curl's argv.
 # <<< is handled by bash itself, so no other process sees the token either.
-response=$(curl -sS --fail --retry 3 --retry-delay 5 --max-time 30 \
+response=$(curl -sS --fail --retry 3 --retry-connrefused --retry-delay 5 --max-time 30 \
   -X POST "$CI_LICENSE_API_ENDPOINT" \
   -H @- \
   -H "Content-Type: application/json" \
