@@ -7019,28 +7019,57 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
   }
 }
 
-// A whole-property vertex-property scan (5000) dearer than the seeking union (1200) does not replace it, so the union
-// still refuses the seek. Red if the dearer scan's class overrides the union's.
-TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeekingUnion) {
-  FakeDbAccessor dba;
-  auto label3_id = dba.Label("Label3");
-  auto prop = dba.Property("prop");
-  auto q = dba.Property("q");
-  auto r = dba.Property("r");
-  dba.SetIndexCount(dba.Label("Label1"), q, 600);
-  dba.SetIndexCount(dba.Label("Label2"), q, 600);
-  dba.SetIndexCount(label3_id, prop, 10);
-  dba.SetVertexPropertyIndexCount(r, 5000);
+// A dearer or equal IS NOT NULL vertex-property scan beside a label scan or a union of label scans keeps the seek, as
+// master keeps the label scan on a tie. Red if any vertex-property scan refuses the seek, or a tie does.
+TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
+  for (int const kind : {0, 1, 2}) {
+    SCOPED_TRACE(kind == 0 ? "label scan" : kind == 1 ? "union of label scans" : "tie");
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto prop = dba.Property("prop");
+    auto r = dba.Property("r");
+    if (kind == 1) {
+      dba.SetIndexCount(dba.Label("Label1"), 600);
+      dba.SetIndexCount(dba.Label("Label2"), 600);
+    } else {
+      dba.SetIndexCount(label3_id, 1000);
+    }
+    dba.SetIndexCount(label3_id, prop, 10);
+    dba.SetVertexPropertyIndexCount(r, kind == 2 ? 1000 : 5000);
 
-  auto *q_filter = EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1));
-  auto *filter = AND(AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), q_filter),
-                     NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
-  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
-  auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto *filter = AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-  EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
-  EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
+    EXPECT_NE(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+  }
+}
+
+// With no label index master takes any vertex-property scan, so the seek never replaces it: not when stale entries
+// or every vertex make its estimate reach the vertex count, nor on an empty graph. Red if the seek counts it.
+TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexPropertyScan) {
+  for (int const kind : {0, 1, 2}) {
+    SCOPED_TRACE(kind == 0 ? "stale" : kind == 1 ? "every vertex" : "empty graph");
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto prop = dba.Property("prop");
+    auto q = dba.Property("q");
+    // Estimates: a quarter of 1000 for q = 1, 100 for IS NOT NULL, 0 on an empty graph.
+    dba.SetVerticesCount(kind == 2 ? 0 : 100);
+    dba.SetIndexCount(label3_id, prop, kind == 2 ? 0 : 10);
+    dba.SetVertexPropertyIndexCount(q, kind == 0 ? 1000 : kind == 1 ? 100 : 0);
+
+    memgraph::query::Expression *q_filter = EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1));
+    if (kind == 1) q_filter = NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", q)));
+    auto *filter = AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), q_filter);
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+    EXPECT_NE(FindOpOfType<ScanAllByVertexProperty>(&planner.plan()), nullptr);
+  }
 }
 
 // A vertex-property scan cheaper than the label scan takes its own plan, by a value, a range, a list or IS NOT NULL.
