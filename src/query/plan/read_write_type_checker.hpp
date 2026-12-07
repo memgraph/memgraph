@@ -29,7 +29,7 @@ namespace detail {
 
 /// What a plan's operators have said so far, and the one rule for combining a further answer with
 /// it. Held apart from the operators' own answers so that a specialisation below can reach it.
-struct RWTypeState : public virtual HierarchicalLogicalOperatorVisitor {
+struct RWTypeState : public HierarchicalLogicalOperatorVisitor {
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
   using HierarchicalLogicalOperatorVisitor::Visit;
