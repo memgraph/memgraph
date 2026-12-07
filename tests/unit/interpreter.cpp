@@ -1088,6 +1088,27 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
   EXPECT_NE(subquery.find("ScanAllByLabelProperties (t"), std::string::npos) << subquery;
 }
 
+// The planner reads a parameter list's length: two lookups outweigh the 10-vertex label scan, one does not.
+// Red if a parameter list beside a label disjunction seeks whatever its length.
+TYPED_TEST(InterpreterTest, LabelDisjunctionBesideALongParameterListKeepsTheLabelScan) {
+  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
+  }
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  CreateLabelDisjunctionGraph(*this);
+  auto const explain = [&](std::string const &query, EPV::list_t list) {
+    auto stream = this->Interpret(fmt::format("EXPLAIN {}", query), {{"l", EPV(std::move(list))}});
+    std::string out;
+    for (auto const &row : stream.GetResults()) out += fmt::format("{}\n", row[0].ValueString());
+    return out;
+  };
+  // Distinct texts, as the plan cache serves a text's first plan whatever the list's length.
+  auto const two = explain("MATCH (n:(A|B)&C) WHERE n.p IN $l RETURN n", EPV::list_t{EPV(int64_t{1}), EPV(int64_t{2})});
+  EXPECT_EQ(two.find("ScanAllByLabelProperties"), std::string::npos) << two;
+  auto const one = explain("MATCH (n:(A|B)&C) WHERE n.p IN $l RETURN n.p", EPV::list_t{EPV(int64_t{1})});
+  EXPECT_NE(one.find("ScanAllByLabelProperties"), std::string::npos) << one;
+}
+
 #ifdef MG_ENTERPRISE
 // A quota is charged through whichever tracker the query has, so having one no longer costs a user the
 // transaction-free path.

@@ -6522,6 +6522,80 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerThanTheSeekKeepsTheSeek) {
   }
 }
 
+// An IN seek looks the index up once per list element, at about 12 scanned vertices each: 2 elements beat the
+// 100-vertex label scan, 10 do not. Red if the seek ignores the list length.
+TYPED_TEST(TestPlanner, ORLabelGroupBesideALongInListKeepsTheLabelScan) {
+  for (int const length : {2, 10}) {
+    SCOPED_TRACE(length);
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    dba.SetIndexCount(dba.Label("Label1"), 50);
+    dba.SetIndexCount(dba.Label("Label2"), 50);
+    dba.SetIndexCount(label3_id, 100);
+    dba.SetIndexCount(label3_id, property.second, 5);
+
+    std::vector<memgraph::query::Expression *> elements;
+    for (int i = 0; i < length; ++i) elements.push_back(LITERAL(i));
+    auto *list = this->storage.template Create<memgraph::query::ListLiteral>(elements);
+    auto *query = QUERY(
+        SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                     WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
+                     RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    if (length == 2) {
+      CheckPlan(planner.plan(),
+                symbol_table,
+                ExpectUnwind(),
+                ExpectScanAllByLabelProperties(label3_id,
+                                               std::vector{ms::PropertyPath{property.second}},
+                                               std::vector{ExpressionRange::In(IDENT("fake"), list)}),
+                ExpectFilter(),
+                ExpectProduce());
+    } else {
+      CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
+    }
+  }
+}
+
+// Without a label index the seek competes with ScanAll over all 100 vertices. Red if the seek ignores the list
+// length when no index scan is left.
+TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexCountsEveryVertex) {
+  for (int const length : {2, 10}) {
+    SCOPED_TRACE(length);
+    FakeDbAccessor dba;
+    dba.SetVerticesCount(100);
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    dba.SetIndexCount(label3_id, property.second, 5);
+
+    std::vector<memgraph::query::Expression *> elements;
+    for (int i = 0; i < length; ++i) elements.push_back(LITERAL(i));
+    auto *list = this->storage.template Create<memgraph::query::ListLiteral>(elements);
+    auto *query = QUERY(
+        SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                     WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
+                     RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    if (length == 2) {
+      CheckPlan(planner.plan(),
+                symbol_table,
+                ExpectUnwind(),
+                ExpectScanAllByLabelProperties(label3_id,
+                                               std::vector{ms::PropertyPath{property.second}},
+                                               std::vector{ExpressionRange::In(IDENT("fake"), list)}),
+                ExpectFilter(),
+                ExpectProduce());
+    } else {
+      CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
+    }
+  }
+}
+
 // A hint on an OR-group label outranks the cheaper seek; a hint on the seek's own index outranks the cheaper union.
 // Red if hints are not ranked first.
 TYPED_TEST(TestPlanner, ORLabelGroupIndexHints) {
@@ -6763,6 +6837,105 @@ TYPED_TEST(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) 
           ExpectFilter(),
           ExpectProduce());
     }
+  }
+}
+
+// An IN seek makes one index lookup per list element: a list whose lookups outweigh the Label3 scan (1000) takes
+// the label scan, also when the index holds fewer entries. Red if the seek ignores the list's length.
+TYPED_TEST(TestPlanner, ORLabelGroupLongInListTakesTheLabelScan) {
+  for (int64_t const seek_count : {1000, 100}) {
+    for (int64_t const length : {2, 200}) {
+      SCOPED_TRACE("seek count " + std::to_string(seek_count) + ", list length " + std::to_string(length));
+      FakeDbAccessor dba;
+      auto label3_id = dba.Label("Label3");
+      auto property = PROPERTY_PAIR(dba, "prop");
+      dba.SetIndexCount(dba.Label("Label1"), 5000);
+      dba.SetIndexCount(dba.Label("Label2"), 100);
+      dba.SetIndexCount(label3_id, 1000);
+      dba.SetIndexCount(label3_id, property.second, seek_count);
+
+      std::vector<memgraph::query::Expression *> elements;
+      for (int64_t i = 0; i < length; ++i) elements.push_back(LITERAL(i));
+      auto *list = this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+      auto *query = QUERY(
+          SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                       WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
+                       RETURN("n")));
+      auto symbol_table = memgraph::query::MakeSymbolTable(query);
+      auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+      bool const seeks = FindOpOfType<ScanAllByLabelProperties>(&planner.plan()) != nullptr;
+      EXPECT_EQ(seeks, length == 2);
+      EXPECT_EQ(FindOpOfType<ScanAllByLabel>(&planner.plan()) != nullptr, length != 2);
+    }
+  }
+}
+
+// Two IN lists on a composite index unwind into every combination: 20 x 20 lookups outweigh the Label3 scan (1000)
+// though each list alone does not. Red if the lookups are counted per list rather than per combination.
+TYPED_TEST(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombination) {
+  FakeDbAccessor dba;
+  auto label3_id = dba.Label("Label3");
+  auto prop = dba.Property("prop");
+  auto q = dba.Property("q");
+  dba.SetIndexCount(dba.Label("Label1"), 5000);
+  dba.SetIndexCount(dba.Label("Label2"), 100);
+  dba.SetIndexCount(label3_id, 1000);
+  std::vector<ms::PropertyPath> const composite{ms::PropertyPath{prop}, ms::PropertyPath{q}};
+  dba.SetIndexCount(label3_id, composite, 1000);
+
+  auto const make_list = [&] {
+    std::vector<memgraph::query::Expression *> elements;
+    for (int64_t i = 0; i < 20; ++i) elements.push_back(LITERAL(i));
+    return this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+  };
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                         WHERE(AND(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", prop), make_list())),
+                                   IN_LIST(PROPERTY_LOOKUP(dba, "n", q), make_list()))),
+                         RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+  EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
+  EXPECT_NE(FindOpOfType<ScanAllByLabel>(&planner.plan()), nullptr);
+}
+
+// Lookups cost the seek nothing extra against a union that seeks the same list per label, nor when the list's
+// length is unknown at plan time (an unset parameter). Red if either loses its seek to the list's length.
+TYPED_TEST(TestPlanner, ORLabelGroupInListKeepsTheSeekBesideAUnionOfInSeeksOrAnUnknownLength) {
+  for (bool const unknown_length : {false, true}) {
+    SCOPED_TRACE(unknown_length ? "unknown length" : "union of IN seeks");
+    FakeDbAccessor dba;
+    auto label3_id = dba.Label("Label3");
+    auto property = PROPERTY_PAIR(dba, "prop");
+    if (unknown_length) {
+      dba.SetIndexCount(dba.Label("Label1"), 5000);
+      dba.SetIndexCount(dba.Label("Label2"), 100);
+      dba.SetIndexCount(label3_id, 10);
+    } else {
+      // No Label3 label index: the scan the seek competes with is the union of Label1(prop) and Label2(prop).
+      dba.SetIndexCount(dba.Label("Label1"), property.second, 600);
+      dba.SetIndexCount(dba.Label("Label2"), property.second, 600);
+    }
+    dba.SetIndexCount(label3_id, property.second, 10);
+
+    memgraph::query::Expression *list = PARAMETER_LOOKUP(0);
+    if (!unknown_length) {
+      std::vector<memgraph::query::Expression *> elements;
+      for (int64_t i = 0; i < 200; ++i) elements.push_back(LITERAL(i));
+      list = this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+    }
+    auto *query = QUERY(
+        SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                     WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
+                     RETURN("n")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    auto const *seek = FindOpOfType<ScanAllByLabelProperties>(&planner.plan());
+    ASSERT_NE(seek, nullptr);
+    EXPECT_EQ(seek->label_, label3_id);
   }
 }
 
