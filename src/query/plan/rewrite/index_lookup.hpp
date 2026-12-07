@@ -1535,7 +1535,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
     int64_t scan_hints = 0;
     int64_t scan_count = std::numeric_limits<int64_t>::max();
-    // Master's scan seeks by a filter: it reads only the entries that match, which its index count does not show.
+    // Whether the competing scan seeks by a filter: it reads only the matching entries, not its whole count.
     bool scan_narrows = false;
     // The seek's label is one of labels, so labels is never empty here.
     if (auto const label = FindBestLabelIndex(labels)) {
@@ -1546,13 +1546,14 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       scan_count = group.vertex_count;
       scan_narrows = std::ranges::any_of(group.indices, [](auto const &index) {
         auto const *member = std::get_if<LabelPropertyIndex>(&index);
-        return member && Narrows(member->filters);
+        // A composite index counts every vertex holding any of its properties, more than IS NOT NULL reads.
+        return member && (member->properties.size() > 1 || Narrows(member->filters));
       });
     }
     if (vertex_prop && vertex_prop->estimated_count < scan_count) {
       scan_count = vertex_prop->estimated_count;
-      // FindBestVertexPropertyScan erases the one filter it scans by.
-      scan_narrows = Narrows(std::span{&vertex_prop->metadata_.filters_to_erase.back(), 1});
+      // FindBestVertexPropertyScan erases only the filter it scans by.
+      scan_narrows = Narrows(vertex_prop->metadata_.filters_to_erase);
     }
     if (seek_hints != scan_hints) return seek_hints > scan_hints;
     if (scan_narrows) return false;
