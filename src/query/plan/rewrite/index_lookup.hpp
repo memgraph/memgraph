@@ -1522,8 +1522,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   struct ScanByIndexResult;
 
-  // Beside a label disjunction the seek may replace only a label scan, a union of label scans or ScanAll, and must
-  // read fewer rows; an index hint outranks this, as in FindBestIndexGroup. On a tie only a narrowing seek wins.
+  // Beside a label disjunction the seek replaces only a label scan, a union of label scans or ScanAll, never a property
+  // index scan the plan takes without it. Hints rank first, then fewer rows; on a tie only a narrowing seek wins.
   bool OrSeekWins(const LabelPropertyIndex &seek, const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols,
                   const std::unordered_set<LabelIx> &labels, const std::vector<std::vector<LabelIx>> &or_labels,
                   ScanByIndexResult const *vertex_prop) {
@@ -1545,6 +1545,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
           std::ranges::all_of(group.indices, [](auto const &index) { return std::holds_alternative<LabelIx>(index); });
     } else {
       scan_count = db_->VerticesCount();
+      // Without a label index or a union the plan takes any vertex-property scan.
+      scan_label_only = !vertex_prop;
     }
     if (seek_hints != scan_hints) return seek_hints > scan_hints;
     // A property-index scan may read fewer rows than its count shows, so it keeps its own plan.
