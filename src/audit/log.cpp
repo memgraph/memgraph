@@ -164,8 +164,15 @@ void Log::Record(const std::string &address, const std::string &username, const 
   auto timestamp =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
           .count();
-  buffer_->emplace(Item{
-      .timestamp = timestamp, .address = address, .username = username, .query = query, .params = params, .db = db});
+  // Redacted on the way in rather than on the way out, so a credential is never held in
+  // the buffer, which outlives the call and can reach a core dump.
+  auto masked = logging::MaskSensitiveInformation(query);
+  buffer_->emplace(Item{.timestamp = timestamp,
+                        .address = address,
+                        .username = username,
+                        .query = masked ? *std::move(masked) : query,
+                        .params = params,
+                        .db = db});
 }
 
 bool Log::ReopenLog() {
