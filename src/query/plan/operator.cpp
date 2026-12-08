@@ -8669,9 +8669,10 @@ UniqueCursorPtr Merge::MakeCursor(utils::MemoryResource *mem, metrics::DatabaseM
 
 std::vector<Symbol> Merge::ModifiedSymbols(const SymbolTable &table) const {
   auto symbols = input_->ModifiedSymbols(table);
-  // Match and create branches should have the same symbols, so just take one
-  // of them.
-  auto my_symbols = merge_match_->OutputSymbols(table);
+  // Match and create branches bind the same symbols, so one of them answers for both. It is asked
+  // what it modifies rather than what it outputs: a branch that scans and filters names its record
+  // nowhere in its output, so asking for that would lose the symbol the MERGE binds.
+  auto my_symbols = merge_match_->ModifiedSymbols(table);
   symbols.insert(symbols.end(), my_symbols.begin(), my_symbols.end());
   return symbols;
 }
