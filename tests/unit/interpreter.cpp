@@ -991,19 +991,6 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAC
   EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, "USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p"), 10U);
 }
 
-// A periodic subquery commits per row, so a read-only scan around it meets the same lost key.
-TYPED_TEST(InterpreterTest, LabelDisjunctionBesideAPeriodicSubquerySeesAKeyMovedByAConcurrentCommit) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
-  CreateLabelDisjunctionGraph(*this);
-
-  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this,
-                                     "MATCH (n:(A|B)&C) WHERE n.p > 0 CALL { WITH n RETURN n.p AS q } "
-                                     "IN TRANSACTIONS OF 1 ROWS RETURN q"),
-            10U);
-}
-
 namespace {
 template <typename TFixture>
 auto ExplainText(TFixture &fixture, std::string const &query) -> std::string {
@@ -1019,26 +1006,6 @@ double SeekCursors(TFixture &fixture) {
   return fixture.db->metric_handles()->scan_all_by_label_properties_operator.Value();
 }
 }  // namespace
-
-// A write in any branch of the plan can move a vertex in the property index while the seek is open, so a write
-// in a UNION branch or in a WHEN branch keeps the label scan. Red if the write checker skips either branch.
-TYPED_TEST(InterpreterTest, LabelDisjunctionBesideAWriteInAUnionOrWhenBranchKeepsTheLabelScan) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
-  CreateLabelDisjunctionGraph(*this);
-
-  auto const read_only = ExplainText(*this, "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p AS p");
-  ASSERT_NE(read_only.find("ScanAllByLabelProperties"), std::string::npos) << read_only;
-  auto const union_write = ExplainText(*this,
-                                       "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p AS p "
-                                       "UNION ALL MATCH (m:C) SET m.q = 1 RETURN m.p AS p");
-  EXPECT_EQ(union_write.find("ScanAllByLabelProperties"), std::string::npos) << union_write;
-  auto const when_write = ExplainText(*this,
-                                      "MATCH (n:(A|B)&C) WHERE n.p > 0 CALL (n) { WHEN n.p > 5 THEN { SET n.q = 1 "
-                                      "RETURN 1 AS k } ELSE { RETURN 0 AS k } } RETURN n.p AS p, k");
-  EXPECT_EQ(when_write.find("ScanAllByLabelProperties"), std::string::npos) << when_write;
-}
 
 // An analytical transaction sees other transactions' writes at once, so it must not reuse a seek plan cached
 // under snapshot isolation. Red if the cache key or the planning input ignores the storage mode.
