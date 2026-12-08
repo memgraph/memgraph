@@ -86,6 +86,19 @@ inline storage::View SubqueryView(const Matching &matching, bool write_occurred)
   return write_occurred ? storage::View::NEW : storage::View::OLD;
 }
 
+/// Whether a clause changes the graph, counting the ones that change it through a body of their own.
+///
+/// A correlated subquery counts as one without looking inside it. Its body is preprocessed elsewhere, and counting
+/// a read-only one as a write costs a command nothing needed, while missing a writing one would leave a later read
+/// naming a command from before that write.
+inline bool WritesTheGraph(Clause *clause) {
+  return utils::Downcast<Create>(clause) || utils::Downcast<query::Delete>(clause) ||
+         utils::Downcast<query::SetProperty>(clause) || utils::Downcast<query::SetProperties>(clause) ||
+         utils::Downcast<query::SetLabels>(clause) || utils::Downcast<query::RemoveProperty>(clause) ||
+         utils::Downcast<query::RemoveLabels>(clause) || utils::Downcast<query::Merge>(clause) ||
+         utils::Downcast<query::Foreach>(clause) || utils::Downcast<query::CallSubquery>(clause);
+}
+
 /// Context for on-demand planning of correlated subqueries in RETURN/WITH bodies.
 struct SubqueryContext {
   std::unordered_map<Symbol, PatternComprehensionMatching> &pending_comprehensions;
@@ -508,6 +521,17 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
         input_op = std::make_unique<Accumulate>(std::move(input_op), carried, /*advance_command=*/false);
         read_at_the_newer_view.reset();
       };
+      // What every clause that writes the graph does, whichever arm below plans it. The order is forced:
+      // draining after the count moved on would test a read against a command it no longer shares, and
+      // marking before it would name the command the write is leaving rather than the one it begins.
+      auto begin_a_write = [&](query::Clause *writing_clause) {
+        DMG_ASSERT(WritesTheGraph(writing_clause), "A clause that does not write must not begin one");
+        drain_before_a_write();
+        ++command;
+        // Its own expressions read at the newer view, so a write of this command landing before a later row
+        // reaches them would answer with what that write left.
+        if (impl::ClauseReadsARecord(writing_clause)) read_at_the_newer_view = command;
+      };
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -648,11 +672,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                           });
             // GenMerge's ON MATCH narrowing asks whether a clause *before* this MERGE wrote.
             bool const wrote_before_merge = wrote_in_this_part();
-            // A MERGE may create, so it counts as a write and owes the same drain: a projection of this command
-            // read records its creates could contradict. Only an all-anonymous one reaches here; a user-declared
-            // atom fails earlier in filter generation (pre-existing, MATCH too).
-            drain_before_a_write();
-            ++command;
+            // A MERGE may create, so it counts as a write. Only an all-anonymous one reaches here; a
+            // user-declared atom fails earlier in filter generation (pre-existing, MATCH too).
+            begin_a_write(clause);
             plan_and_apply_comprehensions(eligible);
             input_op = GenMerge(*merge,
                                 std::move(input_op),
@@ -677,11 +699,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             // WITH clause advances the command, so reset the flag.
             command_at_the_last_boundary = command;
           } else if (IsWriteClause(clause)) {
-            drain_before_a_write();
-            ++command;
-            // Its own expressions read at the newer view, so a write of this command landing before a later row
-            // reaches them would answer with what that write left.
-            if (impl::ClauseReadsARecord(clause)) read_at_the_newer_view = command;
+            begin_a_write(clause);
             plan_and_apply_comprehensions(impl::OriginatingIn(clause, pending_comprehensions));
             auto op = HandleWriteClause(clause, input_op, *context.symbol_table, context.bound_symbols);
             MG_ASSERT(op, "Expected write clause to be handled");
@@ -762,8 +780,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             input_op = std::make_unique<plan::LoadJsonl>(
                 std::move(input_op), load_jsonl->file_, load_jsonl->configs_, row_sym);
           } else if (auto *foreach = utils::Downcast<query::Foreach>(clause)) {
-            drain_before_a_write();
-            ++command;
+            begin_a_write(clause);
             // One set gates both chains, whichever binds the symbols first. Forced: `ForeachCursor::Pull` evaluates
             // the list expression before writing the loop variable, so a list comprehension must drain here, and
             // `origin_clause` is the whole FOREACH. An uncorrelated body one is therefore hoisted out of the loop.
@@ -1162,6 +1179,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     }
   }
 
+  /// Which writing clauses the clause loop plans through its own generic arm.
+  ///
+  /// Narrower than @c WritesTheGraph, which is the authority on what writes: MERGE, FOREACH and a
+  /// correlated subquery write through a body of their own and are planned by arms of their own.
+  /// Each of those arms owes the same `begin_a_write`, so adding one here without moving its arm
+  /// would plan it twice.
   static bool IsWriteClause(Clause *clause) {
     return utils::Downcast<Create>(clause) || utils::Downcast<query::Delete>(clause) ||
            utils::Downcast<query::SetProperty>(clause) || utils::Downcast<query::SetProperties>(clause) ||
