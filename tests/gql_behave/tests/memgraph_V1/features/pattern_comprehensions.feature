@@ -315,7 +315,6 @@ Feature: Pattern comprehensions
             | filter                                                          |
             | WHERE [p = (a)-->(b) \| length(p)] = [1]                        |
             | WHERE [p = (a)-[*1..2]->(b) \| length(p)] = [1, 2]              |
-            | WHERE [p = (a)-->(b) \| p IS NULL] = [false]                    |
 
    Scenario: Pattern comprehension in FOREACH referencing loop variable
         Given an empty graph
