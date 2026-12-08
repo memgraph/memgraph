@@ -697,3 +697,80 @@ Feature: Write visibility
       | x | seen |
       | 1 | 2    |
       | 2 | 2    |
+
+  Scenario: A MERGE pattern's read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      MERGE (:M {v: q.b})
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (m:M) WHERE m.v = 99
+      RETURN count(m) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  Scenario: A FOREACH body's read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      FOREACH (x IN [1] | SET p.seen = q.b)
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (n:P) WHERE n.seen = 99
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  # The property a SET names can itself be read from a record, so the name is a read like any other.
+  Scenario: A property key expression's read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 'one'}), (:P {b: 'two'})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      SET p[q.b] = 1
+      SET q.b = 'zzz'
+      WITH count(*) AS ignored
+      MATCH (n:P) WHERE n.zzz IS NOT NULL
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  Scenario: A removal's key expression read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 'one', one: 1, zzz: 1}), (:P {b: 'two', two: 1, zzz: 1})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      REMOVE p[q.b]
+      SET q.b = 'zzz'
+      WITH count(*) AS ignored
+      MATCH (n:P) WHERE n.zzz IS NULL
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
