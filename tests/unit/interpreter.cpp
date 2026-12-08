@@ -3868,6 +3868,35 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n:$(head([(m)-->(o) | o.k]))), (m {n: 'a'}) RETURN n.n"),
             "A pattern comprehension in a MATCH label cannot use 'm', which the same MATCH binds. Test the label in "
             "WHERE.");
+  // At any depth inside the leaf: a nested comprehension, its WHERE, a nested leaf, an EXISTS body, a CALL body.
+  const std::string binds_m =
+      "A pattern comprehension in a MATCH label cannot use 'm', which the same MATCH binds. Test the label in WHERE.";
+  EXPECT_EQ(error_of("MATCH (n:$(head([(p {n: 'b'})-->(q) | CASE size([(m)-->(o) | 1]) WHEN 1 THEN 'C' ELSE 'A' "
+                     "END]))), (m {n: 'b'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("MATCH (n:$(head([(p:$(head([(m)-->(o) | 'A'])))-->(q) | 'A']))), (m {n: 'b'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("MATCH (n:$(head([(p)-->(q) WHERE size([(m)-->(o) | 1]) > 0 | 'A']))), (m {n: 'b'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("MATCH (n:$(head([(p:$(head([(x)-->(y) WHERE size([(m)-->(o) | 1]) > 0 | 'A'])))-->(q) | "
+                     "'A']))), (m {n: 'b'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("MATCH (n:$(coalesce(head([(p {n: 'a'})-->(q) WHERE EXISTS { MATCH (m)-->(o) } | 'A']), 'C'))), "
+                     "(m {n: 'c'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("MATCH (n:$(coalesce(head([(p {n: 'a'})-->(q) WHERE EXISTS { MATCH (x:$(head([(m)-->(o) | "
+                     "'B']))) } | 'A']), 'C'))), (m {n: 'c'}) RETURN n.n"),
+            binds_m);
+  EXPECT_EQ(error_of("CALL { MATCH (n:$(head([(p)-->(q) | CASE size([(m)-->(o) | 1]) WHEN 1 THEN 'C' ELSE 'A' "
+                     "END]))), (m {n: 'b'}) RETURN n } RETURN n.n"),
+            binds_m);
+  // A nested name no enclosing MATCH binds stays local to its comprehension.
+  EXPECT_EQ(rows("MATCH (n:$(head([(p {n: 'b'})-->(q) | CASE size([(z)-->(o) | 1]) WHEN 2 THEN 'C' ELSE 'A' "
+                 "END]))) RETURN n.n"),
+            (Rows{"c"}));
+  EXPECT_EQ(rows("MATCH (n:$(coalesce(head([(p {n: 'a'})-->(q) WHERE EXISTS { MATCH (x:$(head([(z)-->(o) | "
+                 "'B']))) } | 'A']), 'C'))) RETURN n.n"),
+            (Rows{"a", "ab"}));
   // The IN-list cache depends on the leaf's symbol (DependantSymbolVisitor).
   EXPECT_EQ(rows("MATCH (n {n: 'a'}) UNWIND ['A', 'B', 'A', 'Q'] AS l RETURN l, true IN [n:$(l)]", false),
             (Rows{"A|true", "B|false", "A|true", "Q|false"}));
