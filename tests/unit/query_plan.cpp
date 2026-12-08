@@ -1095,6 +1095,62 @@ TYPED_TEST(TestPlanner, MatchMerge) {
   DeleteListContent(&on_create);
 }
 
+TYPED_TEST(TestPlanner, NoBarrierBetweenAWriteAndAReadItCannotChange) {
+  // Test MATCH (p) MATCH (q) SET p.seen = q.b SET q.other = 9 RETURN p
+  // The second write names a property the first one never read, so no row has to be held back.
+  FakeDbAccessor dba;
+  auto seen = dba.Property("seen");
+  auto b = dba.Property("b");
+  auto other = dba.Property("other");
+  auto ident_p = IDENT("p");
+  auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"), EDGE("r"), NODE("q"))),
+                                  SET(PROPERTY_LOOKUP(dba, "p", seen), PROPERTY_LOOKUP(dba, "q", b)),
+                                  SET(PROPERTY_LOOKUP(dba, "q", other), LITERAL(9)),
+                                  RETURN(ident_p, AS("p"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto acc = ExpectAccumulate({symbol_table.at(*ident_p)});
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectExpand(),
+            ExpectSetProperty(),
+            ExpectSetProperty(),
+            acc,
+            ExpectProduce());
+}
+
+TYPED_TEST(TestPlanner, ABarrierStandsBetweenAWriteAndAReadItCanChange) {
+  // Test MATCH (p) MATCH (q) SET p.seen = q.b SET q.b = 9 RETURN p
+  // The second write names the very property the first one read, so the rows are held.
+  FakeDbAccessor dba;
+  auto seen = dba.Property("seen");
+  auto b = dba.Property("b");
+  auto *node_p = NODE("p");
+  auto *edge_r = EDGE("r");
+  auto *node_q = NODE("q");
+  auto ident_p = IDENT("p");
+  auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_p, edge_r, node_q)),
+                                  SET(PROPERTY_LOOKUP(dba, "p", seen), PROPERTY_LOOKUP(dba, "q", b)),
+                                  SET(PROPERTY_LOOKUP(dba, "q", b), LITERAL(9)),
+                                  RETURN(ident_p, AS("p"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto drain = ExpectAccumulate({symbol_table.at(*node_p->identifier_),
+                                 symbol_table.at(*edge_r->identifier_),
+                                 symbol_table.at(*node_q->identifier_)});
+  auto acc = ExpectAccumulate({symbol_table.at(*ident_p)});
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectExpand(),
+            ExpectSetProperty(),
+            drain,
+            ExpectSetProperty(),
+            acc,
+            ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, MatchOptionalMatchWhereReturn) {
   // Test MATCH (n) OPTIONAL MATCH (n) -[r]- (m) WHERE m.prop < 42 RETURN r
   FakeDbAccessor dba;
