@@ -3890,6 +3890,12 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("CALL { MATCH (n:$(head([(p)-->(q) | CASE size([(m)-->(o) | 1]) WHEN 1 THEN 'C' ELSE 'A' "
                      "END]))), (m {n: 'b'}) RETURN n } RETURN n.n"),
             binds_m);
+  // The names a leaf reports are checked and dropped by their own MATCH; a later MATCH may bind them.
+  EXPECT_EQ(rows("MATCH (n:$(coalesce(head([(p {n: 'a'})-->(o) | o.k]), 'Z'))) MATCH (o {n: 'c'}) RETURN n.n"),
+            (Rows{"ab", "b"}));
+  // A leaf comprehension that is a filter builds its named path.
+  EXPECT_EQ(rows("MATCH (n:$(coalesce([p = (n)-->(y) | CASE length(p) WHEN 1 THEN 'A' END][0], 'B'))) RETURN n.n"),
+            (Rows{"a", "ab"}));
   // A nested name no enclosing MATCH binds stays local to its comprehension.
   EXPECT_EQ(rows("MATCH (n:$(head([(p {n: 'b'})-->(q) | CASE size([(z)-->(o) | 1]) WHEN 2 THEN 'C' ELSE 'A' "
                  "END]))) RETURN n.n"),
