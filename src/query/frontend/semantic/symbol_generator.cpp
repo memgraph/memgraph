@@ -556,9 +556,7 @@ bool SymbolGenerator::PostVisit(Match &) {
   for (const auto &name : scope.names_declared_in_label_leaves) {
     if (scope.symbols.contains(name)) {
       throw SemanticException(
-          "A pattern comprehension in a MATCH label cannot use '{}', which the same MATCH binds. Test the label in "
-          "WHERE.",
-          name);
+          "A pattern in a MATCH label cannot declare '{}', which the same MATCH binds. Test the label in WHERE.", name);
     }
   }
   scope.names_declared_in_label_leaves.clear();
