@@ -625,14 +625,14 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (lhs_ptr->IsVertex()) {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
       const auto &vertex = lhs_ptr->ValueVertex();
-      if (ctx_->lazy_vector_refs) return LazyPropertyValue(vertex, index.ValueString());
+      if (ctx_->compact_property_values) return LazyPropertyValue(vertex, index.ValueString());
       return {GetProperty(vertex, index.ValueString()), GetNameIdMapper(), ctx_->memory};
     }
 
     if (lhs_ptr->IsEdge()) {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
       const auto &edge = lhs_ptr->ValueEdge();
-      if (ctx_->lazy_vector_refs) return LazyPropertyValue(edge, index.ValueString());
+      if (ctx_->compact_property_values) return LazyPropertyValue(edge, index.ValueString());
       return {GetProperty(edge, index.ValueString()), GetNameIdMapper(), ctx_->memory};
     };
 
@@ -849,7 +849,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 #else
                                  .auth_checker = nullptr,
 #endif
-                                 .lazy_vector_refs = ctx_->lazy_vector_refs};
+                                 .compact_property_values = ctx_->compact_property_values};
     bool is_transactional = storage::IsTransactional(dba_->GetStorageMode());
     TypedValue res(ctx_->memory);
     const SelectedFunction impl = SelectFunctionImpl(function, *ctx_);
@@ -1226,7 +1226,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   template <class TRecordAccessor, class TPropertyValue>
   TypedValue MakePropertyValue(const TRecordAccessor &record_accessor, storage::PropertyId prop_id,
                                TPropertyValue &&raw) {
-    if (ctx_->lazy_vector_refs) {
+    if (ctx_->compact_property_values) {
       return PropertyAsValue<storage::EmbeddingRead::Reference>(
           std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueContext());
     }
@@ -1298,7 +1298,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     // Reading an embedding as a reference leaves its coordinates in the index, and the caller wraps
     // each value it takes from here, so what this answers with never holds them itself.
     const auto read = [&](storage::View view) {
-      return ctx_->lazy_vector_refs ? record_accessor.PropertiesCompact(view) : record_accessor.Properties(view);
+      return ctx_->compact_property_values ? record_accessor.PropertiesCompact(view) : record_accessor.Properties(view);
     };
     auto maybe_props = read(view_);
     if (maybe_props == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {

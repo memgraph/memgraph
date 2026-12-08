@@ -358,7 +358,7 @@ startup_config_dict = {
     "query_cache_properties": (
         "true",
         "true",
-        "Controls whether a RETURN/WITH that reads several properties of one node reads them in a single pass instead of one lookup per property.",
+        "Controls whether an operator that reads several properties of one node or relationship reads them in a single pass instead of one lookup per property.",
     ),
     "query_plan_cache_max_size": ("1000", "1000", "Maximum number of query plans to cache."),
     "query_ast_cache_max_size": (

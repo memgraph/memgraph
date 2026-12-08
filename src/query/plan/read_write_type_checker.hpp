@@ -183,7 +183,7 @@ MG_RW_TYPE(ParallelMerge, TouchesNoGraph);
 
 /// Reading properties of records an operator below produced is not a read of the graph in its own
 /// right: whatever produced those records has said so itself.
-MG_RW_TYPE(CacheProperties, TouchesNoGraph);
+MG_RW_TYPE(PrefetchProperties, TouchesNoGraph);
 
 #undef MG_RW_TYPE
 #undef MG_RW_BRANCHES
