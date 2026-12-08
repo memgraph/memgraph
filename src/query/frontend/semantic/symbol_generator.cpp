@@ -583,6 +583,16 @@ bool SymbolGenerator::PostVisit([[maybe_unused]] Foreach &for_each) {
 
 // Expressions
 
+void SymbolGenerator::ReportLeafDeclaration(const Identifier &ident, size_t from) {
+  if (!ident.user_declared_) return;
+  // Every MATCH whose label leaf encloses this pattern, at any depth down to the `CALL {}` floor, checks the name.
+  for (auto i = scopes_.size() - 1; i > from; --i) {
+    if (auto &outer = scopes_[i - 1]; outer.in_match && outer.in_label_leaf) {
+      outer.leaf_comprehension_names.push_back(ident.name_);
+    }
+  }
+}
+
 SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
   auto &scope = scopes_.back();
   if (scope.in_skip || scope.in_limit) {
@@ -628,6 +638,7 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
   } else if ((scope.in_subquery_body || is_in_pattern_comprehension_filter) &&
              (scope.visiting_edge || scope.in_node_atom)) {
     if (!name_in_scope) {
+      ReportLeafDeclaration(ident, from);
       ident.user_declared_ = false;
       // A relationship matched over a variable length binds the list it matched, here as anywhere.
       auto const type = [&scope] {
@@ -666,16 +677,9 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     if ((scope.in_create_node || scope.in_create_edge) && name_in_scope) {
       throw RedeclareVariableError(ident.name_);
     }
+    if (!name_in_scope) ReportLeafDeclaration(ident, from);
     // A leaf can be a filter, and a filter waits for every user-declared name its comprehension pattern holds.
-    if (is_in_label_leaf_comprehension && !name_in_scope) {
-      // A MATCH leaf name may refer to a later binding of the MATCH, so declaring one here is ambiguous.
-      auto const leaf = std::ranges::find_if(scopes_ | std::views::reverse,
-                                             [](const Scope &outer) { return !outer.in_pattern_comprehension; });
-      if (ident.user_declared_ && leaf != std::ranges::rend(scopes_) && leaf->in_match && leaf->in_label_leaf) {
-        leaf->leaf_comprehension_names.push_back(ident.name_);
-      }
-      ident.user_declared_ = false;
-    }
+    if (is_in_label_leaf_comprehension && !name_in_scope) ident.user_declared_ = false;
     auto type = Symbol::Type::VERTEX;
     if (scope.visiting_edge) {
       // Edge referencing is not allowed (like in Neo4j):

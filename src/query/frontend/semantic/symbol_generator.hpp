@@ -229,6 +229,8 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   void VisitReturnBody(ReturnBody &body, Where *where = nullptr);
 
   void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &);
+  // Records a name a pattern declares inside a MATCH label leaf, for that MATCH's `PostVisit` to refuse if it binds it.
+  void ReportLeafDeclaration(const Identifier &ident, size_t from);
 
   SymbolTable *symbol_table_;
 
