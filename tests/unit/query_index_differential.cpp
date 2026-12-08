@@ -9,12 +9,17 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// No query may answer differently for having an index.
+// No query may answer differently for the plan it is given.
 //
-// An index is a performance decision, so a plan that swaps a filter for a scan
-// has to hand back the rows the filter kept. The two sides read different
-// relations to decide that, and each place they can disagree is a wrong answer
-// rather than a slow one.
+// Most of this file asks that along one axis: an index is a performance
+// decision, so a plan that swaps a filter for a scan has to hand back the rows
+// the filter kept. The two sides read different relations to decide that, and
+// each place they can disagree is a wrong answer rather than a slow one.
+//
+// The last test asks it along the other axis. Several operators can read the
+// same pattern, each reaching its rows by its own means, and they have to agree
+// about what the pattern means. An operator added later is the one most likely
+// to disagree, so the shapes are listed in one place for it to be added to.
 //
 // The question is asked through the interpreter rather than through a plan built
 // by hand, because what is under test is the plan the planner picks: building
@@ -520,69 +525,91 @@ TEST_F(IndexDifferentialTest, AGlobalIndexAnswersAsTheFilterDoesForAListBound) {
       << "no list bound kept some rows and dropped others";
 }
 
-TEST_F(IndexDifferentialTest, AnEdgeIndexAnswersAsTheFilterDoesForASelfLoop) {
-  // An undirected match names an edge once per distinct way its endpoints fill
-  // the pattern. A self-loop fills it one way and belongs in the answer once;
-  // the edge beside it is reached from either end and belongs there twice.
+/// One way of reading a single-hop pattern: what the planner has to be given to
+/// choose it, the query that reaches it, and how its plan names it.
+struct PlanShape {
+  std::string_view what;
+  std::string_view create_index;  ///< empty where the shape needs no index
+  std::string_view drop_index;
+  std::string_view query;
+  std::string_view operator_name;  ///< as the plan prints it, so the match is exact
+};
+
+TEST_F(IndexDifferentialTest, EveryPlanShapeReadsAnUndirectedSelfLoopTheSameWay) {
+  // An undirected pattern binds an edge once per distinct way its endpoints fill
+  // it. A self-loop fills it one way and belongs in the answer once; the edge
+  // beside it is reached from either end and belongs there twice.
   //
-  // That neighbour is what makes the comparison able to fail. Both copies of a
-  // doubled self-loop write the same two endpoints, so with nothing else in the
-  // answer a stale frame can read as the single row it should be.
+  // Each operator below arrives at both directions by its own means: the two
+  // edge lists of one vertex, a concatenated view over those lists, or one list
+  // from an index emitted twice with the endpoints swapped. So each has to
+  // collapse the self-loop on its own, and each has been wrong about it
+  // separately. They are compared against each other rather than against one
+  // chosen operator, so that whichever disagrees is the one named.
+  //
+  // The neighbouring edge is what lets this fail. Both copies of a doubled
+  // self-loop write the same two endpoints, so with nothing else in the answer a
+  // stale frame can read as the single row it should be.
+  //
+  // It has to be created before the loop. A walk reads a vertex's edges in the
+  // order they were added and skips the loop's second copy by position, so a
+  // loop added first is skipped correctly by a walk that cannot do it at all.
+  //
+  // Every edge in the graph carries the property, so narrowing by it is what
+  // reaches a property scan without changing which rows belong in the answer.
   Run("MATCH (n) DETACH DELETE n;");
   Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
-      "CREATE (a)-[:D {p: 1}]->(a), (a)-[:D {p: 1}]->(b);");
+      "CREATE (a)-[:D {p: 1}]->(b), (a)-[:D {p: 1}]->(a);");
 
-  auto const query = std::string{
-      "MATCH (x:S)-[r:D]-(y:S) WHERE r.p = 1 "
-      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
+  constexpr std::string_view kTail = "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;";
+  auto const plain = "MATCH (x:S)-[r:D]-(y:S) " + std::string{kTail};
+  auto const filtered = "MATCH (x:S)-[r:D]-(y:S) WHERE r.p = 1 " + std::string{kTail};
+  auto const walked = "MATCH (x:S)-[r:D*1..1]-(y:S) " + std::string{kTail};
 
-  auto const filtered_before = PlanReadsAnIndex(query);
-  auto const without_index = Ordered(query);
+  auto const shapes = std::vector<PlanShape>{
+      {"a one-hop expansion", "", "", plain, "Expand (x)-[r:D]-(y)"},
+      {"a variable-length walk of one hop", "", "", walked, "ExpandVariable (x)-[r:D]-(y)"},
+      {"an edge-type index",
+       "CREATE EDGE INDEX ON :D;",
+       "DROP EDGE INDEX ON :D;",
+       plain,
+       "ScanAllByEdgeType (x)-[r:D]-(y)"},
+      {"an edge-type and property index",
+       "CREATE EDGE INDEX ON :D(p);",
+       "DROP EDGE INDEX ON :D(p);",
+       filtered,
+       "ScanAllByEdgeTypeProperty (x)-[r:D {p}]-(y)"},
+      {"a global edge-property index",
+       "CREATE GLOBAL EDGE INDEX ON :(p);",
+       "DROP GLOBAL EDGE INDEX ON :(p);",
+       filtered,
+       "ScanAllByEdgeProperty (x)-[r {p}]-(y)"},
+  };
 
-  Run("CREATE EDGE INDEX ON :D(p);");
-  auto const reads_an_index = PlanReadsAnIndex(query);
-  auto const with_index = Ordered(query);
-  Run("DROP EDGE INDEX ON :D(p);");
-
-  EXPECT_FALSE(filtered_before) << "the plan read an index before one was created";
-  EXPECT_TRUE(reads_an_index) << "the plan filtered on both sides, so the comparison asked the same plan twice";
-
-  // The filtering plan is the baseline the scan has to match, so it is pinned
-  // here rather than only compared against.
-  EXPECT_EQ(without_index, (std::vector<std::string>{R"("0-0")", R"("0-1")", R"("1-0")"}));
-  EXPECT_EQ(with_index, without_index) << "an edge index changed the answer for a self-loop";
-}
-
-TEST_F(IndexDifferentialTest, NoEdgeIndexKindDoublesASelfLoop) {
-  // One cursor serves every edge scan, so each kind of edge index reaches the
-  // same code by a different operator. Asking only one of them would leave the
-  // others free to drift.
-  Run("MATCH (n) DETACH DELETE n;");
-  Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
-      "CREATE (a)-[:D {p: 1}]->(a), (a)-[:D {p: 1}]->(b);");
-
-  auto const query = std::string{
-      "MATCH (x:S)-[r:D]-(y:S) "
-      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
-  auto const filtered = std::string{
-      "MATCH (x:S)-[r:D]-(y:S) WHERE r.p = 1 "
-      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
-
-  auto const reads = [&](std::string const &q, std::string_view op) {
-    auto stream = interpreter.Interpret("EXPLAIN " + q);
+  auto const plan_names = [&](std::string_view query, std::string_view op) {
+    auto stream = interpreter.Interpret("EXPLAIN " + std::string{query});
     return std::ranges::any_of(
         stream.GetResults(), [&](auto const &row) { return row.front().ValueString().find(op) != std::string::npos; });
   };
+
+  auto answers = std::vector<std::pair<std::string_view, std::vector<std::string>>>{};
+  for (auto const &shape : shapes) {
+    if (!shape.create_index.empty()) Run(std::string{shape.create_index});
+
+    // A shape the planner stopped choosing would otherwise compare some other
+    // plan's rows against themselves and agree, which establishes nothing.
+    EXPECT_TRUE(plan_names(shape.query, shape.operator_name))
+        << "the plan for " << shape.what << " holds no " << shape.operator_name
+        << ", so this compared some other operator";
+
+    answers.emplace_back(shape.what, Ordered(std::string{shape.query}));
+    if (!shape.drop_index.empty()) Run(std::string{shape.drop_index});
+  }
+
+  // Pinned rather than only compared with each other, so that every shape
+  // agreeing on a wrong answer is still a failure.
   auto const expected = std::vector<std::string>{R"("0-0")", R"("0-1")", R"("1-0")"};
-
-  Run("CREATE EDGE INDEX ON :D;");
-  EXPECT_TRUE(reads(query, "ScanAllByEdgeType")) << "no edge-type scan, so this asked a filtering plan";
-  EXPECT_EQ(Ordered(query), expected) << "an edge-type index doubled a self-loop";
-  Run("DROP EDGE INDEX ON :D;");
-
-  Run("CREATE GLOBAL EDGE INDEX ON :(p);");
-  EXPECT_TRUE(reads(filtered, "ScanAllByEdgeProperty"))
-      << "no global edge-property scan, so this asked a filtering plan";
-  EXPECT_EQ(Ordered(filtered), expected) << "a global edge-property index doubled a self-loop";
-  Run("DROP GLOBAL EDGE INDEX ON :(p);");
+  for (auto const &[what, rows] : answers) {
+    EXPECT_EQ(rows, expected) << what << " read an undirected self-loop differently";
+  }
 }
