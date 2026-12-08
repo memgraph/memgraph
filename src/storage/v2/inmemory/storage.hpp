@@ -465,10 +465,6 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->edge_property_->IndexReady(property);
     }
 
-    bool VertexPropertyIndexExists(PropertyId property) const override {
-      return transaction_.active_indices_->vertex_property_->IndexExists(property);
-    }
-
     bool VertexPropertyIndexReady(PropertyId property) const override {
       return transaction_.active_indices_->vertex_property_->IndexReady(property);
     }
