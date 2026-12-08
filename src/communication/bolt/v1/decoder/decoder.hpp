@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -11,9 +11,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <string>
+#include <utility>
 
 #include "communication/bolt/v1/codes.hpp"
 #include "communication/bolt/v1/value.hpp"
@@ -340,6 +342,11 @@ class Decoder {
     if (size == -1) {
       return false;
     }
+    // A string is its own byte count, so the bytes left bound it exactly. Without this
+    // the heap branch below allocates whatever length the marker claims, up to 4 GiB.
+    if (std::cmp_greater(size, buffer_.Size())) {
+      return false;
+    }
     // Here we use a temporary buffer on the stack to prevent temporary
     // allocations. Most of strings that are decoded are small so it makes no
     // sense to allocate a temporary buffer every time we decode a string. This
@@ -370,13 +377,24 @@ class Decoder {
     if (size == -1) {
       return false;
     }
-    *data = Value(std::vector<Value>(size));
-    auto &ret = data->ValueList();
+    // The decoder only runs once the whole message is in the buffer, and every element
+    // costs at least its marker byte, so a count above the bytes left is unsatisfiable.
+    if (std::cmp_greater(size, buffer_.Size())) {
+      return false;
+    }
+    // Capacity is capped by the element count those bytes could hold, not by the count
+    // claimed. Sizing to the claim would let five bytes on the wire commit gigabytes,
+    // because every element is a value-initialized Value.
+    std::vector<Value> list;
+    list.reserve(std::min<size_t>(size, buffer_.Size() / sizeof(Value)));
     for (int64_t i = 0; i < size; ++i) {
-      if (!ReadValue(&ret[i])) {
+      Value item;
+      if (!ReadValue(&item)) {
         return false;
       }
+      list.emplace_back(std::move(item));
     }
+    *data = Value(std::move(list));
     return true;
   }
 
