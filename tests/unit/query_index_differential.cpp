@@ -536,27 +536,25 @@ struct PlanShape {
 };
 
 TEST_F(IndexDifferentialTest, EveryPlanShapeReadsAnUndirectedSelfLoopTheSameWay) {
-  // An undirected pattern binds an edge once per distinct way its endpoints fill
-  // it. A self-loop fills it one way and belongs in the answer once; the edge
-  // beside it is reached from either end and belongs there twice.
-  //
-  // Each operator below arrives at both directions by its own means: the two
-  // edge lists of one vertex, a concatenated view over those lists, or one list
-  // from an index emitted twice with the endpoints swapped. So each has to
-  // collapse the self-loop on its own, and each has been wrong about it
+  // A self-loop belongs in an undirected answer once, and the edge beside it
+  // twice. Each operator below reaches both directions by its own means, so each
+  // collapses the self-loop on its own and each has been wrong about it
   // separately. They are compared against each other rather than against one
   // chosen operator, so that whichever disagrees is the one named.
   //
-  // The neighbouring edge is what lets this fail. Both copies of a doubled
-  // self-loop write the same two endpoints, so with nothing else in the answer a
-  // stale frame can read as the single row it should be.
+  // Three things about the graph are what let this fail rather than pass
+  // vacuously:
   //
-  // It has to be created before the loop. A walk reads a vertex's edges in the
-  // order they were added and skips the loop's second copy by position, so a
-  // loop added first is skipped correctly by a walk that cannot do it at all.
+  // The neighbouring edge. Both copies of a doubled self-loop write the same two
+  // endpoints, so with nothing else in the answer a stale frame can read as the
+  // single row it should be.
   //
-  // Every edge in the graph carries the property, so narrowing by it is what
-  // reaches a property scan without changing which rows belong in the answer.
+  // Creating it before the loop. A walk reads a vertex's edges in the order they
+  // were added, and skips the loop's second copy by position. A loop added first
+  // is skipped correctly even by a walk that cannot skip at all.
+  //
+  // The property on every edge. Narrowing by it is what reaches a property scan,
+  // and it changes no row's place in the answer.
   Run("MATCH (n) DETACH DELETE n;");
   Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
       "CREATE (a)-[:D {p: 1}]->(b), (a)-[:D {p: 1}]->(a);");

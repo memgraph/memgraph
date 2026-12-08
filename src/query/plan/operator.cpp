@@ -1278,8 +1278,7 @@ class ScanAllByEdgeCursor : public Cursor {
     } else if (self_.common_.direction == EdgeAtom::Direction::IN) {
       output_expansion(edge, true);
     } else if (edge.IsCycle()) {
-      // Both endpoints are the same vertex, so the two directions fill the
-      // pattern identically and the edge belongs in the answer once.
+      // A self-loop fills an undirected pattern one way, so it belongs in the answer once.
       output_expansion(edge, false);
     } else {
       // both, need to output the edge twice
