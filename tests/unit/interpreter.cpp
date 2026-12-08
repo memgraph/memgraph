@@ -3973,6 +3973,8 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n:$(zz)) RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n) WHERE size([(n)-->(m:$(zz)) | 1]) > 0 RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("MATCH (n) WHERE EXISTS { (n)-->(m:$(zz)) } RETURN n"), "Unbound variable: zz.");
+  // In the `exists(...)` pattern a label's name is not a pattern variable.
+  EXPECT_EQ(error_of("MATCH (n) WHERE exists((n)-->(:$(zz))) RETURN n"), "Unbound variable: zz.");
   EXPECT_EQ(error_of("RETURN [(y:$(z.l))-->(z) | z.n] AS zs"), "Unbound variable: z.");
   // MERGE matches on the evaluated labels, and creates them when nothing matches.
   EXPECT_EQ(rows("WITH 'A' AS x MERGE (n:$(x) {n: 'a'}) RETURN n.n"), (Rows{"a"}));
