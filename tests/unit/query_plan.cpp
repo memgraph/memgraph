@@ -7019,9 +7019,8 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
   }
 }
 
-// A dearer or equal IS NOT NULL vertex-property scan beside a label scan or a union of label scans keeps the seek, as
-// the plan without the seek keeps the label scan on a tie. Red if any vertex-property scan refuses the seek, or a tie
-// does.
+// A dearer or equal IS NOT NULL vertex-property scan beside a label scan or a union keeps the seek, as the plan
+// without it keeps the label scan on a tie. Red if any vertex-property scan refuses the seek, or a tie does.
 TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
   for (int const kind : {0, 1, 2}) {
     SCOPED_TRACE(kind == 0 ? "label scan" : kind == 1 ? "union of label scans" : "tie");
@@ -7073,17 +7072,18 @@ TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexProper
   }
 }
 
-// On an empty graph every count is 0, and a plan cached there outlives the data load, so a tie at 0 keeps the scan:
-// the Label4 label scan, or ScanAll. Red if a narrowing seek wins a tie at 0.
-TYPED_TEST(TestPlanner, ORLabelGroupOnAnEmptyGraphKeepsTheScan) {
-  for (bool const label4_index : {true, false}) {
-    SCOPED_TRACE(label4_index ? "Label4 label scan" : "ScanAll");
+// A tie at 0 says nothing about the rows after a load: it keeps the Label4 scan, which the seek is not inside, and
+// goes to the seek inside the Label3 scan or ScanAll. Red if the tie at 0 ignores where the seek reads.
+TYPED_TEST(TestPlanner, ORLabelGroupTieAtZeroGoesOnlyToASeekInsideTheScan) {
+  for (int const kind : {0, 1, 2}) {
+    SCOPED_TRACE(kind == 0 ? "Label4 label scan" : kind == 1 ? "Label3 label scan" : "ScanAll");
     FakeDbAccessor dba;
     auto label3_id = dba.Label("Label3");
     auto label4_id = dba.Label("Label4");
     auto property = PROPERTY_PAIR(dba, "prop");
     dba.SetVerticesCount(0);
-    if (label4_index) dba.SetIndexCount(label4_id, 0);
+    if (kind == 0) dba.SetIndexCount(label4_id, 0);
+    if (kind == 1) dba.SetIndexCount(label3_id, 0);
     dba.SetIndexCount(label3_id, property.second, 0);
     // MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n:Label4 AND n.prop = 1 RETURN n
     auto *query =
@@ -7095,8 +7095,8 @@ TYPED_TEST(TestPlanner, ORLabelGroupOnAnEmptyGraphKeepsTheScan) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
     auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
 
-    EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
-    if (label4_index) EXPECT_NE(FindOpOfType<ScanAllByLabel>(&planner.plan()), nullptr);
+    EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()) != nullptr, kind != 0);
+    if (kind == 0) EXPECT_NE(FindOpOfType<ScanAllByLabel>(&planner.plan()), nullptr);
   }
 }
 

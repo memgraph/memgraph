@@ -1969,7 +1969,7 @@ TEST(TriggerPlan, BodyBesideALabelDisjunctionKeepsTheLabelScan) {
     ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel("C"), {storage->NameToProperty("p")}).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  // Ten committed :C vertices, so the seek ties the :C scan at 10 and wins on its narrowing filter, not at 0.
+  // Ten :C vertices with p and one without, so the seek (10) beats the :C scan (11) on its count alone.
   {
     auto acc = db_acc->Access();
     for (int64_t i = 1; i <= 10; ++i) {
@@ -1977,6 +1977,8 @@ TEST(TriggerPlan, BodyBesideALabelDisjunctionKeepsTheLabelScan) {
       ASSERT_TRUE(vertex.AddLabel(storage->NameToLabel("C")).has_value());
       ASSERT_TRUE(vertex.SetProperty(storage->NameToProperty("p"), memgraph::storage::PropertyValue(i)).has_value());
     }
+    auto bare = acc->CreateVertex();
+    ASSERT_TRUE(bare.AddLabel(storage->NameToLabel("C")).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
