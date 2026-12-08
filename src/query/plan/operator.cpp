@@ -626,6 +626,13 @@ struct RowLabels {
 };
 
 constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
+constexpr const char *kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+constexpr const char *kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// The error for a name that names no label: null (nullopt) or empty.
+constexpr const char *UnnamedLabelError(std::optional<std::string_view> name) {
+  return name ? kEmptyLabelName : kNullLabelName;
+}
 
 /// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
 /// cannot name a label raises at once.
@@ -661,10 +668,7 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
     ForEachDynamicLabelName(
         std::get<Expression *>(label)->Accept(evaluator), [&](std::optional<std::string_view> name) {
           if (!name || name->empty()) {
-            if (!row.unnamed_error) {
-              row.unnamed_error = name ? "A dynamic label must not be empty."
-                                       : "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
-            }
+            if (!row.unnamed_error) row.unnamed_error = UnnamedLabelError(name);
             return;
           }
           if (lookup == LabelLookup::kIntern) {
