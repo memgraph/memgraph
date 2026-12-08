@@ -71,9 +71,9 @@ class VerticesChunkedIterable final {
     Data data_;
 
    public:
-    explicit Iterator(AllVerticesChunkedIterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(AllVerticesChunkedIterable::Iterator it) : data_(it) {}
 
-    explicit Iterator(LabelIndex::ChunkedIterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(LabelIndex::ChunkedIterable::Iterator it) : data_(it) {}
 
     explicit Iterator(AscChunked::Iterator it) : data_(std::move(it)) {}
 
@@ -87,7 +87,7 @@ class VerticesChunkedIterable final {
 
     explicit Iterator(Desc2Chunked::Iterator it) : data_(std::move(it)) {}
 
-    explicit Iterator(VertexPropertyChunked::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(VertexPropertyChunked::Iterator it) : data_(it) {}
 
     Iterator(const Iterator &) = default;
     Iterator &operator=(const Iterator &) = default;
