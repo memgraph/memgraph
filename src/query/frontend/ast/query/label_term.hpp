@@ -37,7 +37,7 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// A label named at runtime: `$(expr)`, `$all(expr)`, `$any(expr)`, or the legacy `variable.prop` that only
+  /// A label named at runtime: `$(expr)`, `$any(expr)`, or the legacy `variable.prop` that only
   /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
     enum class Quantifier : uint8_t { kAll, kAny };

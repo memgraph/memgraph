@@ -215,9 +215,9 @@ relationshipTypes : ':' relTypeName ( '|' ':'? relTypeName )* ;
 
 nodeLabels : nodeLabel ( nodeLabel )* ;
 
-// SET and REMOVE take `$(...)` and `$all(...)`: each names labels to write. `$any` names none for certain.
+// SET and REMOVE take `$(...)`: it names labels to write. `$any` names none for certain.
 nodeLabel : ':' labelName
-          | ':' '$' ALL? '(' expression ')'
+          | ':' '$' '(' expression ')'
           ;
 
 // Either one ':' term with any operators (':A&!B|C'), or the openCypher chain ':A:B:C' of
@@ -269,8 +269,8 @@ labelLeaf : symbolicName
           | parameter
           ;
 
-// A label named at runtime: `$(x)` and `$all(x)` require every name `x` holds, `$any(x)` one of them.
-dynamicLabelLeaf : '$' ( ALL | ANY )? '(' expression ')' ;
+// A label named at runtime: `$(x)` requires every name `x` holds, `$any(x)` one of them.
+dynamicLabelLeaf : '$' ANY? '(' expression ')' ;
 
 labelName : symbolicName
           | parameter

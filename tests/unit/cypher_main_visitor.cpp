@@ -11359,13 +11359,11 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
   }
 }
 
-// `$(x)` and `$all(x)` require every label they name, `$any(x)` one of them; the legacy `m.k` stays apart.
+// `$(x)` requires every label it names, `$any(x)` one of them; the legacy `m.k` stays apart.
 TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
   auto &ast_generator = *GetParam();
   const std::vector<std::pair<std::string, std::string>> created{
       {"(n:$(x))", "$"},
-      {"(n:$all(x))", "$"},
-      {"(n:$ALL (x))", "$"},
       {"(n:A:$(x))", "&(A,$)"},
       {"(n:$(x)&A)", "&($,A)"},
       {"(n:$any(x))", "$any"},
@@ -11387,11 +11385,17 @@ TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
       {"n:$(x)", "{$}"},
       {"n:A&$any(x)", "{&(A,$any)}"},
       {"n:$(x)|B", "{|($,B)}"},
-      {"n:!$all(x)", "{!$}"},
+      {"n:!$(x)", "{!$}"},
   };
   for (const auto &[test, expected] : tested) {
     auto *query = ast_generator.ParseQuery(fmt::format("MATCH (n) WITH n, 'A' AS x RETURN {} AS t", test));
     EXPECT_EQ(LabelsToString(FirstReturnedExpression(query)), expected) << test;
+  }
+  // `$all(x)` would only repeat `$(x)` until labels can be matched by expression; it is a syntax error for now.
+  for (const auto *refused : {"WITH 'A' AS x CREATE (n:$all(x))",
+                              "WITH 'A' AS x CREATE (n:A:$ALL (x))",
+                              "MATCH (n) WITH n, 'A' AS x RETURN n:$all(x) AS t"}) {
+    EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
   }
 }
 
@@ -11411,14 +11415,15 @@ TEST_P(CypherMainVisitorTest, DynamicLabelsInSetAndRemove) {
   ASSERT_TRUE(remove);
   ASSERT_EQ(remove->labels_.size(), 1U);
   EXPECT_TRUE(std::holds_alternative<Expression *>(remove->labels_[0]));
-  // SET and REMOVE take a colon chain of labels, `$(...)` among them; `$any` and the operators are refused.
+  // SET and REMOVE take a colon chain of labels, `$(...)` among them; `$any`, `$all` and the operators are refused.
   for (const auto *refused : {"MATCH (n) SET n:$any(['X'])",
                               "MATCH (n) REMOVE n:$any(['X'])",
                               "MATCH (n) SET n:$(['X'])&A",
-                              "MATCH (n) SET n:$(['X'])|A"}) {
+                              "MATCH (n) SET n:$(['X'])|A",
+                              "MATCH (n) SET n:$all(['X'])",
+                              "MATCH (n) REMOVE n:$all(['X'])"}) {
     EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
   }
-  EXPECT_TRUE(ast_generator.ParseQuery("MATCH (n) SET n:$all(['X']) REMOVE n:$all(['Y'])"));
 }
 
 // Dynamic relationship types are not part of this change: the syntax stays an error.
@@ -11429,7 +11434,7 @@ TEST_P(CypherMainVisitorTest, DynamicRelationshipTypeIsASyntaxError) {
 
 TEST(CypherParserTest, DynamicLabelLeafNeedsNoFullContextPrediction) {
   for (const auto *query : {"WITH 'A' AS x CREATE (n:$(x))",
-                            "WITH 'A' AS x CREATE (n:A:$all(x) {p: 1})",
+                            "WITH 'A' AS x CREATE (n:A:$(x) {p: 1})",
                             "WITH 'A' AS x MATCH (n) RETURN n:$any(x) AS t",
                             "WITH 'A' AS x MATCH (n) RETURN [m IN [n] WHERE m:$(x) | m] AS t",
                             "MATCH (n) SET n:$('A'):B",
