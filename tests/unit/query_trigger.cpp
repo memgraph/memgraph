@@ -1969,6 +1969,16 @@ TEST(TriggerPlan, BodyBesideALabelDisjunctionKeepsTheLabelScan) {
     ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel("C"), {storage->NameToProperty("p")}).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
+  // Ten committed :C vertices, so the seek ties the :C scan at 10 and wins on its narrowing filter, not at 0.
+  {
+    auto acc = db_acc->Access();
+    for (int64_t i = 1; i <= 10; ++i) {
+      auto vertex = acc->CreateVertex();
+      ASSERT_TRUE(vertex.AddLabel(storage->NameToLabel("C")).has_value());
+      ASSERT_TRUE(vertex.SetProperty(storage->NameToProperty("p"), memgraph::storage::PropertyValue(i)).has_value());
+    }
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
 
   // The trigger is planned here, in a SNAPSHOT ISOLATION transaction, where a query would seek `:C(p)`.
   const auto accessor = db_acc->Access();
