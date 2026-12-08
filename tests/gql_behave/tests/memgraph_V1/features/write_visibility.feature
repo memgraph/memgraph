@@ -601,3 +601,23 @@ Feature: Write visibility
       | c |
       | 2 |
       | 2 |
+
+  Scenario: A projection's read survives a write clause standing behind a MERGE
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:S {p: 0}), (:A), (:A), (:A)
+      """
+    When executing query:
+      """
+      MATCH (n:A) MATCH (s:S)
+      WITH n, s, s.p AS p
+      MERGE (:B)
+      SET s.p = 1
+      RETURN p
+      """
+    Then the result should be:
+      | p |
+      | 0 |
+      | 0 |
+      | 0 |
