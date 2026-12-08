@@ -18,10 +18,6 @@ from constants import DatabaseLanguage, GraphVendors
 
 # Base dataset class used as a template to create each individual dataset. All
 # common logic is handled here.
-# This dataset is used also for disk storage. In that case, we have two dataset files, one for nodes
-# and the second one for edges. Managing index file is handled in the same way. If the workload is used
-# for disk storage, when calling the get_file() method, the exception will be raised. The user has to use
-# get_node_file() or get_edge_file() method to get the correct file path.
 class Workload(ABC):
     # Name of the workload/dataset.
     NAME = ""
@@ -32,13 +28,9 @@ class Workload(ABC):
 
     # List of local files that should be used to import the dataset.
     LOCAL_FILE = None
-    LOCAL_FILE_NODES = None
-    LOCAL_FILE_EDGES = None
 
     # URLs of remote dataset files that should be used to import the dataset, compressed in gz format.
     URL_FILE = None
-    URL_FILE_NODES = None
-    URL_FILE_EDGES = None
 
     SQL_URL_FILE = None
 
@@ -64,11 +56,9 @@ class Workload(ABC):
         generator_prerequisite = "dataset_generator" in cls.__dict__
         generator_indexes_prerequisite = "indexes_generator" in cls.__dict__
         custom_import_prerequisite = "custom_import" in cls.__dict__
-        basic_import_prerequisite = (
-            "LOCAL_FILE" in cls.__dict__
-            or "URL_FILE" in cls.__dict__
-            or ("URL_FILE_NODES" in cls.__dict__ and "URL_FILE_EDGES" in cls.__dict__)
-        ) and ("LOCAL_INDEX_FILE" in cls.__dict__ or "URL_INDEX_FILE" in cls.__dict__)
+        basic_import_prerequisite = ("LOCAL_FILE" in cls.__dict__ or "URL_FILE" in cls.__dict__) and (
+            "LOCAL_INDEX_FILE" in cls.__dict__ or "URL_INDEX_FILE" in cls.__dict__
+        )
 
         if not name_prerequisite:
             raise ValueError(
@@ -104,7 +94,7 @@ class Workload(ABC):
 
         return super().__init_subclass__()
 
-    def __init__(self, variant: str = None, benchmark_context: BenchmarkContext = None, disk_workload: bool = False):
+    def __init__(self, variant: str = None, benchmark_context: BenchmarkContext = None):
         """
         Accepts a `variant` variable that indicates which variant
         of the dataset should be executed
@@ -113,13 +103,9 @@ class Workload(ABC):
         self._variant = variant
         self._vendor = benchmark_context.vendor_name
         self._file = None
-        self._node_file = None
-        self._edge_file = None
         self._file_index = None
         self._snapshot_file = None
         self._url_snapshot = self.URL_SNAPSHOT_FILE.get(variant, None) if self.URL_SNAPSHOT_FILE else None
-
-        self.disk_workload: bool = disk_workload
 
         if self.NAME == "":
             raise ValueError("Give your workload a name, by setting self.NAME")
@@ -148,20 +134,10 @@ class Workload(ABC):
         if self._variant not in self.SIZES:
             raise ValueError("The variant doesn't have a defined dataset " "size!")
 
-        if not self.disk_workload:
-            if (self.LOCAL_FILE and self._variant not in self.LOCAL_FILE) and (
-                self.URL_FILE and self._variant not in self.URL_FILE
-            ):
-                raise ValueError("The variant doesn't have a defined URL or LOCAL file path!")
-        else:
-            if (self.LOCAL_FILE_NODES and self._variant not in self.LOCAL_FILE_NODES) and (
-                self.URL_FILE_NODES and self._variant not in self.URL_FILE_NODES
-            ):
-                raise ValueError("The variant doesn't have a defined URL or LOCAL file path for nodes!")
-            if (self.LOCAL_FILE_EDGES and self._variant not in self.LOCAL_FILE_EDGES) and (
-                self.URL_FILE_EDGES and self._variant not in self.URL_FILE_EDGES
-            ):
-                raise ValueError("The variant doesn't have a defined URL or LOCAL file path for edges!")
+        if (self.LOCAL_FILE and self._variant not in self.LOCAL_FILE) and (
+            self.URL_FILE and self._variant not in self.URL_FILE
+        ):
+            raise ValueError("The variant doesn't have a defined URL or LOCAL file path!")
 
     def _validate_vendor_argument(self) -> None:
         if (self.LOCAL_INDEX_FILE and self._vendor not in self.LOCAL_INDEX_FILE) and (
@@ -170,42 +146,21 @@ class Workload(ABC):
             raise ValueError("Vendor does not have INDEX for dataset!")
 
     def _set_local_files(self) -> None:
-        if self.disk_workload and self._vendor != GraphVendors.NEO4J:
-            if self.LOCAL_FILE_NODES is not None:
-                self._local_file_nodes = self.LOCAL_FILE_NODES.get(self._variant, None)
-            else:
-                self._local_file_nodes = None
-
-            if self.LOCAL_FILE_EDGES is not None:
-                self._local_file_edges = self.LOCAL_FILE_EDGES.get(self._variant, None)
-            else:
-                self._local_file_edges = None
+        if self.LOCAL_FILE is not None:
+            self._local_file = self.LOCAL_FILE.get(self._variant, None)
         else:
-            if self.LOCAL_FILE is not None:
-                self._local_file = self.LOCAL_FILE.get(self._variant, None)
-            else:
-                self._local_file = None
+            self._local_file = None
 
     def _set_url_files(self) -> None:
-        if self.disk_workload and self._vendor == GraphVendors.MEMGRAPH:
-            if self.URL_FILE_NODES is not None:
-                self._url_file_nodes = self.URL_FILE_NODES.get(self._variant, None)
-            else:
-                self._url_file_nodes = None
-            if self.URL_FILE_EDGES is not None:
-                self._url_file_edges = self.URL_FILE_EDGES.get(self._variant, None)
-            else:
-                self._url_file_edges = None
+        url_file = (
+            self.URL_FILE
+            if GraphVendors.get_database_language(self._vendor) == DatabaseLanguage.CYPHER
+            else self.SQL_URL_FILE
+        )
+        if url_file is not None:
+            self._url_file = url_file.get(self._variant, None)
         else:
-            url_file = (
-                self.URL_FILE
-                if GraphVendors.get_database_language(self._vendor) == DatabaseLanguage.CYPHER
-                else self.SQL_URL_FILE
-            )
-            if url_file is not None:
-                self._url_file = url_file.get(self._variant, None)
-            else:
-                self._url_file = None
+            self._url_file = None
 
     def _set_local_index_file(self) -> None:
         if self.LOCAL_INDEX_FILE is not None:
@@ -232,10 +187,7 @@ class Workload(ABC):
                 raise Exception(f"Unknown vendor name {self.benchmark_context.vendor_name} for dataset file extension!")
 
     def prepare(self, directory):
-        if self.disk_workload and self._vendor != GraphVendors.NEO4J:
-            self._prepare_dataset_for_on_disk_workload(directory)
-        else:
-            self._prepare_dataset_for_in_memory_workload(directory)
+        self._prepare_dataset_for_in_memory_workload(directory)
 
         if self._local_index is not None:
             print("Using local index file:", self._local_index)
@@ -249,38 +201,6 @@ class Workload(ABC):
                 helpers.unpack_gz_and_move_file(downloaded_file, cached_index)
             print("Using cached index file:", cached_index)
             self._file_index = cached_index
-
-    def _prepare_dataset_for_on_disk_workload(self, directory):
-        self._prepare_nodes_for_on_disk_workload(directory)
-        self._prepare_edges_for_on_disk_workload(directory)
-
-    def _prepare_nodes_for_on_disk_workload(self, directory):
-        if self._local_file_nodes is not None:
-            print("Using local dataset file for nodes:", self._local_file_nodes)
-            self._node_file = self._local_file_nodes
-        elif self._url_file_nodes is not None:
-            cached_input, exists = directory.get_file(f"dataset_nodes.{self._get_dataset_file_extension()}")
-            if not exists:
-                print("Downloading dataset file for nodes:", self._url_file_nodes)
-                downloaded_file = helpers.download_file(self._url_file_nodes, directory.get_path())
-                print("Unpacking and caching file for nodes:", downloaded_file)
-                helpers.unpack_gz_and_move_file(downloaded_file, cached_input)
-            print("Using cached dataset file for nodes:", cached_input)
-            self._node_file = cached_input
-
-    def _prepare_edges_for_on_disk_workload(self, directory):
-        if self._local_file_edges is not None:
-            print("Using local dataset file for edges:", self._local_file_edges)
-            self._edge_file = self._local_file_edges
-        elif self._url_file_edges is not None:
-            cached_input, exists = directory.get_file(f"dataset_edges.{self._get_dataset_file_extension()}")
-            if not exists:
-                print("Downloading dataset file for edges:", self._url_file_edges)
-                downloaded_file = helpers.download_file(self._url_file_edges, directory.get_path())
-                print("Unpacking and caching file for edges:", downloaded_file)
-                helpers.unpack_gz_and_move_file(downloaded_file, cached_input)
-            print("Using cached dataset file for edges:", cached_input)
-            self._edge_file = cached_input
 
     def _prepare_dataset_for_in_memory_workload(self, directory):
         if self._local_file is not None:
@@ -296,9 +216,6 @@ class Workload(ABC):
             print("Using cached dataset file:", cached_input)
             self._file = cached_input
 
-    def is_disk_workload(self):
-        return self.disk_workload
-
     def get_variant(self):
         """Returns the current variant of the dataset."""
         return self._variant
@@ -311,24 +228,7 @@ class Workload(ABC):
         """
         Returns path to the file that contains dataset creation queries.
         """
-        if self.disk_workload:
-            raise Exception("get_file method should not be called for disk storage")
-
         return self._file
-
-    def get_node_file(self):
-        """Returns path to the file that contains dataset creation queries for nodes."""
-        if not self.disk_workload:
-            raise Exception("get_node_file method should be called only for disk storage")
-
-        return self._node_file
-
-    def get_edge_file(self):
-        """Returns path to the file that contains dataset creation queries for edges."""
-        if not self.disk_workload:
-            raise Exception("get_edge_file method should be called only for disk storage")
-
-        return self._edge_file
 
     def get_size(self):
         """Returns number of vertices/edges for the current variant."""

@@ -15,7 +15,7 @@
 #include <memory>
 #include <vector>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "helpers/stub_property_fga_checker.hpp"
@@ -27,7 +27,6 @@
 #include "query/plan_v2/egraph/egraph.hpp"
 #include "query/plan_v2/frontend/egraph_converter.hpp"
 #include "query_plan_common.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 using namespace memgraph::query;
@@ -39,18 +38,13 @@ using testing::UnorderedElementsAre;
 template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
-  const std::string testSuite = "query_plan_accumulate_aggregate";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
   AstStorage storage;
 
   void TearDown() override { CleanStorageDirs(); }
 
-  void CleanStorageDirs() {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void CleanStorageDirs() {}
 
   std::shared_ptr<Produce> MakeAggregationProduce(std::shared_ptr<LogicalOperator> input, SymbolTable &symbol_table,
                                                   const std::vector<Expression *> aggr_inputs,
@@ -85,7 +79,7 @@ class QueryPlanTest : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 
 TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
 
@@ -1697,9 +1691,6 @@ TYPED_TEST(QueryPlanTest, CachePropertiesAtTheOldViewDeniesWhatTheOldLabelsDeny)
 TYPED_TEST(QueryPlanTest, CachePropertiesWholeGroupDeniedOnADeletedEdge) {
   // An expansion on disk storage does not reach a relationship removed in this transaction, so the
   // row this needs cannot be produced there.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

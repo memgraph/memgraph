@@ -312,6 +312,11 @@ startup_config_dict = {
         "false",
         "If true, a database that fails to recover on startup comes up in a broken state instead of crashing the process. Broken databases reject queries until recovered via RECOVER SNAPSHOT.",
     ),
+    "storage_migrate_from_on_disk": (
+        "true",
+        "true",
+        "Controls whether a database whose data directory was written by the removed on-disk storage mode is read into memory on startup. If false, such a database comes up empty and its on-disk files are left exactly where they are, which is the way to start an instance whose on-disk dataset does not fit in memory.",
+    ),
     "storage_snapshot_retention_count": ("3", "3", "The number of snapshots that should always be kept."),
     "storage_wal_enabled": (
         "false",
@@ -326,7 +331,7 @@ startup_config_dict = {
     "storage_mode": (
         "IN_MEMORY_TRANSACTIONAL",
         "IN_MEMORY_TRANSACTIONAL",
-        "Default storage mode Memgraph uses. Allowed values: IN_MEMORY_TRANSACTIONAL, IN_MEMORY_ANALYTICAL, ON_DISK_TRANSACTIONAL",
+        "Default storage mode Memgraph uses. Allowed values: IN_MEMORY_TRANSACTIONAL, IN_MEMORY_ANALYTICAL",
     ),
     "storage_wal_file_size_kib": ("20480", "20480", "Minimum file size of each WAL file."),
     "stream_transaction_conflict_retries": (

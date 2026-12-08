@@ -20,15 +20,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
-#include "disk_test_utils.hpp"
 #include "query/db_accessor.hpp"
 #include "query/graph.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "tests/unit/typed_value_shapes.hpp"
@@ -46,20 +45,16 @@ using enum memgraph::storage::CoordinateReferenceSystem;
 template <typename StorageType>
 class AllTypesFixture : public testing::Test {
  protected:
-  const std::string testSuite = "typed_value";
-
   std::vector<TypedValue> values_;
-  memgraph::storage::Config config_{disk_test_utils::GenerateOnDiskConfig(testSuite)};
+  memgraph::storage::Config config_{memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config_)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
 
   void SetUp() override { values_ = memgraph::test::shapes::EveryTypedValueShape(&dba); }
-
-  void TearDown() override { disk_test_utils::RemoveRocksDbDirs(testSuite); }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(AllTypesFixture, StorageTypes);
 
 void EXPECT_PROP_FALSE(const TypedValue &a) {
