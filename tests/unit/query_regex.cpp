@@ -1,0 +1,91 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+// `Regex` accepts what ECMAScript `std::regex` accepts and agrees with it on every match, apart
+// from the divergences listed in `kDivergences`.
+
+#include <algorithm>
+#include <array>
+#include <regex>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <gtest/gtest.h>
+
+#include "query/exceptions.hpp"
+#include "query/regex.hpp"
+
+using memgraph::query::QueryRuntimeException;
+using memgraph::query::Regex;
+
+namespace {
+
+constexpr std::array kPatterns{
+    "abc",      "a.c",     "a.b",  "a*",     "a+b?",     "a{2,3}",  "a{2,}",   "[a-c]+",    "[^a-c]+",
+    "(ab|cd)+", "(?:ab)+", "a*?b", "(a)\\1", "(a)|b\\1", "a(?=b)b", "a(?!c)b", "^abc$",     ".*\\bfoo\\b.*",
+    "\\d+",     "\\D+",    "\\w+", "\\W+",   "\\s+",     "\\S+",    "\\x41",   "\\u0041",   "[]",
+    "[^]*",     "\\.",     "a|",   "()",     "\\t",      ".",       "..",      "[\\s\\S]+",
+};
+
+constexpr std::array kSubjects{
+    "",    "a", "abc", "aab",  "aaa",  "ab", "abab", "cd", "foo bar", "x foo y",
+    "123", "A", "\t",  "a\nb", "a\rb", "ac", "ba",   "aa", ".",       "\xc3\xa9" /* é */,
+};
+
+// UTF mode makes `.` one code point rather than one byte, and PCRE2's `.` excludes only `\n`.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDivergences{{
+    {"a.b", "a\rb"},
+    {".", "\xc3\xa9"},
+    {"..", "\xc3\xa9"},
+}};
+
+bool Diverges(std::string_view pattern, std::string_view subject) {
+  return std::ranges::find(kDivergences, std::pair{pattern, subject}) != kDivergences.end();
+}
+
+}  // namespace
+
+TEST(QueryRegex, AgreesWithEcmaScript) {
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    for (std::string_view const pattern : kPatterns) {
+      std::regex const ecma{std::string{pattern}};
+      Regex const regex{pattern, reuse};
+      for (std::string_view const subject : kSubjects) {
+        auto const expected = std::regex_match(std::string{subject}, ecma);
+        EXPECT_EQ(regex.Matches(subject), Diverges(pattern, subject) ? !expected : expected)
+            << "pattern '" << pattern << "', subject '" << subject << "'";
+      }
+    }
+  }
+}
+
+TEST(QueryRegex, RejectsWhatEcmaScriptRejects) {
+  for (std::string_view const pattern : {"*a", "[a", "(", "a{2,1}", "a)"}) {
+    EXPECT_THROW(std::regex{std::string{pattern}}, std::regex_error) << pattern;
+    EXPECT_THROW(Regex(pattern, Regex::Reuse::kOnce), QueryRuntimeException) << pattern;
+  }
+}
+
+TEST(QueryRegex, InvalidUtf8SubjectDoesNotMatch) {
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    EXPECT_EQ(Regex(".*", reuse).Matches("a\xff"), false);
+    EXPECT_EQ(Regex(".*", reuse).Matches("\xff"), false);
+    EXPECT_EQ(Regex("a.b", reuse)
+                  .Matches("a\xff"
+                           "b"),
+              false);
+    EXPECT_EQ(Regex(".*b", reuse)
+                  .Matches("a\xff"
+                           "b"),
+              false);
+  }
+}

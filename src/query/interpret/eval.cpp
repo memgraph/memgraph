@@ -13,10 +13,10 @@
 
 #include "query/auth_checker.hpp"
 #include "query/graph.hpp"
+#include "query/regex.hpp"
 #include "query/virtual_graph.hpp"
 
 #include <ranges>
-#include <regex>
 
 namespace memgraph::query {
 
@@ -104,12 +104,10 @@ TypedValue ExpressionEvaluator::Visit(RegexMatch &regex_match) {
     return true;
   };
 
-  auto build_regex = [](std::pmr::string const &str) {
-    try {
-      return std::regex{str};
-    } catch (const std::regex_error &e) {
-      throw QueryRuntimeException("Regex error in '{}': {}", str, e.what());
-    }
+  auto matches = [&](Regex const &regex) {
+    auto const matched = regex.Matches(target_string_value.ValueString());
+    if (!matched) throw QueryRuntimeException("Regex matching did not finish, such as at the backtracking limit.");
+    return TypedValue(*matched, ctx_->memory);
   };
 
   if (frame_change_collector_) {
@@ -124,10 +122,11 @@ TypedValue ExpressionEvaluator::Visit(RegexMatch &regex_match) {
         if (!valid_regex_str(regex_str)) {
           return TypedValue(ctx_->memory);
         }
-        auto cached_value = frame_change_collector_->AddRegexKey(cached_id, build_regex(regex_str.ValueString()));
+        auto cached_value =
+            frame_change_collector_->AddRegexKey(cached_id, Regex{regex_str.ValueString(), Regex::Reuse::kMany});
         cached_value_ref = cached_value;
       }
-      return TypedValue(std::regex_match(target_string_value.ValueString(), cached_value_ref->get()), ctx_->memory);
+      return matches(cached_value_ref->get());
     }
   }
 
@@ -136,8 +135,7 @@ TypedValue ExpressionEvaluator::Visit(RegexMatch &regex_match) {
   if (!valid_regex_str(regex_value)) {
     return TypedValue(ctx_->memory);
   }
-  return TypedValue(std::regex_match(target_string_value.ValueString(), build_regex(regex_value.ValueString())),
-                    ctx_->memory);
+  return matches(Regex{regex_value.ValueString(), Regex::Reuse::kOnce});
 }
 
 TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup) {

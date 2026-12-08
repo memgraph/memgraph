@@ -12,10 +12,11 @@
 #pragma once
 
 #include <algorithm>
-#include <regex>
+#include <optional>
 #include <tuple>
 #include <utility>
 #include "query/frontend/ast/query/named_expression.hpp"
+#include "query/regex.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
 #include "utils/memory.hpp"
@@ -148,13 +149,12 @@ class FrameChangeCollector {
   }
 
   // This will only happen when walking through the AST to see what is cacheable
-  auto AddRegexKey(utils::FrameChangeId const &key) -> std::optional<std::reference_wrapper<std::regex const>> {
+  auto AddRegexKey(utils::FrameChangeId const &key) -> std::optional<std::reference_wrapper<Regex const>> {
     regex_cache_.try_emplace(key, std::nullopt);
     return std::nullopt;
   }
 
-  auto AddRegexKey(utils::FrameChangeId const &key, std::regex regex)
-      -> std::optional<std::reference_wrapper<std::regex const>> {
+  auto AddRegexKey(utils::FrameChangeId const &key, Regex regex) -> std::optional<std::reference_wrapper<Regex const>> {
     auto it = regex_cache_.find(key);
     DMG_ASSERT(it != regex_cache_.cend(), "Regex key should be tracked");
     it->second = std::move(regex);
@@ -179,7 +179,7 @@ class FrameChangeCollector {
   }
 
   auto TryGetRegexCachedValue(utils::FrameChangeId const &key) const
-      -> std::optional<std::reference_wrapper<std::regex const>> {
+      -> std::optional<std::reference_wrapper<Regex const>> {
     auto const it = regex_cache_.find(key);
     if (it == regex_cache_.cend()) {
       return std::nullopt;
@@ -219,7 +219,7 @@ class FrameChangeCollector {
     return it->second;
   }
 
-  auto GetRegexCachedValue(utils::FrameChangeId const &key) -> std::optional<std::reference_wrapper<std::regex const>> {
+  auto GetRegexCachedValue(utils::FrameChangeId const &key) -> std::optional<std::reference_wrapper<Regex const>> {
     auto const it = regex_cache_.find(key);
     if (it == regex_cache_.cend() || !it->second) {
       return std::nullopt;
@@ -349,7 +349,7 @@ class FrameChangeCollector {
   }
 
   utils::pmr::unordered_map<utils::FrameChangeId, CachedSet> inlist_cache_;
-  utils::pmr::unordered_map<utils::FrameChangeId, std::optional<std::regex>> regex_cache_;
+  utils::pmr::unordered_map<utils::FrameChangeId, std::optional<Regex>> regex_cache_;
   utils::pmr::unordered_map<Symbol::Position_t, utils::pmr::vector<utils::FrameChangeId>> invalidators_;
   // Tracks the last batch version seen by this collector.
   // Used by ScanParallelCursor to detect when input changes and caches need clearing.
