@@ -11,8 +11,37 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "slk/serialization.hpp"
 #include "slk_common.hpp"
+
+namespace {
+
+template <typename T>
+void AppendRaw(std::vector<uint8_t> &out, T const value) {
+  auto const *bytes = reinterpret_cast<uint8_t const *>(&value);
+  out.insert(out.end(), bytes, bytes + sizeof(value));
+}
+
+/// A segment stream carrying exactly `payload`, followed by the end-of-stream footer.
+/// Built by hand because `Loopback` can only produce streams a `Builder` would emit,
+/// and these tests need streams a hostile peer would emit.
+std::vector<uint8_t> SingleSegmentStream(std::vector<uint8_t> const &payload) {
+  std::vector<uint8_t> stream;
+  AppendRaw(stream, static_cast<memgraph::slk::SegmentSize>(payload.size()));
+  stream.insert(stream.end(), payload.begin(), payload.end());
+  AppendRaw(stream, memgraph::slk::SegmentSize{0});
+  return stream;
+}
+
+std::vector<uint8_t> EncodedLength(uint64_t const length) {
+  std::vector<uint8_t> payload;
+  AppendRaw(payload, length);
+  return payload;
+}
+
+}  // namespace
 
 #define CREATE_PRIMITIVE_TEST(primitive_type, original_value, decoded_value) \
   {                                                                          \
@@ -52,6 +81,62 @@ TEST(SlkCore, String) {
   memgraph::slk::Load(&decoded, reader);
   ASSERT_EQ(original, decoded);
   ASSERT_EQ(loopback.size(), sizeof(uint64_t) + original.size());
+}
+
+TEST(SlkCore, StringLengthExceedingStreamIsRejectedBeforeAllocating) {
+  // The whole encoded stream is in memory by the time it is decoded, so a length
+  // larger than the bytes left in it can never be satisfied. Refusing it is what
+  // keeps a peer from choosing how much memory the server commits: the refusal has
+  // to come from the length check, not from the allocator failing afterwards.
+  auto const stream = SingleSegmentStream(EncodedLength(std::numeric_limits<uint64_t>::max()));
+  memgraph::slk::Reader reader(stream.data(), stream.size());
+
+  std::string decoded;
+  EXPECT_THROW(memgraph::slk::Load(&decoded, &reader), memgraph::slk::SlkReaderException);
+}
+
+TEST(SlkCore, VectorLengthExceedingStreamIsRejectedBeforeAllocating) {
+  // Every element needs at least one byte on the wire, so an element count above the
+  // remaining byte count is unsatisfiable regardless of what the elements are.
+  auto const stream = SingleSegmentStream(EncodedLength(std::numeric_limits<uint64_t>::max()));
+  memgraph::slk::Reader reader(stream.data(), stream.size());
+
+  std::vector<uint64_t> decoded;
+  EXPECT_THROW(memgraph::slk::Load(&decoded, &reader), memgraph::slk::SlkReaderException);
+}
+
+TEST(SlkCore, WideElementCountDoesNotReserveBeyondTheBytesReceived) {
+  // A count below the byte count still passes the length check, because an element is
+  // only guaranteed to cost one byte. For an element wider than a byte that is not
+  // enough on its own: reserving the full count would commit count * sizeof(T) against
+  // a stream that holds far less. The reservation has to shrink to what the bytes can
+  // back, so capacity stays within the data actually received.
+  constexpr uint64_t kDeclared = 512;
+  std::vector<uint8_t> payload;
+  AppendRaw(payload, kDeclared);
+  payload.resize(payload.size() + kDeclared, 0);  // one byte per declared element, not eight
+
+  auto const stream = SingleSegmentStream(payload);
+  memgraph::slk::Reader reader(stream.data(), stream.size());
+
+  std::vector<uint64_t> decoded;
+  EXPECT_THROW(memgraph::slk::Load(&decoded, &reader), memgraph::slk::SlkReaderException);
+  EXPECT_LE(decoded.capacity(), kDeclared / sizeof(uint64_t));
+}
+
+TEST(SlkCore, ArrayElementCountMismatchIsRejected) {
+  // The destination array is fixed at two elements. Honouring a count of four would
+  // write two elements past its end, so the count has to be refused outright.
+  std::vector<uint8_t> payload;
+  AppendRaw(payload, uint64_t{4});
+  for (uint8_t value = 1; value <= 4; ++value) {
+    AppendRaw(payload, value);
+  }
+  auto const stream = SingleSegmentStream(payload);
+  memgraph::slk::Reader reader(stream.data(), stream.size());
+
+  std::array<uint8_t, 2> decoded{};
+  EXPECT_THROW(memgraph::slk::Load(&decoded, &reader), memgraph::slk::SlkReaderException);
 }
 
 TEST(SlkCore, ConstStringLiteral) {
