@@ -107,9 +107,6 @@ class ExistenceConstraints {
   static auto GetCreationFunction(const std::optional<durability::ParallelizedSchemaCreationInfo> &)
       -> std::variant<MultipleThreadsConstraintValidation, SingleThreadConstraintValidation>;
 
-  /// Returns true if constraint is registered (even if still populating). Only used by OnDisk
-  bool ConstraintExists(LabelId label, PropertyId property) const;
-
   /// Registers a fresh POPULATING constraint. Returns false if one already exists.
   [[nodiscard]] bool RegisterConstraint(LabelId label, PropertyId property);
 
@@ -142,12 +139,6 @@ class ExistenceConstraints {
       const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info = std::nullopt,
       ProgressCallback const &on_progress = {}, CheckCancelFunction const &cancel_check = neverCancel)
       -> std::expected<void, ConstraintViolation>;
-
-  /// [OnDisk] alternative validation performs poorly but disk will be removed soon
-  auto PerVertexValidate(Vertex const &vertex) const -> std::expected<void, ConstraintViolation>;
-
-  /// [OnDisk]
-  void LoadExistenceConstraints(const std::vector<std::string> &keys);
 
   void DropGraphClearConstraints();
 
