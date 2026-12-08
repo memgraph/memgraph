@@ -553,7 +553,7 @@ bool SymbolGenerator::PostVisit(Match &) {
     ident->MapTo(symbol);
   }
   scope.identifiers_in_match.clear();
-  for (const auto &name : scope.leaf_comprehension_names) {
+  for (const auto &name : scope.names_declared_in_label_leaves) {
     if (scope.symbols.contains(name)) {
       throw SemanticException(
           "A pattern comprehension in a MATCH label cannot use '{}', which the same MATCH binds. Test the label in "
@@ -561,7 +561,7 @@ bool SymbolGenerator::PostVisit(Match &) {
           name);
     }
   }
-  scope.leaf_comprehension_names.clear();
+  scope.names_declared_in_label_leaves.clear();
   return true;
 }
 
@@ -583,13 +583,13 @@ bool SymbolGenerator::PostVisit([[maybe_unused]] Foreach &for_each) {
 
 // Expressions
 
-void SymbolGenerator::ReportLeafDeclaration(const Identifier &ident, size_t from) {
-  if (!ident.user_declared_) return;
-  // Every MATCH whose label leaf encloses this pattern, at any depth down to the `CALL {}` floor, checks the name.
+void SymbolGenerator::RecordLabelLeafDeclaration(const Identifier &ident, size_t from) {
+  if (!ident.user_declared_) return;  // so callers record before they clear `user_declared_`
+  // At any depth down to the `CALL {}` floor.
   // No query reaches the floor today (EXISTS, COUNT and COLLECT refuse CALL); it guards a body that may accept one.
   for (auto i = scopes_.size() - 1; i > from; --i) {
     if (auto &outer = scopes_[i - 1]; outer.in_match && outer.in_label_leaf) {
-      outer.leaf_comprehension_names.push_back(ident.name_);
+      outer.names_declared_in_label_leaves.push_back(ident.name_);
     }
   }
 }
@@ -639,7 +639,7 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
   } else if ((scope.in_subquery_body || is_in_pattern_comprehension_filter) &&
              (scope.visiting_edge || scope.in_node_atom)) {
     if (!name_in_scope) {
-      ReportLeafDeclaration(ident, from);
+      RecordLabelLeafDeclaration(ident, from);
       ident.user_declared_ = false;
       // A relationship matched over a variable length binds the list it matched, here as anywhere.
       auto const type = [&scope] {
@@ -678,7 +678,7 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     if ((scope.in_create_node || scope.in_create_edge) && name_in_scope) {
       throw RedeclareVariableError(ident.name_);
     }
-    if (!name_in_scope) ReportLeafDeclaration(ident, from);
+    if (!name_in_scope) RecordLabelLeafDeclaration(ident, from);
     // A leaf can be a filter, and a filter waits for every user-declared name its comprehension pattern holds.
     if (is_in_label_leaf_comprehension && !name_in_scope) ident.user_declared_ = false;
     auto type = Symbol::Type::VERTEX;

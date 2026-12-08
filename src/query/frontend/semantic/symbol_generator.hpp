@@ -178,8 +178,8 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
     std::vector<Identifier *> identifiers_in_match;
     // Visiting a node's dynamic label expressions: names resolve as in an expression (MATCH defers them).
     bool in_label_leaf{false};
-    // Names a comprehension in this MATCH's label leaves declares; `PostVisit(Match &)` refuses one the MATCH binds.
-    std::vector<std::string> leaf_comprehension_names;
+    // Names a pattern inside this MATCH's label leaves declares; `PostVisit(Match &)` refuses one the MATCH binds.
+    std::vector<std::string> names_declared_in_label_leaves;
     std::unordered_set<std::string> prev_return_names{};
     std::unordered_set<std::string> curr_return_names{};
     bool has_periodic_commit{false};
@@ -229,8 +229,8 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   void VisitReturnBody(ReturnBody &body, Where *where = nullptr);
 
   void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &);
-  // Records a name a pattern declares inside a MATCH label leaf, for that MATCH's `PostVisit` to refuse if it binds it.
-  void ReportLeafDeclaration(const Identifier &ident, size_t from);
+  // Adds a name a pattern declares to every enclosing MATCH whose label leaf holds the pattern.
+  void RecordLabelLeafDeclaration(const Identifier &ident, size_t from);
 
   SymbolTable *symbol_table_;
 

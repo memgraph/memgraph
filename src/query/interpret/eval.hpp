@@ -1363,8 +1363,6 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   // when returning an `OLD` view: `return old ? old : new`. That means that if the `OLD` view didn't exist, it
   // returned the NEW view. With this hack we simulate that behavior.
   // TODO: Remove once MERGE is reimplemented.
-  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const { return HasLabel(vertex, GetLabel(label)); }
-
   bool HasLabel(const VertexAccessor &vertex, storage::LabelId label) const {
     auto result = vertex.HasLabel(view_, label);
     if (result == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
@@ -1374,14 +1372,15 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     return *result;
   }
 
+  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const { return HasLabel(vertex, GetLabel(label)); }
+
   /// Whether the vertex carries every label (`$()`, `$all`) or one label (`$any`) the leaf names on this row.
   /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
   bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
     const bool all = leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAll;
-    std::optional<bool> decided;  // set by the first name that settles the answer; later names are still checked
+    std::optional<bool> decided;  // set by the first name that settles the answer
     ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
-      if (!name) throw QueryRuntimeException(kNullLabelName);
-      if (name->empty()) throw QueryRuntimeException(kEmptyLabelName);
+      if (!name || name->empty()) throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
       if (decided) return;
       const auto label = dba_->NameToLabelIfExists(*name);
       if ((label && HasLabel(vertex, *label)) != all) decided = !all;
