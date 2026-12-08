@@ -156,6 +156,11 @@ add_unit_test(query_frame_change
     LINK_TARGETS mg-query
 )
 
+add_unit_test(query_regex
+    SOURCES query_regex.cpp
+    LINK_TARGETS mg-query
+)
+
 add_unit_test(query_cache
     SOURCES query_cache.cpp
     LINK_TARGETS mg-query

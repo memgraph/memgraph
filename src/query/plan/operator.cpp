@@ -32,7 +32,6 @@
 #include <optional>
 #include <queue>
 #include <ranges>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -69,6 +68,7 @@
 #include "query/plan/scoped_profile.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/module.hpp"
+#include "query/regex.hpp"
 #include "query/trigger_context.hpp"
 #include "query/typed_value.hpp"
 #include "storage/v2/embedding_read.hpp"
@@ -378,10 +378,12 @@ auto ExpressionRange::MakeValuePredicate(std::optional<std::string> const &searc
       return make([s = *search_term](auto const &v) { return v.ends_with(s); });
     case Type::REGEX_MATCH:
       try {
-        // Raising here would let an index decide whether the query raises at all. Left to the
-        // filter, an unusable pattern raises once a row reaches it, as it does without an index.
-        return make([re = std::regex(*search_term)](auto const &v) { return std::regex_match(v, re); });
-      } catch (std::regex_error const &) {
+        // Raising here, or dropping a row whose match gave up, would let an index decide whether
+        // the query raises at all. Left to the filter, an unusable pattern or a match that gives up
+        // raises once a row reaches it, as it does without an index.
+        return make(
+            [re = Regex(*search_term, Regex::Reuse::kMany)](auto const &v) { return re.Matches(v).value_or(true); });
+      } catch (QueryRuntimeException const &) {
         return nullptr;
       }
     default:
