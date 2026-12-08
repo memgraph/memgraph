@@ -7459,8 +7459,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  // The label checks take ids, so under them a name is interned as the static spelling interns it; one
-  // reading of the license decides both, or a never-stored name's placeholder id could reach the checker.
+  // The label checks take ids, so under them a name is interned as the static spelling interns it; one license
+  // read decides the lookup and the DELETE check, or a never-stored name's placeholder id reaches the checker.
 #ifdef MG_ENTERPRISE
   const bool checks_labels = license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker;
 #else
