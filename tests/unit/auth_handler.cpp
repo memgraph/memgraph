@@ -4267,8 +4267,7 @@ TEST_F(AuthQueryHandlerFixture, PasswordHashingOverlapsExclusiveLockHold) {
   auth_handler.SetPassword("target", "password2", nullptr, nullptr);
   auto const hash_time = Clock::now() - hash_start;
 
-  auto const hold = std::chrono::milliseconds(1000);
-  ASSERT_LT(hash_time, hold / 2) << "a single hash is too slow for this test to be meaningful";
+  auto const hold = std::max<Clock::duration>(std::chrono::milliseconds(1000), 4 * hash_time);
 
   LockHolder holder{*auth, LockMode::kExclusive};
   auto create_fut =
