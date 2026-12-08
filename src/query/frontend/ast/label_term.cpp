@@ -33,17 +33,19 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
     for (const auto &operand : operands) clones.push_back(operand.Clone(storage));
     return clones;
   };
-  return std::visit(utils::Overloaded{
-                        [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
-                        [&](const Dynamic &leaf) {
-                          return LabelTerm{Dynamic{leaf.expression->Clone(storage), leaf.quantifier, leaf.legacy}};
-                        },
-                        [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
-                        [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
-                        [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
-                        [&](const Not &negation) { return LabelTerm{Not{negation.operand->Clone(storage)}}; },
-                    },
-                    node);
+  return std::visit(
+      utils::Overloaded{
+          [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
+          [&](const Dynamic &leaf) {
+            return LabelTerm{Dynamic{
+                .expression = leaf.expression->Clone(storage), .quantifier = leaf.quantifier, .legacy = leaf.legacy}};
+          },
+          [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
+          [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
+          [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
+          [&](const Not &negation) { return LabelTerm{Not{negation.operand->Clone(storage)}}; },
+      },
+      node);
 }
 
 std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
