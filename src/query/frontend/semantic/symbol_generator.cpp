@@ -586,6 +586,7 @@ bool SymbolGenerator::PostVisit([[maybe_unused]] Foreach &for_each) {
 void SymbolGenerator::ReportLeafDeclaration(const Identifier &ident, size_t from) {
   if (!ident.user_declared_) return;
   // Every MATCH whose label leaf encloses this pattern, at any depth down to the `CALL {}` floor, checks the name.
+  // No query reaches the floor today (EXISTS, COUNT and COLLECT refuse CALL); it guards a body that may accept one.
   for (auto i = scopes_.size() - 1; i > from; --i) {
     if (auto &outer = scopes_[i - 1]; outer.in_match && outer.in_label_leaf) {
       outer.leaf_comprehension_names.push_back(ident.name_);
