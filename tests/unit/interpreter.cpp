@@ -3682,11 +3682,11 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   // Reading through a dynamic label comes later; every read position says so.
   for (const auto *query : {"WITH 'A' AS x MATCH (n:$(x)) RETURN n",
                             "WITH 'A' AS x MATCH (n) WHERE n:$(x) RETURN n",
-                            "WITH 'A' AS x MATCH (n) RETURN n:$all(x) AS t",
+                            "WITH 'A' AS x MATCH (n) RETURN n:$(x) AS t",
                             "WITH 'A' AS x MATCH (n:A&$(x)) RETURN n",
                             "WITH 'A' AS x MATCH (n:$(x)|B) RETURN n",
                             "WITH 'A' AS x MATCH (n) RETURN n:!$(x) AS t",
@@ -3696,9 +3696,9 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
     EXPECT_EQ(error_of(query), kDynamicLabelReadRefusal) << query;
   }
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   for (const auto *query : {"MATCH (m) MATCH (n:m.l) RETURN n",
                             "MATCH (n) WHERE n:x.y RETURN n",
                             "MATCH (n) RETURN n:x.y AS v",
