@@ -129,13 +129,9 @@ std::vector<Expression **> OneChild(Expression &expr) {
   return {&static_cast<TKind &>(expr).expression_};
 }
 
-// The subject, then each dynamic label's expression in written order.
 std::vector<Expression **> LabelsTestChildren(Expression &expr) {
-  auto &labels_test = static_cast<LabelsTest &>(expr);
-  std::vector<Expression **> children{&labels_test.expression_};
-  if (auto *term = labels_test.Term()) {
-    term->ForEachDynamic([&](LabelTerm::Dynamic &leaf) { children.push_back(&leaf.expression); });
-  }
+  std::vector<Expression **> children;
+  static_cast<LabelsTest &>(expr).ForEachOperand([&](Expression *&operand) { children.push_back(&operand); });
   return children;
 }
 

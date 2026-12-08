@@ -587,10 +587,7 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
       parts.push_back({.expression = expression, .has_aggregation = has_aggregation_.back()});
       has_aggregation_.pop_back();
     };
-    add_part(labels_test.expression_);
-    if (const auto *term = labels_test.Term()) {
-      term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { add_part(leaf.expression); });
-    }
+    labels_test.ForEachOperand(add_part);
     has_aggregation_.emplace_back(AddGroupingKeys(parts));
     return false;
   }

@@ -1174,13 +1174,15 @@ class LabelsTest : public Expression {
   DEFVISITABLE(ExpressionVisitor<TypedValue const *>);
   DEFVISITABLE(ExpressionVisitor<void>);
 
+  /// Calls `fn` with the subject's slot, then with each dynamic label's expression slot, in written order.
+  template <typename Fn>
+  void ForEachOperand(const Fn &fn) {
+    fn(expression_);
+    if (auto *term = Term()) term->ForEachDynamic([&](LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
   bool Accept(HierarchicalTreeVisitor &visitor) override {
-    if (visitor.PreVisit(*this)) {
-      expression_->Accept(visitor);
-      if (const auto *term = Term()) {
-        term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(visitor); });
-      }
-    }
+    if (visitor.PreVisit(*this)) ForEachOperand([&](Expression *operand) { operand->Accept(visitor); });
     return visitor.PostVisit(*this);
   }
 
