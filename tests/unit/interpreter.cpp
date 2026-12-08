@@ -3772,13 +3772,13 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("WITH 'A' AS x CALL { CREATE (n:$(x)) RETURN n } RETURN n"), "Unbound variable: x.");
   EXPECT_EQ(error_of("WITH 'L' AS x CALL { FOREACH (i IN [1] | CREATE (:$(x))) } RETURN 1"), "Unbound variable: x.");
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   for (const auto *query : {"MATCH (m) MATCH (n:m.l) RETURN n",
                             "MATCH (n) WHERE n:x.y RETURN n",
                             "MATCH (n) RETURN n:x.y AS v",
@@ -4007,15 +4007,14 @@ TYPED_TEST(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
 }
 
 // The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
-// syntax error. So each quantifier spelling the stripper does not hold back is named `$<word>` by the user,
-// and loses its syntax error to `Parameter $<word> not provided.`.
-TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReportsSyntax) {
+// syntax error. So it holds `$all(` and `$any(` back, and each reaches the parser as written.
+TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReachesTheParser) {
   for (const auto *query :
-       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) SET n:$all(['X'])"}) {
-    EXPECT_THROW(this->Interpret(query), memgraph::query::SyntaxException) << query;
+       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) RETURN n:$any(['A']) AS t"}) {
+    EXPECT_NO_THROW(this->Interpret(query)) << query;
   }
-  // `$any(` parses, so it reaches the refusal that explains it: the stripper let the text through as written.
-  EXPECT_THROW(this->Interpret("MATCH (n) RETURN n:$any(['A']) AS t"), memgraph::query::SemanticException);
+  // SET and REMOVE take no quantifier, so the parser reports the syntax error.
+  EXPECT_THROW(this->Interpret("MATCH (n) SET n:$all(['X'])"), memgraph::query::SyntaxException);
   // Both words stay parameter names where no `(` follows.
   using EPV = memgraph::storage::ExternalPropertyValue;
   auto stream = this->Interpret("RETURN $any AS a, $all AS b", {{"any", EPV(int64_t{1})}, {"all", EPV(int64_t{2})}});

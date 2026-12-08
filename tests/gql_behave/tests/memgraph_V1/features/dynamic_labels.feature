@@ -38,6 +38,16 @@ Feature: Dynamic labels
             | a     | b     |
             | ['X'] | ['Z'] |
 
+    Scenario: CREATE with $all
+        Given an empty graph
+        When executing query:
+            """
+            WITH 'P' AS p CREATE (m:$(p):$all(['Q'])) RETURN m:P AND m:Q AS t, size(labels(m)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 2 |
+
     Scenario: CREATE with a label from a pattern comprehension
         Given an empty graph
         And having executed:

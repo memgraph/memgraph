@@ -11389,7 +11389,8 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
   }
 }
 
-// `$(x)` requires every label it names, `$any(x)` one of them; the property-lookup `m.k` stays apart.
+// `$(x)` and `$all(x)` require every label they name, `$any(x)` one of them; the property-lookup `m.k` stays
+// apart.
 TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
   auto &ast_generator = *GetParam();
   const std::vector<std::pair<std::string, std::string>> created{
@@ -11397,6 +11398,8 @@ TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
       {"(n:A:$(x))", "&(A,$)"},
       {"(n:$(x)&A)", "&($,A)"},
       {"(n:$any(x))", "$any"},
+      {"(n:$all(x))", "$"},
+      {"(n:$ALL (x))", "$"},
       {"(n:s.lbl:$(x))", "&(<dynamic>,$)"},
   };
   for (const auto &[pattern, expected] : created) {
@@ -11416,16 +11419,11 @@ TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
       {"n:A&$any(x)", "{&(A,$any)}"},
       {"n:$(x)|B", "{|($,B)}"},
       {"n:!$(x)", "{!$}"},
+      {"n:!$all(x)", "{!$}"},
   };
   for (const auto &[test, expected] : tested) {
     auto *query = ast_generator.ParseQuery(fmt::format("MATCH (n) WITH n, 'A' AS x RETURN {} AS t", test));
     EXPECT_EQ(LabelsToString(FirstReturnedExpression(query)), expected) << test;
-  }
-  // `$all(x)` would only repeat `$(x)` until labels can be matched by expression; it is a syntax error for now.
-  for (const auto *refused : {"WITH 'A' AS x CREATE (n:$all(x))",
-                              "WITH 'A' AS x CREATE (n:A:$ALL (x))",
-                              "MATCH (n) WITH n, 'A' AS x RETURN n:$all(x) AS t"}) {
-    EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
   }
 }
 
