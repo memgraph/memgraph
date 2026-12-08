@@ -262,7 +262,7 @@ print_help () {
   echo -e "  --wheels-dir PATH             Directory of pre-built host wheels to bundle (default: \"\$PROJECT_ROOT/release/package/mage/wheels\")"
   echo -e "  --malloc                      Variant flag — affects the output filename only"
   echo -e "  --cuda                        Bundle CUDA-flavoured Python wheels (requires --arch amd)"
-  echo -e "  --cuda-version X.Y            CUDA version for the S3 wheel path (default \"13.0\")"
+  echo -e "  --cuda-version X.Y            CUDA version for the S3 wheel path (default \"13.2\")"
   echo -e "                                Build-type and cugraph come from the global --build-type / --cugraph flags."
 
   echo -e "\nToolchain v4 supported OSs:"
@@ -984,7 +984,7 @@ build_memgraph () {
   echo "Setting up Conan environment..."
   docker exec -u mg "$build_container" bash -c "$CMD_START && python3 -m venv env"
   CMD_START="$CMD_START && source ./env/bin/activate"
-  docker exec -u mg "$build_container" bash -c "$CMD_START && pip install --only-binary :all: 'conan>=2.26.0'"
+  docker exec -u mg "$build_container" bash -c "$CMD_START && source $MGBUILD_ROOT_DIR/environment/util.sh && retry_install install_conan requirements.txt --only-binary :all:"
 
   # Check if a conan profile exists and create one if needed
   docker exec -u mg "$build_container" bash -c "$CMD_START && conan profile detect --force"
@@ -1885,8 +1885,9 @@ test_memgraph() {
   local ACTIVATE_TOOLCHAIN="source /opt/toolchain-${toolchain_version}/activate"
   local ACTIVATE_VENV="source ve3/bin/activate"
   local ACTIVATE_CARGO="source $MGBUILD_HOME_DIR/.cargo/env"
-  local EXPORT_LICENSE="export MEMGRAPH_ENTERPRISE_LICENSE=$enterprise_license"
-  local EXPORT_ORG_NAME="export MEMGRAPH_ORGANIZATION_NAME=$organization_name"
+  # %q-escape: these are spliced into `bash -c` strings, and the values may contain spaces.
+  local EXPORT_LICENSE="export MEMGRAPH_ENTERPRISE_LICENSE=$(printf '%q' "$enterprise_license")"
+  local EXPORT_ORG_NAME="export MEMGRAPH_ORGANIZATION_NAME=$(printf '%q' "$organization_name")"
   local EXPORT_AWS_KEY_ID="export AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}"
   local EXPORT_AWS_SECRET_KEY="export AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}"
   local BUILD_DIR="$MGBUILD_ROOT_DIR/build"
@@ -2829,7 +2830,7 @@ package_mage_offline_installer() {
   local wheels_dir="$PROJECT_ROOT/release/package/mage/wheels"
   local malloc=false
   local cuda=false
-  local cuda_version="13.0"
+  local cuda_version="13.2"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --memgraph-deb)
@@ -3634,8 +3635,11 @@ if [[ "$os" != "all" ]]; then
 fi
 
 build_container="mgbuild_${toolchain_version}_${os}"
+build_image="memgraph/mgbuild:${toolchain_version}_${os}"
 if [[ "$cugraph" == "true" ]]; then
   build_container="${build_container}-cugraph"
+  # RAPIDS version is in the tag so release branches keep their own image.
+  build_image="${build_image}-cugraph-rapids26.10"
 fi
 
 if [[ "$command" == "" ]]; then
@@ -3664,8 +3668,9 @@ case $command in
       git_ref_flag="--build-arg GIT_REF=master"
       rust_version_flag="--build-arg RUST_VERSION=$DEFAULT_RUST_VERSION"
       node_version_flag="--build-arg NODE_VERSION=$DEFAULT_NODE_VERSION"
-      rapids_version_flag="--build-arg RAPIDS_VERSION=25.12"
-      cuda_version_minor="13.1.0"
+      rapids_version_flag="--build-arg RAPIDS_VERSION=26.10"
+      # >= 13.4: RAPIDS 26.10 needs nvJitLink 13.4 (see ubuntu-24.04-cugraph/Dockerfile).
+      cuda_version_minor="13.4.1"
       python_build_version_flag="--build-arg PY_VERSION=3.12"
       while [[ "$#" -gt 0 ]]; do
         case "$1" in
@@ -3769,7 +3774,7 @@ case $command in
       else
         if [[ "$pull" == "true" ]]; then
           $docker_compose_cmd $compose_files pull $build_container
-        elif ! docker image inspect memgraph/mgbuild:${toolchain_version}_${os} > /dev/null 2>&1; then
+        elif ! docker image inspect "$build_image" > /dev/null 2>&1; then
           $docker_compose_cmd $compose_files pull --ignore-pull-failures $build_container
         fi
         $docker_compose_cmd $compose_files up -d $build_container

@@ -18,6 +18,7 @@
 #include <thread>
 #include <utility>
 
+#include "dbms/constants.hpp"
 #include "interpreter_faker.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
@@ -81,7 +82,7 @@ class StorageModeMultiTxTest : public ::testing::Test {
   void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   memgraph::storage::Config config{.durability.storage_directory = data_directory,
-                                   .disk.main_storage_directory = data_directory / "disk"};
+                                   .salient.name = memgraph::dbms::kDefaultDB};
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
 
       memgraph::storage::ReplicationStateRootPath(config)};
@@ -171,6 +172,20 @@ TEST_F(StorageModeMultiTxTest, ModeSwitchActiveTransaction) {
   }
 }
 
+TEST_F(StorageModeMultiTxTest, SwitchToOnDiskIsRefusedAsRemoved) {
+  ASSERT_THROW(main_interpreter.Interpret("STORAGE MODE ON_DISK_TRANSACTIONAL"),
+               memgraph::query::OnDiskStorageModeRemovedException);
+  EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
+}
+
+// The refusal must not depend on the emptiness gate that used to guard the switch.
+TEST_F(StorageModeMultiTxTest, SwitchToOnDiskIsRefusedWithDataPresent) {
+  main_interpreter.Interpret("CREATE ();");
+  ASSERT_THROW(main_interpreter.Interpret("STORAGE MODE ON_DISK_TRANSACTIONAL"),
+               memgraph::query::OnDiskStorageModeRemovedException);
+  EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
+}
+
 TEST_F(StorageModeMultiTxTest, ErrorChangeIsolationLevel) {
   ASSERT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
   main_interpreter.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
@@ -235,8 +250,7 @@ TEST_F(StorageModeMultiTxTest, AnalyticalIndexDropAccess) {
 TEST(StorageModeJson, EncodesAsUnderlyingInteger) {
   using memgraph::storage::StorageMode;
   // to_json must emit the underlying integer, not a string (the on-disk format contract).
-  for (auto mode :
-       {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::ON_DISK_TRANSACTIONAL}) {
+  for (auto mode : {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL}) {
     nlohmann::json j = mode;
     ASSERT_TRUE(j.is_number_integer()) << "StorageMode must serialize as an integer";
     EXPECT_EQ(j.get<int>(), std::to_underlying(mode));
@@ -245,8 +259,7 @@ TEST(StorageModeJson, EncodesAsUnderlyingInteger) {
 
 TEST(StorageModeJson, RoundTrips) {
   using memgraph::storage::StorageMode;
-  for (auto mode :
-       {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL, StorageMode::ON_DISK_TRANSACTIONAL}) {
+  for (auto mode : {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::IN_MEMORY_TRANSACTIONAL}) {
     nlohmann::json j = mode;
     EXPECT_EQ(j.get<StorageMode>(), mode);
   }
@@ -258,7 +271,14 @@ TEST(StorageModeJson, ReadsRawIntegerFromOlderEntries) {
   // The hook must read it back identically — proving the format is unchanged.
   EXPECT_EQ(nlohmann::json(0).get<StorageMode>(), StorageMode::IN_MEMORY_ANALYTICAL);
   EXPECT_EQ(nlohmann::json(1).get<StorageMode>(), StorageMode::IN_MEMORY_TRANSACTIONAL);
-  EXPECT_EQ(nlohmann::json(2).get<StorageMode>(), StorageMode::ON_DISK_TRANSACTIONAL);
+}
+
+// A database registered while the on-disk storage mode existed recorded 2, which no longer names a
+// mode. Reading it has to land on in-memory transactional, because that is what the database now
+// is: its data was migrated when it opened.
+TEST(StorageModeJson, AnEntryWrittenForTheWithdrawnModeReadsAsInMemory) {
+  using memgraph::storage::StorageMode;
+  EXPECT_EQ(nlohmann::json(2).get<StorageMode>(), StorageMode::IN_MEMORY_TRANSACTIONAL);
 }
 
 TEST(StorageModeJson, OutOfRangeFallsBackWithoutThrowing) {

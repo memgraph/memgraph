@@ -1325,6 +1325,20 @@ TEST(DBMS_Handler, DroppedTenantHasNoDatabaseProtector) {
   EXPECT_EQ((*db)->storage()->make_database_protector(), nullptr);
 }
 
+// Every counted storage mode is reported under its own name. A slot with no live mode behind it
+// would be keyed by a string the mode names cannot supply.
+TEST(DBMS_Handler, StatisticsNameEveryStorageModeTheyCount) {
+  memgraph::dbms::Statistics stats{};
+  stats.storage_modes[static_cast<int>(memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL)] = 3;
+  stats.storage_modes[static_cast<int>(memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)] = 7;
+
+  const auto reported = memgraph::dbms::ToJson(stats)["storage_modes"];
+
+  EXPECT_EQ(reported.size(), stats.storage_modes.size());
+  EXPECT_EQ(reported.at("IN_MEMORY_ANALYTICAL"), 3);
+  EXPECT_EQ(reported.at("IN_MEMORY_TRANSACTIONAL"), 7);
+}
+
 int main(int argc, char *argv[]) {
   ::testing::InitGoogleTest(&argc, argv);
   // gtest takes ownership of the TestEnvironment ptr - we don't delete it.

@@ -128,8 +128,6 @@ env:
   MEMGRAPH_NETWORK: "memgraph_test_network"
   MYSQL_CONTAINER: "mysql_test"
   POSTGRESQL_CONTAINER: "postgresql_test"
-  MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-  MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
   OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
   MAGE_E2E_OPENAI: "1"
   GENERATE_SBOM: "${{ inputs.generate_sbom }}"
@@ -166,6 +164,14 @@ jobs:
           submodules: recursive
           token: ${{ secrets.GITHUB_TOKEN }}
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Fetch enterprise license
+        # Only the test and smoke-test steps use the license.
+        if: ${{ inputs.run_tests || inputs.run_smoke_tests }}
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: "Checkout infra repository"
         # SBOM generation uses the scripts from the memgraph/infra repo.
@@ -221,12 +227,12 @@ jobs:
           WHEEL_PATH="${ARCH}64"
           if [[ "$CUGRAPH" == true  || "$CUDA" == true ]]; then
             echo "Using wheels build for CUDA"
-            WHEEL_PATH="cuda-13.0/${WHEEL_PATH}"
+            WHEEL_PATH="cuda-13.2/${WHEEL_PATH}"
           fi
           # Wheels live under a dated prefix wheels/<date>/<arch>/ (portable
           # manylinux builds). Keep WHEELS_DATE in sync with the one in
           # release/package/mage/install_python_requirements.sh.
-          WHEELS_DATE="2026-06-25"
+          WHEELS_DATE="2026-11-17"
           WHEEL_PATH="${WHEELS_DATE}/${WHEEL_PATH}"
           echo "using wheel path: WHEEL_PATH=${WHEEL_PATH}"
           echo "MAGE_WHEEL_PATH=${WHEEL_PATH}" >> $GITHUB_ENV
@@ -843,8 +849,8 @@ jobs:
             -p $MEMGRAPH_PORT:$MEMGRAPH_PORT \
             -p 7444:7444 \
             -p 9091:9091 \
-            -e MEMGRAPH_ENTERPRISE_LICENSE=$MEMGRAPH_ENTERPRISE_LICENSE \
-            -e MEMGRAPH_ORGANIZATION_NAME=$MEMGRAPH_ORGANIZATION_NAME \
+            -e MEMGRAPH_ENTERPRISE_LICENSE="$MEMGRAPH_ENTERPRISE_LICENSE" \
+            -e MEMGRAPH_ORGANIZATION_NAME="$MEMGRAPH_ORGANIZATION_NAME" \
             -e OPENAI_API_KEY=$OPENAI_API_KEY \
             ${DOCKER_REPOSITORY_NAME}:$DEBUG_IMAGE_TAG \
             --telemetry-enabled=False \
@@ -953,8 +959,8 @@ jobs:
             -p $MEMGRAPH_PORT:$MEMGRAPH_PORT \
             -p 7444:7444 \
             -p 9091:9091 \
-            -e MEMGRAPH_ENTERPRISE_LICENSE=$MEMGRAPH_ENTERPRISE_LICENSE \
-            -e MEMGRAPH_ORGANIZATION_NAME=$MEMGRAPH_ORGANIZATION_NAME \
+            -e MEMGRAPH_ENTERPRISE_LICENSE="$MEMGRAPH_ENTERPRISE_LICENSE" \
+            -e MEMGRAPH_ORGANIZATION_NAME="$MEMGRAPH_ORGANIZATION_NAME" \
             -e OPENAI_API_KEY=$OPENAI_API_KEY \
             ${DOCKER_REPOSITORY_NAME}:$PROD_IMAGE_TAG \
             --telemetry-enabled=False \

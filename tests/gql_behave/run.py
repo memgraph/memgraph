@@ -79,23 +79,10 @@ def main():
     test_suite_name = parsed_args.test_suite.split("/")[0]
 
     if parsed_args.storage_mode is None:
-        if test_suite_name == "memgraph_V1_on_disk":
-            parsed_args.storage_mode = "ON_DISK_TRANSACTIONAL"
-        else:
-            parsed_args.storage_mode = "IN_MEMORY_TRANSACTIONAL"
+        parsed_args.storage_mode = "IN_MEMORY_TRANSACTIONAL"
 
     print(f"Test suite: {test_suite_name}")
     print(f"Storage mode: {parsed_args.storage_mode}")
-
-    if test_suite_name == "memgraph_V1_on_disk" and parsed_args.storage_mode != "ON_DISK_TRANSACTIONAL":
-        raise Exception(
-            "memgraph_V1_on_disk test suite can only be run with ON_DISK_TRANSACTIONAL storage mode. For other storage modes, use memgraph_V1 test suite."
-        )
-
-    if test_suite_name == "memgraph_V1" and parsed_args.storage_mode == "ON_DISK_TRANSACTIONAL":
-        raise Exception(
-            "memgraph_V1 test suite cannot be run with ON_DISK_TRANSACTIONAL storage mode. For ON_DISK_TRANSACTIONAL storage mode, use memgraph_V1_on_disk test suite."
-        )
 
     # Find tests
     test_directory = os.path.join(SCRIPT_DIR, "tests", test_suite_name)

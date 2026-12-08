@@ -71,6 +71,7 @@
 #include "memory/global_memory_control.hpp"
 #include "memory/query_memory_control.hpp"
 #include "metrics/prometheus_metrics.hpp"
+#include "metrics/scoped_histogram_timer.hpp"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
 #include "query/auth_query_handler.hpp"
@@ -112,11 +113,10 @@
 #include "query/typed_value.hpp"
 #include "replication/config.hpp"
 #include "replication/state.hpp"
+#include "replication_coordination_glue/mode.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/constraints/constraint_violation.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
-#include "storage/v2/disk/storage.hpp"
-#include "storage/v2/edge_import_mode.hpp"
 #include "storage/v2/fmt.hpp"
 #include "storage/v2/hops_limit.hpp"
 #include "storage/v2/id_types.hpp"
@@ -124,6 +124,7 @@
 #include "storage/v2/indices/vector_index_utils.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
+#include "storage/v2/replication/enums.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_error.hpp"
 #include "storage/v2/storage_mode.hpp"
@@ -213,6 +214,7 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
     throw DatabaseContextRequiredException("Database required for the transaction setup.");
   }
   auto &db_acc = *db_acc_;
+  metrics::ScopedHistogramTimer const begin_timer{db_acc->metric_handles()->transaction_begin_seconds.histogram};
   const memory::DbArenaScope db_arena_scope{db_acc.get()};
   const auto timeout = memgraph::flags::run_time::GetStorageAccessTimeoutSec();
   switch (acc_type) {
@@ -460,6 +462,8 @@ class ReplQueryHandler {
     }
     throw QueryRuntimeException("Couldn't show replication role - invalid role set!");
   }
+
+  bool IsMainWriteable() const { return handler_->IsMainWriteable(); }
 
   /// @throw QueryRuntimeException if an error ocurred.
   void RegisterReplica(const std::string &name, const std::string &socket_address,
@@ -2401,15 +2405,15 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
   Callback callback;
   switch (repl_query->action_) {
     case ReplicationInfoQuery::Action::SHOW_REPLICATION_ROLE: {
-      callback.header = {"replication role"};
+      callback.header = {"replication role", "writeable"};
       callback.fn = [handler = ReplQueryHandler{replication_query_handler}] {
         const auto mode = handler.ShowReplicationRole();
         switch (mode) {
           case ReplicationQuery::ReplicationRole::MAIN: {
-            return std::vector<std::vector<TypedValue>>{{TypedValue("main")}};
+            return std::vector<std::vector<TypedValue>>{{TypedValue("main"), TypedValue(handler.IsMainWriteable())}};
           }
           case ReplicationQuery::ReplicationRole::REPLICA: {
-            return std::vector<std::vector<TypedValue>>{{TypedValue("replica")}};
+            return std::vector<std::vector<TypedValue>>{{TypedValue("replica"), TypedValue(false)}};
           }
         }
       };
@@ -2426,16 +2430,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
       callback.fn =
           [handler = ReplQueryHandler{replication_query_handler}, replica_nfields = callback.header.size(), full_info] {
             auto const sync_mode_to_tv = [](replication_coordination_glue::ReplicationMode sync_mode) {
-              using namespace std::string_view_literals;
-              switch (sync_mode) {
-                using enum replication_coordination_glue::ReplicationMode;
-                case SYNC:
-                  return TypedValue{"sync"sv};
-                case ASYNC:
-                  return TypedValue{"async"sv};
-                case STRICT_SYNC:
-                  return TypedValue{"strict_sync"sv};
-              }
+              return TypedValue{replication_coordination_glue::ReplicationModeName(sync_mode)};
             };
 
             auto const replica_sys_state_to_tv = [](replication::ReplicationClient::State state) {
@@ -2461,20 +2456,7 @@ Callback HandleReplicationInfoQuery(ReplicationInfoQuery *repl_query,
             };
 
             auto const replica_state_to_tv = [](memgraph::storage::replication::ReplicaState state) {
-              using namespace std::string_view_literals;
-              switch (state) {
-                using enum memgraph::storage::replication::ReplicaState;
-                case READY:
-                  return TypedValue{"ready"sv};
-                case REPLICATING:
-                  return TypedValue{"replicating"sv};
-                case RECOVERY:
-                  return TypedValue{"recovery"sv};
-                case MAYBE_BEHIND:
-                  return TypedValue{"invalid"sv};
-                case DIVERGED_FROM_MAIN:
-                  return TypedValue{"diverged"sv};
-              }
+              return TypedValue{memgraph::storage::replication::ReplicaStatusName(state)};
             };
 
             auto const info_to_tv = [&](ReplicaInfoState orig) {
@@ -3481,6 +3463,54 @@ Callback HandleSettingQuery(SettingQuery *setting_query, const Parameters &param
 
 #ifdef MG_ENTERPRISE
 namespace {
+// Whether a tenant without a valid license accepts the query before it is planned: one that leaves the tenant's data
+// and durable state alone, reads them, or copies them out. Each accepted kind is named, so a new kind of query is
+// refused until it is added. A Cypher, PROFILE or EXPLAIN query is accepted here and refused after planning if the
+// planner types it as a write.
+bool AllowedOnUnlicensedTenant(Query *query) {
+  if (auto const *parameter_query = utils::Downcast<ParameterQuery>(query)) {
+    switch (parameter_query->action_) {
+      case ParameterQuery::Action::SHOW_PARAMETERS:
+        return true;
+      case ParameterQuery::Action::SET_PARAMETER:
+      case ParameterQuery::Action::UNSET_PARAMETER:
+        return parameter_query->is_global_scope_;
+      case ParameterQuery::Action::DELETE_ALL_PARAMETERS:
+        break;
+    }
+    return false;
+  }
+  if (auto const *isolation_level_query = utils::Downcast<IsolationLevelQuery>(query)) {
+    return isolation_level_query->isolation_level_scope_ != IsolationLevelQuery::IsolationLevelScope::GLOBAL;
+  }
+  if (auto const *trigger_query = utils::Downcast<TriggerQuery>(query)) {
+    return trigger_query->action_ == TriggerQuery::Action::SHOW_TRIGGERS;
+  }
+  if (auto const *stream_query = utils::Downcast<StreamQuery>(query)) {
+    return stream_query->action_ == StreamQuery::Action::SHOW_STREAMS;
+  }
+  if (auto const *description_query = utils::Downcast<DescriptionQuery>(query)) {
+    return description_query->action_ == DescriptionQuery::Action::SHOW_ALL;
+  }
+  return utils::Downcast<CypherQuery>(query) || utils::Downcast<ProfileQuery>(query) ||
+         utils::Downcast<ExplainQuery>(query) || utils::Downcast<DatabaseInfoQuery>(query) ||
+         utils::Downcast<ShowEnumsQuery>(query) || utils::Downcast<ShowSnapshotsQuery>(query) ||
+         utils::Downcast<ShowNextSnapshotQuery>(query) || utils::Downcast<CreateSnapshotQuery>(query) ||
+         utils::Downcast<DumpQuery>(query) || utils::Downcast<ShowSchemaInfoQuery>(query) ||
+         utils::Downcast<CoordinatorQuery>(query) || utils::Downcast<FreeMemoryQuery>(query) ||
+         utils::Downcast<LockPathQuery>(query) || utils::Downcast<MultiDatabaseQuery>(query) ||
+         utils::Downcast<ReloadSSLQuery>(query) || utils::Downcast<ReplicationInfoQuery>(query) ||
+         utils::Downcast<ReplicationQuery>(query) || utils::Downcast<SessionQuery>(query) ||
+         utils::Downcast<SessionSettingQuery>(query) || utils::Downcast<SessionTraceQuery>(query) ||
+         utils::Downcast<SettingQuery>(query) || utils::Downcast<ShowConfigQuery>(query) ||
+         utils::Downcast<ShowDatabaseQuery>(query) || utils::Downcast<ShowDatabasesQuery>(query) ||
+         utils::Downcast<ShowMemoryInfoQuery>(query) || utils::Downcast<ShowQueryCallableMappingsQuery>(query) ||
+         utils::Downcast<SystemInfoQuery>(query) || utils::Downcast<TransactionQueueQuery>(query) ||
+         utils::Downcast<UseDatabaseQuery>(query) || utils::Downcast<VersionQuery>(query) ||
+         utils::Downcast<AuthQuery>(query) || utils::Downcast<UserProfileQuery>(query) ||
+         utils::Downcast<TenantProfileQuery>(query);
+}
+
 // Whether an unlicensed instance in FIPS mode accepts the query: SHOW LICENSE INFO, so a client can tell why it is
 // refused, SHOW DATABASE SETTINGS, and setting one of the two settings that license it, so that a license delivered
 // over Bolt can still reach it and a client can read before it writes.
@@ -3604,6 +3634,13 @@ Callback HandleParameterQuery(ParameterQuery *parameter_query, const Parameters 
       return callback;
     }
     case ParameterQuery::Action::DELETE_ALL_PARAMETERS: {
+#ifdef MG_ENTERPRISE
+      if (!license::global_license_checker.IsEnterpriseValidFast() && interpreter_context->dbms_handler->Count() > 1) {
+        throw QueryException(
+            "DELETE ALL PARAMETERS would also delete the parameters of databases that are read-only without a valid "
+            "license. Unset parameters one at a time, or check your license status by running SHOW LICENSE INFO.");
+      }
+#endif
       callback.fn = [parameters = interpreter_context->parameters, interpreter]() {
         MG_ASSERT(interpreter->system_transaction_, "System transaction is not available");
         if (!parameters->DeleteAllParameters(interpreter->system_transaction_ptr())) {
@@ -3693,6 +3730,11 @@ struct PullPlan {
 #endif
   }
 
+  void CommitBatchesWith(
+      std::function<std::expected<void, storage::StorageManipulationError>(storage::CommitArgs)> commit_batch) {
+    ctx_.commit_batch = std::move(commit_batch);
+  }
+
   PullPlan(const PullPlan &) = delete;
   PullPlan(PullPlan &&) = delete;
   PullPlan &operator=(const PullPlan &) = delete;
@@ -3768,7 +3810,7 @@ PullPlan::PullPlan(const std::shared_ptr<PlanWrapper> plan, const Parameters &pa
   ctx_.symbol_table = plan->symbol_table();
   ctx_.evaluation_context.timestamp = QueryTimestamp();
   ctx_.evaluation_context.parameters = parameters;
-  ctx_.evaluation_context.lazy_vector_refs = EmbeddingsMayStayReferences(plan->rw_type(), dba);
+  ctx_.evaluation_context.compact_property_values = EmbeddingsMayStayReferences(plan->rw_type(), dba);
   // Nothing a plan without an accessor can evaluate resolves an id, so there is nothing to resolve.
   if (dba != nullptr) {
     ctx_.evaluation_context.properties = NamesToProperties(plan->ast_storage().properties_, dba);
@@ -4070,6 +4112,116 @@ PreparedQuery Interpreter::PrepareTransactionQuery(Interpreter::TransactionQuery
 }
 
 namespace {
+[[nodiscard]] AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                                 TriggerContext original_trigger_context,
+                                                 std::shared_ptr<QueryUserOrRole> triggering_user,
+                                                 storage::Storage::Accessor &user_transaction,
+                                                 StoppingContext const &stopping);
+
+void RunTriggersBeforeCommit(CurrentDB &current_db, InterpreterContext *interpreter_context,
+                             std::atomic<TransactionStatus> *transaction_status,
+                             std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                             TriggerContext const &trigger_context) {
+  auto *db = current_db.db_acc_->get();
+  for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
+    QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
+    current_db.db_transactional_accessor_->AdvanceCommand();
+    try {
+      auto is_main = interpreter_context->repl_state->ReadLock()->IsMain();
+      trigger.Execute(&*current_db.execution_db_accessor_,
+                      *current_db.db_acc_,
+                      execution_memory.resource(),
+                      flags::run_time::GetExecutionTimeout(),
+                      &interpreter_context->is_shutting_down,
+                      transaction_status,
+                      trigger_context,
+                      is_main,
+                      user_or_role,
+                      interpreter_context->auth_checker);
+    } catch (const utils::BasicException &e) {
+      auto message =
+          fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
+      // Preserve the retryability of the original failure: a retryable exception (serialization
+      // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
+      if (dynamic_cast<const utils::RetryableException *>(&e)) {
+        throw RetryBasicException(std::move(message));
+      }
+      throw utils::BasicException(std::move(message));
+    }
+  }
+}
+
+auto DescribeStop(AbortReason reason) -> std::string_view {
+  switch (reason) {
+    case AbortReason::TERMINATED:
+      return "the transaction was terminated";
+    case AbortReason::SHUTDOWN:
+      return "the database started shutting down";
+    case AbortReason::TIMEOUT:
+      return "the transaction timed out";
+    default:
+      return "the transaction was asked to stop";
+  }
+}
+
+// Set on a thread while it runs AFTER COMMIT triggers, which hold after_commit_triggers_mutex_. A trigger can run a
+// query of its own on the same thread (a procedure calling mgp_execute_query), and that query's batches must not run
+// the triggers inline, since that would wait for the mutex this thread already holds.
+thread_local bool running_after_commit_triggers = false;
+
+// Commits one batch of a periodic commit with the triggers seeing only that batch's changes, so their memory
+// follows the batch size rather than the query size. BEFORE COMMIT triggers run inside the batch. AFTER COMMIT
+// triggers run once it is committed and before the next batch starts, while what it deleted is still readable.
+std::expected<void, storage::StorageManipulationError> CommitBatch(CurrentDB &current_db,
+                                                                   InterpreterContext *interpreter_context,
+                                                                   StoppingContext const &stopping,
+                                                                   std::shared_ptr<QueryUserOrRole> const &user_or_role,
+                                                                   storage::CommitArgs commit_args) {
+  if (running_after_commit_triggers) {
+    // The batch's changes stay in the collector, for the query's own commit to run the triggers over.
+    return current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args));
+  }
+  auto *db = current_db.db_acc_->get();
+  auto &collector = current_db.trigger_context_collector_;
+  auto trigger_context = std::move(*collector).TransformToTriggerContext();
+  collector.emplace(db->trigger_store()->GetEventTypes());
+
+  RunTriggersBeforeCommit(current_db, interpreter_context, stopping.transaction_status, user_or_role, trigger_context);
+
+  // Runs between the batch's commit and the start of the next batch, where storage forbids a throw: the batch is
+  // already committed, so a failing trigger must not fail the query, and nothing may leave this callback.
+  auto stopped = AbortReason::NO_ABORT;
+  auto const run_after_commit_triggers = [&] {
+    if (db->trigger_store()->AfterCommitTriggers().size() == 0) return;
+    try {
+      stopped = RunTriggersAfterCommit(*current_db.db_acc_,
+                                       interpreter_context,
+                                       std::move(trigger_context),
+                                       user_or_role ? user_or_role->clone() : nullptr,
+                                       *current_db.db_transactional_accessor_,
+                                       stopping);
+    } catch (const std::exception &e) {
+      // The failure is often the memory limit, which logging it must not hit again.
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit: {}", e.what());
+    } catch (...) {
+      utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+      spdlog::warn("AFTER COMMIT triggers failed for a batch of a periodic commit with an unknown error");
+    }
+  };
+  auto result = current_db.execution_db_accessor_->PeriodicCommit(std::move(commit_args), run_after_commit_triggers);
+  // The next batch has started, so the query can fail now. Left to the query's next abort check instead, a stop
+  // during the last batch's triggers would go unreported. Not retryable: the batches so far are committed, and
+  // running the query again would apply them again.
+  if (stopped != AbortReason::NO_ABORT) {
+    throw PeriodicCommitException(
+        "PeriodicCommit stopped: {} before the AFTER COMMIT triggers of a committed batch all ran. The batches "
+        "committed so far are kept.",
+        DescribeStop(stopped));
+  }
+  return result;
+}
+
 #ifdef MG_ENTERPRISE
 std::optional<size_t> EvaluateParallelExecution(CypherQuery *cypher_query,
                                                 PrimitiveLiteralExpressionEvaluator &evaluator, uint64_t num_workers) {
@@ -4248,6 +4400,8 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
   auto *trigger_context_collector =
       current_db.trigger_context_collector_ ? &*current_db.trigger_context_collector_ : nullptr;
   auto *db_arena_pool = &current_db.db_acc_->get()->Arena();
+  auto batch_stopping_context = stopping_context;
+  auto batch_user_or_role = user_or_role;
   auto pull_plan = std::make_shared<PullPlan>(plan,
                                               parsed_query.parameters,
                                               is_profile_query,
@@ -4272,6 +4426,14 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
                                               user_resource
 #endif
   );
+  if (trigger_context_collector) {
+    pull_plan->CommitBatchesWith([&current_db,
+                                  interpreter_context,
+                                  stopping = std::move(batch_stopping_context),
+                                  user_or_role = std::move(batch_user_or_role)](storage::CommitArgs commit_args) {
+      return CommitBatch(current_db, interpreter_context, stopping, user_or_role, std::move(commit_args));
+    });
+  }
   // The one way a client can tell; such a query is otherwise reported like any other.
   if (skipped_transaction) summary->insert_or_assign("graph_free", true);
 
@@ -5780,10 +5942,6 @@ PreparedQuery PrepareDropAllIndexesQuery(ParsedQuery parsed_query, bool in_expli
   MG_ASSERT(current_db.db_acc_, "Drop all indexes query expects a current DB");
   auto &db_acc = *current_db.db_acc_;
 
-  if (db_acc->storage()->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw DropAllIndexesDisabledOnDiskStorage();
-  }
-
   std::function<void(Notification &)> handler;
 
   MG_ASSERT(current_db.db_transactional_accessor_, "Drop all indexes query expects a current DB transaction");
@@ -5823,10 +5981,6 @@ PreparedQuery PrepareDropAllConstraintsQuery(ParsedQuery parsed_query, bool in_e
 
   MG_ASSERT(current_db.db_acc_, "Drop all constraints query expects a current DB");
   auto &db_acc = *current_db.db_acc_;
-
-  if (db_acc->storage()->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw DropAllConstraintsDisabledOnDiskStorage();
-  }
 
   std::function<void(Notification &)> handler;
 
@@ -5954,10 +6108,6 @@ PreparedQuery PrepareTtlQuery(ParsedQuery parsed_query, bool in_explicit_transac
 
   MG_ASSERT(current_db.db_acc_, "Time to live query expects a current DB");
   auto db_acc = *current_db.db_acc_;
-  if (db_acc->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw DisabledForOnDisk("TTL");
-  }
-
   MG_ASSERT(current_db.db_transactional_accessor_, "Time to live query expects a current DB transaction");
   auto *dba = &*current_db.execution_db_accessor_;
 
@@ -5986,8 +6136,7 @@ PreparedQuery PrepareTtlQuery(ParsedQuery parsed_query, bool in_explicit_transac
           auto ttl_start_time = ttl_query->specific_time_->Accept(evaluator);
           start_time = ttl_start_time.ValueString();
         }
-        bool run_edge_ttl = db_acc->config().salient.items.properties_on_edges &&
-                            db_acc->GetStorageMode() != storage::StorageMode::ON_DISK_TRANSACTIONAL;
+        const bool run_edge_ttl = db_acc->config().salient.items.properties_on_edges;
         auto ttl_info = storage::ttl::TtlInfo{period, start_time, run_edge_ttl};
         // TTL could already be configured; use the present config if no user-defined config
         info = "Starting time-to-live worker. Will be executed";
@@ -6225,10 +6374,6 @@ PreparedQuery PrepareLockPathQuery(ParsedQuery parsed_query, bool in_explicit_tr
   MG_ASSERT(current_db.db_acc_, "Lock Path query expects a current DB");
   storage::Storage *storage = current_db.db_acc_->get()->storage();
 
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw LockPathDisabledOnDiskStorage();
-  }
-
   auto *lock_path_query = utils::Downcast<LockPathQuery>(parsed_query.query);
 
   return PreparedQuery{
@@ -6284,10 +6429,6 @@ PreparedQuery PrepareFreeMemoryQuery(ParsedQuery parsed_query, bool in_explicit_
 
   MG_ASSERT(current_db.db_acc_, "Free Memory query expects a current DB");
   storage::Storage *storage = current_db.db_acc_->get()->storage();
-
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw FreeMemoryDisabledOnDiskStorage();
-  }
 
   return PreparedQuery{.header = {},
                        .privileges = std::move(parsed_query.required_privileges),
@@ -6590,34 +6731,17 @@ constexpr auto ToStorageIsolationLevel(const IsolationLevelQuery::IsolationLevel
   }
 }
 
-constexpr auto ToStorageMode(const StorageModeQuery::StorageMode storage_mode) noexcept {
+/// @throw OnDiskStorageModeRemovedException if the query names the withdrawn on-disk mode, which
+/// the grammar still accepts so that an upgrader is told it is gone.
+constexpr auto ToStorageMode(const StorageModeQuery::StorageMode storage_mode) {
   switch (storage_mode) {
     case StorageModeQuery::StorageMode::IN_MEMORY_TRANSACTIONAL:
       return storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
     case StorageModeQuery::StorageMode::IN_MEMORY_ANALYTICAL:
       return storage::StorageMode::IN_MEMORY_ANALYTICAL;
     case StorageModeQuery::StorageMode::ON_DISK_TRANSACTIONAL:
-      return storage::StorageMode::ON_DISK_TRANSACTIONAL;
+      throw OnDiskStorageModeRemovedException();
   }
-}
-
-constexpr auto ToEdgeImportMode(const EdgeImportModeQuery::Status status) noexcept {
-  if (status == EdgeImportModeQuery::Status::ACTIVE) {
-    return storage::EdgeImportMode::ACTIVE;
-  }
-  return storage::EdgeImportMode::INACTIVE;
-}
-
-bool SwitchingFromInMemoryToDisk(storage::StorageMode current_mode, storage::StorageMode next_mode) {
-  return (current_mode == storage::StorageMode::IN_MEMORY_TRANSACTIONAL ||
-          current_mode == storage::StorageMode::IN_MEMORY_ANALYTICAL) &&
-         next_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL;
-}
-
-bool SwitchingFromDiskToInMemory(storage::StorageMode current_mode, storage::StorageMode next_mode) {
-  return current_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL &&
-         (next_mode == storage::StorageMode::IN_MEMORY_TRANSACTIONAL ||
-          next_mode == storage::StorageMode::IN_MEMORY_ANALYTICAL);
 }
 
 PreparedQuery PrepareIsolationLevelQuery(ParsedQuery parsed_query, const bool in_explicit_transaction,
@@ -6634,10 +6758,6 @@ PreparedQuery PrepareIsolationLevelQuery(ParsedQuery parsed_query, const bool in
   storage::Storage *storage = current_db.db_acc_->get()->storage();
   if (storage->GetStorageMode() == storage::StorageMode::IN_MEMORY_ANALYTICAL) {
     throw IsolationLevelModificationInAnalyticsException();
-  }
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL &&
-      isolation_level != storage::IsolationLevel::SNAPSHOT_ISOLATION) {
-    throw IsolationLevelModificationInDiskTransactionalException();
   }
 
   std::function<void()> callback;
@@ -6669,61 +6789,6 @@ PreparedQuery PrepareIsolationLevelQuery(ParsedQuery parsed_query, const bool in
         return QueryHandlerResult::COMMIT;
       },
       .rw_type = RWType::NONE};
-}
-
-Callback SwitchMemoryDevice(storage::StorageMode current_mode, storage::StorageMode requested_mode,
-                            memgraph::dbms::DatabaseAccess &db) {
-  Callback callback;
-  callback.fn = [current_mode, requested_mode, &db]() mutable {
-    if (current_mode == requested_mode) {
-      return std::vector<std::vector<TypedValue>>();
-    }
-    if (SwitchingFromDiskToInMemory(current_mode, requested_mode)) {
-      throw utils::BasicException(
-          "You cannot switch from the on-disk storage mode to an in-memory storage mode while the database is running. "
-          "To make the switch, delete the data directory and restart the database. Once restarted, Memgraph will "
-          "automatically start in the default in-memory transactional storage mode.");
-    }
-    if (SwitchingFromInMemoryToDisk(current_mode, requested_mode)) {
-      // Bounded wait rather than a single-shot check: transient accessor holders (a /metrics scrape,
-      // a Lab session between queries) release within ms; 3s rides them out but still refuses a busy DB.
-      constexpr auto kSwitchToDiskExclusiveTimeout = std::chrono::seconds{3};
-      if (!db.try_exclusively(kSwitchToDiskExclusiveTimeout, [](auto &in) {
-            if (!in.streams()->GetStreamInfo().empty()) {
-              throw utils::BasicException(
-                  "You cannot switch from an in-memory storage mode to the on-disk storage mode when there are "
-                  "associated streams. Drop all streams and retry.");
-            }
-
-            if (!in.trigger_store()->GetTriggerInfo().empty()) {
-              throw utils::BasicException(
-                  "You cannot switch from an in-memory storage mode to the on-disk storage mode when there are "
-                  "associated triggers. Drop all triggers and retry.");
-            }
-
-            std::unique_lock main_guard{in.storage()->main_lock_};  // do we need this?
-            if (auto vertex_cnt_approx = in.storage()->GetBaseInfo().vertex_count; vertex_cnt_approx > 0) {
-              throw utils::BasicException(
-                  "You cannot switch from an in-memory storage mode to the on-disk storage mode when the database "
-                  "contains data. Delete all entries from the database, run FREE MEMORY and then repeat this "
-                  "query. ");
-            }
-            main_guard.unlock();
-            in.SwitchToOnDisk();
-          })) {  // Try exclusively failed
-        throw RetryBasicException(
-            "You cannot switch from an in-memory storage mode to the on-disk storage mode when there are "
-            "multiple sessions active. Close all other sessions and try again. As Memgraph Lab uses "
-            "multiple sessions to run queries in parallel, "
-            "it is currently impossible to switch to the on-disk storage mode within Lab. "
-            "Close it, connect to the instance with mgconsole "
-            "and change the storage mode to on-disk from there. Then, you can reconnect with the Lab "
-            "and continue to use the instance as usual.");
-      }
-    }
-    return std::vector<std::vector<TypedValue>>();
-  };
-  return callback;
 }
 
 Callback DropGraph(memgraph::dbms::DatabaseAccess &db, DbAccessor *dba) {
@@ -6797,7 +6862,6 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
   auto *storage_mode_query = utils::Downcast<StorageModeQuery>(parsed_query.query);
   MG_ASSERT(storage_mode_query);
   const auto requested_mode = ToStorageMode(storage_mode_query->storage_mode_);
-  auto current_mode = db_acc->GetStorageMode();
 
   std::function<void()> callback;
 
@@ -6825,10 +6889,7 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
   }
 #endif
 
-  if (current_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL ||
-      requested_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    callback = SwitchMemoryDevice(current_mode, requested_mode, db_acc).fn;
-  } else {
+  {
     // TODO: this needs to be filtered to just db_acc->storage()
     if (ActiveTransactionsExist(interpreter_context)) {
       spdlog::info(
@@ -6877,34 +6938,9 @@ PreparedQuery PrepareDropGraphQuery(ParsedQuery parsed_query, CurrentDB &current
       .rw_type = RWType::NONE};
 }
 
-PreparedQuery PrepareEdgeImportModeQuery(ParsedQuery parsed_query, CurrentDB &current_db) {
-  MG_ASSERT(current_db.db_acc_, "Edge Import query expects a current DB");
-  storage::Storage *storage = current_db.db_acc_->get()->storage();
-
-  if (storage->GetStorageMode() != storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw EdgeImportModeQueryDisabledOnDiskStorage();
-  }
-
-  auto *edge_import_mode_query = utils::Downcast<EdgeImportModeQuery>(parsed_query.query);
-  MG_ASSERT(edge_import_mode_query);
-  const auto requested_status = ToEdgeImportMode(edge_import_mode_query->status_);
-
-  auto callback = [requested_status, storage]() -> std::function<void()> {
-    return [storage, requested_status] {
-      auto *disk_storage = static_cast<storage::DiskStorage *>(storage);
-      disk_storage->SetEdgeImportMode(requested_status);
-    };
-  }();
-
-  return PreparedQuery{
-      .header = {},
-      .privileges = std::move(parsed_query.required_privileges),
-      .query_handler = [callback = std::move(callback)](AnyStream * /*stream*/,
-                                                        std::optional<int> /*n*/) -> std::optional<QueryHandlerResult> {
-        callback();
-        return QueryHandlerResult::COMMIT;
-      },
-      .rw_type = RWType::NONE};
+PreparedQuery PrepareEdgeImportModeQuery(ParsedQuery /*parsed_query*/, CurrentDB & /*current_db*/) {
+  // The edge import mode only ever applied to the on-disk storage mode, which has been removed.
+  throw EdgeImportModeRemovedException();
 }
 
 // NOLINTNEXTLINE
@@ -6916,10 +6952,6 @@ PreparedQuery PrepareCreateSnapshotQuery(ParsedQuery parsed_query, bool in_expli
 
   MG_ASSERT(current_db.db_acc_, "Create Snapshot query expects a current DB");
   storage::Storage *storage = current_db.db_acc_->get()->storage();
-
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw CreateSnapshotDisabledOnDiskStorage();
-  }
 
   Callback callback;
   callback.header = {"path"};
@@ -6936,8 +6968,9 @@ PreparedQuery PrepareCreateSnapshotQuery(ParsedQuery parsed_query, bool in_expli
         case storage::InMemoryStorage::CreateSnapshotError::AbortSnapshot:
           throw RetryBasicException("Failed to create snapshot. {}.",
                                     storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
-        // NoSpaceLeft: a full disk persists until an operator frees space, so retrying cannot succeed.
+        // NoSpaceLeft and RenameFailed persist until an operator fixes the cause, so retrying cannot succeed.
         case storage::InMemoryStorage::CreateSnapshotError::NoSpaceLeft:
+        case storage::InMemoryStorage::CreateSnapshotError::RenameFailed:
           throw utils::BasicException("Failed to create snapshot. {}.",
                                       storage::InMemoryStorage::CreateSnapshotErrorToString(maybe_path.error()));
         case storage::InMemoryStorage::CreateSnapshotError::AlreadyRunning:
@@ -6974,11 +7007,6 @@ PreparedQuery PrepareRecoverSnapshotQuery(ParsedQuery parsed_query, bool in_expl
   }
 
   MG_ASSERT(current_db.db_acc_, "Recover Snapshot query expects a current DB");
-  storage::Storage *storage = current_db.db_acc_->get()->storage();
-
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw RecoverSnapshotDisabledOnDiskStorage();
-  }
 
   auto *recover_query = utils::Downcast<RecoverSnapshotQuery>(parsed_query.query);
   auto evaluation_context = EvaluationContext{.timestamp = QueryTimestamp(), .parameters = parsed_query.parameters};
@@ -7081,10 +7109,6 @@ PreparedQuery PrepareShowSnapshotsQuery(ParsedQuery parsed_query, bool in_explic
   MG_ASSERT(current_db.db_acc_, "Show Snapshots query expects a current DB");
   storage::Storage *storage = current_db.db_acc_->get()->storage();
 
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw ShowSnapshotsDisabledOnDiskStorage();
-  }
-
   Callback callback;
   callback.header = {"path", "timestamp", "creation_time", "size"};
   callback.fn = [storage]() mutable -> std::vector<std::vector<TypedValue>> {
@@ -7126,10 +7150,6 @@ PreparedQuery PrepareShowNextSnapshotQuery(ParsedQuery parsed_query, bool in_exp
 
   MG_ASSERT(current_db.db_acc_, "Show Next Snapshot query expects a current DB");
   storage::Storage *storage = current_db.db_acc_->get()->storage();
-
-  if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw ShowSnapshotsDisabledOnDiskStorage();
-  }
 
   Callback callback;
   callback.header = {"path", "creation_time"};
@@ -7691,9 +7711,7 @@ Callback HandleTransactionQueueQuery(TransactionQueueQuery *transaction_query,
         auto results = interpreter_context->interpreters.WithLock(show_transactions);
         if (include_background_tasks && interpreter_context->dbms_handler) {
           interpreter_context->dbms_handler->ForEach([&results](auto db_acc) {
-            auto *storage = db_acc->storage();
-            if (storage->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
-            auto *mem_storage = static_cast<storage::InMemoryStorage *>(storage);
+            auto *mem_storage = static_cast<storage::InMemoryStorage *>(db_acc->storage());
             if (auto snapshot_progress = mem_storage->TryGetSnapshotProgress()) {
               results.emplace_back(BuildSnapshotTransactionRow(*snapshot_progress, db_acc->name()));
             }
@@ -8275,10 +8293,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       if (info_query->database_) {
         if (auto cold = dbms_handler->GetColdShowInfo(*info_query->database_)) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
           handler = [db_name,
                      cold = std::move(*cold)]() -> std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult> {
             const auto &s = cold.stats;
@@ -8318,10 +8332,6 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       auto resolve_database = [&]() -> std::optional<dbms::DatabaseAccess> {
         if (info_query->database_) {
           const auto &db_name = *info_query->database_;
-          if (!license::global_license_checker.IsEnterpriseValidFast() && db_name != dbms::kDefaultDB) {
-            throw QueryRuntimeException(license::LicenseCheckErrorToString(
-                license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-          }
 #ifdef MG_ENTERPRISE
           auto db = dbms_handler->Get(db_name);
 #else
@@ -8504,7 +8514,8 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
         }
         return std::nullopt;
       },
-      .rw_type = RWType::NONE};
+      .rw_type = RWType::NONE,
+      .db = info_query->database_};
 }
 
 PreparedQuery PrepareConstraintQuery(ParsedQuery parsed_query, bool in_explicit_transaction,
@@ -9168,12 +9179,6 @@ PreparedQuery PrepareUseDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curre
                                       InterpreterContext *interpreter_context,
                                       std::optional<std::function<void(std::string_view)>> on_change_cb) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryException(
-        "Trying to use enterprise feature without a valid license. Check your license status by running SHOW LICENSE "
-        "INFO.");
-  }
-
   auto *query = utils::Downcast<UseDatabaseQuery>(parsed_query.query);
   auto *db_handler = interpreter_context->dbms_handler;
 
@@ -9224,12 +9229,6 @@ PreparedQuery PrepareUseDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curre
 
 PreparedQuery PrepareShowDatabaseQuery(ParsedQuery parsed_query, CurrentDB &current_db) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryException(
-        "Trying to use enterprise feature without a valid license. Check your license status by running SHOW LICENSE "
-        "INFO.");
-  }
-
   return PreparedQuery{
       .header = {"Current"},
       .privileges = std::move(parsed_query.required_privileges),
@@ -9260,11 +9259,6 @@ PreparedQuery PrepareShowDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curr
 PreparedQuery PrepareShowDatabasesQuery(ParsedQuery parsed_query, InterpreterContext *interpreter_context,
                                         std::shared_ptr<QueryUserOrRole> user_or_role) {
 #ifdef MG_ENTERPRISE
-  if (!license::global_license_checker.IsEnterpriseValidFast()) {
-    throw QueryRuntimeException(
-        license::LicenseCheckErrorToString(license::LicenseCheckError::NOT_ENTERPRISE_LICENSE, "multi-tenancy"));
-  }
-
   auto *db_handler = interpreter_context->dbms_handler;
   AuthQueryHandler *auth = interpreter_context->auth;
 
@@ -9329,13 +9323,14 @@ PreparedQuery PrepareShowDatabasesQuery(ParsedQuery parsed_query, InterpreterCon
       // User has a subset of accessible dbs; this is synched with the SessionContextHandler
       const auto &db_priv =
           auth->GetDatabasePrivileges(user_or_role->username().value(), user_or_role->rolenames(), nullptr);
-      const auto &allowed = db_priv[0][0];
-      const auto &denied = db_priv[0][1].ValueList();
-      if (allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
+      if (db_priv.empty()) {
+        gen_status(std::vector<TypedValue>{}, std::vector<TypedValue>{});
+      } else if (const auto &allowed = db_priv[0][0];
+                 allowed.IsString() && allowed.ValueString() == auth::kAllDatabases) {
         // All databases are allowed
-        gen_status(std::move(all_names), denied);
+        gen_status(std::move(all_names), db_priv[0][1].ValueList());
       } else {
-        gen_status(allowed.ValueList(), denied);
+        gen_status(allowed.ValueList(), db_priv[0][1].ValueList());
       }
     }
 
@@ -9643,10 +9638,6 @@ PreparedQuery PrepareShowSchemaInfoQuery(const ParsedQuery &parsed_query, Curren
                                          std::shared_ptr<QueryUserOrRole> user_or_role
 #endif
 ) {
-  if (current_db.db_acc_->get()->GetStorageMode() == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw ShowSchemaInfoOnDiskException();
-  }
-
   Callback callback;
   callback.header = {"schema"};
   callback.fn = [db = *current_db.db_acc_,
@@ -10861,6 +10852,18 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     query_execution->query_string = parse_info.parsed_query.query_string;
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
 
+#ifdef MG_ENTERPRISE
+    // Without a license, databases other than the default are read-only. A query the allowlist refuses, a Cypher
+    // query with a writing clause, or a schema.assert call is refused before it waits for storage access; any other
+    // write, such as a call to a writing procedure, is refused once planning has typed it.
+    bool const on_unlicensed_tenant = !license::global_license_checker.IsEnterpriseValidFast() && current_db_.db_acc_ &&
+                                      current_db_.db_acc_->get()->name() != dbms::kDefaultDB;
+    if (on_unlicensed_tenant && (!AllowedOnUnlicensedTenant(parsed_query.query) || !parsed_query.is_cypher_read ||
+                                 parsed_query.using_schema_assert)) {
+      throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
+    }
+#endif
+
     // The first statement fixes the transaction's mode, and the two are mutually exclusive: an auth transaction
     // releases the accessor BEGIN opened (see PrepareAuthQuery), so a later data query would have none to run
     // against. A refusal fails the transaction like any other error in this block.
@@ -11376,6 +11379,11 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       }
 #endif
     }
+#ifdef MG_ENTERPRISE
+    if (on_unlicensed_tenant && IsQueryWrite(rw_type)) {
+      throw WriteQueryOnUnlicensedTenantException(current_db_.db_acc_->get()->name());
+    }
+#endif
 
     // Set the target db to the current db (some queries have different target from the current db)
     if (!query_execution->prepared_query->db) {
@@ -11605,14 +11613,42 @@ auto make_commit_arg(bool is_main, dbms::DatabaseAccess const &db_acc) {
   return storage::CommitArgs::make_replica_read();
 }
 
-void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
-                            TriggerContext original_trigger_context, std::shared_ptr<QueryUserOrRole> triggering_user) {
+// The user transaction is committed but not yet finalized, which keeps what it deleted readable. Each trigger
+// runs in a transaction of its own on the user transaction's hold of the storage lock, borrowed rather than
+// taken again: a second hold from this thread would wait behind any pending UNIQUE, which waits for the first.
+// `stopping` is what the run stops on: the query's own status, deadline and shutdown for a batch of a periodic
+// commit, or the database's after-commit status for a run on the trigger pool. Returns why the run stopped short,
+// for the caller to fail with: it cannot throw that itself, since it runs where a throw is forbidden. A run that
+// finished every trigger did not stop short, however late it finished.
+AbortReason RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                   TriggerContext original_trigger_context,
+                                   std::shared_ptr<QueryUserOrRole> triggering_user,
+                                   storage::Storage::Accessor &user_transaction, StoppingContext const &stopping) {
+  // Whoever holds it never waits on the storage lock, since each trigger borrows the user transaction's hold, so
+  // waiting for it cannot close a cycle with a pending UNIQUE. Waiting can take as long as another run, so it
+  // gives up once this run is asked to stop.
+  constexpr auto kStopCheckInterval = std::chrono::milliseconds{10};
+  std::unique_lock one_run_at_a_time{db_acc->after_commit_triggers_mutex(), std::defer_lock};
+  while (!one_run_at_a_time.try_lock_for(kStopCheckInterval)) {
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
+      spdlog::warn("AFTER COMMIT triggers on database '{}' were stopped while waiting for another run", db_acc->name());
+      return reason;
+    }
+  }
+  running_after_commit_triggers = true;
+  utils::OnScopeExit const leave_trigger_run{[] { running_after_commit_triggers = false; }};
   // Run the triggers
   for (const auto &trigger : db_acc->trigger_store()->AfterCommitTriggers().access()) {
+    if (!original_trigger_context.ShouldEventTrigger(trigger.EventType())) continue;
+    if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) {
+      spdlog::warn(
+          "AFTER COMMIT triggers on database '{}' were stopped before trigger '{}'", db_acc->name(), trigger.Name());
+      return reason;
+    }
     QueryAllocator execution_memory{db_acc->DbQueryMemoryTracker()};
 
     // create a new transaction for each trigger
-    auto tx_acc = db_acc->Access(memgraph::storage::WRITE);
+    auto tx_acc = user_transaction.BorrowHold();
     DbAccessor db_accessor{tx_acc.get()};
     // Runs a plan that revisits vertices, on a transaction only this thread reads.
     db_accessor.EnableDeltaChainCache();
@@ -11628,14 +11664,23 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
                       execution_memory.resource(),
                       flags::run_time::GetExecutionTimeout(),
                       &interpreter_context->is_shutting_down,
-                      /* transaction_status = */ db_acc->after_commit_trigger_status(),
+                      stopping.transaction_status,
                       trigger_context,
                       is_main,
                       triggering_user,
                       interpreter_context->auth_checker);
     } catch (const utils::BasicException &exception) {
-      spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
-      db_accessor.Abort();
+      {
+        // A refusal partway through undoing the deltas would leave them half undone, to be aborted again. The
+        // failure is often the memory limit, which logging it must not hit again either.
+        utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+        spdlog::warn("Trigger '{}' failed with exception:\n{}", trigger.Name(), exception.what());
+        db_accessor.Abort();
+      }
+      // Cut short because the run was asked to stop, rather than by the trigger's own timeout or error.
+      if (dynamic_cast<HintedAbortError const *>(&exception) != nullptr) {
+        if (auto const reason = stopping.MustAbort(); reason != AbortReason::NO_ABORT) return reason;
+      }
       continue;
     }
 
@@ -11711,6 +11756,7 @@ void RunTriggersAfterCommit(dbms::DatabaseAccess db_acc, InterpreterContext *int
           error);
     }
   }
+  return AbortReason::NO_ABORT;
 }
 }  // namespace
 
@@ -11963,14 +12009,6 @@ void Interpreter::Commit() {
     current_transaction_.reset();
   });
 
-  auto current_storage_mode = db->GetStorageMode();
-  auto pinned_mode = current_db_.db_transactional_accessor_->GetPinnedStorageMode();
-  if (pinned_mode != storage::StorageMode::ON_DISK_TRANSACTIONAL &&
-      current_storage_mode == storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    throw QueryException(
-        "Cannot commit transaction because the storage mode has changed from in-memory storage to on-disk storage.");
-  }
-
   auto *metric_handles = (*current_db_.db_acc_)->metric_handles();
   utils::OnScopeExit const update_metrics([metric_handles]() { metric_handles->committed_transactions.Increment(); });
 
@@ -11985,33 +12023,7 @@ void Interpreter::Commit() {
   }
 
   if (trigger_context) {
-    // Run the triggers
-    for (const auto &trigger : db->trigger_store()->BeforeCommitTriggers().access()) {
-      QueryAllocator execution_memory{db->DbQueryMemoryTracker()};
-      AdvanceCommand();
-      try {
-        auto is_main = interpreter_context_->repl_state->ReadLock()->IsMain();
-        trigger.Execute(&*current_db_.execution_db_accessor_,
-                        *current_db_.db_acc_,
-                        execution_memory.resource(),
-                        flags::run_time::GetExecutionTimeout(),
-                        &interpreter_context_->is_shutting_down,
-                        &transaction_status_,
-                        *trigger_context,
-                        is_main,
-                        user_or_role_,
-                        interpreter_context_->auth_checker);
-      } catch (const utils::BasicException &e) {
-        auto message =
-            fmt::format("Trigger '{}' caused the transaction to fail.\nException: {}", trigger.Name(), e.what());
-        // Preserve the retryability of the original failure: a retryable exception (serialization
-        // conflict, HintedAbortError, OOM) must stay retryable after being rewrapped.
-        if (dynamic_cast<const utils::RetryableException *>(&e)) {
-          throw RetryBasicException(std::move(message));
-        }
-        throw utils::BasicException(std::move(message));
-      }
-    }
+    RunTriggersBeforeCommit(current_db_, interpreter_context_, &transaction_status_, user_or_role_, *trigger_context);
     SPDLOG_DEBUG("Finished executing before commit triggers");
   }
 
@@ -12108,8 +12120,12 @@ void Interpreter::Commit() {
                    trigger_context = std::move(*trigger_context),
                    triggering_user =
                        user_or_role_ ? user_or_role_->clone() : nullptr /* deep copy (otherwise not thread safe) */,
-                   user_transaction = std::move(current_db_.db_transactional_accessor_)]() {
-        RunTriggersAfterCommit(db_acc, interpreter_context, trigger_context, triggering_user);
+                   user_transaction = std::move(current_db_.db_transactional_accessor_),
+                   stopping = StoppingContext{.transaction_status = db->after_commit_trigger_status(),
+                                              .is_shutting_down = &interpreter_context_->is_shutting_down}]() {
+        // Nothing waits on a run on the pool for it to report that it stopped.
+        std::ignore = RunTriggersAfterCommit(
+            db_acc, interpreter_context, trigger_context, triggering_user, *user_transaction, stopping);
         user_transaction->FinalizeTransaction();
         SPDLOG_DEBUG("Finished executing after commit triggers");  // NOLINT(bugprone-lambda-function-name)
       });

@@ -243,6 +243,14 @@ class RecoveryRollbackGuard {
   bool committed_ = false;
 };
 
+// Part files carry the temporary suffix, so parts left behind by a crash are deleted at startup with the snapshot.
+std::filesystem::path MakeSnapshotPartPath(std::filesystem::path const &snapshot_tmp_path, std::string_view section,
+                                           int const id) {
+  auto base = snapshot_tmp_path.string();
+  if (base.ends_with(kSnapshotTmpSuffix)) base.resize(base.size() - kSnapshotTmpSuffix.size());
+  return MakeSnapshotTmpPath(fmt::format("{}_{}_part_{}", base, section, id));
+}
+
 // Writes one part of a parallel snapshot with `fill` and reports through `done` whether it can be combined. No
 // failure escapes the worker thread: running out of space is also recorded in `out_of_space`, any other exception
 // just fails the part, and a failed part is removed. Once some part has run out of space, the snapshot can't
@@ -407,7 +415,7 @@ std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
                      start_gid = edge_batch_gid[id],
                      end_gid = edge_batch_gid[id + 1],
                      path = snapshot_encoder.GetPath()] {
-        WriteSnapshotPart(fmt::format("{}_edge_part_{}", path, id),
+        WriteSnapshotPart(MakeSnapshotPartPath(path, "edge", id),
                           writeback_window,
                           edge_res[id].first,
                           edge_res[id].second,
@@ -433,7 +441,7 @@ std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
                    start_gid = vertex_batch_gid[id],
                    end_gid = vertex_batch_gid[id + 1],
                    path = snapshot_encoder.GetPath()] {
-      WriteSnapshotPart(fmt::format("{}_vertex_part_{}", path, id),
+      WriteSnapshotPart(MakeSnapshotPartPath(path, "vertex", id),
                         writeback_window,
                         vertex_res[id].first,
                         vertex_res[id].second,
@@ -13368,7 +13376,7 @@ auto EnsureRetentionCountSnapshotsExist(const std::filesystem::path &snapshot_di
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
     if (!item.is_regular_file()) continue;
-    if (item.path() == current_snapshot_path) continue;
+    if (item.path() == current_snapshot_path || IsSnapshotTmpFile(item.path())) continue;
     try {
       auto info = ReadSnapshotInfo(item.path());
       if (info.uuid != uuid) {
@@ -13608,6 +13616,9 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   // For InMemoryStorage, we always have a value for last_durable_ts_
   auto path = snapshot_directory / MakeSnapshotName(transaction->last_durable_ts_ ? *transaction->last_durable_ts_
                                                                                   : transaction->start_timestamp);
+  // Written under a temporary name and renamed once complete, so a crash never leaves a partial file under a snapshot
+  // name.
+  auto const tmp_path = MakeSnapshotTmpPath(path);
 
   // Tracks whether snapshot file cleanup has already been handled (by snapshot_aborted or by the
   // MultiThreadedWorkflow failure path). The OnScopeExit guard below uses this to avoid double-
@@ -13618,7 +13629,8 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   // memory_order_relaxed suffices for both store and load sites.
   std::atomic<bool> snapshot_file_cleanup_done{false};
 
-  auto const snapshot_aborted = [abort_snapshot, &timer, &path, file_retainer, &snapshot_file_cleanup_done]() -> bool {
+  auto const snapshot_aborted =
+      [abort_snapshot, &timer, &tmp_path, file_retainer, &snapshot_file_cleanup_done]() -> bool {
     if (!abort_snapshot || timer.Elapsed() < kCheckIfSnapshotAborted) return false;
     if (!abort_snapshot->load(std::memory_order_acquire)) {
       timer.ResetStartTime();
@@ -13631,7 +13643,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     // idempotent (exists-guarded), so a double call is safe. store is relaxed — the worker
     // join below provides the necessary happens-before for the OnScopeExit load.
     snapshot_file_cleanup_done.store(true, std::memory_order_relaxed);
-    file_retainer->DeleteFile(path);
+    file_retainer->DeleteFile(tmp_path);
     spdlog::info("snapshot aborted");
     return true;
   };
@@ -13644,14 +13656,14 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   // below gets the same window, so the footprint scales with the thread count. 0 disables it.
   auto const writeback_window = storage->config_.durability.snapshot_writeback_window_mib * 1024UL * 1024UL;
 
-  spdlog::info("snapshot starting: {} (trigger={})", path, trigger);
+  spdlog::info("snapshot starting: {} (trigger={})", tmp_path, trigger);
   SnapshotEncoder snapshot{utils::OnNoSpace::kReportError};
   snapshot.EnableWritebackPacing(writeback_window);
-  if (auto const opened = snapshot.Initialize(path, kSnapshotMagic, kVersion); !opened) {
+  if (auto const opened = snapshot.Initialize(tmp_path, kSnapshotMagic, kVersion); !opened) {
     spdlog::warn(
         "Failed to open snapshot file {}. Not a fatal failure, snapshot creation will be retried on the next scheduled "
         "interval.",
-        path);
+        tmp_path);
     return std::unexpected{opened.error() == utils::FileWriteError::kNoSpace ? SnapshotCreationError::kNoSpaceLeft
                                                                              : SnapshotCreationError::kAborted};
   }
@@ -13662,25 +13674,25 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   // Early returns that clean up themselves (snapshot_aborted() → true, MultiThreadedWorkflow failure) set
   // snapshot_file_cleanup_done = true before returning, so the guard is a no-op for those paths.
   // It fires on running out of disk space at Finalize and on unexpected exceptions (e.g. OOM).
-  const utils::OnScopeExit partial_file_cleanup{[&snapshot, &path, &snapshot_file_cleanup_done] {
+  const utils::OnScopeExit partial_file_cleanup{[&snapshot, &tmp_path, &snapshot_file_cleanup_done] {
     // Relaxed load: all workers are joined before CreateSnapshot returns (or throws),
     // so the join provides the necessary happens-before for visibility of stores.
     if (!snapshot_file_cleanup_done.load(std::memory_order_relaxed)) {
       snapshot.Close();
       std::error_code ec;
-      std::filesystem::remove(path, ec);
-      if (ec) spdlog::warn("Couldn't remove partial snapshot file {}: {}", path, ec.message());
+      std::filesystem::remove(tmp_path, ec);
+      if (ec) spdlog::warn("Couldn't remove partial snapshot file {}: {}", tmp_path, ec.message());
     }
   }};
 
   // Writes don't report running out of space, so the long sections check for it to stop early rather than
   // only finding out at Finalize. The guard above removes the partial file.
-  auto const ran_out_of_space = [&snapshot, &path] {
+  auto const ran_out_of_space = [&snapshot, &tmp_path] {
     if (!snapshot.WriteFailed()) return false;
     spdlog::error(
         "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
         "interval",
-        path);
+        tmp_path);
     return true;
   };
 
@@ -14001,7 +14013,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
                              progress);
       // Mirror the serial-branch guard at ~:12712: if the abort flag fired during the
       // light-edge section, bail now rather than burning through the full multi-threaded
-      // vertex pass. snapshot_aborted() calls file_retainer->DeleteFile(path) internally;
+      // vertex pass. snapshot_aborted() calls file_retainer->DeleteFile(tmp_path) internally;
       // if it raced with another worker's call the delete runs twice, which is safe
       // (file_retainer guards against double-unlink). No extra cleanup is needed here
       // because snapshot_file_cleanup_done was already stored to true by that call.
@@ -14033,7 +14045,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
         spdlog::error(
             "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
             "interval",
-            path);
+            tmp_path);
       } else {
         spdlog::warn(
             "Failed to execute some tasks when doing a multi-threaded snapshot, snapshot will be aborted and snapshot "
@@ -14043,7 +14055,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       snapshot.Close();
       // Clean up the partial main snapshot file
       std::error_code ec;
-      std::filesystem::remove(path, ec);
+      std::filesystem::remove(tmp_path, ec);
       return std::unexpected{workflow.error()};
     }
   } else {
@@ -14620,13 +14632,21 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     spdlog::error(
         "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
         "interval",
-        path);
+        tmp_path);
     return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
   }
   // The snapshot file is now complete and valid on disk. Mark cleanup as done BEFORE any
-  // post-finalize housekeeping (file_size / retention / WAL-ensure below) so that a throw from
+  // post-finalize housekeeping (rename / file_size / retention / WAL-ensure below) so that a throw from
   // those steps cannot trip partial_file_cleanup into deleting a finalized, valid snapshot.
   snapshot_file_cleanup_done.store(true, std::memory_order_relaxed);
+  if (!utils::RenamePath(tmp_path, path)) {
+    spdlog::error("Couldn't rename snapshot {} to {}, snapshot creation will be retried on the next scheduled interval",
+                  tmp_path,
+                  path);
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+    return std::unexpected{SnapshotCreationError::kRenameFailed};
+  }
   auto const snapshot_size = std::filesystem::file_size(path);
   spdlog::info("snapshot complete: {} ({} vertices, {} edges, {:.1f} MiB, {:.2f}s)",
                path,

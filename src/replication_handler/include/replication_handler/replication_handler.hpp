@@ -18,6 +18,7 @@
 
 #include "dbms/dbms_handler.hpp"
 #include "flags/experimental.hpp"
+#include "metrics/replication_health.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "parameters/parameters.hpp"
 #include "replication/include/replication/state.hpp"
@@ -106,7 +107,7 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
     return DbInfo{{dbms_handler.Get()->config().salient}, system.LastCommittedSystemTimestamp(), {}};
   });
   try {
-    metrics::ScopedHistogramTimer const timer{metrics::Metrics().global.system_recovery_rpc_seconds};
+    metrics::ScopedHistogramTimer const timer{client.metrics_.handles().system_recovery_rpc_seconds.get()};
     auto const params_snapshot = parameters.GetSnapshotForRecovery();
 #ifdef MG_ENTERPRISE
     auth::Auth::Config auth_config;
@@ -214,8 +215,12 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
   auto GetRole() const -> replication_coordination_glue::ReplicationRole override;
   bool IsMain() const override;
   bool IsReplica() const override;
+  bool IsMainWriteable() const override;
 
   auto ShowReplicas() const -> std::expected<query::ReplicasInfos, query::ShowReplicaError> override;
+
+  // Empty when the replication state, the dbms handler, or a replica's state is locked.
+  auto GetReplicationHealth() const -> std::optional<metrics::ReplicationHealth>;
 
   auto GetReplState() const { return repl_state_.ReadLock(); }
 
@@ -339,10 +344,9 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
       if (!all_clients_good) return;
 
       auto *storage = db_acc->storage();
-      // Disk storage never participates in replication, so it is skipped rather than failed. Analytical
-      // does fail: silently skipping it is what leaves the replica permanently unattached. The up-front
-      // gate above already rejected that, so getting here means the mode flipped in between.
-      if (storage->storage_mode_ == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
+      // Analytical fails rather than being skipped: silently skipping it is what leaves the replica
+      // permanently unattached. The up-front gate above already rejected that, so getting here means
+      // the mode flipped in between.
       if (storage->storage_mode_ != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
         all_clients_good = false;
         return;

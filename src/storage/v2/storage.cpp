@@ -21,7 +21,6 @@
 #include "flags/experimental.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/async_indexer.hpp"
-#include "storage/v2/disk/name_id_mapper.hpp"
 #include "storage/v2/edge_ref.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/text_index_utils.hpp"
@@ -34,6 +33,7 @@
 #include "storage/v2/view.hpp"
 #include "utils/atomic_memory_block.hpp"
 #include "utils/logging.hpp"
+#include "utils/memory_tracker.hpp"
 #include "utils/resource_lock.hpp"
 #include "utils/small_vector.hpp"
 #include "utils/variant_helpers.hpp"
@@ -78,23 +78,17 @@ Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr inv
                  metrics::DatabaseMetricHandles metric_handles, memory::ArenaPool *db_arena_pool,
                  utils::MemoryTracker *db_embedding_memory_tracker,
                  std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory)
-    : name_id_mapper_(std::invoke([config, storage_mode]() -> std::unique_ptr<NameIdMapper> {
-        if (storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-          return std::make_unique<DiskNameIdMapper>(config.disk.name_id_mapper_directory,
-                                                    config.disk.id_name_mapper_directory);
-        }
-        return std::make_unique<NameIdMapper>();
-      })),
+    : name_id_mapper_(std::make_unique<NameIdMapper>()),
       config_(config),
       isolation_level_(config.transaction.isolation_level),
       storage_mode_(storage_mode),
       db_arena_pool_(db_arena_pool),
       metric_handles_{metric_handles},
-      indices_(config, storage_mode, db_embedding_memory_tracker, metric_handles_.active_label_indices,
+      indices_(config, db_embedding_memory_tracker, metric_handles_.active_label_indices,
                metric_handles_.active_label_property_indices, metric_handles_.active_edge_type_indices,
                metric_handles_.active_edge_type_property_indices, metric_handles_.active_edge_property_indices,
                metric_handles_.active_vertex_property_indices),
-      constraints_(config, storage_mode, metric_handles_),
+      constraints_(metric_handles_),
       invalidator_{std::move(invalidator)},
       database_protector_factory_{database_protector_factory ? std::move(database_protector_factory)
                                                              : []() -> std::unique_ptr<DatabaseProtector> {
@@ -141,6 +135,19 @@ Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> over
              "an accessor's guard must be a held guard on its own storage's main_lock_");
 }
 
+Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold)
+    : storage_(storage),
+      // The lender still owns the hold these reads happen under; guard_ stays empty until TakeHold().
+      transaction_(storage->CreateTransaction(override_isolation_level.value_or(storage->isolation_level_),
+                                              storage->storage_mode_)),
+      is_transaction_active_(true),
+      original_access_type_(ToAccessType(hold.guard.type())) {
+  DMG_ASSERT(hold.guard.owns_lock() && hold.guard.mutex() == std::addressof(storage_->main_lock_),
+             "a borrower must be built on a held guard on its own storage's main_lock_");
+}
+
+void Storage::Accessor::TakeHold(LentHold hold) noexcept { guard_ = std::move(hold.guard); }
+
 Storage::Accessor::Accessor(Accessor &&other) noexcept
     : storage_(other.storage_),
       guard_(std::move(other.guard_)),
@@ -151,6 +158,25 @@ Storage::Accessor::Accessor(Accessor &&other) noexcept
   // Don't allow the other accessor to abort our transaction in destructor.
   other.is_transaction_active_ = false;
   other.commit_timestamp_.reset();
+}
+
+auto Accessor::BorrowHold(std::optional<IsolationLevel> override_isolation_level) -> BorrowedAccessor {
+  DMG_ASSERT(guard_.owns_lock(), "only a held guard can be borrowed");
+  auto borrower = [&] {
+    // Creating the transaction takes a start timestamp before it allocates, and a throw after that leaves the
+    // timestamp unfinished, which keeps garbage collection from passing it.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    return storage_->AccessOnHold(LentHold{guard_}, override_isolation_level);
+  }();
+  return BorrowedAccessor{borrower.release(), ReturnHold{this}};
+}
+
+void Accessor::ReturnHold::operator()(Accessor *borrower) const {
+  // Runs from a destructor, where a throw terminates, and ending the transaction allocates.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  borrower->EndTransaction();
+  lender->guard_ = borrower->ReleaseGuard();
+  delete borrower;
 }
 
 IsolationLevel Storage::GetIsolationLevel() const noexcept { return isolation_level_; }
@@ -189,24 +215,6 @@ void Storage::Accessor::AdvanceCommand() {
 }
 
 Result<std::optional<VertexAccessor>> Storage::Accessor::DeleteVertex(VertexAccessor *vertex) {
-  /// NOTE: Checking whether the vertex can be deleted must be done by loading edges from disk.
-  /// Loading edges is done through VertexAccessor so we do it here.
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    auto out_edges_res = vertex->OutEdges(View::OLD);
-    auto in_edges_res = vertex->InEdges(View::OLD);
-    if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{out_edges_res.error()};
-    }
-    if (out_edges_res.has_value() && !out_edges_res->edges.empty()) {
-      return std::unexpected{Error::VERTEX_HAS_EDGES};
-    }
-    if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{in_edges_res.error()};
-    }
-    if (in_edges_res.has_value() && !in_edges_res->edges.empty()) {
-      return std::unexpected{Error::VERTEX_HAS_EDGES};
-    }
-  }
   auto res = DetachDelete({vertex}, {}, false);
 
   if (!res) {
@@ -233,17 +241,6 @@ Result<std::optional<VertexAccessor>> Storage::Accessor::DeleteVertex(VertexAcce
 Result<std::optional<std::pair<VertexAccessor, std::vector<EdgeAccessor>>>> Storage::Accessor::DetachDeleteVertex(
     VertexAccessor *vertex) {
   using ReturnType = std::pair<VertexAccessor, std::vector<EdgeAccessor>>;
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    auto out_edges_res = vertex->OutEdges(View::OLD);
-    auto in_edges_res = vertex->InEdges(View::OLD);
-    if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{out_edges_res.error()};
-    }
-    if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{in_edges_res.error()};
-    }
-  }
-
   auto res = DetachDelete({vertex}, {}, true);
 
   if (!res) {
@@ -289,20 +286,6 @@ Result<std::optional<EdgeAccessor>> Storage::Accessor::DeleteEdge(EdgeAccessor *
 Result<std::optional<std::pair<std::vector<VertexAccessor>, std::vector<EdgeAccessor>>>>
 Storage::Accessor::DetachDelete(std::vector<VertexAccessor *> nodes, std::vector<EdgeAccessor *> edges, bool detach) {
   using ReturnType = std::pair<std::vector<VertexAccessor>, std::vector<EdgeAccessor>>;
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    for (const auto *vertex : nodes) {
-      /// TODO: (andi) Extract into a separate function.
-      auto out_edges_res = vertex->OutEdges(View::OLD);
-      auto in_edges_res = vertex->InEdges(View::OLD);
-      if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-        return std::unexpected{out_edges_res.error()};
-      }
-      if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-        return std::unexpected{in_edges_res.error()};
-      }
-    }
-  }
-
   // Getting the schema accessor here, so we are protected from any label changes during deletion
   auto schema_acc = SchemaInfoAccessor(storage_, &transaction_);
 

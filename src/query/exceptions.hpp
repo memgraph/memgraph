@@ -14,6 +14,7 @@
 #include "utils/exceptions.hpp"
 
 #include <fmt/format.h>
+#include <string_view>
 
 namespace memgraph::query {
 
@@ -155,15 +156,6 @@ class MulticommandTxException : public QueryException {
             "query.",
             query)) {}
   SPECIALIZE_GET_EXCEPTION_NAME(MulticommandTxException)
-};
-
-class DisabledForOnDisk : public QueryException {
- public:
-  explicit DisabledForOnDisk(std::string_view query)
-      : QueryException(fmt::format("{} is not supported for the OnDisk storage mode. The query in question can be "
-                                   "executed only while in the InMemory storage mode.",  // Link to storage modes?
-                                   query)) {}
-  SPECIALIZE_GET_EXCEPTION_NAME(DisabledForOnDisk)
 };
 
 class ProfileInMulticommandTxException : public MulticommandTxException {
@@ -383,34 +375,16 @@ class CoordinatorModificationInMulticommandTxException : public MulticommandTxEx
   SPECIALIZE_GET_EXCEPTION_NAME(CoordinatorModificationInMulticommandTxException)
 };
 
-class ReplicationDisabledOnDiskStorage : public DisabledForOnDisk {
- public:
-  ReplicationDisabledOnDiskStorage() : DisabledForOnDisk("Replication") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(ReplicationDisabledOnDiskStorage)
-};
-
 class LockPathModificationInMulticommandTxException : public MulticommandTxException {
  public:
   LockPathModificationInMulticommandTxException() : MulticommandTxException("Locking paths") {}
   SPECIALIZE_GET_EXCEPTION_NAME(LockPathModificationInMulticommandTxException)
 };
 
-class LockPathDisabledOnDiskStorage : public DisabledForOnDisk {
- public:
-  LockPathDisabledOnDiskStorage() : DisabledForOnDisk("Locking paths") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(LockPathDisabledOnDiskStorage)
-};
-
 class FreeMemoryModificationInMulticommandTxException : public MulticommandTxException {
  public:
   FreeMemoryModificationInMulticommandTxException() : MulticommandTxException("Free memory query") {}
   SPECIALIZE_GET_EXCEPTION_NAME(FreeMemoryModificationInMulticommandTxException)
-};
-
-class FreeMemoryDisabledOnDiskStorage : public DisabledForOnDisk {
- public:
-  FreeMemoryDisabledOnDiskStorage() : DisabledForOnDisk("Free memory query") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(FreeMemoryDisabledOnDiskStorage)
 };
 
 class ShowConfigModificationInMulticommandTxException : public MulticommandTxException {
@@ -454,16 +428,25 @@ class IsolationLevelModificationInAnalyticsException : public QueryException {
   SPECIALIZE_GET_EXCEPTION_NAME(IsolationLevelModificationInAnalyticsException)
 };
 
-class IsolationLevelModificationInDiskTransactionalException : public DisabledForOnDisk {
- public:
-  IsolationLevelModificationInDiskTransactionalException() : DisabledForOnDisk("Modifying snapshot isolation levels") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(IsolationLevelModificationInDiskTransactionalException)
-};
-
 class StorageModeModificationInMulticommandTxException : public MulticommandTxException {
  public:
   StorageModeModificationInMulticommandTxException() : MulticommandTxException("Modifying storage modes") {}
   SPECIALIZE_GET_EXCEPTION_NAME(StorageModeModificationInMulticommandTxException)
+};
+
+class EdgeImportModeRemovedException final : public QueryException {
+ public:
+  EdgeImportModeRemovedException()
+      : QueryException("The edge import mode has been removed along with the on-disk storage mode.") {}
+  SPECIALIZE_GET_EXCEPTION_NAME(EdgeImportModeRemovedException)
+};
+
+class OnDiskStorageModeRemovedException final : public QueryException {
+ public:
+  OnDiskStorageModeRemovedException()
+      : QueryException(
+            "The on-disk storage mode has been removed. Use IN_MEMORY_TRANSACTIONAL or IN_MEMORY_ANALYTICAL.") {}
+  SPECIALIZE_GET_EXCEPTION_NAME(OnDiskStorageModeRemovedException)
 };
 
 class EdgeImportModeModificationInMulticommandTxException : public MulticommandTxException {
@@ -478,52 +461,16 @@ class CreateSnapshotInMulticommandTxException final : public MulticommandTxExcep
   SPECIALIZE_GET_EXCEPTION_NAME(CreateSnapshotInMulticommandTxException)
 };
 
-class CreateSnapshotDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  CreateSnapshotDisabledOnDiskStorage() : DisabledForOnDisk("Creating snapshots") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(CreateSnapshotDisabledOnDiskStorage)
-};
-
 class RecoverSnapshotInMulticommandTxException final : public MulticommandTxException {
  public:
   RecoverSnapshotInMulticommandTxException() : MulticommandTxException("Recovering from snapshot") {}
   SPECIALIZE_GET_EXCEPTION_NAME(RecoverSnapshotInMulticommandTxException)
 };
 
-class RecoverSnapshotDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  RecoverSnapshotDisabledOnDiskStorage() : DisabledForOnDisk("Recovering from snapshot") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(RecoverSnapshotDisabledOnDiskStorage)
-};
-
 class ShowSnapshotsInMulticommandTxException final : public MulticommandTxException {
  public:
   ShowSnapshotsInMulticommandTxException() : MulticommandTxException("Snapshots listing") {}
   SPECIALIZE_GET_EXCEPTION_NAME(ShowSnapshotsInMulticommandTxException)
-};
-
-class ShowSnapshotsDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  ShowSnapshotsDisabledOnDiskStorage() : DisabledForOnDisk("Snapshots listing") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(ShowSnapshotsDisabledOnDiskStorage)
-};
-
-class EdgeImportModeQueryDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  EdgeImportModeQueryDisabledOnDiskStorage() : DisabledForOnDisk("Edge import mode") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(EdgeImportModeQueryDisabledOnDiskStorage)
-};
-
-class DropAllIndexesDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  DropAllIndexesDisabledOnDiskStorage() : DisabledForOnDisk("DROP ALL INDEXES") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(DropAllIndexesDisabledOnDiskStorage)
-};
-
-class DropAllConstraintsDisabledOnDiskStorage final : public DisabledForOnDisk {
- public:
-  DropAllConstraintsDisabledOnDiskStorage() : DisabledForOnDisk("DROP ALL CONSTRAINTS") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(DropAllConstraintsDisabledOnDiskStorage)
 };
 
 class SettingConfigInMulticommandTxException final : public MulticommandTxException {
@@ -577,6 +524,16 @@ class WriteQueryOnMainException : public QueryException {
   SPECIALIZE_GET_EXCEPTION_NAME(WriteQueryOnMainException)
 };
 
+class WriteQueryOnUnlicensedTenantException : public QueryException {
+ public:
+  explicit WriteQueryOnUnlicensedTenantException(std::string_view db_name)
+      : QueryException(
+            "Database '{}' is read-only without a valid license. Check your license status by running SHOW LICENSE "
+            "INFO.",
+            db_name) {}
+  SPECIALIZE_GET_EXCEPTION_NAME(WriteQueryOnUnlicensedTenantException)
+};
+
 class TransactionQueueInMulticommandTxException : public MulticommandTxException {
  public:
   TransactionQueueInMulticommandTxException() : MulticommandTxException("Querying transaction status") {}
@@ -623,12 +580,6 @@ class TtlInMulticommandTxException : public MulticommandTxException {
  public:
   TtlInMulticommandTxException() : MulticommandTxException("Configuring TTL") {}
   SPECIALIZE_GET_EXCEPTION_NAME(TtlInMulticommandTxException)
-};
-
-class ShowSchemaInfoOnDiskException : public DisabledForOnDisk {
- public:
-  ShowSchemaInfoOnDiskException() : DisabledForOnDisk("Show schema info query") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(ShowSchemaInfoOnDiskException)
 };
 
 class ShowSchemaInfoInMulticommandTxException : public MulticommandTxException {

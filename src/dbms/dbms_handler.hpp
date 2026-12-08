@@ -40,10 +40,12 @@
 #include "dbms/database_info.hpp"
 #include "dbms/rpc.hpp"
 #include "dbms/tenant_profiles.hpp"
+#include "flags/run_time_configurable.hpp"
 #include "kvstore/kvstore.hpp"
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/storage.hpp"
 #ifdef MG_ENTERPRISE
 #include "dbms/database_handler.hpp"
@@ -56,6 +58,7 @@
 #include "storage/v2/isolation_level.hpp"
 #include "utils/logging.hpp"
 #include "utils/rw_lock.hpp"
+#include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
 
 namespace memgraph::dbms {
@@ -73,8 +76,8 @@ struct Statistics {
   uint64_t num_edge_types;                             //!< Number of distinct edge types
   uint64_t indices;                                    //!< Sum of indices in every database
   uint64_t constraints;                                //!< Sum of constraints in every database
-  std::array<uint64_t, 3>
-      storage_modes{};  //!< Number of databases in each storage mode [IN_MEM_TX, IN_MEM_ANA, ON_DISK_TX]
+  //!< Number of databases in each storage mode, indexed by StorageMode
+  std::array<uint64_t, static_cast<std::size_t>(storage::StorageMode::N)> storage_modes{};
   std::array<uint64_t, 3>
       isolation_levels{};     //!< Number of databases in each isolation level [SNAPSHOT, READ_COMM, READ_UNC]
   uint64_t snapshot_enabled;  //!< Number of databases with snapshots enabled
@@ -964,7 +967,7 @@ class DbmsHandler {
    */
   NewResultT New_(std::string_view name, utils::UUID uuid, system::Transaction *txn = nullptr,
                   std::optional<std::filesystem::path> rel_dir = {}) {
-    auto config_copy = default_config_;
+    auto config_copy = CurrentDefaultConfig();
     config_copy.salient.name = name;
     config_copy.salient.uuid = uuid;
     spdlog::debug("Creating database '{}' - '{}'", name, std::string{uuid});
@@ -975,6 +978,13 @@ class DbmsHandler {
                            default_config_.durability.storage_directory / kMultiTenantDir / std::string{uuid});
     }
     return New_(std::move(config_copy), txn);
+  }
+
+  // The instance defaults on the snapshot schedule in effect now, which can change at run time.
+  storage::Config CurrentDefaultConfig() const {
+    auto config = default_config_;
+    config.durability.snapshot_interval = flags::run_time::GetEffectiveSnapshotInterval();
+    return config;
   }
 
   /**
@@ -1054,26 +1064,19 @@ class DbmsHandler {
       std::filesystem::create_directory(main_dir);
     }
 
-    // Force link on-disk directories
-    const auto conf = db_handler_.GetConfig(kDefaultDB);
-    MG_ASSERT(conf, "No configuration for the default database.");
-    const auto &tmp_conf = conf->disk;
-    std::vector<std::filesystem::path> to_link{
-        tmp_conf.main_storage_directory,
-        tmp_conf.label_index_directory,
-        tmp_conf.label_property_index_directory,
-        tmp_conf.unique_constraints_directory,
-        tmp_conf.name_id_mapper_directory,
-        tmp_conf.id_name_mapper_directory,
-        tmp_conf.durability_directory,
-        tmp_conf.wal_directory,
-    };
-
-    // Add in-memory paths
-    // Some directories are redundant (skip those)
+    // Every directory the default database owns gets a symlink, which covers a data directory left
+    // by the withdrawn on-disk storage mode: those directories were named explicitly here only so
+    // that they could be linked before they existed, and nothing creates them any more.
+    // Some directories are redundant (skip those), as is the archive a migration leaves behind,
+    // which holds data no database serves.
+    std::vector<std::filesystem::path> to_link;
     using namespace std::string_view_literals;
-    constexpr std::array<std::string_view, 5> skip{
-        "audit_log"sv, "auth"sv, "databases"sv, "internal_modules"sv, "settings"sv};
+    constexpr std::array<std::string_view, 6> skip{"audit_log"sv,
+                                                   "auth"sv,
+                                                   "databases"sv,
+                                                   "internal_modules"sv,
+                                                   "settings"sv,
+                                                   storage::disk_migration::kArchiveDirectory};
     for (auto const &item : std::filesystem::directory_iterator{*dir}) {
       const auto dir_name = std::filesystem::relative(item.path(), item.path().parent_path());
       auto const dir_name_str = dir_name.string();

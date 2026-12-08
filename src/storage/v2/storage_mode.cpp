@@ -37,8 +37,6 @@ std::string_view StorageModeToString(StorageMode storage_mode) {
       return "IN_MEMORY_ANALYTICAL";
     case StorageMode::IN_MEMORY_TRANSACTIONAL:
       return "IN_MEMORY_TRANSACTIONAL";
-    case StorageMode::ON_DISK_TRANSACTIONAL:
-      return "ON_DISK_TRANSACTIONAL";
     case StorageMode::N:
       std::unreachable();
   }

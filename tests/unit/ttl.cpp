@@ -19,14 +19,13 @@
 #include <tuple>
 #include <type_traits>
 
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "dbms/database_protector.hpp"
-#include "disk_test_utils.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "memory/db_arena.hpp"
 #include "query/auth_checker.hpp"
 #include "query/interpreter_context.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
@@ -174,24 +173,16 @@ class TTLFixture : public ::testing::Test {
  public:
   bool HasPropOnEdge() const { return PropOnEdge::value; }
 
-  bool RunEdgeTTL() const {
-    return db_->config().salient.items.properties_on_edges &&
-           db_->GetStorageMode() != memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
-  }
+  bool RunEdgeTTL() const { return db_->config().salient.items.properties_on_edges; }
 
  protected:
-  const std::string testSuite = "ttl";
   std::filesystem::path data_directory_{GetCleanDataDirectory()};
   memgraph::storage::Config config{
       [&]() {
         memgraph::storage::Config config{};
+        config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory_;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
         config.salient.items.properties_on_edges = PropOnEdge::value;
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.disk = disk_test_utils::GenerateOnDiskConfig(testSuite).disk;
-          config.force_on_disk = true;
-        }
         return config;
       }()  // iile
   };
@@ -204,9 +195,7 @@ class TTLFixture : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -285,19 +274,23 @@ class TTLFixture : public ::testing::Test {
 
   void TearDown() override {
     db_->StopAllBackgroundTasks();
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
     std::filesystem::remove_all(data_directory_);
   }
 };
 
 using TestTypes = ::testing::Types<std::tuple<memgraph::storage::InMemoryStorage, std::true_type>,
                                    std::tuple<memgraph::storage::InMemoryStorage, std::false_type>>;
-
-// std::tuple<memgraph::storage::DiskStorage, std::true_type>,
-// std::tuple<memgraph::storage::DiskStorage, std::false_type>>;
 TYPED_TEST_SUITE(TTLFixture, TestTypes);
+
+// Edge TTL needs properties on edges to find what to expire. Recovery replays the flag a snapshot
+// recorded, so a database can ask for edge TTL on an instance that no longer stores edge
+// properties, and asking has to be refused rather than obeyed.
+TYPED_TEST(TTLFixture, EdgeTtlIsRefusedWithoutPropertiesOnEdges) {
+  this->ttl_->Enable();
+  this->ttl_->Configure(true);
+
+  EXPECT_EQ(this->ttl_->Config().should_run_edge_ttl, this->HasPropOnEdge());
+}
 
 TYPED_TEST(TTLFixture, EnableTest) {
   const auto period = std::chrono::days(1);
@@ -616,6 +609,7 @@ TEST(TtlInfo, String) {
 TEST(TTLUserCheckTest, UserCheckFunctionality) {
   // Create a simple storage for testing
   memgraph::storage::Config config{};
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = std::filesystem::temp_directory_path() / ("ttl_user_check_test-" + ProcessId());
   std::filesystem::remove_all(config.durability.storage_directory);
 

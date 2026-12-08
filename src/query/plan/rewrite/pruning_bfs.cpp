@@ -237,6 +237,8 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
     // ConstExternalPropertyValue's reach; anything else is left as depth-first.
     if (!BoundIsResolvable(op.lower_bound_)) return true;
 
+    if (!FilterLambdaPermitsPruning(op, symbol_table_)) return true;
+
     op.type_ = EdgeAtom::Type::PRUNING_BFS;
     return true;
   }
@@ -303,6 +305,14 @@ class PruningBFSRewriter final : public HierarchicalLogicalOperatorVisitor {
 };
 
 }  // namespace
+
+bool FilterLambdaPermitsPruning(ExpandVariable const &expansion, SymbolTable const &symbol_table) {
+  if (expansion.common_.direction != EdgeAtom::Direction::BOTH) return true;
+  if (!expansion.filter_lambda_.expression) return true;
+  UsedSymbolsCollector collector(symbol_table);
+  expansion.filter_lambda_.expression->Accept(collector);
+  return !collector.symbols_.contains(expansion.filter_lambda_.inner_node_symbol);
+}
 
 std::unique_ptr<LogicalOperator> RewriteWithPruningBFS(std::unique_ptr<LogicalOperator> root_op,
                                                        SymbolTable const *symbol_table) {

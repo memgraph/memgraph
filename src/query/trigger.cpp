@@ -311,7 +311,7 @@ void Trigger::Execute(DbAccessor *dba, dbms::DatabaseAccess db_acc, utils::Memor
       continue;
     }
 
-    frame_writer.Write(plan.symbol_table().at(identifier), context.GetTypedValue(tag, dba));
+    frame_writer.Write(plan.symbol_table().at(identifier), context.GetTypedValue(tag, dba, execution_memory));
   }
 
   while (cursor->Pull(frame, ctx));

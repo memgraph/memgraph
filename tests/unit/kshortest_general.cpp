@@ -9,14 +9,13 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include "dbms/constants.hpp"
 #include "kshortest_common.hpp"
 
 #include <optional>
 #include <string>
 #include <unordered_map>
 
-#include "disk_test_utils.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 #include <gtest/gtest.h>
@@ -27,18 +26,12 @@ using namespace memgraph::query::plan;
 template <typename StorageType>
 class VertexDb : public Database {
  public:
-  const std::string testSuite = "kshortest_general";
-
   VertexDb() {
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     db_ = std::make_unique<StorageType>(config_);
   }
 
-  ~VertexDb() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  ~VertexDb() override {}
 
   std::unique_ptr<memgraph::storage::Storage::Accessor> Access() override {
     return db_->Access(memgraph::storage::WRITE);
@@ -421,64 +414,4 @@ TEST_F(FilteredKShortestTestInMemory, NonBooleanLambdaThrows) {
 TEST_F(FilteredKShortestTestInMemory, FilteredWithLimit) {
   db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::OUT, {}, 1, FilterLambdaType::USE_CTX);
   db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::OUT, {}, 3, FilterLambdaType::USE_CTX);
-}
-
-class GeneralKShortestTestOnDisk
-    : public ::testing::TestWithParam<std::tuple<int, int, EdgeAtom::Direction, std::vector<std::string>>> {
- public:
-  using StorageType = memgraph::storage::DiskStorage;
-
-  static void SetUpTestCase() { db_ = std::make_unique<VertexDb<StorageType>>(); }
-
-  static void TearDownTestCase() { db_ = nullptr; }
-
- protected:
-  static std::unique_ptr<VertexDb<StorageType>> db_;
-};
-
-TEST_P(GeneralKShortestTestOnDisk, All) {
-  int lower_bound;
-  int upper_bound;
-  EdgeAtom::Direction direction;
-  std::vector<std::string> edge_types;
-
-  std::tie(lower_bound, upper_bound, direction, edge_types) = GetParam();
-
-  this->db_->KShortestTest(db_.get(), lower_bound, upper_bound, direction, edge_types);
-}
-
-std::unique_ptr<VertexDb<GeneralKShortestTestOnDisk::StorageType>> GeneralKShortestTestOnDisk::db_{nullptr};
-
-INSTANTIATE_TEST_SUITE_P(
-    General, GeneralKShortestTestOnDisk,
-    testing::Combine(testing::Values(-1, 2, 3),  // Test different lower bounds
-                     testing::Values(3, 5, -1),  // Test different upper bounds
-                     testing::Values(EdgeAtom::Direction::OUT, EdgeAtom::Direction::IN, EdgeAtom::Direction::BOTH),
-                     testing::Values(std::vector<std::string>{}, std::vector<std::string>{"a"},
-                                     std::vector<std::string>{"b"},
-                                     std::vector<std::string>{"a", "b"})));  // Test different edge type filters
-
-// Test kshortest with limit functionality for disk storage
-TEST_F(GeneralKShortestTestOnDisk, KShortestWithLimit) {
-  // Test with limit 1
-  db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::OUT, {}, 1);
-
-  // Test with limit 2
-  db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::OUT, {}, 2);
-
-  // Test with limit 5 (more than available paths)
-  db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::OUT, {}, 5);
-}
-
-// One filter lambda case on disk storage; the exhaustive matrix runs in memory.
-TEST_F(GeneralKShortestTestOnDisk, KShortestWithFilterLambda) {
-  db_->KShortestTest(db_.get(), -1, -1, EdgeAtom::Direction::BOTH, {}, -1, FilterLambdaType::USE_CTX);
-}
-
-// One weighted case on disk storage: the weights are read through disk accessors, and the cell asserts
-// they reorder the paths. The adjacency the search walks is the one the unweighted disk matrix covers.
-class WeightedKShortestTestOnDisk : public SharedDbTest<memgraph::storage::DiskStorage, ::testing::Test> {};
-
-TEST_F(WeightedKShortestTestOnDisk, Both) {
-  RunWeightedMatrixCell(db_.get(), WeightedMatrixParam{-1, -1, EdgeAtom::Direction::BOTH, {}, -1});
 }

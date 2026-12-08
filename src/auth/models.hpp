@@ -208,6 +208,14 @@ enum class PermissionLevel : uint8_t { GRANT, NEUTRAL, DENY };
 
 enum class DenyStrength : uint8_t { STRONG, WEAK };
 
+// A strong deny beats a grant, and a grant beats a weak deny of the same bit.
+template <typename Mask>
+PermissionLevel Resolve(Mask const grants, Mask const strong_denies, Mask const weak_denies, Mask const bits) {
+  if (((strong_denies | (weak_denies & ~grants)) & bits) != Mask{}) return PermissionLevel::DENY;
+  if ((grants & bits) != Mask{}) return PermissionLevel::GRANT;
+  return PermissionLevel::NEUTRAL;
+}
+
 // Function that converts a permission level to its string representation.
 std::string PermissionLevelToString(PermissionLevel level);
 
@@ -732,15 +740,6 @@ class Role {
 #endif
 
 #ifdef MG_ENTERPRISE
-  bool CanImpersonate(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
-    // Check if we have access to the database if specified
-    if (db_name && !HasAccess(*db_name)) {
-      return false;
-    }
-    return user_impersonation_ && permissions_.Has(Permission::IMPERSONATE_USER) == PermissionLevel::GRANT &&
-           user_impersonation_->CanImpersonate(user);
-  }
-
   bool UserImpIsGranted(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
     if (db_name && !HasAccess(*db_name)) {
       return false;
@@ -933,6 +932,8 @@ class Roles {
   }
 
   bool CanImpersonate(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
+    if (GetPermissions(db_name).Has(Permission::IMPERSONATE_USER) != PermissionLevel::GRANT) return false;
+    if (db_name && !HasAccess(*db_name)) return false;
     return !UserImpIsDenied(user, db_name) && UserImpIsGranted(user, db_name);
   }
 
@@ -1056,6 +1057,14 @@ class User final {
 
   PropertyAccessPermissions GetPropertyLabelPermissions(std::optional<std::string_view> db_name = std::nullopt) const;
   PropertyAccessPermissions GetPropertyEdgeTypePermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetUserPropertyLabelPermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetUserPropertyEdgeTypePermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetRolePropertyLabelPermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetRolePropertyEdgeTypePermissions(
       std::optional<std::string_view> db_name = std::nullopt) const;
 #endif
   const std::string &username() const { return username_; }

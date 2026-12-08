@@ -9,7 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <chrono>
+#include <span>
 #include <string>
+#include <thread>
 
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
@@ -39,6 +42,12 @@ static const char *kQueryReturnMultiple = "UNWIND [1,2,3] as n RETURN n";
 static const char *kQueryShowTx = "SHOW TRANSACTIONS";
 static const char *kQueryEmpty = "no results";
 static const char *kQueryReturnBigThenFail = "big result then fail";
+// Queries that spend a known amount of time in one phase each, so the two Bolt timings have a
+// lower bound to assert and the timing of one phase cannot pass for the other.
+static const char *kQuerySlowPrepare = "slow to prepare";
+static const char *kQuerySlowPull = "slow to pull";
+static const char *kQuerySlowPullTwice = "slow to pull, in two batches";
+inline constexpr auto kServerDelay = std::chrono::milliseconds(5);
 // 90 × 1 KiB exceeds the 64 KiB encoder auto-flush boundary; at least one record straddles it — the regression trigger.
 inline constexpr size_t kBigRecordSize = 1024;
 inline constexpr int kBigRecordCount = 90;
@@ -63,7 +72,8 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
       if (!metadata.empty()) md_ = metadata;
     }
     if (query == kQueryReturn42 || query == kQueryEmpty || query == kQueryReturnMultiple ||
-        query == kQueryReturnBigThenFail) {
+        query == kQueryReturnBigThenFail || query == kQuerySlowPrepare || query == kQuerySlowPull ||
+        query == kQuerySlowPullTwice) {
       query_ = query;
       return;
     }
@@ -79,8 +89,12 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
   }
 
   std::pair<std::vector<std::string>, std::optional<int>> InterpretPrepare() {
+    if (query_ == kQuerySlowPrepare) {
+      std::this_thread::sleep_for(kServerDelay);
+    }
     if (query_ == kQueryReturn42 || query_ == kQueryEmpty || query_ == kQueryReturnMultiple ||
-        query_ == kQueryReturnBigThenFail) {
+        query_ == kQueryReturnBigThenFail || query_ == kQuerySlowPrepare || query_ == kQuerySlowPull ||
+        query_ == kQuerySlowPullTwice) {
       return {{"result_name"}, {}};
     }
     if (query_ == kQueryShowTx) {
@@ -93,7 +107,18 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
     if (should_abort_) {
       throw memgraph::query::HintedAbortError(memgraph::query::AbortReason::TERMINATED);
     }
-    if (query_ == kQueryReturn42) {
+    if (query_ == kQuerySlowPrepare) {
+      return {};
+    } else if (query_ == kQuerySlowPull) {
+      std::this_thread::sleep_for(kServerDelay);
+      return {};
+    } else if (query_ == kQuerySlowPullTwice) {
+      std::this_thread::sleep_for(kServerDelay);
+      pulls_served_ += 1;
+      const bool has_more = pulls_served_ < 2;
+      if (!has_more) pulls_served_ = 0;
+      return {std::pair("has_more", has_more)};
+    } else if (query_ == kQueryReturn42) {
       encoder_.MessageRecord(std::vector<Value>{Value(42)});
       return {};
     } else if (query_ == kQueryEmpty) {
@@ -130,7 +155,12 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
     }
   }
 
-  bolt_map_t Discard(std::optional<int> /*unused*/, std::optional<int> /*unused*/) { return {}; }
+  bolt_map_t Discard(std::optional<int> /*unused*/, std::optional<int> /*unused*/) {
+    if (query_ == kQuerySlowPull) {
+      std::this_thread::sleep_for(kServerDelay);
+    }
+    return {};
+  }
 
   void BeginTransaction(const bolt_map_t &extra) {
     if (extra.contains("tx_metadata")) {
@@ -204,6 +234,7 @@ class TestSession final : public Session<TestInputStream, TestOutputStream> {
   std::string query_;
   bolt_map_t md_;
   bool should_abort_ = false;
+  int pulls_served_ = 0;
 };
 
 // TODO: This could be done in fixture.
@@ -254,6 +285,7 @@ inline constexpr uint8_t init_resp[] = {0x00, 0x18, 0xb1, 0x70, 0xa1, 0x8d, 0x63
 inline constexpr uint8_t run_req_header[] = {0xb3, 0x10, 0xd1};
 inline constexpr uint8_t pullall_req[] = {0xb1, 0x3f, 0xa0};
 inline constexpr uint8_t pull_one_req[] = {0xb1, 0x3f, 0xa1, 0x81, 0x6e, 0x01};
+inline constexpr uint8_t discardall_req[] = {0xb1, 0x2f, 0xa0};
 inline constexpr uint8_t reset_req[] = {0xb0, 0x0f};
 inline constexpr uint8_t goodbye[] = {0xb0, 0x02};
 inline constexpr uint8_t rollback[] = {0xb0, 0x13};
@@ -328,6 +360,68 @@ void CheckSuccessMessage(std::vector<uint8_t> &output, bool clear = true) {
   if (clear) {
     output.clear();
   }
+}
+
+// Splits `output` into the messages it frames: each is a run of chunks, ended by an empty one.
+std::vector<std::vector<uint8_t>> FramedMessages(std::span<uint8_t const> output) {
+  std::vector<std::vector<uint8_t>> messages;
+  std::vector<uint8_t> current;
+  for (size_t i = 0; i + 2 <= output.size();) {
+    const uint16_t len = (static_cast<uint16_t>(output[i]) << 8) | output[i + 1];
+    i += 2;
+    if (len == 0) {
+      messages.push_back(std::move(current));
+      current.clear();
+      continue;
+    }
+    if (i + len > output.size()) break;
+    current.insert(current.end(), output.begin() + i, output.begin() + i + len);
+    i += len;
+  }
+  return messages;
+}
+
+// Reads the metadata map out of the last SUCCESS message in `output`, which for a single command
+// is the summary of whatever it did, whether or not records preceded it.
+bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
+  class SpanBuffer {
+   public:
+    explicit SpanBuffer(std::span<uint8_t const> data) : data_(data) {}
+
+    bool Read(uint8_t *out, size_t len) {
+      if (len > data_.size()) return false;
+      std::copy_n(data_.begin(), len, out);
+      data_ = data_.subspan(len);
+      return true;
+    }
+
+   private:
+    std::span<uint8_t const> data_;
+  };
+
+  constexpr auto kSuccess = std::to_underlying(memgraph::communication::bolt::Signature::Success);
+  std::vector<uint8_t> success;
+  for (auto &message : FramedMessages(output)) {
+    // A message is a struct marker, then its signature, then the fields.
+    if (message.size() >= 2 && message[1] == kSuccess) success = std::move(message);
+  }
+  EXPECT_FALSE(success.empty()) << "no SUCCESS message in the output";
+  if (success.size() < 3) return {};
+
+  SpanBuffer buffer{std::span<uint8_t const>{success}.subspan(2)};
+  memgraph::communication::bolt::Decoder<SpanBuffer> decoder{buffer};
+  Value metadata;
+  EXPECT_TRUE(decoder.ReadValue(&metadata, Value::Type::Map));
+  if (!metadata.IsMap()) return {};
+  return std::move(metadata.ValueMap());
+}
+
+// The milliseconds reported under `key`, or -1 when the key is absent.
+int64_t ReportedMilliseconds(const bolt_map_t &metadata, const std::string &key) {
+  auto it = metadata.find(key);
+  if (it == metadata.end()) return -1;
+  EXPECT_TRUE(it->second.IsInt()) << key << " must be an integer number of milliseconds";
+  return it->second.IsInt() ? it->second.ValueInt() : -1;
 }
 
 // Check that the server responded with a ignore message.
@@ -1463,6 +1557,172 @@ TEST(BoltSession, ExceptionToErrorMessageRetryability) {
   EXPECT_EQ(code(memgraph::storage::UniqueAccessTimeout()), transient);
   EXPECT_EQ(code(memgraph::utils::OutOfMemoryException("oom")), transient);
   EXPECT_EQ(code(memgraph::rpc::RpcFailedException("rpc")), transient);
+}
+
+TEST(BoltSession, RunSummaryReportsTimeUntilResultAvailable) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPrepare, true);
+  session.Execute();
+
+  const auto metadata = DecodeSuccessMetadata(output);
+  EXPECT_GE(ReportedMilliseconds(metadata, "t_first"), kServerDelay.count());
+  // Consumption has not been asked for yet, so there is nothing to report about it.
+  EXPECT_FALSE(metadata.contains("t_last"));
+}
+
+TEST(BoltSession, PullSummaryReportsTimeSpentConsuming) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+
+  const auto metadata = DecodeSuccessMetadata(output);
+  EXPECT_GE(ReportedMilliseconds(metadata, "t_last"), kServerDelay.count());
+  // The time to make the result available belongs to the RUN summary alone.
+  EXPECT_FALSE(metadata.contains("t_first"));
+}
+
+TEST(BoltSession, BatchedPullsReportTotalTimeSpentConsuming) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPullTwice, true);
+  session.Execute();
+  output.clear();
+
+  // A summary that leaves the stream open reports no total; the client has not consumed the
+  // result yet.
+  ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
+  ASSERT_EQ(session.state_, State::Result);
+  EXPECT_FALSE(DecodeSuccessMetadata(output).contains("t_last"));
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
+  ASSERT_EQ(session.state_, State::Idle);
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), 2 * kServerDelay.count());
+}
+
+TEST(BoltSession, DiscardSummaryReportsTimeSpentConsuming) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::discardall_req, sizeof(v4::discardall_req));
+
+  // Throwing a result away consumes it, so the discard summary reports the time that took.
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, TimingsAreReportedOnAVersionFiveConnection) {
+  INIT_VARS;
+
+  const uint8_t v5_handshake_req[] = {0x60, 0x60, 0xb0, 0x17, 0x00, 0x03, 0x03, 0x07, 0x00, 0x03,
+                                      0x03, 0x06, 0x00, 0x03, 0x03, 0x05, 0x00, 0x03, 0x03, 0x04};
+  const uint8_t v5_handshake_resp[] = {0x00, 0x00, 0x02, 0x05};
+  ExecuteHandshake(input_stream, session, output, v5_handshake_req, v5_handshake_resp);
+  ASSERT_EQ(session.version_.major, 5);
+
+  // From v5.1 the client authenticates with LOGON after HELLO, and only then may it run a query.
+  const uint8_t hello[] = {
+      0xb1, 0x01, 0xa1, 0x8a, 0x75, 0x73, 0x65, 0x72, 0x5f, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x84, 0x74, 0x65, 0x73, 0x74};
+  ExecuteCommand(input_stream, session, hello, sizeof(hello));
+  ASSERT_EQ(session.state_, State::Init);
+  const uint8_t logon[] = {0xb1, 0x6a, 0xa0};
+  ExecuteCommand(input_stream, session, logon, sizeof(logon));
+  ASSERT_EQ(session.state_, State::Idle);
+  output.clear();
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_first"), 0);
+  output.clear();
+
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, EachStatementReportsOnlyItsOwnConsumption) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  WriteRunRequest(input_stream, kQuerySlowPull, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  ASSERT_GE(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+  output.clear();
+
+  // A second statement consumes nothing, so its own summary reports none of the first one's time.
+  WriteRunRequest(input_stream, kQuerySlowPrepare, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_LT(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, AbandonedStreamIsNotChargedToTheNextStatement) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output, v4::handshake_req, v4::handshake_resp);
+  ExecuteInit(input_stream, session, output, true);
+
+  // Consume one batch, then walk away from the rest: no summary ends this stream, so nothing
+  // reports the time that batch took.
+  WriteRunRequest(input_stream, kQuerySlowPullTwice, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pull_one_req, sizeof(v4::pull_one_req));
+  ASSERT_EQ(session.state_, State::Result);
+  ExecuteCommand(input_stream, session, v4::reset_req, sizeof(v4::reset_req));
+  ASSERT_EQ(session.state_, State::Idle);
+  output.clear();
+
+  WriteRunRequest(input_stream, kQuerySlowPrepare, true);
+  session.Execute();
+  output.clear();
+  ExecuteCommand(input_stream, session, v4::pullall_req, sizeof(v4::pullall_req));
+  EXPECT_LT(ReportedMilliseconds(DecodeSuccessMetadata(output), "t_last"), kServerDelay.count());
+}
+
+TEST(BoltSession, TimingsUseTheirPreV3NamesOnAPreV3Connection) {
+  INIT_VARS;
+
+  ExecuteHandshake(input_stream, session, output);
+  ASSERT_EQ(session.version_.major, 1U);
+  ExecuteInit(input_stream, session, output);
+
+  WriteRunRequest(input_stream, kQuerySlowPrepare);
+  session.Execute();
+
+  const auto run_metadata = DecodeSuccessMetadata(output);
+  EXPECT_GE(ReportedMilliseconds(run_metadata, "result_available_after"), kServerDelay.count());
+  EXPECT_FALSE(run_metadata.contains("t_first"));
+  output.clear();
+
+  ExecuteCommand(input_stream, session, pullall_req, sizeof(pullall_req));
+
+  const auto pull_metadata = DecodeSuccessMetadata(output);
+  EXPECT_GE(ReportedMilliseconds(pull_metadata, "result_consumed_after"), 0);
+  EXPECT_FALSE(pull_metadata.contains("t_last"));
 }
 
 TEST(BoltSession, DeferredResponseFlushedBeforeGoodbye) {

@@ -864,6 +864,39 @@ TEST_F(AuthWithStorage, DatabaseSpecificAccess) {
   }
 }
 
+TEST(RolesImpersonate, RequiresImpersonateUserPermission) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  User const target{"target"};
+  auto const role = [&target](std::string const &name,
+                              bool const lists_target,
+                              std::optional<PermissionLevel> const level,
+                              bool const denies_db = false) {
+    Role role{name};
+    if (denies_db) {
+      role.db_access().Deny("db1");
+    } else {
+      role.db_access().Grant("db1");
+    }
+    if (lists_target) role.GrantUserImp({target});
+    if (level == PermissionLevel::GRANT) role.permissions().Grant(Permission::IMPERSONATE_USER);
+    if (level == PermissionLevel::DENY) role.permissions().Deny(Permission::IMPERSONATE_USER);
+    return role;
+  };
+  auto const can_impersonate = [&target](std::unordered_set<Role> roles) {
+    return Roles{std::move(roles)}.CanImpersonate(target, "db1");
+  };
+
+  EXPECT_TRUE(can_impersonate({role("role", true, PermissionLevel::GRANT)}));
+  EXPECT_FALSE(can_impersonate({role("role", true, std::nullopt)}));
+  EXPECT_FALSE(can_impersonate({role("role", true, PermissionLevel::DENY)}));
+  EXPECT_TRUE(can_impersonate({role("grants", false, PermissionLevel::GRANT), role("lists", true, std::nullopt)}));
+  EXPECT_FALSE(
+      can_impersonate({role("grants", true, PermissionLevel::GRANT), role("denies", false, PermissionLevel::DENY)}));
+  EXPECT_FALSE(can_impersonate(
+      {role("grants", true, PermissionLevel::GRANT), role("denies_db", true, PermissionLevel::GRANT, true)}));
+}
+
 TEST(RolesFga, PerDatabaseRoleAssignmentScopesFga) {
   memgraph::license::global_license_checker.EnableTesting();
 
@@ -2357,6 +2390,41 @@ TEST(AuthWithoutStorage, UserPropertyPermissionsWeakDeny) {
   user_other_rule.property_access_handler().label_properties().Grant({"Employee", "Contractor"}, "salary", read);
   user_other_rule.AddRole(worker);
   EXPECT_EQ(user_other_rule.GetPropertyLabelPermissions("db2").Has(emp, "salary", read), PermissionLevel::GRANT);
+}
+
+// A user's weak deny meets each role in turn, never all roles merged first.
+TEST(AuthWithoutStorage, UserPropertyPermissionsFoldEachRoleIntoTheUser) {
+  memgraph::license::global_license_checker.EnableTesting();
+  auto const read = PropertyPermissionType::READ;
+  auto const role = [](std::string name) {
+    Role role{std::move(name)};
+    role.db_access().Grant("db1");
+    return role;
+  };
+
+  User weak_c{"weak_c"};
+  weak_c.property_access_handler().label_properties().Deny({"C"}, "name", read, MatchingMode::ANY, DenyStrength::WEAK);
+  auto grants_c = role("grants_c");
+  grants_c.property_access_handler().label_properties().Grant({"C"}, "name", read);
+  grants_c.property_access_handler().label_properties().Deny({"A"}, "*", read);
+  auto grants_a = role("grants_a");
+  grants_a.property_access_handler().label_properties().Grant({"A"}, "name", read);
+  weak_c.AddRole(grants_c);
+  weak_c.AddRole(grants_a);
+  EXPECT_EQ(weak_c.GetPropertyLabelPermissions("db1").Has(std::vector<std::string>{"A", "C"}, "name", read),
+            PermissionLevel::DENY);
+
+  User weak_b{"weak_b"};
+  weak_b.property_access_handler().label_properties().Deny({"B"}, "*", read, MatchingMode::ANY, DenyStrength::WEAK);
+  weak_b.property_access_handler().label_properties().Grant({"A"}, "name", read);
+  auto denies_a = role("denies_a");
+  denies_a.property_access_handler().label_properties().Deny({"A"}, "*", read);
+  auto grants_b = role("grants_b");
+  grants_b.property_access_handler().label_properties().Grant({"B"}, "*", read);
+  weak_b.AddRole(denies_a);
+  weak_b.AddRole(grants_b);
+  EXPECT_EQ(weak_b.GetPropertyLabelPermissions("db1").Has(std::vector<std::string>{"A", "B"}, "name", read),
+            PermissionLevel::GRANT);
 }
 
 TEST(AuthWithoutStorage, PropertyAccessPermissionsWeakDenyOverriddenOnOtherMatchingRule) {
@@ -3890,23 +3958,26 @@ TEST_F(AuthWithStorage, UserImpersonationWRole) {
   auto admin = auth->GetRole("admin");
   ASSERT_TRUE(admin);
   admin->permissions().Grant(Permission::IMPERSONATE_USER);
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_FALSE(admin->CanImpersonate(*another_user));
+  auto const role_can_impersonate = [&admin](User const &target) {
+    return Roles{std::unordered_set<Role>{*admin}}.CanImpersonate(target);
+  };
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_FALSE(role_can_impersonate(*another_user));
 
   // allow impersonation of only "another_user"
   admin->GrantUserImp({*another_user});
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // allow admin to impersonate anyone
   admin->GrantUserImp();
-  ASSERT_TRUE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_TRUE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // deny impersonation of only "user"
   admin->DenyUserImp({*user});
-  ASSERT_FALSE(admin->CanImpersonate(*user));
-  ASSERT_TRUE(admin->CanImpersonate(*another_user));
+  ASSERT_FALSE(role_can_impersonate(*user));
+  ASSERT_TRUE(role_can_impersonate(*another_user));
 
   // user should have the same provoledges as its role
   user->ClearAllRoles();

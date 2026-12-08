@@ -1,0 +1,4 @@
+# The checked-in on-disk database keeps its graph in RocksDB write-ahead logs, which the
+# repository root otherwise ignores. Nothing can write this input any more, so losing these files
+# would leave the migration importer with no test at all.
+!*.log

@@ -13,6 +13,7 @@
 #include <range/v3/all.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <exception>
@@ -34,11 +35,13 @@
 #include "memory/db_arena_fwd.hpp"
 #include "memory/global_memory_control.hpp"
 #include "metrics/metric_handles.hpp"
+#include "metrics/scoped_histogram_timer.hpp"
 #include "replication_coordination_glue/mode.hpp"
 #include "replication_coordination_glue/role.hpp"
 #include "requests/requests.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/common_function_signatures.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
@@ -371,8 +374,6 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
       global_locker_(file_retainer_.AddLocker()) {
-  MG_ASSERT(config.salient.storage_mode != StorageMode::ON_DISK_TRANSACTIONAL,
-            "Invalid storage mode sent to InMemoryStorage constructor!");
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
@@ -556,6 +557,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
       vertices_.run_gc();
       edges_.run_gc();
+      name_id_mapper_->RunGc();
       DrainLightEdgeGraveyard();
 
       // Auto-indexer also has a skiplist
@@ -653,10 +655,21 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
                                                     utils::ResourceLockGuard guard)
     : Accessor(storage, override_isolation_level, std::move(guard)), config_(storage->config_.salient.items) {}
 
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
+                                                    std::optional<IsolationLevel> override_isolation_level,
+                                                    LentHold hold)
+    : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
+
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
-InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() {
+// What may throw here is what aborting a transaction could always throw from this destructor.
+// NOLINTNEXTLINE(bugprone-exception-escape)
+InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() { InMemoryAccessor::EndTransaction(); }
+
+void InMemoryStorage::InMemoryAccessor::EndTransaction() {
   if (is_transaction_active_) {
     // Sampled before Abort(), which moves commit_info into the graveyard. One CommitInfo is shared
     // by every delta a transaction writes, so publishing restamps all of them at once.
@@ -1116,6 +1129,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     return {};
   }
 
+  metrics::ScopedHistogramTimer const commit_timer{mem_storage->metric_handles_.commit_seconds.histogram};
+
   // This is usually done by the MVCC, but it does not handle the metadata deltas
   transaction_.EnsureCommitInfoExists();
 
@@ -1137,9 +1152,13 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   // Serialize committers across mint->publish: (1) mint order must equal watermark publish order;
   // (2) UniqueConstraintsViolation() must not run while another committer sits between its mint and
   // publish, since its unpublished writes are invisible to MVCC.
+  utils::Timer const commit_lock_timer;
+  double commit_lock_wait{};
+  utils::OnScopeExit const record_commit_lock_wait{
+      [&] { mem_storage->metric_handles_.commit_lock_wait_seconds.Observe(commit_lock_wait); }};
   auto commit_serializer = mem_storage->LockCommitMutexIfNarrowing();
-
   auto engine_guard = std::unique_lock{storage_->engine_lock_};
+  commit_lock_wait = commit_lock_timer.Elapsed().count();
   commit_timestamp_.emplace(mem_storage->GetCommitTimestamp());
 
   // Unique constraints violated
@@ -1469,7 +1488,7 @@ void InMemoryStorage::InMemoryAccessor::FinalizeCommitPhase(uint64_t const durab
 
 // NOLINTNEXTLINE(google-default-arguments)
 std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor::PeriodicCommit(
-    CommitArgs commit_args) {
+    CommitArgs commit_args, std::function<void()> const &after_commit) {
   auto result = PrepareForCommitPhase(std::move(commit_args));
 
   const auto fatal_error = !result && std::visit(
@@ -1488,6 +1507,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     // The caller's cleanup path will call Abort() which handles is_transaction_active_=false gracefully.
     return result;
   }
+
+  if (after_commit) after_commit();
 
   // The batch is committed and is_transaction_active_ is false until the next batch starts. A throw
   // in between would reach Abort() with no active transaction, so nothing here may refuse memory.
@@ -3089,7 +3110,6 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
                                  start_timestamp,
                                  isolation_level,
                                  storage_mode,
-                                 false,
                                  *std::move(point_index_context),
                                  std::move(active_indices),
                                  std::move(active_constraints),
@@ -3200,8 +3220,8 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
         constexpr std::string_view kMsg =
             "Failed to create the snapshot required to leave IN_MEMORY_ANALYTICAL. The database is still in "
             "analytical mode and its data is unchanged; check the logs for the cause and retry.";
-        // A full disk persists until space is freed, so only the abort/IO case is retryable.
-        if (snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft) {
+        // A full disk or a failed rename persists until the cause is fixed, so only the abort/IO case is retryable.
+        if (snapshot_path.error() != durability::SnapshotCreationError::kAborted) {
           throw utils::BasicException(kMsg);
         }
         throw utils::RetryableException(kMsg);
@@ -3925,7 +3945,10 @@ StorageInfo InMemoryStorage::GetBaseInfo() {
 #endif
     return dir;
   };
-  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory));
+  // What this storage occupies, which the archive a migration left behind is no part of: it holds
+  // a graph nothing serves, kept only so the operator still has it.
+  static constexpr std::array kNotThisStorages{disk_migration::kArchiveDirectory};
+  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory), kNotThisStorages);
   if (config_.salient.items.enable_schema_info) {
     const auto &[n_vertex, n_edge] = schema_info_.Size();
     info.schema_vertex_count = n_vertex;
@@ -4767,10 +4790,15 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                                         trigger);
   if (!snapshot_path) {
     RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
-    if (snapshot_path.error() == durability::SnapshotCreationError::kNoSpaceLeft) {
-      return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+    switch (snapshot_path.error()) {
+      case durability::SnapshotCreationError::kAborted:
+        return std::unexpected{CreateSnapshotError::AbortSnapshot};
+      case durability::SnapshotCreationError::kNoSpaceLeft:
+        return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+      case durability::SnapshotCreationError::kRenameFailed:
+        return std::unexpected{CreateSnapshotError::RenameFailed};
     }
-    return std::unexpected{CreateSnapshotError::AbortSnapshot};
+    std::unreachable();
   }
 
   // Update digest only after the file has been created. Only in transaction because digests are used only in
@@ -5160,6 +5188,11 @@ std::unique_ptr<Storage::Accessor> InMemoryStorage::ReadOnlyAccess(
       this, override_isolation_level, AcquireGuardOrThrow(this, StorageAccessType::READ_ONLY, timeout)});
 }
 
+std::unique_ptr<Storage::Accessor> InMemoryStorage::AccessOnHold(
+    LentHold hold, std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, hold});
+}
+
 std::unique_ptr<Storage::Accessor> InMemoryStorage::TryAccess(StorageAccessType rw_type,
                                                               std::optional<IsolationLevel> override_isolation_level) {
   utils::ResourceLockGuard guard{main_lock_, ToGuardType(rw_type), std::try_to_lock};
@@ -5180,6 +5213,7 @@ void InMemoryStorage::CreateSnapshotHandler(
           spdlog::warn("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
           break;
         case CreateSnapshotError::NoSpaceLeft:
+        case CreateSnapshotError::RenameFailed:
           spdlog::error("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
           break;
         case CreateSnapshotError::AlreadyRunning:
@@ -5204,6 +5238,10 @@ void InMemoryStorage::CreateSnapshotHandler(
       this->create_snapshot_handler("periodic");
     }
   });
+}
+
+void InMemoryStorage::RefreshSnapshotSchedule() {
+  flags::run_time::SnapshotPeriodicRefresh(snapshot_periodic_observer_);
 }
 
 EdgeInfo ExtractEdgeInfo(Vertex *from_vertex, const Edge *edge_ptr) {

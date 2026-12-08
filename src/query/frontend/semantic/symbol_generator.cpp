@@ -87,6 +87,12 @@ auto SymbolGenerator::GetOrCreateSymbol(const std::string &name, bool user_decla
   return CreateSymbol(name, user_declared, type);
 }
 
+auto SymbolGenerator::TypeProjectedBy(NamedExpression const &named_expr) const -> Symbol::Type {
+  auto const *identifier = utils::Downcast<Identifier>(named_expr.expression_);
+  if (identifier == nullptr || identifier->symbol_pos_ < 0) return Symbol::Type::ANY;
+  return symbol_table_->at(*identifier).type();
+}
+
 void SymbolGenerator::VisitReturnBody(ReturnBody &body, Where *where) {
   for (auto &expr : body.named_expressions) {
     expr->Accept(*this);
@@ -131,9 +137,7 @@ void SymbolGenerator::VisitReturnBody(ReturnBody &body, Where *where) {
     if (!new_names.insert(name).second) {
       throw SemanticException("Multiple results with the same name '{}' are not allowed.", name);
     }
-    // An improvement would be to infer the type of the expression, so that the
-    // new symbol would have a more specific type.
-    named_expr->MapTo(CreateSymbol(name, true, Symbol::Type::ANY, named_expr->token_position_));
+    named_expr->MapTo(CreateSymbol(name, true, TypeProjectedBy(*named_expr), named_expr->token_position_));
   }
   // Scoped `CALL (v1, v2, ...) { ... }` imports survive WITH/RETURN narrowing
   // inside the subquery body. Re-inject any that weren't explicitly redeclared
@@ -869,15 +873,18 @@ bool SymbolGenerator::PreVisit(NamedExpression &named_expression) {
 }
 
 bool SymbolGenerator::PostVisit(SetProperty &set_property) {
+  // `n[key]` writes one top-level property; there is no nested path to rewrite.
+  auto *maybe_lookup = std::get_if<PropertyLookup *>(&set_property.target_);
+  if (!maybe_lookup) return true;
+  auto *property_lookup = *maybe_lookup;
   auto &scope = scopes_.back();
-
-  if (set_property.property_lookup_->property_path_.size() <= 1 &&
-      set_property.property_lookup_->lookup_mode_ == PropertyLookup::LookupMode::REPLACE) {
+  if (property_lookup->property_path_.size() <= 1 &&
+      property_lookup->lookup_mode_ == PropertyLookup::LookupMode::REPLACE) {
     return true;
   }
 
   PropertyLookupBaseIdentifierVisitor visitor;
-  set_property.property_lookup_->Accept(visitor);
+  property_lookup->Accept(visitor);
 
   if (!visitor.base_identifier) {
     return true;
@@ -893,21 +900,24 @@ bool SymbolGenerator::PostVisit(SetProperty &set_property) {
     return true;
   }
 
-  set_property.property_lookup_->expression_ = visitor.base_identifier;
-  set_property.property_lookup_->use_nested_property_update_ = true;
+  property_lookup->expression_ = visitor.base_identifier;
+  property_lookup->use_nested_property_update_ = true;
 
   return true;
 }
 
 bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
+  // `n[key]` writes one top-level property; there is no nested path to rewrite.
+  auto *maybe_lookup = std::get_if<PropertyLookup *>(&remove_property.target_);
+  if (!maybe_lookup) return true;
+  auto *property_lookup = *maybe_lookup;
   auto &scope = scopes_.back();
-
-  if (remove_property.property_lookup_->property_path_.size() <= 1) {
+  if (property_lookup->property_path_.size() <= 1) {
     return true;
   }
 
   PropertyLookupBaseIdentifierVisitor visitor;
-  remove_property.property_lookup_->Accept(visitor);
+  property_lookup->Accept(visitor);
 
   if (!visitor.base_identifier) {
     return true;
@@ -923,7 +933,7 @@ bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
     return true;
   }
 
-  remove_property.property_lookup_->expression_ = visitor.base_identifier;
+  property_lookup->expression_ = visitor.base_identifier;
   return true;
 }
 

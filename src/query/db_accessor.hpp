@@ -50,6 +50,7 @@ using WithinBBoxCondition = memgraph::storage::WithinBBoxCondition;
 enum class text_search_mode;
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -703,8 +704,9 @@ class DbAccessor final {
     return accessor_->PrepareForCommitPhase(std::move(commit_args));
   }
 
-  std::expected<void, storage::StorageManipulationError> PeriodicCommit(storage::CommitArgs commit_args) {
-    return accessor_->PeriodicCommit(std::move(commit_args));
+  std::expected<void, storage::StorageManipulationError> PeriodicCommit(
+      storage::CommitArgs commit_args, std::function<void()> const &after_commit = {}) {
+    return accessor_->PeriodicCommit(std::move(commit_args), after_commit);
   }
 
   void Abort() { accessor_->Abort(); }

@@ -30,6 +30,7 @@
 #include "query/exceptions.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/storage_mode.hpp"
 #include "utils/enum.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
@@ -44,6 +45,10 @@ namespace memgraph::dbms {
 
 namespace {
 #ifdef MG_ENTERPRISE
+void RefreshSnapshotSchedule(DatabaseAccess &db) {
+  static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
+}
+
 constexpr std::string_view kDBPrefix = "database:";  // Key prefix for database durability
 constexpr std::string_view kUuidKey = "uuid";        // JSON key for a durable entry's tenant uuid
 constexpr std::string_view kRelDirKey = "rel_dir";   // JSON key for a durable entry's relative data dir
@@ -827,6 +832,7 @@ DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, system
 
   if (new_db) {  // Success
     if (ttl_user_check_) (*new_db)->storage()->ttl_.SetUserCheck(ttl_user_check_);
+    RefreshSnapshotSchedule(*new_db);
     // Save delta
     UpdateDurability(storage_config);
     if (txn) {
@@ -1148,8 +1154,6 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
     // the config: a tenant switched to IN_MEMORY_ANALYTICAL at runtime suppresses WAL
     // (InitializeWalFile() returns false for analytical) and pauses the snapshot runner, yet
     // IsDurabilityCompleteForSuspend() only inspects the creation-time config.
-    // Rejecting anything not in-memory transactional covers both ON_DISK_TRANSACTIONAL and
-    // IN_MEMORY_ANALYTICAL.
     if (st->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
       return std::unexpected{SuspendError::NOT_IN_MEMORY};
     }
@@ -1474,12 +1478,13 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
     // `fresh` destructs: ~Gatekeeper waits for count == 0, so an outstanding `acc` would self-deadlock
     // the fresh gatekeeper's destruction.
     try {
-      storage::Config cfg = default_config_;
+      storage::Config cfg = CurrentDefaultConfig();
       cfg.salient = salient;
       cfg.durability.recover_on_startup = true;
       storage::UpdatePaths(cfg, default_config_.durability.storage_directory / rel_dir);
       auto fresh = db_handler_.BuildDetached(std::move(cfg));  // Database ctor recovers from disk
       DatabaseAccess acc = fresh.access().value();             // fresh gk is HOT => has_value
+      RefreshSnapshotSchedule(acc);
       // Roll a failed pre-publish rebuild back to COLD (retriable). CRITICAL ORDERING: fully tear down
       // `fresh` (its InMemoryStorage closes WAL/snapshot fds; ~Database -> RemoveDatabase deregisters the
       // uuid-keyed prometheus metrics) BEFORE abort_resume() releases the single-flight RESUMING token.
@@ -1692,9 +1697,12 @@ nlohmann::json ToJson(const Statistics &stats) {
   res["databases"] = stats.num_databases;
   res["indices"] = stats.indices;
   res["constraints"] = stats.constraints;
-  res["storage_modes"] = {{storage::StorageModeToString(static_cast<storage::StorageMode>(0)), stats.storage_modes[0]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(1)), stats.storage_modes[1]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(2)), stats.storage_modes[2]}};
+  auto storage_modes = nlohmann::json::object();
+  for (std::size_t mode = 0; mode != stats.storage_modes.size(); ++mode) {
+    storage_modes[std::string{storage::StorageModeToString(static_cast<storage::StorageMode>(mode))}] =
+        stats.storage_modes[mode];
+  }
+  res["storage_modes"] = std::move(storage_modes);
   res["isolation_levels"] = {
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(0)), stats.isolation_levels[0]},
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(1)), stats.isolation_levels[1]},

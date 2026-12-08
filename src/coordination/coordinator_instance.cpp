@@ -446,7 +446,8 @@ auto CoordinatorInstance::ReconcileClusterState_() -> ReconcileClusterStateStatu
     spdlog::trace("Stopped state check for instance {}.", repl_instance.InstanceName());
   });
   auto lock = std::unique_lock{coord_instance_lock_};
-  repl_instances_.clear();
+  // Destroyed only after the new clients register, so instances that stay keep their metric series.
+  auto const previous_instances = std::exchange(repl_instances_, {});
 
   auto const raft_state_data_instances = raft_state_->GetDataInstancesContext();
 

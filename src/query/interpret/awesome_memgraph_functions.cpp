@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/interpret/awesome_memgraph_functions.hpp"
+#include "query/interpret/property_as_value.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -49,6 +50,25 @@
 
 namespace memgraph::query {
 namespace {
+
+/// How a function's reads of a record's properties are to hand their values back.
+PropertyValueContext ValueContextOf(const FunctionContext &ctx) {
+  return PropertyValueContext{
+      .view = ctx.view, .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), .memory = ctx.memory};
+}
+
+/// As with an evaluator, a function knows the answer its reads were given only while running, so it
+/// picks which rule to use for each value it hands back.
+template <class TRecordAccessor, class TPropertyValue>
+TypedValue PropertyAsValueFor(const FunctionContext &ctx, TPropertyValue &&raw, TRecordAccessor const &record,
+                              storage::PropertyId property, PropertyValueContext const &value_context) {
+  if (ctx.compact_property_values) {
+    return PropertyAsValue<storage::EmbeddingRead::Reference>(
+        std::forward<TPropertyValue>(raw), record, property, value_context);
+  }
+  return PropertyAsValue<storage::EmbeddingRead::Value>(
+      std::forward<TPropertyValue>(raw), record, property, value_context);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // eDSL using template magic for describing a type of an awesome memgraph
@@ -464,9 +484,9 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
   auto *dba = ctx.db_accessor;
   auto get_properties = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TMap properties(ctx.memory);
-    // With lazy refs on, embeddings stay lazy VectorRefs: a retained map costs O(references), not O(N*dim) floats.
-    auto maybe_props =
-        ctx.lazy_vector_refs ? record_accessor.PropertiesCompact(ctx.view) : record_accessor.Properties(ctx.view);
+    // Compact values leave an embedding a reference, so a map the query keeps holds no coordinates.
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -479,17 +499,12 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
           throw QueryRuntimeException("Unexpected error when getting properties.");
       }
     }
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &property : *maybe_props) {
       auto key = TypedValue::TString(dba->PropertyToName(property.first), ctx.memory);
       if (is_allowed(property.first)) {
-        if (ctx.lazy_vector_refs && property.second.IsVectorIndexId()) {
-          properties.emplace(std::move(key),
-                             TypedValue(VectorRefValue{record_accessor.impl_, property.first, ctx.view}, ctx.memory));
-        } else {
-          auto typed_value =
-              TypedValue(property.second, ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), ctx.memory);
-          properties.emplace(std::move(key), std::move(typed_value));
-        }
+        properties.emplace(std::move(key),
+                           PropertyAsValueFor(ctx, property.second, record_accessor, property.first, value_context));
       } else {
         properties.emplace(std::move(key), TypedValue(ctx.memory));
       }
@@ -947,7 +962,8 @@ TypedValue Keys(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   auto *dba = ctx.db_accessor;
   auto get_keys = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector keys(ctx.memory);
-    auto maybe_props = record_accessor.Properties(ctx.view);
+    // Only the property names are read below, so a value left as a reference is never looked at.
+    auto maybe_props = record_accessor.PropertiesCompact(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -1017,9 +1033,9 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
 
   auto get_values = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector values(ctx.memory);
-    // Like properties(n): with lazy refs on, embeddings stay VectorRefs.
-    auto maybe_props =
-        ctx.lazy_vector_refs ? record_accessor.PropertiesCompact(ctx.view) : record_accessor.Properties(ctx.view);
+    // Like properties(n): compact values leave an embedding a reference.
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -1032,14 +1048,9 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
           throw QueryRuntimeException("Unexpected error when getting keys.");
       }
     }
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &[key, value] : *maybe_props) {
-      if (is_allowed(key)) {
-        if (ctx.lazy_vector_refs && value.IsVectorIndexId()) {
-          values.emplace_back(VectorRefValue{record_accessor.impl_, key, ctx.view});
-        } else {
-          values.emplace_back(TypedValue(value, ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
-        }
-      }
+      if (is_allowed(key)) values.emplace_back(PropertyAsValueFor(ctx, value, record_accessor, key, value_context));
     }
     return TypedValue(std::move(values));
   };

@@ -433,7 +433,7 @@ TEST_F(StorageV2GcIndexSweepCountTest, AConstraintGainsNoEntryFromABatchThatDidN
       auto vertex = acc->FindVertex(gid, ms::View::OLD);
       ASSERT_TRUE(vertex.has_value());
       ASSERT_NO_ERROR(vertex->SetProperty(acc->NameToProperty("a"), ms::PropertyValue{2}));
-      ASSERT_TRUE(acc->PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_TRUE(acc->PeriodicCommit(memgraph::tests::MakeMainCommitArgs(), {}).has_value());
     }
     auto const after_the_key_write = ConstraintEntryCount("Item", "a");
 
@@ -442,7 +442,7 @@ TEST_F(StorageV2GcIndexSweepCountTest, AConstraintGainsNoEntryFromABatchThatDidN
       auto vertex = acc->FindVertex(gid, ms::View::OLD);
       ASSERT_TRUE(vertex.has_value());
       ASSERT_NO_ERROR(vertex->SetProperty(acc->NameToProperty("v"), ms::PropertyValue{value}));
-      ASSERT_TRUE(acc->PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_TRUE(acc->PeriodicCommit(memgraph::tests::MakeMainCommitArgs(), {}).has_value());
     }
 
     // Asked while the transaction is still open, because a collection pass cannot run until it

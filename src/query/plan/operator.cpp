@@ -27,6 +27,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -60,9 +61,11 @@
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
+#include "query/interpret/property_as_value.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
+#include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/scoped_profile.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/module.hpp"
@@ -542,6 +545,14 @@ void HandlePeriodicCommitError(const storage::StorageManipulationError &error) {
       error);
 }
 
+void CommitBatch(ExecutionContext &context) {
+  auto const commit_result = context.commit_batch ? context.commit_batch(context.commit_args())
+                                                  : context.db_accessor->PeriodicCommit(context.commit_args());
+  if (!commit_result) {
+    HandlePeriodicCommitError(commit_result.error());
+  }
+}
+
 // Custom equality function for a vector of typed values.
 // Used in unordered_maps in Aggregate and Distinct operators.
 struct TypedValueVectorEqual {
@@ -631,6 +642,15 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
   return dba->NameToEdgeType(edge_type_name.ValueString());
+}
+
+/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
+storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
+  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
+    return it->second;
+  const auto id = dba.NameToProperty(name);
+  interned.emplace(name, id);
+  return id;
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -2174,7 +2194,11 @@ class VertexExpansion {
  public:
   VertexExpansion() = default;
 
-  VertexExpansion(ExpandedEdges in, ExpandedEdges out) : in_(std::move(in)), out_(std::move(out)) {}
+  /// Both copies of a self-loop, the incoming one and the outgoing one, are the same path: a walk
+  /// over it lands back where it left whichever end it leaves by. `skip_out_self_loops` drops the
+  /// outgoing copy.
+  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops)
+      : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
 
   class Iterator {
    public:
@@ -2190,13 +2214,13 @@ class VertexExpansion {
     auto operator*() const -> value_type { return owner_->At(index_); }
 
     Iterator &operator++() {
-      ++index_;
+      index_ = owner_->WalkedFrom(index_ + 1);
       return *this;
     }
 
     Iterator operator++(int) {
       auto copy = *this;
-      ++index_;
+      ++*this;
       return copy;
     }
 
@@ -2207,11 +2231,9 @@ class VertexExpansion {
     std::size_t index_{0};
   };
 
-  auto begin() const -> Iterator { return Iterator{this, 0}; }
+  auto begin() const -> Iterator { return Iterator{this, WalkedFrom(0)}; }
 
-  auto end() const -> Iterator { return Iterator{this, size()}; }
-
-  auto size() const -> std::size_t { return in_.size() + out_.size(); }
+  auto end() const -> Iterator { return Iterator{this, in_.size() + out_.size()}; }
 
  private:
   /// The direction decides which end of the relationship a walk arrives at, so which of the two
@@ -2221,8 +2243,18 @@ class VertexExpansion {
     return {out_[index - in_.size()], EdgeAtom::Direction::OUT};
   }
 
+  /// The first offset at or after `index` that the walk visits: `index` itself, unless a skipped
+  /// edge sits there. Deciding on arrival keeps every offset an offset into the edges as expanded,
+  /// and costs only the edges the walk reaches rather than a pass over all of them.
+  auto WalkedFrom(std::size_t index) const -> std::size_t {
+    if (!skip_out_self_loops_ || index < in_.size()) return index;
+    while (index - in_.size() < out_.size() && out_.IsCycleAt(index - in_.size())) ++index;
+    return index;
+  }
+
   ExpandedEdges in_;
   ExpandedEdges out_;
+  bool skip_out_self_loops_{false};
 };
 
 /// A depth-first walk holds an iterator per depth and reads each across many pulls, so a range
@@ -2235,6 +2267,9 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
   auto in = ExpandedEdges{};
   auto out = ExpandedEdges{};
 
+  // The incoming edges have to be read first. Both reads spend one hops budget and truncate to a
+  // prefix when it runs out, which leaves the read after a truncation empty, so reading them this
+  // way round keeps in `in` every self-loop whose outgoing copy is skipped.
   if (direction != EdgeAtom::Direction::OUT) {
     auto edges_result = UnwrapEdgesResult(vertex.InEdges(view, edge_types, &context->hops_limit));
     context->number_of_hops += edges_result.expanded_count;
@@ -2247,7 +2282,7 @@ auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction directio
     out = std::move(edges_result.edges);
   }
 
-  return VertexExpansion{std::move(in), std::move(out)};
+  return VertexExpansion{std::move(in), std::move(out), direction == EdgeAtom::Direction::BOTH};
 }
 
 }  // namespace
@@ -3298,8 +3333,13 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
 
  private:
   UniqueCursorPtr Choose(Frame &frame, ExecutionContext &context) {
-    if (BoundPermitsPruning(frame, context))
+    if (BoundPermitsPruning(frame, context)) {
+      // Whatever marked this expansion owed it a filter lambda the pruning walk can check.
+      DMG_ASSERT(FilterLambdaPermitsPruning(self_, context.symbol_table),
+                 "An undirected pruning BFS may not carry a filter lambda that reads the inner "
+                 "node.");
       return MakeUniqueCursorPtr<PruningBFSCursor>(mem_, self_, mem_, metric_handles_);
+    }
     return MakeUniqueCursorPtr<ExpandVariableCursor>(mem_, self_, mem_, metric_handles_);
   }
 
@@ -5854,75 +5894,81 @@ void Produce::ProduceCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void Produce::ProduceCursor::Reset() { input_cursor_->Reset(); }
 
-CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
-                                 std::vector<CachedProperty> cached_properties)
-    : CacheProperties(input, std::vector<CachedPropertyGroup>{
-                                 CachedPropertyGroup{std::move(input_symbol), std::move(cached_properties)}}) {}
+PrefetchProperties::PrefetchProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
+                                       std::vector<PrefetchedProperty> prefetched_properties, storage::View view)
+    : PrefetchProperties(input,
+                         std::vector<PropertiesOfOneRecord>{
+                             PropertiesOfOneRecord{std::move(input_symbol), std::move(prefetched_properties)}},
+                         view) {}
 
-CacheProperties::CacheProperties(const std::shared_ptr<LogicalOperator> &input, std::vector<CachedPropertyGroup> groups)
-    : input_(input ? input : std::make_shared<Once>()), groups_(std::move(groups)) {}
+PrefetchProperties::PrefetchProperties(const std::shared_ptr<LogicalOperator> &input,
+                                       std::vector<PropertiesOfOneRecord> per_record, storage::View view)
+    : input_(input ? input : std::make_shared<Once>()), per_record_(std::move(per_record)), view_(view) {}
 
-ACCEPT_WITH_INPUT(CacheProperties)
+ACCEPT_WITH_INPUT(PrefetchProperties)
 
-UniqueCursorPtr CacheProperties::MakeCursor(utils::MemoryResource *mem,
-                                            metrics::DatabaseMetricHandles &metric_handles) const {
-  return MakeUniqueCursorPtr<CachePropertiesCursor>(mem, *this, mem, metric_handles);
+UniqueCursorPtr PrefetchProperties::MakeCursor(utils::MemoryResource *mem,
+                                               metrics::DatabaseMetricHandles &metric_handles) const {
+  return MakeUniqueCursorPtr<PrefetchPropertiesCursor>(mem, *this, mem, metric_handles);
 }
 
-std::vector<Symbol> CacheProperties::OutputSymbols(const SymbolTable &symbol_table) const {
+std::vector<Symbol> PrefetchProperties::OutputSymbols(const SymbolTable &symbol_table) const {
   return input_->OutputSymbols(symbol_table);
 }
 
-std::vector<Symbol> CacheProperties::ModifiedSymbols(const SymbolTable &table) const {
+std::vector<Symbol> PrefetchProperties::ModifiedSymbols(const SymbolTable &table) const {
   auto symbols = input_->ModifiedSymbols(table);
-  for (const auto &group : groups_) {
-    symbols.reserve(symbols.size() + group.properties().size());
-    for (const auto &cached : group.properties()) {
-      symbols.emplace_back(cached.output_symbol);
+  for (const auto &of_one_record : per_record_) {
+    symbols.reserve(symbols.size() + of_one_record.properties().size());
+    for (const auto &prefetched : of_one_record.properties()) {
+      symbols.emplace_back(prefetched.output_symbol);
     }
   }
   return symbols;
 }
 
-std::unique_ptr<LogicalOperator> CacheProperties::Clone(AstStorage *storage) const {
-  auto object = std::make_unique<CacheProperties>();
+std::unique_ptr<LogicalOperator> PrefetchProperties::Clone(AstStorage *storage) const {
+  auto object = std::make_unique<PrefetchProperties>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->groups_ = groups_;
+  object->per_record_ = per_record_;
+  object->view_ = view_;
   return object;
 }
 
-std::string CacheProperties::ToString(const DbAccessor *dba) const {
-  return fmt::format("CacheProperties {{{}}}", utils::IterableToString(groups_, ", ", [&](const auto &group) {
-                       return utils::IterableToString(group.properties(), ", ", [&](const auto &cached) {
+std::string PrefetchProperties::ToString(const DbAccessor *dba) const {
+  return fmt::format("PrefetchProperties {{{}}}",
+                     utils::IterableToString(per_record_, ", ", [&](const auto &of_one_record) {
+                       return utils::IterableToString(of_one_record.properties(), ", ", [&](const auto &prefetched) {
                          return fmt::format("{}.{} -> {}",
-                                            group.input_symbol().name(),
-                                            dba->PropertyToName(cached.property_id),
-                                            cached.output_symbol.name());
+                                            of_one_record.input_symbol().name(),
+                                            dba->PropertyToName(prefetched.property_id),
+                                            prefetched.output_symbol.name());
                        });
                      }));
 }
 
-CacheProperties::CachePropertiesCursor::CachePropertiesCursor(const CacheProperties &self, utils::MemoryResource *mem,
-                                                              metrics::DatabaseMetricHandles &metric_handles)
+PrefetchProperties::PrefetchPropertiesCursor::PrefetchPropertiesCursor(const PrefetchProperties &self,
+                                                                       utils::MemoryResource *mem,
+                                                                       metrics::DatabaseMetricHandles &metric_handles)
     : self_(self), input_cursor_(self_.input_->MakeCursor(mem, metric_handles)) {
   auto total = std::size_t{0};
-  for (auto const &group : self_.groups_) total += group.properties().size();
+  for (auto const &of_one_record : self_.per_record_) total += of_one_record.properties().size();
   values_.resize(total);
 }
 
 #ifdef MG_ENTERPRISE
-auto CacheProperties::CachePropertiesCursor::AnyPropertyReadable(CachedPropertyGroup const &group,
-                                                                 TypedValue const &input,
-                                                                 FineGrainedAuthChecker const *checker) -> bool {
+auto PrefetchProperties::PrefetchPropertiesCursor::AnyPropertyReadable(PropertiesOfOneRecord const &of_one_record,
+                                                                       TypedValue const &input,
+                                                                       FineGrainedAuthChecker const *checker) -> bool {
   DMG_ASSERT(input.type() == TypedValue::Type::Vertex || input.type() == TypedValue::Type::Edge,
              "Only a node or a relationship has a record to read a set of properties from");
 
-  allowed_by_slot_.assign(group.properties().size(), true);
+  allowed_by_slot_.assign(of_one_record.properties().size(), true);
   if (!checker || !checker->HasPropertyRestrictions()) return true;
 
   auto const mark = [&](auto const &allows) {
     for (std::size_t slot = 0; slot != allowed_by_slot_.size(); ++slot) {
-      allowed_by_slot_[slot] = allows(group.property_at_slot(slot).property_id);
+      allowed_by_slot_[slot] = allows(of_one_record.property_at_slot(slot).property_id);
     }
     return std::ranges::any_of(allowed_by_slot_, std::identity{});
   };
@@ -5933,14 +5979,16 @@ auto CacheProperties::CachePropertiesCursor::AnyPropertyReadable(CachedPropertyG
   }
 
   // A vertex's permissions are decided from its labels, and reading those takes the record's lock,
-  // so the whole group is decided from one read of them.
-  auto const labels = input.ValueVertex().Labels(storage::View::NEW);
+  // so the whole set is decided from one read of them. Read at the view the values are, because a
+  // command that writes labels leaves the two views naming different permissions and the lookups
+  // this answers for would have used this one.
+  auto const labels = input.ValueVertex().Labels(self_.view_);
   if (!labels) return false;
   return mark([&](storage::PropertyId property) { return PropertyReadAllowed(checker, *labels, property); });
 }
 #endif
 
-bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext &context) {
+bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionContext &context) {
   OOMExceptionEnabler const oom_exception;
   SCOPED_PROFILE_OP_BY_REF(self_);
 
@@ -5952,20 +6000,20 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
 
   auto *name_id_mapper = context.db_accessor->GetStorageAccessor()->GetNameIdMapper();
 
-  // Every property of a group answers Null together, whether because the symbol holds no record
+  // Every property of one record answers Null together, whether because the symbol holds no record
   // or because the caller may read none of them.
-  auto answer_with_null = [&](CachedPropertyGroup const &group) {
-    for (auto const &cached : group.properties()) {
-      frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
+  auto answer_with_null = [&](PropertiesOfOneRecord const &of_one_record) {
+    for (auto const &prefetched : of_one_record.properties()) {
+      frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
     }
   };
 
   auto values_begin = std::size_t{0};
-  for (auto const &group : self_.groups_) {
-    auto const slots = std::span{values_}.subspan(values_begin, group.properties().size());
-    values_begin += group.properties().size();
+  for (auto const &of_one_record : self_.per_record_) {
+    auto const slots = std::span{values_}.subspan(values_begin, of_one_record.properties().size());
+    values_begin += of_one_record.properties().size();
 
-    auto const &input_value = frame[group.input_symbol()];
+    auto const &input_value = frame[of_one_record.input_symbol()];
     auto const reads_a_vertex = input_value.type() == TypedValue::Type::Vertex;
     auto const reads_a_record = reads_a_vertex || input_value.type() == TypedValue::Type::Edge;
 
@@ -5979,18 +6027,18 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     }
 
     if (!reads_a_record) {
-      // Null, from an OPTIONAL MATCH that found nothing. Only this group: a row where one symbol
+      // Null, from an OPTIONAL MATCH that found nothing. Only this record: a row where one symbol
       // is Null says nothing about the others.
-      answer_with_null(group);
+      answer_with_null(of_one_record);
       continue;
     }
 
 #ifdef MG_ENTERPRISE
     // A lookup answers Null for a property the caller may not read without ever reaching the record,
-    // so a group of nothing but denied properties must not read one either: doing so would report a
+    // so a record whose properties are all denied must not read one either: doing so would report a
     // deleted or missing record for a read the query was never allowed to make.
-    if (!AnyPropertyReadable(group, input_value, context.auth_checker)) {
-      answer_with_null(group);
+    if (!AnyPropertyReadable(of_one_record, input_value, context.auth_checker)) {
+      answer_with_null(of_one_record);
       continue;
     }
 #endif
@@ -6003,17 +6051,32 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
     // One answer governs both the read and what the slots are then written as. A slot read as a
     // reference has to be written as one, and no slot can be asked which read produced it, so the
     // two cannot be decided separately.
+    auto const of_the_record = [&](auto &&with) {
+      return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
+    };
+
+    auto const value_context =
+        PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
+
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      // NEW so that the row sees writes made earlier in this same transaction, as a
-      // property lookup evaluated at this point would.
-      auto const read = reads_a_vertex ? input_value.ValueVertex().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW)
-                                       : input_value.ValueEdge().impl_.ReadPropertyValues<kEmbeddings>(
-                                             group.ordered(), slots, storage::View::NEW);
+      auto const read_at = [&](storage::View view) {
+        return of_the_record([&](auto const &record) {
+          return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
+        });
+      };
+
+      auto read = read_at(self_.view_);
+      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+        // A record this command created is absent at the older view, and the lookups this stands in
+        // for answer such a record by reading it again at the newer one. Answering the same way
+        // keeps the pass from refusing a query that would otherwise return a row. A reference is
+        // still made at the view the lookup would have made it at, below.
+        read = read_at(storage::View::NEW);
+      }
       if (!read) ThrowPropertyReadError(read.error());
 
       for (std::size_t slot = 0; slot != slots.size(); ++slot) {
-        auto const &cached = group.property_at_slot(slot);
+        auto const &prefetched = of_one_record.property_at_slot(slot);
         auto &value = slots[slot];
 #ifdef MG_ENTERPRISE
         // Decided above, before the record was read.
@@ -6022,24 +6085,17 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
         }
 #endif
         if (value.IsNull()) {
-          frame_writer.Write(cached.output_symbol, TypedValue(context.evaluation_context.memory));
-          continue;
+          frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
+        } else {
+          frame_writer.Write(prefetched.output_symbol, of_the_record([&](auto const &record) {
+                               return PropertyAsValue<kEmbeddings>(
+                                   std::move(value), record, prefetched.property_id, value_context);
+                             }));
         }
-        if constexpr (kEmbeddings == storage::EmbeddingRead::Reference) {
-          if (value.IsVectorIndexId()) {
-            auto const ref =
-                reads_a_vertex ? VectorRefValue{input_value.ValueVertex().impl_, cached.property_id, storage::View::NEW}
-                               : VectorRefValue{input_value.ValueEdge().impl_, cached.property_id, storage::View::NEW};
-            frame_writer.Write(cached.output_symbol, TypedValue(ref, context.evaluation_context.memory));
-            continue;
-          }
-        }
-        frame_writer.Write(cached.output_symbol,
-                           TypedValue(std::move(value), name_id_mapper, context.evaluation_context.memory));
       }
     };
 
-    if (context.evaluation_context.lazy_vector_refs) {
+    if (context.evaluation_context.compact_property_values) {
       fill_the_row.operator()<storage::EmbeddingRead::Reference>();
     } else {
       fill_the_row.operator()<storage::EmbeddingRead::Value>();
@@ -6048,9 +6104,9 @@ bool CacheProperties::CachePropertiesCursor::Pull(Frame &frame, ExecutionContext
   return true;
 }
 
-void CacheProperties::CachePropertiesCursor::Shutdown() { input_cursor_->Shutdown(); }
+void PrefetchProperties::PrefetchPropertiesCursor::Shutdown() { input_cursor_->Shutdown(); }
 
-void CacheProperties::CachePropertiesCursor::Reset() { input_cursor_->Reset(); }
+void PrefetchProperties::PrefetchPropertiesCursor::Reset() { input_cursor_->Reset(); }
 
 Delete::Delete(const std::shared_ptr<LogicalOperator> &input, const std::vector<Expression *> &expressions, bool detach)
     : input_(input ? input : std::make_shared<Once>()), expressions_(expressions), detach_(detach) {}
@@ -6238,9 +6294,45 @@ void Delete::DeleteCursor::Reset() {
   pulled_ = 0;
 }
 
+SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+                         Expression *rhs)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject), rhs_(rhs) {}
+
 SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                          PropertyLookup *lhs, Expression *rhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs), rhs_(rhs) {}
+    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {
+  property_ix_ = lhs->property_;
+}
+
+namespace {
+/// Clones the key expression of `n[key]`; a property id is copied.
+StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
+  if (const auto *key = std::get_if<Expression *>(&property)) return *key ? (*key)->Clone(storage) : *key;
+  return property;
+}
+
+/// Interns the name again in the destination storage, because an index only names a property there.
+std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &property_ix, AstStorage *storage) {
+  if (!property_ix) return std::nullopt;
+  return storage->GetPropertyIx(property_ix->name);
+}
+
+/// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
+/// (type checked before the null skip, emptiness after). Empty only for a null subject.
+std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
+                                                 PropertyKeyIds &key_ids) {
+  if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
+    return *id;
+  }
+  const auto key = std::get<Expression *>(property)->Accept(evaluator);
+  if (!key.IsString()) throw QueryRuntimeException(DynamicPropertyKeyTypeError(key.type()));
+  if (subject.IsNull()) return std::nullopt;
+  const std::string_view name = key.ValueString();
+  if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
+  return InternProperty(name, dba, key_ids);
+}
+}  // namespace
 
 ACCEPT_WITH_INPUT(SetProperty)
 
@@ -6258,8 +6350,9 @@ std::vector<Symbol> SetProperty::ModifiedSymbols(const SymbolTable &table) const
 std::unique_ptr<LogicalOperator> SetProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<SetProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   object->rhs_ = rhs_ ? rhs_->Clone(storage) : nullptr;
   return object;
 }
@@ -6300,13 +6393,16 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
-  TypedValue rhs = self_.rhs_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -6315,13 +6411,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueVertex(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6330,7 +6426,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // rhs cannot be moved because it was created with the allocator that is only valid during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueVertex(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6338,20 +6434,20 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
     }
     case TypedValue::Type::Edge: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Setting edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueEdge(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -6361,7 +6457,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueEdge(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -6617,19 +6713,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              std::unordered_map<std::string, storage::PropertyId> &cached_name_id,
-                                              CheckFn const &check_prop) {
+                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      auto const key_str = std::string(key);
-      storage::PropertyId prop_id;
-      if (auto it = cached_name_id.find(key_str); it != cached_name_id.end()) {
-        prop_id = it->second;
-      } else {
-        prop_id = context.db_accessor->NameToProperty(key_str);
-        cached_name_id.emplace(key_str, prop_id);
-      }
-      check_prop(prop_id);
+      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
     }
   };
 
@@ -6639,18 +6726,19 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
     }
   };
 
+  // Every read in this function wants property ids alone, so the values it gets back go unread.
   switch (rhs.type()) {
     case TypedValue::Type::Map:
       check_map_keys(rhs.ValueMap());
       break;
     case TypedValue::Type::Vertex: {
-      auto maybe_props = rhs.ValueVertex().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueVertex().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
     }
     case TypedValue::Type::Edge: {
-      auto maybe_props = rhs.ValueEdge().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueEdge().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
@@ -6660,7 +6748,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
   }
 
   if (op == SetProperties::Op::REPLACE) {
-    auto maybe_existing = record.Properties(storage::View::NEW);
+    auto maybe_existing = record.PropertiesCompact(storage::View::NEW);
     if (!maybe_existing) throw QueryRuntimeException("Unexpected error when checking property permissions.");
     for (auto const &[prop_id, _] : *maybe_existing) {
       check_prop(prop_id);
@@ -6675,8 +6763,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context,
-                           std::unordered_map<std::string, storage::PropertyId> &cached_name_id) {
+                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6794,14 +6881,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        storage::PropertyId property_id;
-        if (auto it = cached_name_id.find(std::string(string_key)); it != cached_name_id.end()) [[likely]] {
-          property_id = it->second;
-        } else {
-          property_id = context->db_accessor->NameToProperty(string_key);
-          cached_name_id.emplace(string_key, property_id);
-        }
-        new_properties.emplace(property_id,
+        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -7009,9 +7089,15 @@ void SetLabels::SetLabelsCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void SetLabels::SetLabelsCursor::Reset() { input_cursor_->Reset(); }
 
+RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property,
+                               Expression *subject)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject) {}
+
 RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                                PropertyLookup *lhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs) {}
+    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {
+  property_ix_ = lhs->property_;
+}
 
 ACCEPT_WITH_INPUT(RemoveProperty)
 
@@ -7029,8 +7115,9 @@ std::vector<Symbol> RemoveProperty::ModifiedSymbols(const SymbolTable &table) co
 std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<RemoveProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   return object;
 }
 
@@ -7050,26 +7137,30 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
-  auto remove_prop = [property = self_.property_, &context](auto *record) {
-    auto maybe_old_value = record->RemoveProperty(property);
-    if (!maybe_old_value) {
-      switch (maybe_old_value.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
-        case storage::Error::SERIALIZATION_ERROR:
-          context.metric_handles->write_write_conflicts.Increment();
-          throw TransactionSerializationException();
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException(
-              "Can't remove property because properties on edges are "
-              "disabled.");
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw QueryRuntimeException("Unexpected error when removing property.");
-      }
+  auto throw_remove_error = [&context](storage::Error error) {
+    switch (error) {
+      case storage::Error::DELETED_OBJECT:
+        throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
+      case storage::Error::SERIALIZATION_ERROR:
+        context.metric_handles->write_write_conflicts.Increment();
+        throw TransactionSerializationException();
+      case storage::Error::PROPERTIES_DISABLED:
+        throw QueryRuntimeException(
+            "Can't remove property because properties on edges are "
+            "disabled.");
+      case storage::Error::VERTEX_HAS_EDGES:
+      case storage::Error::NONEXISTENT_OBJECT:
+        throw QueryRuntimeException("Unexpected error when removing property.");
     }
+  };
+  auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
+    auto maybe_old_value = record->RemoveProperty(property);
+    if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
 
     if (context.trigger_context_collector) {
       context.trigger_context_collector->RegisterRemovedObjectProperty(
@@ -7082,7 +7173,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -7091,29 +7182,29 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex());
+      remove_prop(&lhs.ValueVertex(), property_id);
 
       break;
     case TypedValue::Type::Edge:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge());
+      remove_prop(&lhs.ValueEdge(), property_id);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
@@ -10016,7 +10107,10 @@ class LoadCsvCursor : public Cursor {
     ctx.evaluation_context = *eval_context;
     auto evaluator = ExpressionEvaluator{&frame, ctx, storage::View::OLD};
 
-    auto maybe_file = ToOptionalString(&evaluator, self_->file_);
+    // The path is required, so a wrong type has to fail rather than read as absent.
+    // ToOptionalString, which the optional settings below use, reports both the same way.
+    auto evaluated_file = self_->file_->Accept(evaluator);
+    auto const file = std::string{evaluated_file.ValueString()};
     auto maybe_delim = ToOptionalString(&evaluator, self_->delimiter_);
     auto maybe_quote = ToOptionalString(&evaluator, self_->quote_);
 
@@ -10037,14 +10131,12 @@ class LoadCsvCursor : public Cursor {
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
     std::optional<utils::S3Config> s3_config;
-    if (s3_matcher(*maybe_file)) {
+    if (s3_matcher(file)) {
       s3_config.emplace(utils::S3Config::Build(std::move(*maybe_config_map), BuildRunTimeS3Config()));
     }
 
-    // No need to check if maybe_file is std::nullopt, as the parser makes sure
-    // we can't get a nullptr for the 'file_' member in the LoadCsv clause.
     return csv::Reader(
-        csv::CsvSource::Create(std::string{*maybe_file}, std::move(s3_config)),
+        csv::CsvSource::Create(file, std::move(s3_config)),
         csv::Reader::Config(self_->with_header_, self_->ignore_bad_, std::move(maybe_delim), std::move(maybe_quote)),
         eval_context->memory);
   }
@@ -11073,18 +11165,13 @@ class PeriodicCommitCursor : public Cursor {
     bool const pull_value = input_cursor_->Pull(frame, context);
 
     pulled_++;
-    std::expected<void, storage::StorageManipulationError> commit_result;
     if (pulled_ >= commit_frequency_) {
       // do periodic commit since we pulled that many times
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
+      CommitBatch(context);
       pulled_ = 0;
     } else if (!pull_value && pulled_ > 0) {
       // do periodic commit for the rest of pulled items
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-    }
-
-    if (!commit_result) {
-      HandlePeriodicCommitError(commit_result.error());
+      CommitBatch(context);
     }
 
     return pull_value;
@@ -11183,10 +11270,7 @@ class PeriodicSubqueryCursor : public Cursor {
         } else {
           if (pulled_ > 0) {
             // do periodic commit for the rest of pulled items
-            const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-            if (!commit_result) {
-              HandlePeriodicCommitError(commit_result.error());
-            }
+            CommitBatch(context);
           }
           return false;
         }
@@ -11199,10 +11283,7 @@ class PeriodicSubqueryCursor : public Cursor {
 
       if (pulled_ >= commit_frequency_) {
         // do periodic commit since we pulled that many times
-        const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-        if (!commit_result) {
-          HandlePeriodicCommitError(commit_result.error());
-        }
+        CommitBatch(context);
         pulled_ = 0;
       }
 

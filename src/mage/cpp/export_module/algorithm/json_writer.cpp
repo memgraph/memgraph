@@ -112,6 +112,8 @@ std::string OffsetSuffix(int offset_minutes) {
 }
 
 constexpr const char *kAccessAcl = "system.posix_acl_access";
+// A new export file is created rw-r----- (before umask), as the server's own files are; "others" get nothing.
+constexpr mode_t kNewFileMode = 0640;
 
 // Creates a temporary beside `target`, unique per writer (`O_EXCL`: a stale one is never adopted). With `existing` it
 // takes the target's group and mode, since the rename replaces the target's inode; failing either, it is dropped.
@@ -119,7 +121,7 @@ bool OpenTemporary(const std::string &target, const struct stat *existing, std::
   static std::atomic<std::uint64_t> counter{0};
   for (int attempt = 0; attempt < 8; ++attempt) {
     auto candidate = fmt::format("{}.{}.{}.part", target, ::getpid(), counter.fetch_add(1));
-    const int fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    const int fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, kNewFileMode);
     if (fd < 0) {
       if (errno != EEXIST) return false;
       continue;
@@ -395,6 +397,11 @@ JsonWriter::JsonWriter(WriteConfig config, std::optional<std::string> file, bool
     in_place = !OpenTemporary(*file_, exists ? &existing : nullptr, temp_path_);
   }
 
+  if (in_place && !exists) {
+    // std::ofstream would create the new target 0666; create it first so it gets the same mode as a temporary.
+    const int fd = ::open(file_->c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, kNewFileMode);
+    if (fd >= 0) ::close(fd);
+  }
   out_.open(in_place ? *file_ : temp_path_, std::ios::binary | std::ios::trunc);
   if (!out_) {
     const auto description = SinkDescription();

@@ -15,19 +15,19 @@
 //
 #include <cmath>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
-#include "disk_test_utils.hpp"
 #include "query/db_accessor.hpp"
 #include "query/graph.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "tests/unit/typed_value_shapes.hpp"
@@ -45,20 +45,16 @@ using enum memgraph::storage::CoordinateReferenceSystem;
 template <typename StorageType>
 class AllTypesFixture : public testing::Test {
  protected:
-  const std::string testSuite = "typed_value";
-
   std::vector<TypedValue> values_;
-  memgraph::storage::Config config_{disk_test_utils::GenerateOnDiskConfig(testSuite)};
+  memgraph::storage::Config config_{memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config_)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
 
   void SetUp() override { values_ = memgraph::test::shapes::EveryTypedValueShape(&dba); }
-
-  void TearDown() override { disk_test_utils::RemoveRocksDbDirs(testSuite); }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(AllTypesFixture, StorageTypes);
 
 void EXPECT_PROP_FALSE(const TypedValue &a) {
@@ -1140,4 +1136,140 @@ TEST(TypedValueEmbedding, OneCarryingItsCoordinatesReadsAsItsList) {
   TypedValue const external{AnEmbeddingCarryingItsCoordinates<External>()};
   ASSERT_EQ(external.type(), TypedValue::Type::List);
   EXPECT_EQ(external.ValueList().size(), 3U);
+}
+
+// A pmr resource that hands out a fixed number of blocks and then fails, as a query's resource does
+// once the query reaches its memory limit.
+class BlockBudgetResource final : public memgraph::utils::MemoryResource {
+ public:
+  explicit BlockBudgetResource(int64_t budget) : budget_{budget} {}
+
+  int64_t outstanding() const { return outstanding_; }
+
+ private:
+  void *do_allocate(size_t bytes, size_t alignment) override {
+    if (budget_ == 0) throw std::bad_alloc{};
+    --budget_;
+    ++outstanding_;
+    return upstream_->allocate(bytes, alignment);
+  }
+
+  void do_deallocate(void *p, size_t bytes, size_t alignment) override {
+    --outstanding_;
+    upstream_->deallocate(p, bytes, alignment);
+  }
+
+  bool do_is_equal(memgraph::utils::MemoryResource const &other) const noexcept override { return this == &other; }
+
+  memgraph::utils::MemoryResource *upstream_{memgraph::utils::NewDeleteResource()};
+  int64_t budget_;
+  int64_t outstanding_{0};
+};
+
+namespace {
+// Long enough that each element needs a block of its own.
+TypedValue ListOfStrings() {
+  return TypedValue{std::vector<TypedValue>{TypedValue{"a string that does not fit inline"},
+                                            TypedValue{"another string that does not fit inline"}}};
+}
+}  // namespace
+
+// Assigning a value held in another allocator copies it into the target's allocator. When that copy
+// fails partway, the target must keep its old value, not be left a list it never finished building.
+TEST(TypedValue, MoveAssignmentAcrossAllocatorsThatFailsKeepsTheTarget) {
+  BlockBudgetResource memory{2};
+  {
+    TypedValue target{42, &memory};
+    auto source = ListOfStrings();
+
+    EXPECT_THROW(target = std::move(source), std::bad_alloc);
+
+    ASSERT_EQ(target.type(), TypedValue::Type::Int);
+    EXPECT_EQ(target.ValueInt(), 42);
+  }
+  EXPECT_EQ(memory.outstanding(), 0);
+}
+
+TEST(TypedValue, CopyAssignmentAcrossAllocatorsThatFailsKeepsTheTarget) {
+  BlockBudgetResource memory{2};
+  {
+    TypedValue target{42, &memory};
+    auto const source = ListOfStrings();
+
+    EXPECT_THROW(target = source, std::bad_alloc);
+
+    ASSERT_EQ(target.type(), TypedValue::Type::Int);
+    EXPECT_EQ(target.ValueInt(), 42);
+  }
+  EXPECT_EQ(memory.outstanding(), 0);
+}
+
+// A resource that counts the blocks it issues, over an upstream that never reuses a block. A block
+// handed back twice therefore shows in the counts instead of corrupting the heap, which is what
+// lets a test observe the double release rather than die of it.
+class ArenaCountingResource final : public memgraph::utils::MemoryResource {
+ public:
+  int64_t outstanding() const { return outstanding_; }
+
+ private:
+  void *do_allocate(size_t bytes, size_t alignment) override {
+    ++outstanding_;
+    return arena_.allocate(bytes, alignment);
+  }
+
+  void do_deallocate(void *p, size_t bytes, size_t alignment) override {
+    --outstanding_;
+    arena_.deallocate(p, bytes, alignment);
+  }
+
+  bool do_is_equal(memgraph::utils::MemoryResource const &other) const noexcept override { return this == &other; }
+
+  memgraph::utils::MonotonicBufferResource arena_{1024};
+  int64_t outstanding_{0};
+};
+
+// Assigning an element of a list onto the value that holds that list is one assignment whose source
+// sits inside its target. The replacement has to be built before the target is torn down, otherwise
+// the list is destroyed first and the source is read, and its block released, after its owner has
+// gone.
+TEST(TypedValue, MoveAssignmentFromAnElementOfItsOwnListKeepsTheSourceAlive) {
+  ArenaCountingResource memory;
+  {
+    TypedValue::TVector elements{&memory};
+    elements.emplace_back("a string that does not fit inline");
+    TypedValue holder{std::move(elements)};
+
+    ASSERT_EQ(holder.get_allocator().resource(), &memory);
+    ASSERT_EQ(holder.ValueList()[0].get_allocator().resource(), &memory)
+        << "the element must share the allocator for this to reach the same-allocator arm";
+    ASSERT_NE(holder.type(), holder.ValueList()[0].type()) << "equal types take a different arm";
+
+    holder = std::move(holder.ValueList()[0]);
+
+    EXPECT_EQ(holder.type(), TypedValue::Type::String);
+  }
+  EXPECT_EQ(memory.outstanding(), 0) << "a block was handed back more often than it was issued";
+}
+
+// The same assignment where both sides are lists, which is answered by moving the held container
+// rather than by replacing the value, and so has to survive the source sitting inside the target by
+// its own means.
+TEST(TypedValue, MoveAssignmentFromAnElementOfItsOwnListHoldingTheSameTypeKeepsTheSourceAlive) {
+  ArenaCountingResource memory;
+  {
+    TypedValue::TVector inner{&memory};
+    inner.emplace_back("a string that does not fit inline");
+    TypedValue::TVector outer{&memory};
+    outer.emplace_back(std::move(inner));
+    TypedValue holder{std::move(outer)};
+
+    ASSERT_EQ(holder.type(), holder.ValueList()[0].type()) << "differing types take a different arm";
+
+    holder = std::move(holder.ValueList()[0]);
+
+    ASSERT_EQ(holder.type(), TypedValue::Type::List);
+    ASSERT_EQ(holder.ValueList().size(), 1);
+    EXPECT_EQ(holder.ValueList()[0].ValueString(), "a string that does not fit inline");
+  }
+  EXPECT_EQ(memory.outstanding(), 0) << "a block was handed back more often than it was issued";
 }

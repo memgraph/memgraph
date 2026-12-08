@@ -62,6 +62,10 @@ struct SnapshotDurabilityInfo {
 std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::filesystem::path &snapshot_directory,
                                                                     std::string_view uuid = "");
 
+/// Deletes snapshot files that were still being written when the process stopped. Must run before any snapshot can be
+/// created in `snapshot_directory`, while holding the data directory lock.
+void DeleteInterruptedSnapshotFiles(const std::filesystem::path &snapshot_directory);
+
 /// Used to capture a WAL's data related to durability
 struct WalDurabilityInfo {
   explicit WalDurabilityInfo(const uint64_t seq_num, const uint64_t from_timestamp, const uint64_t to_timestamp,

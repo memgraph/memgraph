@@ -2039,10 +2039,13 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
   auto *single_query = storage_->Create<SingleQuery>();
+  // Parsed as `WITH *`; kept so that refusals name the clause.
+  std::vector<Clause const *> order_skip_limit_clauses;
   for (auto *child : ctx->clause()) {
     antlrcpp::Any got = child->accept(this);
     if (got.type() == typeid(Clause *)) {
       single_query->clauses_.push_back(std::any_cast<Clause *>(got));
+      if (child->orderSkipLimit()) order_skip_limit_clauses.push_back(single_query->clauses_.back());
     } else {
       auto child_clauses = std::any_cast<std::vector<Clause *>>(got);
       single_query->clauses_.insert(single_query->clauses_.end(), child_clauses.begin(), child_clauses.end());
@@ -2142,14 +2145,20 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       }
       has_return = true;
     } else if (utils::IsSubtype(clause_type, With::kType)) {
+      bool const is_order_skip_limit = std::ranges::contains(order_skip_limit_clauses, clause);
       if (has_return) {
-        throw SemanticException("RETURN can't be put before WITH.");
+        throw SemanticException(is_order_skip_limit ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
+                                                    : "RETURN can't be put before WITH.");
       }
-      check_write_procedure("WITH");
+      check_write_procedure(is_order_skip_limit ? "ORDER BY, SKIP and LIMIT" : "WITH");
       has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");
     }
+  }
+  // Not left to the check below: it accepts `CALL { CREATE (:T) } ORDER BY a`, since the CALL counts as an update.
+  if (ctx->clause().back()->orderSkipLimit() && !parsing_subquery_body_) {
+    throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
   bool is_standalone_call_procedure = has_call_procedure && single_query->clauses_.size() == 1U;
   if (!has_update && !subquery_has_update && !has_return && !is_standalone_call_procedure && !parsing_subquery_body_) {
@@ -2222,6 +2231,13 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
   }
   if (ctx->callSubquery()) {
     return static_cast<Clause *>(std::any_cast<CallSubquery *>(ctx->callSubquery()->accept(this)));
+  }
+  if (ctx->orderSkipLimit()) {
+    // A standalone ORDER BY, SKIP or LIMIT is `WITH *` with them; `*` needs no `ReferToProjectedItems`.
+    auto *with = storage_->Create<With>();
+    with->body_ = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+    with->body_.all_identifiers = true;
+    return static_cast<Clause *>(with);
   }
   // TODO: implement other clauses.
   throw utils::NotYetImplemented("clause '{}'", ctx->getText());
@@ -3108,11 +3124,21 @@ antlrcpp::Any CypherMainVisitor::visitCypherReturn(MemgraphCypher::CypherReturnC
 
 antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) {
   ReturnBody body;
+  if (ctx->orderSkipLimit()) {
+    body = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+  }
+  std::tie(body.all_identifiers, body.named_expressions) =
+      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
+  return body;
+}
+
+antlrcpp::Any CypherMainVisitor::visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) {
+  ReturnBody body;
   if (ctx->order()) {
     body.order_by = std::any_cast<std::vector<SortItem>>(ctx->order()->accept(this));
   }
   if (ctx->skip()) {
-    body.skip = static_cast<Expression *>(std::any_cast<Expression *>(ctx->skip()->accept(this)));
+    body.skip = std::any_cast<Expression *>(ctx->skip()->accept(this));
   }
   if (ctx->limit()) {
     if (ctx->limit()->expression()) {
@@ -3121,8 +3147,6 @@ antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyConte
       body.limit = std::any_cast<ParameterLookup *>(ctx->limit()->accept(this));
     }
   }
-  std::tie(body.all_identifiers, body.named_expressions) =
-      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
   return body;
 }
 
@@ -4555,15 +4579,70 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
   return set_items;
 }
 
+namespace {
+
+// The literal an expression consists of, below operator-free precedence levels and unary signs; else nullptr.
+// Signs are skipped because stripping folds '-1' into one literal token.
+MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression) {
+  while (dynamic_cast<MemgraphCypher::LiteralContext *>(expression) == nullptr) {
+    if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(expression)) {
+      expression = signed_expression->expression2a();
+    } else if (expression->children.size() == 1) {
+      expression = expression->children[0];
+    } else {
+      return nullptr;
+    }
+  }
+  return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
+}
+
+// A non-string literal's type; nullopt for a string or an alternative not listed, which leaves the key to the
+// run-time check.
+std::optional<TypedValue::Type> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
+  if (literal->CYPHERNULL()) return TypedValue::Type::Null;
+  if (literal->booleanLiteral()) return TypedValue::Type::Bool;
+  if (literal->numberLiteral())
+    return literal->numberLiteral()->integerLiteral() ? TypedValue::Type::Int : TypedValue::Type::Double;
+  if (literal->listLiteral()) return TypedValue::Type::List;
+  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return TypedValue::Type::Map;
+  return std::nullopt;
+}
+
+}  // namespace
+
+SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
+  auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
+  if (subscript == nullptr) {
+    throw SyntaxException(
+        "SET and REMOVE items are 'n.key', '(expression).key', 'expression[key]' or 'variable:Label'.");
+  }
+  // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
+  if (!ctx->memberAccess().empty()) {
+    auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
+    if (auto type = literal ? NonStringLiteralType(literal) : std::nullopt) {
+      throw SemanticException(DynamicPropertyKeyTypeError(*type));
+    }
+  }
+  return subscript;
+}
+
 antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ctx) {
   // SetProperty
   if (ctx->propertyExpression()) {
     auto *set_property = storage_->Create<SetProperty>();
-    set_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    auto *property_lookup = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    set_property->target_ = property_lookup;
     set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     if (!ctx->getTokens(MemgraphCypher::PLUS_EQ).empty()) {
-      set_property->property_lookup_->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
+      property_lookup->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
     }
+    return static_cast<Clause *>(set_property);
+  }
+
+  if (auto *target = ctx->expression2b()) {
+    auto *set_property = storage_->Create<SetProperty>();
+    set_property->target_ = DynamicPropertyTarget(target);
+    set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     return static_cast<Clause *>(set_property);
   }
 
@@ -4598,7 +4677,12 @@ antlrcpp::Any CypherMainVisitor::visitRemoveItem(MemgraphCypher::RemoveItemConte
   // RemoveProperty
   if (ctx->propertyExpression()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
-    remove_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    remove_property->target_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    return static_cast<Clause *>(remove_property);
+  }
+  if (auto *target = ctx->expression2b()) {
+    auto *remove_property = storage_->Create<RemoveProperty>();
+    remove_property->target_ = DynamicPropertyTarget(target);
     return static_cast<Clause *>(remove_property);
   }
 

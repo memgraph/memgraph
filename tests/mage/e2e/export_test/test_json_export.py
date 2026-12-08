@@ -747,6 +747,33 @@ def test_export_preserves_the_target_file_mode(conn, server_files, export_path):
     assert mode == 0o606, f"the rewrite changed the mode to {oct(mode)}"
 
 
+def assert_new_export_mode(path):
+    # The server creates with 0640; a umask only clears bits, so the owner keeps rw and "others" get nothing.
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode & 0o600 == 0o600 and mode & 0o007 == 0, f"a new export file got {oct(mode)}"
+
+
+def test_new_export_file_grants_others_nothing(conn, server_files, export_path):
+    execute(conn, SEED_MIXED)
+    export(conn, call=f"export.json_data(ns, rs, '{export_path}', {{}})")
+    require_server_file(export_path)
+    assert_new_export_mode(export_path)
+
+
+def test_new_export_file_written_in_place_grants_others_nothing(conn, server_files, export_path):
+    # A name of NAME_MAX bytes leaves no room for the temporary's suffix, so the export falls back to an in-place write.
+    directory, name = os.path.split(export_path)
+    path = os.path.join(directory, name + "_" * (os.pathconf(directory, "PC_NAME_MAX") - len(name)))
+    execute(conn, SEED_MIXED)
+    try:
+        export(conn, call=f"export.json_data(ns, rs, '{path}', {{}})")
+        require_server_file(path)
+        assert_new_export_mode(path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
 def test_export_refuses_a_read_only_target(conn, server_files, export_path):
     # A rename needs write permission on the directory, not on the target, so a read-only target the server owns
     # would otherwise be replaced without an error.

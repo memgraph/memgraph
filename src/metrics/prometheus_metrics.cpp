@@ -26,6 +26,8 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -153,6 +155,28 @@ void ObserveDurabilityThroughput(std::string const &instance_name, double bytes_
     it = throughput.by_instance.emplace(instance_name, &throughput_family.Add(labels, kThroughputBuckets)).first;
   }
   it->second->Observe(bytes_per_second);
+}
+
+constexpr std::array kReplicaHistograms{&ReplicaMetricHandles::start_txn_replication_seconds,
+                                        &ReplicaMetricHandles::finalize_txn_replication_seconds,
+                                        &ReplicaMetricHandles::replica_stream_seconds,
+                                        &ReplicaMetricHandles::prepare_commit_rpc_seconds,
+                                        &ReplicaMetricHandles::heartbeat_rpc_seconds,
+                                        &ReplicaMetricHandles::snapshot_rpc_seconds,
+                                        &ReplicaMetricHandles::current_wal_rpc_seconds,
+                                        &ReplicaMetricHandles::wal_files_rpc_seconds,
+                                        &ReplicaMetricHandles::frequent_heartbeat_rpc_seconds,
+                                        &ReplicaMetricHandles::system_recovery_rpc_seconds};
+
+// Histograms of one kind share their buckets, so adding the counts bucket by bucket merges them exactly.
+void Accumulate(prometheus::ClientMetric::Histogram &into, prometheus::ClientMetric::Histogram const &from) {
+  if (into.bucket.empty()) {
+    into = from;
+    return;
+  }
+  into.sample_count += from.sample_count;
+  into.sample_sum += from.sample_sum;
+  for (auto &&[total, bucket] : rv::zip(into.bucket, from.bucket)) total.cumulative_count += bucket.cumulative_count;
 }
 
 }  // namespace
@@ -939,6 +963,22 @@ PrometheusMetrics::PrometheusMetrics()
                                               .Name("memgraph_gc_skiplist_cleanup_latency_seconds")
                                               .Help("GC skiplist cleanup latency in seconds")
                                               .Register(registry_)},
+      transaction_begin_family_{prometheus::BuildHistogram()
+                                    .Name("memgraph_transaction_begin_seconds")
+                                    .Help("Time to start a query's transaction, mostly waiting for the storage "
+                                          "access lock and the engine lock")
+                                    .Register(registry_)},
+      commit_lock_wait_family_{
+          prometheus::BuildHistogram()
+              .Name("memgraph_commit_lock_wait_seconds")
+              .Help("Time a write commit waits to first take the commit locks; on a replica, the wait "
+                    "to apply a replicated commit")
+              .Register(registry_)},
+      commit_family_{prometheus::BuildHistogram()
+                         .Name("memgraph_commit_seconds")
+                         .Help("Time spent in each write transaction commit attempt, including the WAL write and SYNC "
+                               "replicas; on a replica, the time to apply a replicated commit")
+                         .Register(registry_)},
       gc_index_sweeps_family_{prometheus::BuildCounter()
                                   .Name("memgraph_gc_index_sweeps_total")
                                   .Help("Individual indexes swept by GC index cleanup")
@@ -970,7 +1010,34 @@ PrometheusMetrics::PrometheusMetrics()
                                  .Help("Unix time the licence expires; +Inf if it never expires")
                                  .Register(registry_)},
       memory_limit_bytes_{memory_limit_family_.Add({})},
-      memory_tracked_bytes_{memory_tracked_family_.Add({})}
+      memory_tracked_bytes_{memory_tracked_family_.Add({})},
+      replication_role_family_{prometheus::BuildGauge()
+                                   .Name("memgraph_replication_role")
+                                   .Help("1 if the instance's replication role is the `role` label, otherwise 0")
+                                   .Register(registry_)},
+      accepts_writes_family_{prometheus::BuildGauge()
+                                 .Name("memgraph_accepts_writes")
+                                 .Help("1 if replication lets this instance accept writes: it is a main, and in HA "
+                                       "its writes are enabled. Doesn't reflect licence or storage limits.")
+                                 .Register(registry_)},
+      registered_replicas_family_{prometheus::BuildGauge()
+                                      .Name("memgraph_registered_replicas")
+                                      .Help("Number of replicas registered on the main")
+                                      .Register(registry_)},
+      replica_state_family_{prometheus::BuildGauge()
+                                .Name("memgraph_replica_state")
+                                .Help("1 if the replica's state on the database, as seen by the main, is the `state` "
+                                      "label, otherwise 0. Keeps its last value while the replica's state is busy.")
+                                .Register(registry_)},
+      replica_txns_behind_family_{prometheus::BuildGauge()
+                                      .Name("memgraph_replica_transactions_behind")
+                                      .Help("Number of committed transactions the replica is behind the main on "
+                                            "the database")
+                                      .Register(registry_)},
+      main_role_{replication_role_family_.Add({{"role", "main"}})},
+      replica_role_{replication_role_family_.Add({{"role", "replica"}})},
+      accepts_writes_{accepts_writes_family_.Add({})},
+      registered_replicas_{registered_replicas_family_.Add({})}
 #ifdef MG_ENTERPRISE
       ,
       instance_up_family_{prometheus::BuildGauge()
@@ -1051,9 +1118,6 @@ PrometheusMetrics::PrometheusMetrics()
   global.demote_instance = &demote_instance_family_.Add(no_labels);
   global.unregister_repl_instance = &unregister_repl_instance_family_.Add(no_labels);
   global.remove_coord_instance = &remove_coord_instance_family_.Add(no_labels);
-  global.replica_recovery_success = &replica_recovery_success_family_.Add(no_labels);
-  global.replica_recovery_fail = &replica_recovery_fail_family_.Add(no_labels);
-  global.replica_recovery_skip = &replica_recovery_skip_family_.Add(no_labels);
   global.state_check_rpc_success = &state_check_rpc_success_family_.Add(no_labels);
   global.state_check_rpc_fail = &state_check_rpc_fail_family_.Add(no_labels);
   global.unregister_replica_rpc_success = &unregister_replica_rpc_success_family_.Add(no_labels);
@@ -1076,26 +1140,15 @@ PrometheusMetrics::PrometheusMetrics()
   global.choose_most_up_to_date_instance_seconds =
       &choose_most_up_to_date_instance_family_.Add(no_labels, kLatencyBuckets);
   global.socket_connect_seconds = &socket_connect_family_.Add(no_labels, kLatencyBuckets);
-  global.replica_stream_seconds = &replica_stream_family_.Add(no_labels, kLatencyBuckets);
   global.data_failover_seconds = &data_failover_family_.Add(no_labels, kLatencyBuckets);
-  global.start_txn_replication_seconds = &start_txn_replication_family_.Add(no_labels, kLatencyBuckets);
-  global.finalize_txn_replication_seconds = &finalize_txn_replication_family_.Add(no_labels, kLatencyBuckets);
   global.promote_to_main_rpc_seconds = &promote_to_main_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
   global.demote_main_to_replica_rpc_seconds =
       &demote_main_to_replica_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
   global.register_replica_on_main_rpc_seconds =
       &register_replica_on_main_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
   global.unregister_replica_rpc_seconds = &unregister_replica_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
-  global.state_check_rpc_seconds = &state_check_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
   global.get_database_histories_rpc_seconds =
       &get_database_histories_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
-  global.heartbeat_rpc_seconds = &heartbeat_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.prepare_commit_rpc_seconds = &prepare_commit_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.snapshot_rpc_seconds = &snapshot_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.current_wal_rpc_seconds = &current_wal_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.wal_files_rpc_seconds = &wal_files_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.frequent_heartbeat_rpc_seconds = &frequent_heartbeat_rpc_family_.Add(no_labels, kLatencyBuckets);
-  global.system_recovery_rpc_seconds = &system_recovery_rpc_family_.Add(no_labels, kLatencyBuckets);
   global.update_data_instance_config_rpc_seconds =
       &update_data_instance_config_rpc_histogram_family_.Add(no_labels, kLatencyBuckets);
   global.get_histories_seconds = &get_histories_family_.Add(no_labels, kLatencyBuckets);
@@ -1117,6 +1170,10 @@ void PrometheusMetrics::SetWorkerPoolResolver(WorkerPoolResolver resolver) {
 
 void PrometheusMetrics::SetStorageSnapshotResolver(StorageSnapshotResolver resolver) {
   storage_snapshot_resolver_ = std::move(resolver);
+}
+
+void PrometheusMetrics::SetReplicationHealthResolver(ReplicationHealthResolver resolver) {
+  replication_health_resolver_ = std::move(resolver);
 }
 
 #ifdef MG_ENTERPRISE
@@ -1160,6 +1217,7 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
   // current ones.
   prometheus::Labels const labels{{kEntryLabel, std::to_string(entry_id)}};
   return DatabaseMetricHandles{
+      .entry_id = entry_id,
       .vertex_count = {&vertex_count_family_.Add(labels)},
       .edge_count = {&edge_count_family_.Add(labels)},
       .disk_usage_bytes = {&disk_usage_family_.Add(labels)},
@@ -1271,6 +1329,9 @@ DatabaseMetricHandles PrometheusMetrics::CreateHandles(uint64_t entry_id) {
       .snapshot_recovery_latency_seconds = {&snapshot_recovery_latency_family_.Add(labels, kLatencyBuckets)},
       .gc_latency_seconds = {&gc_latency_family_.Add(labels, kLatencyBuckets)},
       .gc_skiplist_cleanup_latency_seconds = {&gc_skiplist_cleanup_latency_family_.Add(labels, kLatencyBuckets)},
+      .transaction_begin_seconds = {&transaction_begin_family_.Add(labels, kLatencyBuckets)},
+      .commit_lock_wait_seconds = {&commit_lock_wait_family_.Add(labels, kLatencyBuckets)},
+      .commit_seconds = {&commit_family_.Add(labels, kLatencyBuckets)},
       .gc_index_sweeps = {&gc_index_sweeps_family_.Add(labels)},
   };
 }
@@ -1310,6 +1371,142 @@ void PrometheusMetrics::Registration::Release() noexcept {
   if (registry_ == nullptr) return;
   std::exchange(registry_, nullptr)->ReleaseRegistration(entry_id_);
   handles_ = {};
+}
+
+auto PrometheusMetrics::AddReplica(std::string_view instance_name) -> ReplicaRegistration {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto key = std::string{instance_name};
+  if (auto const it = replicas_.entries.find(key); it != replicas_.entries.end()) {
+    auto registration = ReplicaRegistration{this, std::move(key), it->second.handles};
+    ++it->second.registrations;
+    return registration;
+  }
+  prometheus::Labels const labels{{"mg_instance", std::string{instance_name}}};
+  auto const handles = ReplicaMetricHandles{
+      .start_txn_replication_seconds = {&start_txn_replication_family_.Add(labels, kLatencyBuckets)},
+      .finalize_txn_replication_seconds = {&finalize_txn_replication_family_.Add(labels, kLatencyBuckets)},
+      .replica_stream_seconds = {&replica_stream_family_.Add(labels, kLatencyBuckets)},
+      .prepare_commit_rpc_seconds = {&prepare_commit_rpc_family_.Add(labels, kLatencyBuckets)},
+      .heartbeat_rpc_seconds = {&heartbeat_rpc_family_.Add(labels, kLatencyBuckets)},
+      .snapshot_rpc_seconds = {&snapshot_rpc_family_.Add(labels, kLatencyBuckets)},
+      .current_wal_rpc_seconds = {&current_wal_rpc_family_.Add(labels, kLatencyBuckets)},
+      .wal_files_rpc_seconds = {&wal_files_rpc_family_.Add(labels, kLatencyBuckets)},
+      .frequent_heartbeat_rpc_seconds = {&frequent_heartbeat_rpc_family_.Add(labels, kLatencyBuckets)},
+      .system_recovery_rpc_seconds = {&system_recovery_rpc_family_.Add(labels, kLatencyBuckets)},
+  };
+  auto const it = replicas_.entries.try_emplace(std::move(key), handles).first;
+  return ReplicaRegistration{this, it->first, handles};
+}
+
+auto PrometheusMetrics::AddReplicaDatabase(uint64_t entry_id, std::string_view instance_name)
+    -> ReplicaDatabaseRegistration {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto key = std::pair{entry_id, std::string{instance_name}};
+  if (auto const it = replicas_.databases.find(key); it != replicas_.databases.end()) {
+    auto registration = ReplicaDatabaseRegistration{this, std::move(key), it->second.handles};
+    ++it->second.registrations;
+    return registration;
+  }
+  prometheus::Labels const labels{{kEntryLabel, std::to_string(entry_id)}, {"mg_instance", std::string{instance_name}}};
+  auto const handles = ReplicaDatabaseMetricHandles{
+      .replica_recovery_success = {&replica_recovery_success_family_.Add(labels)},
+      .replica_recovery_fail = {&replica_recovery_fail_family_.Add(labels)},
+      .replica_recovery_skip = {&replica_recovery_skip_family_.Add(labels)},
+  };
+  auto const it = replicas_.databases.try_emplace(std::move(key), handles).first;
+  return ReplicaDatabaseRegistration{this, it->first, handles};
+}
+
+auto PrometheusMetrics::AddInstance(std::string_view instance_name) -> InstanceRegistration {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto key = std::string{instance_name};
+  if (auto const it = replicas_.instances.find(key); it != replicas_.instances.end()) {
+    auto registration = InstanceRegistration{this, std::move(key), it->second.handles};
+    ++it->second.registrations;
+    return registration;
+  }
+  prometheus::Labels const labels{{"mg_instance", std::string{instance_name}}};
+  auto const handles = InstanceMetricHandles{
+      .state_check_rpc_seconds = {&state_check_rpc_histogram_family_.Add(labels, kLatencyBuckets)},
+  };
+  auto const it = replicas_.instances.try_emplace(std::move(key), handles).first;
+  return InstanceRegistration{this, it->first, handles};
+}
+
+void PrometheusMetrics::Release(std::string const &instance_name, ReplicaMetricHandles const &h) {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto const it = replicas_.entries.find(instance_name);
+  DMG_ASSERT(it != replicas_.entries.end(), "Releasing replica {} that holds no registration", instance_name);
+  if (--it->second.registrations > 0) return;
+
+  for (auto const [index, member] : rv::enumerate(kReplicaHistograms)) {
+    Accumulate(replicas_.released_histograms[static_cast<std::size_t>(index)], (h.*member).Collect().histogram);
+  }
+  start_txn_replication_family_.Remove(h.start_txn_replication_seconds.get());
+  finalize_txn_replication_family_.Remove(h.finalize_txn_replication_seconds.get());
+  replica_stream_family_.Remove(h.replica_stream_seconds.get());
+  prepare_commit_rpc_family_.Remove(h.prepare_commit_rpc_seconds.get());
+  heartbeat_rpc_family_.Remove(h.heartbeat_rpc_seconds.get());
+  snapshot_rpc_family_.Remove(h.snapshot_rpc_seconds.get());
+  current_wal_rpc_family_.Remove(h.current_wal_rpc_seconds.get());
+  wal_files_rpc_family_.Remove(h.wal_files_rpc_seconds.get());
+  frequent_heartbeat_rpc_family_.Remove(h.frequent_heartbeat_rpc_seconds.get());
+  system_recovery_rpc_family_.Remove(h.system_recovery_rpc_seconds.get());
+  replicas_.entries.erase(it);
+}
+
+void PrometheusMetrics::Release(std::pair<uint64_t, std::string> const &key, ReplicaDatabaseMetricHandles const &h) {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto const it = replicas_.databases.find(key);
+  DMG_ASSERT(it != replicas_.databases.end(), "Releasing replica {} that holds no registration", key.second);
+  if (--it->second.registrations > 0) return;
+
+  replicas_.released_recoveries.Add(h);
+  replica_recovery_success_family_.Remove(h.replica_recovery_success.get());
+  replica_recovery_fail_family_.Remove(h.replica_recovery_fail.get());
+  replica_recovery_skip_family_.Remove(h.replica_recovery_skip.get());
+  replicas_.databases.erase(it);
+}
+
+void PrometheusMetrics::Release(std::string const &instance_name, InstanceMetricHandles const &h) {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto const it = replicas_.instances.find(instance_name);
+  DMG_ASSERT(it != replicas_.instances.end(), "Releasing instance {} that holds no registration", instance_name);
+  if (--it->second.registrations > 0) return;
+
+  Accumulate(replicas_.released_state_checks, h.state_check_rpc_seconds.Collect().histogram);
+  state_check_rpc_histogram_family_.Remove(h.state_check_rpc_seconds.get());
+  replicas_.instances.erase(it);
+}
+
+auto PrometheusMetrics::StateCheckHistograms() const -> std::vector<prometheus::ClientMetric::Histogram> {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto histograms =
+      replicas_.instances | rv::values |
+      rv::transform([](auto const &entry) { return entry.handles.state_check_rpc_seconds.Collect().histogram; }) |
+      r::to<std::vector>();
+  if (!replicas_.released_state_checks.bucket.empty()) histograms.push_back(replicas_.released_state_checks);
+  return histograms;
+}
+
+auto PrometheusMetrics::ReplicaHistograms(HistogramHandle ReplicaMetricHandles::*member) const
+    -> std::vector<prometheus::ClientMetric::Histogram> {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto histograms = replicas_.entries | rv::values |
+                    rv::transform([member](auto const &entry) { return (entry.handles.*member).Collect().histogram; }) |
+                    r::to<std::vector>();
+  auto const index = static_cast<std::size_t>(r::find(kReplicaHistograms, member) - kReplicaHistograms.begin());
+  if (auto const it = replicas_.released_histograms.find(index); it != replicas_.released_histograms.end()) {
+    histograms.push_back(it->second);
+  }
+  return histograms;
+}
+
+auto PrometheusMetrics::ReplicaRecoveries() const -> RecoveryTotals {
+  std::scoped_lock const lock{replicas_.mutex};
+  auto totals = replicas_.released_recoveries;
+  for (auto const &entry : replicas_.databases | rv::values) totals.Add(entry.handles);
+  return totals;
 }
 
 void PrometheusMetrics::Registration::Rebind(utils::UUID const &new_uuid) {
@@ -1457,6 +1654,9 @@ void PrometheusMetrics::RemoveHandlesFromFamilies(DatabaseMetricHandles const &h
   snapshot_recovery_latency_family_.Remove(h.snapshot_recovery_latency_seconds.get());
   gc_latency_family_.Remove(h.gc_latency_seconds.get());
   gc_skiplist_cleanup_latency_family_.Remove(h.gc_skiplist_cleanup_latency_seconds.get());
+  transaction_begin_family_.Remove(h.transaction_begin_seconds.get());
+  commit_lock_wait_family_.Remove(h.commit_lock_wait_seconds.get());
+  commit_family_.Remove(h.commit_seconds.get());
   gc_index_sweeps_family_.Remove(h.gc_index_sweeps.get());
 }
 
@@ -1569,6 +1769,10 @@ void PrometheusMetrics::UpdateGauges() {
     worker_queue_length_->Set(static_cast<double>(pool.queued));
   }
 
+  if (replication_health_resolver_) {
+    if (auto const health = replication_health_resolver_()) UpdateReplicationGauges(*health);
+  }
+
 #ifdef MG_ENTERPRISE
   // The resolver returns nullopt on a data instance, so Raft series exist only on coordinators.
   auto const raft = raft_status_resolver_ ? raft_status_resolver_() : std::nullopt;
@@ -1649,6 +1853,52 @@ void PrometheusMetrics::UpdateGauges() {
         ->Set(static_cast<double>(inst.last_succ_resp_ms) / 1000.0);
   }
 #endif
+}
+
+void PrometheusMetrics::UpdateReplicationGauges(ReplicationHealth const &health) {
+  main_role_.Set(health.is_main ? 1.0 : 0.0);
+  replica_role_.Set(health.is_main ? 0.0 : 1.0);
+  accepts_writes_.Set(health.writeable ? 1.0 : 0.0);
+  registered_replicas_.Set(static_cast<double>(health.registered_replicas));
+
+  auto const reported = health.replicas | rv::transform([](auto const &replica) {
+                          return std::tuple{replica.replica, replica.database, std::string{replica.mode}};
+                        }) |
+                        r::to<std::set>();
+
+  std::scoped_lock const lock{replica_gauges_.mutex};
+  auto &entries = replica_gauges_.entries;
+  for (auto it = entries.begin(); it != entries.end();) {
+    if (reported.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    for (auto *gauge : it->second.states) replica_state_family_.Remove(gauge);
+    replica_txns_behind_family_.Remove(it->second.txns_behind);
+    it = entries.erase(it);
+  }
+
+  for (auto const &replica : health.replicas) {
+    auto key = std::tuple{replica.replica, replica.database, std::string{replica.mode}};
+    auto it = entries.find(key);
+    if (it == entries.end()) {
+      prometheus::Labels const labels{
+          {"mg_instance", replica.replica}, {"database", replica.database}, {"mode", std::string{replica.mode}}};
+      ReplicaGauges gauges{.states = replica.states | rv::keys | rv::transform([&](auto const state) {
+                                       auto state_labels = labels;
+                                       state_labels.emplace("state", state);
+                                       return &replica_state_family_.Add(state_labels);
+                                     }) |
+                                     r::to<std::vector>(),
+                           .txns_behind = &replica_txns_behind_family_.Add(labels)};
+      it = entries.emplace(std::move(key), std::move(gauges)).first;
+    }
+    auto const &gauges = it->second;
+    if (replica.state_known) {
+      for (auto const &[gauge, state] : rv::zip(gauges.states, replica.states)) gauge->Set(state.second ? 1.0 : 0.0);
+    }
+    gauges.txns_behind->Set(static_cast<double>(replica.txns_behind));
+  }
 }
 
 uint64_t PrometheusMetrics::UpdateAndGetPeakMemoryRes(uint64_t const current) const {
@@ -1984,6 +2234,9 @@ std::expected<std::vector<MetricInfo>, std::string> PrometheusMetrics::GetDbMetr
                    .metric_type = "Counter",
                    .value = h.replication_failures.Total(static_cast<ReplicationFailureOutcome>(index))});
   }
+  AppendHistogramPercentiles(out, "TransactionBeginLatency", "Transaction", *h.transaction_begin_seconds.get());
+  AppendHistogramPercentiles(out, "CommitLockWaitLatency", "Transaction", *h.commit_lock_wait_seconds.get());
+  AppendHistogramPercentiles(out, "CommitLatency", "Transaction", *h.commit_seconds.get());
 
   // QueryType
   out.push_back({"ReadQuery", "QueryType", "Counter", static_cast<int64_t>(h.read_query.Value())});
@@ -2491,18 +2744,15 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfo() const {
                  "HighAvailability",
                  "Counter",
                  static_cast<int64_t>(global.remove_coord_instance->Value())});
-  out.push_back({"ReplicaRecoverySuccess",
-                 "HighAvailability",
-                 "Counter",
-                 static_cast<int64_t>(global.replica_recovery_success->Value())});
-  out.push_back({"ReplicaRecoveryFail",
-                 "HighAvailability",
-                 "Counter",
-                 static_cast<int64_t>(global.replica_recovery_fail->Value())});
-  out.push_back({"ReplicaRecoverySkip",
-                 "HighAvailability",
-                 "Counter",
-                 static_cast<int64_t>(global.replica_recovery_skip->Value())});
+  auto const recoveries = ReplicaRecoveries();
+  out.push_back({.name = "ReplicaRecoverySuccess",
+                 .type = "HighAvailability",
+                 .metric_type = "Counter",
+                 .value = recoveries.success});
+  out.push_back(
+      {.name = "ReplicaRecoveryFail", .type = "HighAvailability", .metric_type = "Counter", .value = recoveries.fail});
+  out.push_back(
+      {.name = "ReplicaRecoverySkip", .type = "HighAvailability", .metric_type = "Counter", .value = recoveries.skip});
   out.push_back({"StateCheckRpcSuccess",
                  "HighAvailability",
                  "Counter",
@@ -2572,27 +2822,46 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfo() const {
   AppendHistogramPercentiles(
       out, "ChooseMostUpToDateInstance", "HighAvailability", *global.choose_most_up_to_date_instance_seconds);
   AppendHistogramPercentiles(out, "SocketConnect", "HighAvailability", *global.socket_connect_seconds);
-  AppendHistogramPercentiles(out, "ReplicaStream", "HighAvailability", *global.replica_stream_seconds);
+  AppendMergedHistogramPercentiles(
+      out, "ReplicaStream", "HighAvailability", ReplicaHistograms(&ReplicaMetricHandles::replica_stream_seconds));
   AppendHistogramPercentiles(out, "DataFailover", "HighAvailability", *global.data_failover_seconds);
-  AppendHistogramPercentiles(out, "StartTxnReplication", "HighAvailability", *global.start_txn_replication_seconds);
-  AppendHistogramPercentiles(
-      out, "FinalizeTxnReplication", "HighAvailability", *global.finalize_txn_replication_seconds);
+  AppendMergedHistogramPercentiles(out,
+                                   "StartTxnReplication",
+                                   "HighAvailability",
+                                   ReplicaHistograms(&ReplicaMetricHandles::start_txn_replication_seconds));
+  AppendMergedHistogramPercentiles(out,
+                                   "FinalizeTxnReplication",
+                                   "HighAvailability",
+                                   ReplicaHistograms(&ReplicaMetricHandles::finalize_txn_replication_seconds));
   AppendHistogramPercentiles(out, "PromoteToMainRpc", "HighAvailability", *global.promote_to_main_rpc_seconds);
   AppendHistogramPercentiles(
       out, "DemoteMainToReplicaRpc", "HighAvailability", *global.demote_main_to_replica_rpc_seconds);
   AppendHistogramPercentiles(
       out, "RegisterReplicaOnMainRpc", "HighAvailability", *global.register_replica_on_main_rpc_seconds);
   AppendHistogramPercentiles(out, "UnregisterReplicaRpc", "HighAvailability", *global.unregister_replica_rpc_seconds);
-  AppendHistogramPercentiles(out, "StateCheckRpc", "HighAvailability", *global.state_check_rpc_seconds);
+  AppendMergedHistogramPercentiles(out, "StateCheckRpc", "HighAvailability", StateCheckHistograms());
   AppendHistogramPercentiles(
       out, "GetDatabaseHistoriesRpc", "HighAvailability", *global.get_database_histories_rpc_seconds);
-  AppendHistogramPercentiles(out, "HeartbeatRpc", "HighAvailability", *global.heartbeat_rpc_seconds);
-  AppendHistogramPercentiles(out, "PrepareCommitRpc", "HighAvailability", *global.prepare_commit_rpc_seconds);
-  AppendHistogramPercentiles(out, "SnapshotRpc", "HighAvailability", *global.snapshot_rpc_seconds);
-  AppendHistogramPercentiles(out, "CurrentWalRpc", "HighAvailability", *global.current_wal_rpc_seconds);
-  AppendHistogramPercentiles(out, "WalFilesRpc", "HighAvailability", *global.wal_files_rpc_seconds);
-  AppendHistogramPercentiles(out, "FrequentHeartbeatRpc", "HighAvailability", *global.frequent_heartbeat_rpc_seconds);
-  AppendHistogramPercentiles(out, "SystemRecoveryRpc", "HighAvailability", *global.system_recovery_rpc_seconds);
+  AppendMergedHistogramPercentiles(
+      out, "HeartbeatRpc", "HighAvailability", ReplicaHistograms(&ReplicaMetricHandles::heartbeat_rpc_seconds));
+  AppendMergedHistogramPercentiles(out,
+                                   "PrepareCommitRpc",
+                                   "HighAvailability",
+                                   ReplicaHistograms(&ReplicaMetricHandles::prepare_commit_rpc_seconds));
+  AppendMergedHistogramPercentiles(
+      out, "SnapshotRpc", "HighAvailability", ReplicaHistograms(&ReplicaMetricHandles::snapshot_rpc_seconds));
+  AppendMergedHistogramPercentiles(
+      out, "CurrentWalRpc", "HighAvailability", ReplicaHistograms(&ReplicaMetricHandles::current_wal_rpc_seconds));
+  AppendMergedHistogramPercentiles(
+      out, "WalFilesRpc", "HighAvailability", ReplicaHistograms(&ReplicaMetricHandles::wal_files_rpc_seconds));
+  AppendMergedHistogramPercentiles(out,
+                                   "FrequentHeartbeatRpc",
+                                   "HighAvailability",
+                                   ReplicaHistograms(&ReplicaMetricHandles::frequent_heartbeat_rpc_seconds));
+  AppendMergedHistogramPercentiles(out,
+                                   "SystemRecoveryRpc",
+                                   "HighAvailability",
+                                   ReplicaHistograms(&ReplicaMetricHandles::system_recovery_rpc_seconds));
   AppendHistogramPercentiles(
       out, "UpdateDataInstanceConfigRpc", "HighAvailability", *global.update_data_instance_config_rpc_seconds);
   AppendHistogramPercentiles(out, "GetHistories", "HighAvailability", *global.get_histories_seconds);
@@ -2800,6 +3069,7 @@ nlohmann::json PrometheusMetrics::GetTelemetryCounters() const {
   active_ssl_v += static_cast<int64_t>(global.active_ssl_sessions->Value());
   active_ws_v += static_cast<int64_t>(global.active_websocket_sessions->Value());
   bolt_messages_v += static_cast<int64_t>(global.bolt_messages->Value());
+  auto const recoveries = ReplicaRecoveries();
 
   // clang-format off
   return {
@@ -2905,9 +3175,9 @@ nlohmann::json PrometheusMetrics::GetTelemetryCounters() const {
     {"DemoteInstance", static_cast<int64_t>(global.demote_instance->Value())},
     {"UnregisterReplInstance", static_cast<int64_t>(global.unregister_repl_instance->Value())},
     {"RemoveCoordInstance", static_cast<int64_t>(global.remove_coord_instance->Value())},
-    {"ReplicaRecoverySuccess", static_cast<int64_t>(global.replica_recovery_success->Value())},
-    {"ReplicaRecoveryFail", static_cast<int64_t>(global.replica_recovery_fail->Value())},
-    {"ReplicaRecoverySkip", static_cast<int64_t>(global.replica_recovery_skip->Value())},
+    {"ReplicaRecoverySuccess", recoveries.success},
+    {"ReplicaRecoveryFail", recoveries.fail},
+    {"ReplicaRecoverySkip", recoveries.skip},
     {"StateCheckRpcSuccess", static_cast<int64_t>(global.state_check_rpc_success->Value())},
     {"StateCheckRpcFail", static_cast<int64_t>(global.state_check_rpc_fail->Value())},
     {"UnregisterReplicaRpcSuccess", static_cast<int64_t>(global.unregister_replica_rpc_success->Value())},

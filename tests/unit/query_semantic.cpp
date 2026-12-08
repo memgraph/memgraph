@@ -20,15 +20,17 @@
 #include <variant>
 #include <vector>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
 #include "query/exceptions.hpp"
 #include "query/frontend/ast/ast.hpp"
+#include "query/frontend/ast/cypher_main_visitor.hpp"
+#include "query/frontend/opencypher/parser.hpp"
 #include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
+#include "query/parameters.hpp"
 #include "query/plan/preprocess.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 #include "query_common.hpp"
@@ -38,21 +40,16 @@ using namespace memgraph::query;
 template <typename StorageType>
 class TestSymbolGenerator : public ::testing::Test {
  protected:
-  const std::string testSuite = "query_semantic";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   AstStorage storage;
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(TestSymbolGenerator, StorageTypes);
 
 TYPED_TEST(TestSymbolGenerator, MatchNodeReturn) {
@@ -418,8 +415,8 @@ TYPED_TEST(TestSymbolGenerator, MatchWithCreate) {
   EXPECT_EQ(n.type(), Symbol::Type::VERTEX);
   auto m = symbol_table.at(*node_2->identifier_);
   EXPECT_NE(n, m);
-  // Currently we don't infer expression types, so we lost true type of 'm'.
-  EXPECT_EQ(m.type(), Symbol::Type::ANY);
+  // The clause projects an identifier, so what it binds holds what that identifier held.
+  EXPECT_EQ(m.type(), Symbol::Type::VERTEX);
   EXPECT_EQ(m, symbol_table.at(*node_3->identifier_));
 }
 
@@ -1430,6 +1427,15 @@ void ExpectSemanticError(CypherQuery *query, std::string_view message,
     EXPECT_EQ(std::string_view{e.what()}, message);
   }
 }
+
+CypherQuery *ParseCypherQuery(AstStorage &storage, const std::string &text) {
+  ::frontend::opencypher::Parser parser{text};
+  Parameters parameters;
+  memgraph::query::frontend::CypherMainVisitor visitor{
+      memgraph::query::frontend::ParsingContext{}, &storage, &parameters};
+  visitor.visit(parser.tree());
+  return memgraph::utils::Downcast<CypherQuery>(visitor.query());
+}
 }  // namespace
 
 TYPED_TEST(TestSymbolGenerator, ConditionalCallBranchesMustAgree) {
@@ -1492,6 +1498,18 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateSeesOnlyImports) {
               {"n"}),
           RETURN("x"))),
       "Unbounded variables are not allowed in EXISTS!");
+}
+
+TYPED_TEST(TestSymbolGenerator, StandaloneOrderByRefusesAggregation) {
+  ExpectSemanticError(ParseCypherQuery(this->storage, "UNWIND [1] AS a ORDER BY count(*) RETURN a"),
+                      "Aggregation functions are only allowed in WITH and RETURN.");
+}
+
+TYPED_TEST(TestSymbolGenerator, StandaloneOrderByCannotReadDroppedVariable) {
+  ExpectSemanticError(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b WHERE b > 0 ORDER BY a RETURN b"),
+                      "Unbound variable: a.");
+  // A WITH's own ORDER BY may read the variable the projection renames.
+  EXPECT_NO_THROW(MakeSymbolTable(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b ORDER BY a RETURN b")));
 }
 
 TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateKeepsPredefinedIdentifierInside) {
@@ -2633,6 +2651,48 @@ TYPED_TEST(TestSymbolGenerator, MatchingALabelNamedByAnExpressionNamesTheRule) {
     const std::string message{e.what()};
     EXPECT_NE(message.find("can only be written by CREATE"), std::string::npos) << message;
     EXPECT_NE(message.find("backticks"), std::string::npos) << message;
+  }
+}
+
+// A clause projecting an identifier binds a new symbol to exactly the value the old one held, so
+// whatever the old symbol was known to hold the new one holds too. Anything else keeps the type it
+// always had, which says only that nothing is known about it.
+TYPED_TEST(TestSymbolGenerator, ProjectingAnIdentifierKeepsWhatItWasKnownToHold) {
+  {
+    // MATCH (n) WITH n RETURN n
+    auto *projected = NEXPR("n", IDENT("n"));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH(projected), RETURN("n")));
+    auto symbol_table = MakeSymbolTable(query);
+    EXPECT_EQ(symbol_table.at(*projected).type(), Symbol::Type::VERTEX);
+  }
+  {
+    // MATCH (n) WITH n AS y RETURN y
+    auto *renamed = NEXPR("y", IDENT("n"));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH(renamed), RETURN("y")));
+    auto symbol_table = MakeSymbolTable(query);
+    EXPECT_EQ(symbol_table.at(*renamed).type(), Symbol::Type::VERTEX);
+  }
+  {
+    // MATCH ()-[r]->() WITH r AS e RETURN e
+    auto *renamed = NEXPR("e", IDENT("r"));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"), EDGE("r"), NODE("b"))), WITH(renamed), RETURN("e")));
+    auto symbol_table = MakeSymbolTable(query);
+    EXPECT_EQ(symbol_table.at(*renamed).type(), Symbol::Type::EDGE);
+  }
+  {
+    // Two clauses deep, so the type carries through a chain rather than one step.
+    auto *once = NEXPR("y", IDENT("n"));
+    auto *twice = NEXPR("z", IDENT("y"));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH(once), WITH(twice), RETURN("z")));
+    auto symbol_table = MakeSymbolTable(query);
+    EXPECT_EQ(symbol_table.at(*twice).type(), Symbol::Type::VERTEX);
+  }
+  {
+    // Not an identifier, so nothing is known about what it holds.
+    auto *computed = NEXPR("c", LITERAL(1));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH(computed), RETURN("c")));
+    auto symbol_table = MakeSymbolTable(query);
+    EXPECT_EQ(symbol_table.at(*computed).type(), Symbol::Type::ANY);
   }
 }
 

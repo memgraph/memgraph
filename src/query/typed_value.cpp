@@ -1436,12 +1436,12 @@ TypedValue &TypedValue::operator=(const TypedValue &other) {
       }
       return *this;
     }
-    // destroy + construct
-    auto alloc = alloc_;
-    alloc_trait::destroy(alloc, this);
-    alloc_trait::construct(alloc, std::launder(this), other);
+    // The copy is made in this value's allocator before this value is destroyed, so a copy that throws (e.g. on
+    // the memory limit) leaves this value intact. Moving the copy in shares the allocator and cannot throw.
+    TypedValue copy(other, alloc_);
+    std::destroy_at(this);
     // NOLINTNEXTLINE(cppcoreguidelines-c-copy-assignment-signature,misc-unconventional-assign-operator)
-    return *std::launder(this);
+    return *std::construct_at(std::launder(this), std::move(copy));
   }
   return *this;
 }
@@ -1554,11 +1554,15 @@ TypedValue &TypedValue::MoveAssignComplex(TypedValue &&other) {
 
       return *this;
     }
-    // destroy + construct
-    auto orig_mem = alloc_;
+    // The replacement is taken from the source before this value is destroyed, for two reasons. The source can
+    // be held within this value, as an element of its list is, and destroying this value first would leave the
+    // source released and read after its owner. And across allocators the value is copied rather than moved,
+    // which can throw (e.g. on the memory limit), and a failure then leaves this value intact. Within one
+    // allocator the replacement only takes ownership, so moving it in cannot throw.
+    TypedValue moved(std::move(other), alloc_);
     std::destroy_at(this);
     // NOLINTNEXTLINE(cppcoreguidelines-c-copy-assignment-signature,misc-unconventional-assign-operator)
-    return *std::construct_at(std::launder(this), std::move(other), orig_mem);
+    return *std::construct_at(std::launder(this), std::move(moved));
   }
   return *this;
 }

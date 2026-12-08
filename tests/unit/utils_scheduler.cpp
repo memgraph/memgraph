@@ -501,6 +501,47 @@ TEST(Scheduler, CronThatNeverMatchesHasNoNextExecution) {
   EXPECT_FALSE(next.has_value());
 }
 
+TEST(Scheduler, CronAsPeriodSpreadsADaysFiresEvenlyFromTheNextFire) {
+  using namespace std::chrono_literals;
+  auto const now = std::chrono::system_clock::now();
+  auto const expect = [now](std::string const &cron, std::chrono::milliseconds gap) {
+    memgraph::utils::Scheduler scheduler;
+    scheduler.SetInterval(cron);
+    EXPECT_EQ(memgraph::utils::SchedulerInterval{cron}.AsPeriod(now),
+              (memgraph::utils::SchedulerInterval{gap, scheduler.NextExecution(now)}))
+        << cron;
+  };
+  expect("*/1 * * * * *", 1s);
+  expect("0,59 * * * * *", 30s);
+  expect("0,30 45 * * * *", 30min);
+  expect("* * 15 * * *", 24s);
+  expect("0 */15 9-17 * * 1-5", 40min);
+  expect("0 0 9,17 * * *", 12h);
+  expect("0 0 2 * * *", 24h);
+  expect("0 0 3 * * 0", 24h);
+  expect("0 0 0 1 * *", 24h);
+}
+
+TEST(Scheduler, CronThatNeverMatchesHasNoPeriod) {
+  EXPECT_FALSE(memgraph::utils::SchedulerInterval{"0 0 0 30 2 *"}.AsPeriod(std::chrono::system_clock::now()));
+}
+
+TEST(Scheduler, NextDueIsTheFirstWholePeriodFromStartThatIsNotBeforeNow) {
+  using namespace std::chrono_literals;
+  auto const start = std::chrono::system_clock::time_point{} + 1000s;
+  EXPECT_EQ(memgraph::utils::NextDue(start, 10s, start - 1s), start);
+  EXPECT_EQ(memgraph::utils::NextDue(start, 10s, start), start);
+  EXPECT_EQ(memgraph::utils::NextDue(start, 10s, start + 30s), start + 30s);
+  EXPECT_EQ(memgraph::utils::NextDue(start, 10s, start + 31s), start + 40s);
+  EXPECT_EQ(memgraph::utils::NextDue(start, 1s, start + std::chrono::days{90} + 1ms),
+            start + std::chrono::days{90} + 1s);
+}
+
+TEST(Scheduler, PeriodAsPeriodIsUnchanged) {
+  memgraph::utils::SchedulerInterval const period{std::chrono::seconds{30}};
+  EXPECT_EQ(period.AsPeriod(std::chrono::system_clock::now()), period);
+}
+
 #endif
 
 TEST(Scheduler, SkipSlowExecutions) {

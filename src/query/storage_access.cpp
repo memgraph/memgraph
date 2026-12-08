@@ -37,13 +37,9 @@ StorageAccessRequirement IndexDdlAccess(bool creating, storage::StorageMode stor
             .mode_dependent = true,
             .isolation_override = storage::IsolationLevel::SNAPSHOT_ISOLATION};
   }
-  if (storage_mode == storage::StorageMode::IN_MEMORY_ANALYTICAL) {
-    // Read-only either way, so reads run alongside: creation needs writers out for the whole
-    // population (see DowngradeToReadIfValid), and a drop is held to the same access.
-    return {.access = kReadOnly, .mode_dependent = true};
-  }
-  // ON_DISK_TRANSACTIONAL requires unique access.
-  return {.access = kUnique, .mode_dependent = true};
+  // Analytical mode: read-only either way, so reads run alongside. Creation needs writers out for
+  // the whole population (see DowngradeToReadIfValid), and a drop is held to the same access.
+  return {.access = kReadOnly, .mode_dependent = true};
 }
 
 }  // namespace
@@ -78,9 +74,8 @@ StorageAccessRequirement RequiredStorageAccess(Query const &query, std::optional
                                                 ModeOrThrow(storage_mode, "Database required for index query."));
                         },
                         [storage_mode](ConstraintDdl) -> StorageAccessRequirement {
-                          auto const mode = ModeOrThrow(storage_mode, "Database required for constraint query.");
-                          return {.access = mode == storage::StorageMode::ON_DISK_TRANSACTIONAL ? kUnique : kReadOnly,
-                                  .mode_dependent = true};
+                          ModeOrThrow(storage_mode, "Database required for constraint query.");
+                          return {.access = kReadOnly, .mode_dependent = true};
                         },
                     },
                     query.Traits().access);

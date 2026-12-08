@@ -71,6 +71,8 @@ class ExpandedEdges {
 
   auto operator[](std::size_t index) const -> EdgeAccessor { return At(index); }
 
+  auto IsCycleAt(std::size_t index) const -> bool { return storage_edges_.IsCycleAt(index); }
+
   /// Worth calling, over walking the expansion, only where visiting an edge waits on memory: an
   /// edge is built as it is looked at, so collecting first lets several of those waits be
   /// outstanding at once. `out` keeps its capacity.

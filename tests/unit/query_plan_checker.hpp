@@ -12,6 +12,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <climits>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -82,7 +83,7 @@ class Checker {
 /// Container type alias for a list of type-erased checkers
 using Checkers = std::vector<Checker>;
 
-class PlanChecker : public virtual HierarchicalLogicalOperatorVisitor {
+class PlanChecker final : public HierarchicalLogicalOperatorVisitor {
  public:
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
@@ -129,7 +130,7 @@ class PlanChecker : public virtual HierarchicalLogicalOperatorVisitor {
   PRE_VISIT(ConstructNamedPath);
   PRE_VISIT(EmptyResult);
   PRE_VISIT(Produce);
-  PRE_VISIT(CacheProperties);
+  PRE_VISIT(PrefetchProperties);
   PRE_VISIT(SetProperty);
   PRE_VISIT(SetProperties);
   PRE_VISIT(SetLabels);
@@ -343,20 +344,38 @@ class ExpectScanAllById : public OpChecker<ScanAllById> {
   bool expects_string_id_;
 };
 
-class ExpectCacheProperties : public OpChecker<CacheProperties> {
+class ExpectPrefetchProperties : public OpChecker<PrefetchProperties> {
  public:
-  ExpectCacheProperties(std::string input_symbol_name, size_t cached_count)
-      : input_symbol_name_(std::move(input_symbol_name)), cached_count_(cached_count) {}
+  ExpectPrefetchProperties(std::string input_symbol_name, size_t prefetched_count)
+      : per_record_{{std::move(input_symbol_name), prefetched_count}} {}
 
-  void ExpectOp(CacheProperties &op, const SymbolTable &) override {
-    ASSERT_EQ(op.groups_.size(), 1U) << "this expectation names one symbol";
-    EXPECT_EQ(op.groups_.front().input_symbol().name(), input_symbol_name_);
-    EXPECT_EQ(op.groups_.front().properties().size(), cached_count_);
+  /// One pass may read several symbols, each with its own properties, in the order they were met.
+  explicit ExpectPrefetchProperties(std::vector<std::pair<std::string, size_t>> per_record)
+      : per_record_(std::move(per_record)) {}
+
+  /// Which properties one symbol's pass reads, for a test that a pass of the same size reading
+  /// other properties would otherwise satisfy. Unordered, since a pass settles its read order from
+  /// the properties rather than from the lookups it was built from.
+  ExpectPrefetchProperties(std::string input_symbol_name, std::vector<storage::PropertyId> properties)
+      : per_record_{{std::move(input_symbol_name), properties.size()}}, exactly_{std::move(properties)} {}
+
+  void ExpectOp(PrefetchProperties &op, const SymbolTable &) override {
+    ASSERT_EQ(op.per_record_.size(), per_record_.size());
+    for (size_t at = 0; at != per_record_.size(); ++at) {
+      EXPECT_EQ(op.per_record_[at].input_symbol().name(), per_record_[at].first);
+      EXPECT_EQ(op.per_record_[at].properties().size(), per_record_[at].second);
+    }
+
+    if (!exactly_) return;
+    ASSERT_EQ(op.per_record_.size(), 1U) << "the properties are named for one symbol";
+    auto read = std::vector<storage::PropertyId>{};
+    for (auto const &prefetched : op.per_record_[0].properties()) read.push_back(prefetched.property_id);
+    EXPECT_THAT(read, ::testing::UnorderedElementsAreArray(*exactly_));
   }
 
  private:
-  std::string input_symbol_name_;
-  size_t cached_count_;
+  std::vector<std::pair<std::string, size_t>> per_record_;
+  std::optional<std::vector<storage::PropertyId>> exactly_;
 };
 
 using ExpectExpand = OpChecker<Expand>;

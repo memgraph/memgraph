@@ -19,8 +19,7 @@
 #include <map>
 #include <thread>
 
-#include "disk_test_utils.hpp"
-#include "storage/v2/disk/storage.hpp"
+#include "dbms/constants.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
@@ -37,24 +36,18 @@ template <typename StorageType>
 class StorageV2Test : public testing::Test {
  public:
   StorageV2Test() {
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     config_.track_label_counts = true;
     store = std::make_unique<StorageType>(config_);
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    store.reset(nullptr);
-  }
+  void TearDown() override { store.reset(nullptr); }
 
-  const std::string testSuite = "storage_v2";
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> store;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(StorageV2Test, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -3162,8 +3155,7 @@ TEST(StorageAccessRaceTest, ReadsModeAndIsolationWithoutRacingTheWriter) {
 }
 
 // InMemoryStorage::TryAccess: acquire an accessor if main_lock_ admits it right now, or return
-// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's alone; DiskStorage has no
-// probe rather than a probe that always fails.
+// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's own entry point.
 class StorageTryAccessTest : public ::testing::Test {
  protected:
   memgraph::storage::InMemoryStorage store{memgraph::storage::Config{
@@ -3284,6 +3276,46 @@ TEST_F(StorageTryAccessTest, ReadOnlyHeldBlocksNewWrite) {
   auto write_acc = store.TryAccess(WRITE);
   ASSERT_NE(write_acc, nullptr);
   EXPECT_NO_THROW(write_acc->Abort());
+}
+
+// A thread that holds main_lock_ and needs a second transaction borrows its hold. Taking a second
+// hold would wait behind a pending UNIQUE, and that UNIQUE waits for the first hold.
+TEST_F(StorageTryAccessTest, BorrowedHoldDoesNotWaitBehindAPendingUnique) {
+  using namespace memgraph::storage;
+
+  auto lender = store.Access(WRITE);
+  ASSERT_TRUE(lender->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+
+  std::atomic<bool> unique_acquired{false};
+  std::jthread unique_taker{[&] {
+    auto unique = store.UniqueAccess();
+    unique_acquired = true;
+    unique->Abort();
+  }};
+  // A pending UNIQUE refuses new shared holds even where the held ones would admit them.
+  for (auto probe = store.TryAccess(WRITE); probe != nullptr; probe = store.TryAccess(WRITE)) {
+    probe->Abort();
+    probe.reset();
+    std::this_thread::yield();
+  }
+
+  {
+    auto borrower = lender->BorrowHold();
+    EXPECT_EQ(lender->type(), NO_ACCESS);
+    EXPECT_EQ(borrower->type(), WRITE);
+    borrower->CreateVertex();
+    ASSERT_TRUE(borrower->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  EXPECT_EQ(lender->type(), WRITE) << "the borrowed hold must come back to its lender";
+  EXPECT_FALSE(unique_acquired) << "the hold was never let go, so the UNIQUE must still be waiting";
+
+  lender.reset();
+  unique_taker.join();
+  EXPECT_TRUE(unique_acquired);
+
+  auto reader = store.Access(READ);
+  EXPECT_EQ(reader->ApproximateVertexCount(), 1) << "the borrower's transaction must have committed";
+  reader->Abort();
 }
 
 // In analytical mode an expansion is only ever the copy taken under the vertex's lock, with no

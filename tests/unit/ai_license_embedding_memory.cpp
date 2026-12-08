@@ -27,13 +27,14 @@
 #include <utility>
 #include <vector>
 
-#include "cache_properties_flag_guard.hpp"
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "flags/general.hpp"
 #include "interpreter_faker.hpp"
 #include "license/license.hpp"
 #include "memory/db_arena.hpp"
 #include "memory/global_memory_control.hpp"
+#include "prefetch_properties_flag_guard.hpp"
 #include "query/db_accessor.hpp"
 #include "query/embedding_reads.hpp"
 #include "query/exceptions.hpp"
@@ -75,9 +76,9 @@ memgraph::storage::Config MakeConfig(
     memgraph::storage::StorageMode mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
   memgraph::storage::Config config{};
   config.transaction.isolation_level = isolation;
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.salient.storage_mode = mode;
   config.durability.storage_directory = dir;
-  config.disk.main_storage_directory = dir / "disk";
   config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
   return config;
 }
@@ -259,7 +260,7 @@ TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_OrderByBoundedThroughInterpret
   QueryEnv env{data_dir_, "t7", kNumVerticesBig, kDimBig};
 
   const int64_t retained_bytes = static_cast<int64_t>(kNumVerticesBig) * kDimBig * sizeof(float);
-  // Headroom covers the O(N) VectorRef cache but not O(N*dim) materialization.
+  // Headroom covers the O(N) VectorRef handles but not O(N*dim) materialization.
   const int64_t headroom = 8 * kOneMiB;
   Stabilize(env.db.get());
   const int64_t limit = Graph() + headroom;
@@ -308,6 +309,34 @@ TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_OnePassLeavesTheEmbeddingARefe
       << "every row was ordered and counted without exceeding the AI graph cap";
 }
 
+// Every row's map is retained, so an embedding each row holds as a reference costs one reference and
+// an embedding each row materialises costs its floats, which the cap refuses.
+TEST_F(AiLicenseEmbeddingMemoryTest, Variant1Lazy_PropertiesAndValuesHoldAReferencePerRow) {
+  QueryEnv env{data_dir_, "t23", kNumVerticesBig, kDimBig};
+
+  const int64_t retained_bytes = static_cast<int64_t>(kNumVerticesBig) * kDimBig * sizeof(float);
+  const int64_t headroom = 8 * kOneMiB;
+  Stabilize(env.db.get());
+  const int64_t limit = Graph() + headroom;
+  ASSERT_GT(retained_bytes, headroom + 2 * kOneMiB)
+      << "materialising every embedding must exceed the cap, so a failure here is the cap and not slack";
+
+  memgraph::license::global_license_checker.EnableTesting(memgraph::license::LicenseType::AI_PLATFORM, limit);
+  memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler enabler;
+
+  // Both functions read every property of a record, so each is held under the same cap as the other.
+  for (const char *expr : {"properties(n)", "values(n)"}) {
+    SCOPED_TRACE(expr);
+    // Ordering on the record's id retains every row without reading an embedding to compare, and the
+    // limit keeps the ordering from being optimised away.
+    auto stream = env.faker.Interpret(std::string("MATCH (n) WITH ") + expr +
+                                      " AS held, id(n) AS i ORDER BY i LIMIT 1000000 RETURN count(held) AS c");
+    ASSERT_EQ(stream.GetResults().size(), 1u);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), kNumVerticesBig)
+        << "every row held what it read without exceeding the AI graph cap";
+  }
+}
+
 #endif  // USE_JEMALLOC
 
 // A pass answers what the lookups it replaced answered, embedding included, whichever plan runs.
@@ -327,11 +356,11 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDid) {
   };
 
   auto run = [&](bool pass, std::string_view alias) {
-    CachePropertiesFlagGuard const guard{pass};
+    PrefetchPropertiesFlagGuard const guard{pass};
     const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
     bool planned_a_pass = false;
     for (const auto &row : plan.GetResults()) {
-      if (std::string_view{row[0].ValueString()}.find("CacheProperties") != std::string_view::npos) {
+      if (std::string_view{row[0].ValueString()}.find("PrefetchProperties") != std::string_view::npos) {
         planned_a_pass = true;
       }
     }
@@ -392,7 +421,7 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_MaterializationIgnoresOtherTransacti
   EXPECT_FLOAT_EQ(ref.ReadVectorRef().front(), 0.5F);
 }
 
-// Write plans must stay eager (EvaluationContext::lazy_vector_refs): a lazy ref held across a rewrite/delete
+// Write plans must stay eager (EvaluationContext::compact_property_values): a lazy ref held across a rewrite/delete
 // would re-read storage and miss the original vector.
 TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WritePlansStayEager) {
   constexpr int kCount = 3;
@@ -706,6 +735,20 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_PropertiesAndValuesStayListIdentical
   }
 }
 
+// keys(n) names a record's properties, so a property whose value lives in a vector index is named
+// like any other. The name is all the function reads, which is what lets it read the record without
+// rebuilding an embedding it never returns.
+TEST_F(AiLicenseEmbeddingTest, KeysNamesAnIndexBackedProperty) {
+  QueryEnv env{data_dir_, "t22", 1, 8};
+  env.faker.Interpret("MATCH (n:Doc) SET n.title = 'a'");
+
+  auto stream = env.faker.Interpret("MATCH (n:Doc) UNWIND keys(n) AS k RETURN k ORDER BY k");
+
+  std::vector<std::string> named;
+  for (const auto &row : stream.GetResults()) named.push_back(row[0].ValueString());
+  EXPECT_EQ(named, (std::vector<std::string>{"emb", "title"}));
+}
+
 TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_EdgeEmbeddingReadsThroughIndex) {
   QueryEnv env{data_dir_, "t21", 1, 4};
   env.faker.Interpret(
@@ -747,11 +790,11 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_OnePassAnswersWhatTheLookupsDidForAn
   };
 
   auto run = [&](bool pass, std::string_view alias) {
-    CachePropertiesFlagGuard const guard{pass};
+    PrefetchPropertiesFlagGuard const guard{pass};
     const auto plan = env.faker.Interpret("EXPLAIN " + query(alias));
     bool planned_a_pass = false;
     for (const auto &row : plan.GetResults()) {
-      if (std::string_view{row[0].ValueString()}.find("CacheProperties") != std::string_view::npos) {
+      if (std::string_view{row[0].ValueString()}.find("PrefetchProperties") != std::string_view::npos) {
         planned_a_pass = true;
       }
     }

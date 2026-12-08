@@ -26,7 +26,6 @@
 #include "communication/result_stream_faker.hpp"
 #include "dbms/constants.hpp"
 #include "dbms/database.hpp"
-#include "disk_test_utils.hpp"
 #include "flags/experimental.hpp"
 #include "helpers/stub_property_fga_checker.hpp"
 #include "query/auth_checker.hpp"
@@ -40,7 +39,6 @@
 #include "query/trigger_context.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
@@ -411,19 +409,13 @@ void VerifyQueries(const std::vector<std::vector<memgraph::communication::bolt::
 template <typename StorageType>
 class DumpTest : public ::testing::Test {
  public:
-  const std::string testSuite = "query_dump";
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_query_dump_class"};
 
   memgraph::storage::Config config{
       [&]() {
         memgraph::storage::Config config{};
+        config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.disk = disk_test_utils::GenerateOnDiskConfig(testSuite).disk;
-          config.force_on_disk = true;
-          config.salient.storage_mode = memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL;
-        }
         return config;
       }()  // iile
   };
@@ -436,9 +428,7 @@ class DumpTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -458,12 +448,7 @@ class DumpTest : public ::testing::Test {
 #endif
   };
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
     if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
@@ -498,7 +483,7 @@ class DumpTest : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(DumpTest, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -846,10 +831,6 @@ TYPED_TEST(DumpTest, IndicesKeys) {
 }
 
 TYPED_TEST(DumpTest, CompositeIndicesKeys) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite indices not implemented for disk storage";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -886,10 +867,6 @@ TYPED_TEST(DumpTest, CompositeIndicesKeys) {
 }
 
 TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite/nested indices not implemented for disk storage";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -928,10 +905,6 @@ TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DumpTest, EdgeIndicesKeys) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Edge index not implemented for on-disk storage mode";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto u = CreateVertex(dba.get(), {}, {}, false);
@@ -985,10 +958,6 @@ TYPED_TEST(DumpTest, EdgeIndicesKeys) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DumpTest, VertexPropertyIndex) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vertex-property index not implemented for on-disk storage mode";
-  }
-
   auto const prop_id = this->db->storage()->NameToProperty("prop");
 
   {
@@ -1021,10 +990,6 @@ TYPED_TEST(DumpTest, VertexPropertyIndex) {
 }
 
 TYPED_TEST(DumpTest, PointIndices) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Point index not implemented for ondisk";
-  }
-
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
@@ -1074,10 +1039,6 @@ TYPED_TEST(DumpTest, VectorIndices) {
   static constexpr std::size_t capacity = 10;
   static constexpr uint16_t resize_coefficient = 2;
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
-
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
 
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
@@ -1169,10 +1130,6 @@ TYPED_TEST(DumpTest, VectorEdgeIndices) {
   static constexpr std::size_t capacity = 10;
   static constexpr uint16_t resize_coefficient = 2;
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
-
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
 
   {
     auto dba = this->db->Access(memgraph::storage::WRITE);
@@ -1342,10 +1299,6 @@ TYPED_TEST(DumpTest, FloatSpelling) {
 // Vector-index floats are narrowed to the index's scalar kind, so they are spelled at that
 // type's precision (non-finite after narrowing -> expression); point coordinates likewise.
 TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Vector index not implemented for ondisk";
-  }
-
   const auto property = this->db->storage()->NameToProperty("v");
   const auto label32 = this->db->storage()->NameToLabel("Vec32");
   const auto label16 = this->db->storage()->NameToLabel("Vec16");
@@ -1531,18 +1484,11 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   }
 
   memgraph::storage::Config config{};
+
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s1";
-  config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    config.disk = disk_test_utils::GenerateOnDiskConfig("query-dump-s1").disk;
-    config.force_on_disk = true;
-  }
-  auto clean_up_s1 = memgraph::utils::OnScopeExit{[&] {
-    if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs("query-dump-s1");
-    }
-    std::filesystem::remove_all(config.durability.storage_directory);
-  }};
+  auto clean_up_s1 =
+      memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state(
       ReplicationStateRootPath(config));
@@ -1551,9 +1497,7 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt) << "Failed to access db";
   auto &db_acc = *db_acc_opt;
-  ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+  ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
       << "Wrong storage mode!";
 
   memgraph::system::System system_state;
@@ -1740,18 +1684,10 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
 
   const auto &db_initial_state = GetState(this->db->storage());
   memgraph::storage::Config config{};
+  config.salient.name = memgraph::dbms::kDefaultDB;
   config.durability.storage_directory = this->data_directory / "s2";
-  config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    config.disk = disk_test_utils::GenerateOnDiskConfig("query-dump-s2").disk;
-    config.force_on_disk = true;
-  }
-  auto clean_up_s2 = memgraph::utils::OnScopeExit{[&] {
-    if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs("query-dump-s2");
-    }
-    std::filesystem::remove_all(config.durability.storage_directory);
-  }};
+  auto clean_up_s2 =
+      memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       ReplicationStateRootPath(config)};
@@ -1759,9 +1695,7 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt) << "Failed to access db";
   auto &db_acc = *db_acc_opt;
-  ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                               ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                               : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+  ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
       << "Wrong storage mode!";
 
   memgraph::system::System system_state;
@@ -2300,10 +2234,6 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
 }
 
 TYPED_TEST(DumpTest, DumpDescriptions) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Descriptions are not implemented for on-disk";
-  }
-
   {
     auto acc = this->db->Access(memgraph::storage::WRITE);
     auto label_names = std::vector<std::string>{"Person"};
@@ -2333,10 +2263,6 @@ TYPED_TEST(DumpTest, DumpDescriptions) {
 }
 
 TYPED_TEST(DumpTest, DumpTypeConstraints) {
-  if (this->config.salient.storage_mode == memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP() << "Type constraints are not implemented for on-disk";
-  }
-
   {
     auto constraint_acc = this->CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("PERSON"),

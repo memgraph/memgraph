@@ -26,7 +26,7 @@
 #include "auth_test_utils.hpp"
 #include "communication/bolt/v1/value.hpp"
 #include "communication/result_stream_faker.hpp"
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "flags/experimental.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "glue/communication.hpp"
@@ -48,7 +48,6 @@
 #include "query/typed_value.hpp"
 #include "query_common.hpp"
 #include "replication/state.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/property_value.hpp"
@@ -90,12 +89,8 @@ class InterpreterTest : public ::testing::Test {
   memgraph::storage::Config config{
       [&]() {
         memgraph::storage::Config config{};
+        config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.disk = disk_test_utils::GenerateOnDiskConfig(testSuite).disk;
-          config.force_on_disk = true;
-        }
         return config;
       }()  // iile
   };
@@ -108,9 +103,7 @@ class InterpreterTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -131,14 +124,7 @@ class InterpreterTest : public ::testing::Test {
 #endif
   };
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-      disk_test_utils::RemoveRocksDbDirs(testSuiteCsv);
-    }
-
-    std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   InterpreterFaker default_interpreter{&interpreter_context, db};
 
@@ -159,7 +145,7 @@ class InterpreterTest : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(InterpreterTest, StorageTypes);
 
 // A rejected nested BEGIN must leave the open transaction as it was. An auth transaction buffers its writes in the
@@ -542,8 +528,7 @@ TYPED_TEST(InterpreterTest, ProcedureInsideSubqueryRunsForEveryInputRow) {
         "UNWIND [1, 2, 3] AS x CALL (x) { CALL mg.procedures() YIELD name RETURN name LIMIT 1 } RETURN x, name");
     EXPECT_EQ(stream.GetResults().size(), 3U);
   }
-  // Periodic commit is only supported on in-memory storage.
-  if constexpr (!std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
+  {
     // Same restart via the periodic-commit subquery operator; it returns no rows, so check the writes.
     this->Interpret("MATCH (n) DETACH DELETE n");
     this->Interpret(
@@ -1440,9 +1425,6 @@ TYPED_TEST(InterpreterTest, EdgePropertyInListIndexedEquivalence) {
   using EPV = memgraph::storage::ExternalPropertyValue;
 
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :R(prop)");
   this->Interpret("CREATE ()-[:R {prop: 1}]->(), ()-[:R {prop: 2}]->(), ()-[:R {prop: 3}]->()");
@@ -1477,9 +1459,6 @@ TYPED_TEST(InterpreterTest, EdgePropertyInListIndexedEquivalence) {
 // being elided as already-ordered.
 TYPED_TEST(InterpreterTest, EdgePropertyInListOrderByNotElided) {
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :R(prop)");
   this->Interpret("CREATE ()-[:R {prop: 1}]->(), ()-[:R {prop: 2}]->(), ()-[:R {prop: 3}]->()");
@@ -1578,9 +1557,6 @@ TYPED_TEST(InterpreterTest, PropertyEqualityFromUnwindOrderByNotElided) {
 // whole map to a scalar and drop the real predicate); it must keep the filter.
 TYPED_TEST(InterpreterTest, EdgeNestedPropertyFilterNotIndexMisread) {
   // Edge-type indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE EDGE INDEX ON :T(a)");
   this->Interpret("CREATE ()-[:T {a: {b: 5}}]->(), ()-[:T {a: {b: 99}}]->()");
@@ -1602,9 +1578,6 @@ TYPED_TEST(InterpreterTest, EdgeNestedPropertyFilterNotIndexMisread) {
 // A constrained suffix column (its own filter excludes NULL) is safe to eliminate.
 TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixOrderByNotElided) {
   // Composite indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret("CREATE INDEX ON :L(a, b)");
   // One row leaves b missing (stored as NULL in the index).
@@ -1635,9 +1608,6 @@ TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixOrderByNotElided) {
 // gating the guard on ASC only) would return NULLs last here.
 TYPED_TEST(InterpreterTest, CompositeIndexNullableSuffixDescOrderByNotElided) {
   // Composite indexes are only supported on in-memory storage.
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    return;
-  }
 
   this->Interpret(R"(CREATE INDEX ON :L(a, b) WITH CONFIG {"order": "DESC"})");
   // One row leaves b missing (stored as NULL in the index).
@@ -1702,12 +1672,6 @@ TYPED_TEST(InterpreterTest, EdgeIdInListEquivalence) {
   const int64_t present = ids.front();
   const int64_t missing = ids.back() + 1000;
   auto list = [](std::vector<EPV> xs) { return EPV(std::move(xs)); };
-
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    EXPECT_ANY_THROW(
-        this->Interpret("MATCH ()-[e]->() WHERE id(e) IN $ids RETURN id(e)", {{"ids", list({EPV(present)})}}));
-    return;
-  }
 
   auto matched_ids = [&](EPV ids_param) {
     auto stream =
@@ -1850,15 +1814,6 @@ TYPED_TEST(InterpreterTest, Bfs) {
   auto kResCoeff = 5;
   const auto *const kReachable = "reachable";
   const auto kId = "id";
-
-  if (std::is_same<TypeParam, memgraph::storage::DiskStorage>::value) {
-    kNumLevels = 5;
-    kNumNodesPerLevel = 20;
-    kNumEdgesPerNode = 20;
-    kNumUnreachableNodes = 200;
-    kNumUnreachableEdges = 20'000;
-    kResCoeff = 4;
-  }
 
   std::vector<std::vector<memgraph::query::VertexAccessor>> levels(kNumLevels);
   int id = 0;
@@ -2745,12 +2700,9 @@ TYPED_TEST(InterpreterTest, AllowLoadCsvConfig) {
         "row"};
 
     memgraph::storage::Config config2{};
+
+    config2.salient.name = memgraph::dbms::kDefaultDB;
     config2.durability.storage_directory = directory_manager.Path();
-    config2.disk.main_storage_directory = config2.durability.storage_directory / "disk";
-    if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-      config2.disk = disk_test_utils::GenerateOnDiskConfig(this->testSuiteCsv).disk;
-      config2.force_on_disk = true;
-    }
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state2{
         memgraph::storage::ReplicationStateRootPath(config2)};
@@ -2758,9 +2710,7 @@ TYPED_TEST(InterpreterTest, AllowLoadCsvConfig) {
     auto db_acc_opt = db_gk2.access();
     ASSERT_TRUE(db_acc_opt) << "Failed to access db2";
     auto &db_acc = *db_acc_opt;
-    ASSERT_TRUE(db_acc->GetStorageMode() == (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>
-                                                 ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                 : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL))
+    ASSERT_TRUE(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)
         << "Wrong storage mode!";
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
@@ -3343,10 +3293,6 @@ TYPED_TEST(InterpreterTest, ShowTransactionsQueryPriorityIsHigh) {
 // (label, properties) regardless of the number of (label, properties, order)
 // entries that were deduplicated.
 TYPED_TEST(InterpreterTest, AnalyzeGraphDeduplicatesAscDescIndexes) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "DESC label-property indexes are not supported on disk storage.";
-  }
-
   this->Interpret("CREATE INDEX ON :LabelA(prop);");
   this->Interpret(R"(CREATE INDEX ON :LabelA(prop) WITH CONFIG {"order": "DESC"};)");
   this->Interpret("CREATE INDEX ON :LabelB(prop);");
@@ -3447,8 +3393,8 @@ TYPED_TEST(InterpreterTest, OptionalCallSubquery) {
         "UNION MATCH (n)-[:R]->(m) WHERE m.id = 3 RETURN m.id AS v } RETURN n.id AS nid, v");
     EXPECT_EQ(pairs(stream), (std::vector<Row>{{1, 2}, {1, 3}, {2, std::nullopt}, {3, std::nullopt}}));
   }
-  if constexpr (!std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    // `IN TRANSACTIONS` plans a different operator with the same contract. On-disk storage has no periodic commit.
+  {
+    // `IN TRANSACTIONS` plans a different operator with the same contract.
     auto stream = this->Interpret(
         "MATCH (n:P) OPTIONAL CALL (n) { MATCH (n)-[:R]->(m) RETURN m.id AS mid } IN TRANSACTIONS OF 1 ROWS "
         "RETURN n.id AS nid, mid");
@@ -3470,10 +3416,6 @@ TYPED_TEST(InterpreterTest, OptionalCallSubquery) {
 // carries, so statistics that read only map keys would report an index that holds entries as
 // holding none, and a plan would be costed against nothing.
 TYPED_TEST(InterpreterTest, AnalyzeGraphCountsWhatANestedIndexHolds) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Nested indexes are not supported on disk storage.";
-  }
-
   for (auto const year : {2021, 2022, 2023}) {
     this->Interpret(fmt::format("CREATE (:Moment {{a: date('{}-03-05')}})", year));
     this->Interpret(fmt::format("CREATE (:Keyed {{a: {{year: {}}}}})", year));
@@ -3539,6 +3481,145 @@ TYPED_TEST(InterpreterTest, UncacheableQueryDetachingARegexMatchOverAnIdentifier
   EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 2);
   EXPECT_TRUE(stream.GetResults()[1][0].ValueBool());
   EXPECT_EQ(stream.GetResults()[1][1].ValueInt(), 1);
+}
+
+// The texts a bad dynamic property key raises. The key's type is checked before a null subject skips the row,
+// its emptiness after.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
+  this->Interpret("CREATE (:A {a: 1, m: {x: 1}})");
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::query::QueryRuntimeException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, 42 AS k SET n[k] = 1"), "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n[k] = 1"), "A dynamic property key must not be empty.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n[k] = 1"),
+            "A dynamic property key must be a STRING, got null.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k REMOVE n[k]"),
+            "A dynamic property key must be a STRING, got int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k SET n[k] = 1"), "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n[k]"), "<no error>");
+  // The value is evaluated before a null subject skips the row, as for the static spelling.
+  const auto static_rhs_error = error_of("OPTIONAL MATCH (n:Nope) SET n.q = 1 / 0");
+  EXPECT_NE(static_rhs_error, "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 'q' AS k SET n[k] = 1 / 0"), static_rhs_error);
+  // A subject that is not a node, edge or null is an error, not a skipped row.
+  EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"), "Properties can only be set on edges and vertices.");
+}
+
+// `SET n += <map>` names its keys by its own rules, which accept the empty name that `SET n[k]` rejects. Both
+// resolve a name to an id once per cursor and reuse it for later rows.
+TYPED_TEST(InterpreterTest, SetPropertiesAcceptsAMapKeyThatADynamicKeyRejects) {
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2})");
+
+  EPV::map_t property_map{};
+  property_map[""] = EPV(std::string("empty"));
+  this->Interpret("MATCH (n:A) SET n += $prop", {{"prop", EPV(property_map)}});
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n[''] AS under_empty_name ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "empty");
+  EXPECT_EQ(stream.GetResults()[1][0].ValueString(), "empty");
+}
+
+// One cursor resolves a key for many rows, and each row writes the value its own input produced.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyRepeatedAcrossRows) {
+  this->Interpret("CREATE (:A {id: 1}), (:A {id: 2}), (:A {id: 3})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k SET n[k] = n.id * 10");
+
+  auto stream = this->Interpret("MATCH (n:A) RETURN n.written AS written ORDER BY n.id");
+  ASSERT_EQ(stream.GetResults().size(), 3U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 10);
+  EXPECT_EQ(stream.GetResults()[1][0].ValueInt(), 20);
+  EXPECT_EQ(stream.GetResults()[2][0].ValueInt(), 30);
+
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k REMOVE n[k]");
+  auto after = this->Interpret("MATCH (n:A) RETURN n.written AS written");
+  ASSERT_EQ(after.GetResults().size(), 3U);
+  for (const auto &row : after.GetResults()) EXPECT_EQ(row[0].type(), memgraph::communication::bolt::Value::Type::Null);
+}
+
+// A trigger sees the property an `n[key]` write evaluated, as for the static spelling.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
+  this->Interpret("CREATE (:A {gone: 1})-[:R]->(:B)");
+  this->Interpret(
+      "CREATE TRIGGER edgeSetLog ON --> UPDATE BEFORE COMMIT EXECUTE UNWIND setEdgeProperties AS e CREATE "
+      "(:EdgeSetLog {key: e.key, new: e.new})");
+  this->Interpret(
+      "CREATE TRIGGER setLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexProperties AS e CREATE (:SetLog "
+      "{key: e.key, new: e.new})");
+  this->Interpret(
+      "CREATE TRIGGER removeLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND removedVertexProperties AS e CREATE "
+      "(:RemoveLog {key: e.key, old: e.old})");
+  this->Interpret("MATCH (n:A) WITH n, 'written' AS k, 'gone' AS g SET n[k] = 7 REMOVE n[g]");
+  {
+    auto stream = this->Interpret("MATCH (l:SetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "written");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 7);
+  }
+  {
+    auto stream = this->Interpret("MATCH (l:RemoveLog) RETURN l.key AS key, l.old AS old");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "gone");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 1);
+  }
+  this->Interpret("MATCH ()-[r:R]->() WITH r, 'w' AS k SET r[k] = 3");
+  {
+    auto stream = this->Interpret("MATCH (l:EdgeSetLog) RETURN l.key AS key, l.new AS new");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "w");
+    EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 3);
+  }
+  this->Interpret("DROP TRIGGER edgeSetLog");
+  this->Interpret("DROP TRIGGER setLog");
+  this->Interpret("DROP TRIGGER removeLog");
+}
+
+// One cursor sees 'p', 'q', then 'p', 'q' again on the second node: the first two rows fill the key cache with
+// different names, the last two hit it. REMOVE leaves the other properties.
+TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
+  this->Interpret("CREATE (:A {keep: 1}), (:A {keep: 2})");
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k");
+  {
+    auto stream = this->Interpret("MATCH (n:A) RETURN n.p AS p, n.q AS q");
+    ASSERT_EQ(stream.GetResults().size(), 2U);
+    for (const auto &row : stream.GetResults()) {
+      EXPECT_EQ(row[0].ValueString(), "p");
+      EXPECT_EQ(row[1].ValueString(), "q");
+    }
+  }
+  this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k REMOVE n[k]");
+  auto stream = this->Interpret("MATCH (n:A) RETURN keys(n) AS keys");
+  ASSERT_EQ(stream.GetResults().size(), 2U);
+  for (const auto &row : stream.GetResults()) {
+    ASSERT_EQ(row[0].ValueList().size(), 1U);
+    EXPECT_EQ(row[0].ValueList()[0].ValueString(), "keep");
+  }
+}
+
+// With the REMOVE first, a never-stored-key REMOVE holds the node and the edge as the static spelling does.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
+  this->Interpret("CREATE (:A)-[:R]->()");
+  for (const auto *remove : {"MATCH (n:A)-[r:R]->() REMOVE n.staticHold, r.staticHoldE",
+                             "MATCH (n:A)-[r:R]->() REMOVE n['neverHold'], r['neverHoldE']"}) {
+    InterpreterFaker remover{&this->interpreter_context, this->db};
+    remover.Interpret("BEGIN");
+    remover.Interpret(remove);
+    EXPECT_THROW(this->Interpret("MATCH (n:A) SET n.later = 1"), memgraph::query::TransactionSerializationException)
+        << remove;
+    EXPECT_THROW(this->Interpret("MATCH ()-[r:R]->() SET r.later = 1"),
+                 memgraph::query::TransactionSerializationException)
+        << remove;
+    remover.Interpret("ROLLBACK");
+  }
 }
 
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {

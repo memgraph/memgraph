@@ -29,6 +29,7 @@ from mage.link_prediction import (
     preprocess,
     proj_0,
 )
+from mage.node_features import parse_feature_vector
 from numpy import int32
 from sklearn.metrics import average_precision_score, precision_score, recall_score
 
@@ -671,7 +672,7 @@ def _process_help_function(
         reindex[Reindex.MEMGRAPH][type_][old_index] = ind  # save old_to_new relationship
         # Check if list is given as a string
         if isinstance(features, str):
-            index_dgl_to_features[type_][ind] = eval(features)  # Save new to features relationship.
+            index_dgl_to_features[type_][ind] = parse_feature_vector(features)  # Save new to features relationship.
         else:
             index_dgl_to_features[type_][ind] = features
 
@@ -900,7 +901,7 @@ def _conversion_to_dgl_test(
 
             # Get features, check if they are given as string
             if type(vertex.properties.get(node_features_property)) == str:
-                old_features = eval(vertex.properties.get(node_features_property))
+                old_features = parse_feature_vector(vertex.properties.get(node_features_property))
             else:
                 old_features = vertex.properties.get(node_features_property)
 

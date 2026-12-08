@@ -96,6 +96,7 @@ clause : cypherMatch
        | with
        | cypherReturn
        | callProcedure
+       | orderSkipLimit
        ;
 
 cypherMatch : OPTIONAL? MATCH pattern where? ;
@@ -117,6 +118,7 @@ setItem : ( propertyExpression '=' expression )
         | ( variable '=' expression )
         | ( variable '+=' expression )
         | ( variable nodeLabels )
+        | ( expression2b '=' expression )
         ;
 
 cypherDelete : DETACH? DELETE expression ( ',' expression )* ;
@@ -125,6 +127,7 @@ remove : REMOVE removeItem ( ',' removeItem )* ;
 
 removeItem : ( variable nodeLabels )
            | propertyExpression
+           | expression2b
            ;
 
 with : WITH ( DISTINCT )? returnBody ( where )? ;
@@ -145,7 +148,12 @@ procedureMemoryLimit : PROCEDURE memoryLimit ;
 
 procedureResult : ( variable AS variable ) | variable ;
 
-returnBody : returnItems ( order )? ( skip )? ( limit )? ;
+returnBody : returnItems ( orderSkipLimit )? ;
+
+orderSkipLimit : order ( skip )? ( limit )?
+               | skip ( limit )?
+               | limit
+               ;
 
 returnItems : ( '*' ( ',' returnItem )* )
             | ( returnItem ( ',' returnItem )* )
