@@ -72,9 +72,9 @@ class VerticesIterable final {
     using difference_type = std::ptrdiff_t;
     using value_type = VertexAccessor;
 
-    explicit Iterator(AllVerticesIterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(AllVerticesIterable::Iterator it) : data_(it) {}
 
-    explicit Iterator(LabelIndex::Iterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(LabelIndex::Iterable::Iterator it) : data_(it) {}
 
     explicit Iterator(AscIterable::Iterator it) : data_(std::move(it)) {}
 
@@ -88,7 +88,7 @@ class VerticesIterable final {
 
     explicit Iterator(Desc2Iterable::Iterator it) : data_(std::move(it)) {}
 
-    explicit Iterator(VertexPropertyIterable::Iterator it) : data_(std::move(it)) {}
+    explicit Iterator(VertexPropertyIterable::Iterator it) : data_(it) {}
 
     Iterator(const Iterator &) = default;
     Iterator &operator=(const Iterator &) = default;
