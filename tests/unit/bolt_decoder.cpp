@@ -49,6 +49,8 @@ class TestDecoderBuffer {
 
   void Clear() { buffer_.clear(); }
 
+  size_t Size() const { return buffer_.size(); }
+
  private:
   std::vector<uint8_t> buffer_;
 };
@@ -216,6 +218,20 @@ TEST_F(BoltDecoder, List) {
     ASSERT_EQ(val.size(), 15);
     for (int j = 0; j < 15; ++j) EXPECT_EQ(val[j].ValueInt(), j);
   }
+}
+
+TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // A List32 marker and a count of 2^32-1, in five bytes, with nothing after it. The
+  // whole message is already in the buffer by the time it is decoded, so a count that
+  // large can never be satisfied and must be refused before the list is sized. Sizing
+  // first lets five bytes on the wire ask for hundreds of gigabytes, since every element
+  // is a Value.
+  buffer.Write((const uint8_t *)"\xD6\xFF\xFF\xFF\xFF", 5);
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
 }
 
 TEST_F(BoltDecoder, Map) {
