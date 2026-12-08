@@ -326,12 +326,25 @@ inline bool ProjectionReadsARecord(const query::With &with) {
 /// filter is taken at the view its own clause stands at and cannot be.
 inline bool ClauseReadsARecord(query::Clause *clause);
 
+/// Whether the property a SET or REMOVE names is chosen by reading a record.
+///
+/// `n.key` names the record it writes and nothing else, so it offers no read. `n[key]` evaluates
+/// `key` for every row, and that expression may read a record other than the one being written.
+inline bool TargetKeyReadsARecord(const query::PropertyTarget &target) {
+  auto *const *subscript = std::get_if<query::SubscriptOperator *>(&target);
+  if (subscript == nullptr || *subscript == nullptr || (*subscript)->expression2_ == nullptr) return false;
+  RecordReadFinder finder;
+  (*subscript)->expression2_->Accept(finder);
+  return finder.found();
+}
+
 inline bool ClauseReadsARecord(query::Clause *clause) {
   if (clause == nullptr) return false;
 
   // A property lookup to the left of an assignment, or under a REMOVE, names what the clause writes
   // rather than anything it reads, so those clauses offer only the expressions they evaluate.
   if (auto *set_property = utils::Downcast<query::SetProperty>(clause)) {
+    if (TargetKeyReadsARecord(set_property->target_)) return true;
     if (set_property->expression_ == nullptr) return false;
     RecordReadFinder finder;
     set_property->expression_->Accept(finder);
@@ -360,8 +373,9 @@ inline bool ClauseReadsARecord(query::Clause *clause) {
   if (auto *remove_labels = utils::Downcast<query::RemoveLabels>(clause)) {
     return labels_read(remove_labels->labels_);
   }
-  if (utils::IsSubtype(*clause, query::RemoveProperty::kType)) {
-    return false;
+  // A removal evaluates no value, so the property it names is the only thing it can read.
+  if (auto *remove_property = utils::Downcast<query::RemoveProperty>(clause)) {
+    return TargetKeyReadsARecord(remove_property->target_);
   }
 
   // A MERGE carries whole clauses of its own, which are judged by the same rule.
