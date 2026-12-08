@@ -75,6 +75,34 @@ TEST(QueryRegex, RejectsWhatEcmaScriptRejects) {
   }
 }
 
+// ECMAScript `std::regex` reads these escaped letters as the letter itself. PCRE2 gives them a
+// meaning, as Java does.
+TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
+  struct Case {
+    std::string_view pattern;
+    std::string_view subject;
+    bool ecma;
+    bool pcre2;
+  };
+
+  for (auto const &[pattern, subject, ecma, pcre2] : std::array{
+           Case{"\\a", "a", true, false},
+           Case{"\\e", "e", true, false},
+           Case{"\\h", "h", true, false},
+           Case{"\\R", "R", true, false},
+           Case{"\\A", "A", true, false},
+           Case{"\\z", "z", true, false},
+           Case{"\\Z", "Z", true, false},
+           Case{"\\K", "K", true, false},
+           Case{"\\Q", "Q", true, false},
+           Case{"\\v", "\n", false, true},
+           Case{"\\cJ", "\n", false, true},
+       }) {
+    EXPECT_EQ(std::regex_match(std::string{subject}, std::regex{std::string{pattern}}), ecma) << pattern;
+    EXPECT_EQ(Regex(pattern, Regex::Reuse::kOnce).Matches(subject), pcre2) << pattern;
+  }
+}
+
 TEST(QueryRegex, InvalidUtf8SubjectDoesNotMatch) {
   for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
     EXPECT_EQ(Regex(".*", reuse).Matches("a\xff"), false);
