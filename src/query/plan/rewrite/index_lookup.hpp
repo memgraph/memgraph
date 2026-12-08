@@ -1523,7 +1523,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   struct ScanByIndexResult;
 
   // Beside a label disjunction the seek replaces only a label scan, a union of label scans or ScanAll, never a property
-  // index scan the plan takes without it. Hints rank first, then fewer rows; a tie above 0 goes to a narrowing seek.
+  // index scan used without it. Hints first, then fewer rows; a narrowing seek wins a tie, at 0 only inside the scan.
   bool OrSeekWins(const LabelPropertyIndex &seek, const Symbol &symbol, const std::unordered_set<Symbol> &bound_symbols,
                   const std::unordered_set<LabelIx> &labels, const std::vector<std::vector<LabelIx>> &or_labels,
                   ScanByIndexResult const *vertex_prop) {
@@ -1534,10 +1534,12 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     int64_t scan_hints = 0;
     int64_t scan_count = 0;
     bool scan_label_only = true;
+    bool seek_inside_scan = false;  // every row the seek reads is a row of the scan
     // The seek's label is one of labels, so labels is never empty here.
     if (auto const label = FindBestLabelIndex(labels)) {
       scan_hints = index_hints_.HasLabelIndex(db_, GetLabel(*label)) ? 1 : 0;
       scan_count = db_->VerticesCount(GetLabel(*label));
+      seek_inside_scan = *label == seek.label;
     } else if (auto const group = FindBestIndexGroup(symbol, bound_symbols, or_labels); !group.indices.empty()) {
       scan_hints = group.num_of_index_hints;
       scan_count = group.vertex_count;
@@ -1547,6 +1549,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       scan_count = db_->VerticesCount();
       // Without a label index or a union the plan takes any vertex-property scan.
       scan_label_only = !vertex_prop;
+      seek_inside_scan = true;
     }
     if (seek_hints != scan_hints) return seek_hints > scan_hints;
     // A property-index scan may read fewer rows than its count shows, so it keeps its own plan.
@@ -1557,8 +1560,9 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     }
     // A hinted seek carries vertex_count INT64_MAX, so the real count is read here.
     int64_t const seek_count = db_->VerticesCount(seek_label, seek.properties);
-    // An empty graph ties at 0 and says nothing; a plan cached there outlives the data load.
-    return seek_count < scan_count || (Narrows(seek.filters) && seek_count == scan_count && scan_count > 0);
+    // An empty scan ties at 0 and says nothing about the rows after a load, so only a seek inside it wins that tie.
+    return seek_count < scan_count ||
+           (Narrows(seek.filters) && seek_count == scan_count && (scan_count > 0 || seek_inside_scan));
   }
 
   // One index lookup per IN list element costs about 12 scanned vertices when it finds its vertex
