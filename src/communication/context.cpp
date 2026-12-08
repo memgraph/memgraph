@@ -11,7 +11,6 @@
 
 #include "communication/context.hpp"
 
-#include <openssl/opensslv.h>
 #include <openssl/ssl.h>
 #include <boost/asio/ssl.hpp>
 #include <boost/asio/ssl/context.hpp>
@@ -37,15 +36,11 @@ bool ApplyTlsVersionPolicy(SSL_CTX *ctx) {
 
 ClientContext::ClientContext(bool use_ssl) : use_ssl_(use_ssl) {
   if (use_ssl_) {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-    SSL_CTX *raw = SSL_CTX_new(SSLv23_client_method());
-#else
     SSL_CTX *raw = SSL_CTX_new(TLS_client_method());
-#endif
     MG_ASSERT(raw != nullptr, "Couldn't create client SSL_CTX object!");
 
     // Disable legacy SSL support. Other options can be seen here:
-    // https://www.openssl.org/docs/man1.0.2/ssl/SSL_CTX_set_options.html
+    // https://docs.openssl.org/3.0/man3/SSL_CTX_set_options/
     SSL_CTX_set_options(raw, SSL_OP_NO_SSLv3 | SSL_OP_NO_SSLv2);
 
     MG_ASSERT(ApplyTlsVersionPolicy(raw), "Couldn't apply the TLS version policy to the client SSL_CTX!");
