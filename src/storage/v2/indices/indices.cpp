@@ -27,18 +27,17 @@ namespace memgraph::storage {
 
 uint64_t Indices::RemoveObsoleteVertexEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
                                               std::stop_token token, IndexArming const &arming) const {
-  auto swept = label_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += label_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += vertex_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  auto swept = label_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += label_property_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += vertex_property_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
   return swept;
 }
 
 uint64_t Indices::RemoveObsoleteEdgeEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
                                             std::stop_token token, IndexArming const &arming) const {
-  auto swept = edge_type_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept +=
-      edge_type_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
-  swept += edge_property_index_.get()->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  auto swept = edge_type_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += edge_type_property_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
+  swept += edge_property_index_->RemoveObsoleteEntries(storage, oldest_active_start_timestamp, token, arming);
   return swept;
 }
 

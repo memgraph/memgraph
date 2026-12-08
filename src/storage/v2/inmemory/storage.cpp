@@ -5776,7 +5776,7 @@ void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &la
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label,
                                                       std::span<storage::PropertyPath const> properties,
                                                       const LabelPropertyIndexStats &stats) {
-  storage_->indices_.label_property_index_.get()->SetIndexStats(label, properties, stats);
+  storage_->indices_.label_property_index_->SetIndexStats(label, properties, stats);
   transaction_.md_deltas.emplace_back(
       MetadataDelta::label_property_index_stats_set, label, std::vector(properties.begin(), properties.end()), stats);
 }
