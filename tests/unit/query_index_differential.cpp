@@ -519,3 +519,70 @@ TEST_F(IndexDifferentialTest, AGlobalIndexAnswersAsTheFilterDoesForAListBound) {
   EXPECT_TRUE(std::ranges::any_of(without_index, [](auto count) { return count > 0 && count < 9; }))
       << "no list bound kept some rows and dropped others";
 }
+
+TEST_F(IndexDifferentialTest, AnEdgeIndexAnswersAsTheFilterDoesForASelfLoop) {
+  // An undirected match names an edge once per distinct way its endpoints fill
+  // the pattern. A self-loop fills it one way and belongs in the answer once;
+  // the edge beside it is reached from either end and belongs there twice.
+  //
+  // That neighbour is what makes the comparison able to fail. Both copies of a
+  // doubled self-loop write the same two endpoints, so with nothing else in the
+  // answer a stale frame can read as the single row it should be.
+  Run("MATCH (n) DETACH DELETE n;");
+  Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
+      "CREATE (a)-[:D {p: 1}]->(a), (a)-[:D {p: 1}]->(b);");
+
+  auto const query = std::string{
+      "MATCH (x:S)-[r:D]-(y:S) WHERE r.p = 1 "
+      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
+
+  auto const filtered_before = PlanReadsAnIndex(query);
+  auto const without_index = Ordered(query);
+
+  Run("CREATE EDGE INDEX ON :D(p);");
+  auto const reads_an_index = PlanReadsAnIndex(query);
+  auto const with_index = Ordered(query);
+  Run("DROP EDGE INDEX ON :D(p);");
+
+  EXPECT_FALSE(filtered_before) << "the plan read an index before one was created";
+  EXPECT_TRUE(reads_an_index) << "the plan filtered on both sides, so the comparison asked the same plan twice";
+
+  // The filtering plan is the baseline the scan has to match, so it is pinned
+  // here rather than only compared against.
+  EXPECT_EQ(without_index, (std::vector<std::string>{R"("0-0")", R"("0-1")", R"("1-0")"}));
+  EXPECT_EQ(with_index, without_index) << "an edge index changed the answer for a self-loop";
+}
+
+TEST_F(IndexDifferentialTest, NoEdgeIndexKindDoublesASelfLoop) {
+  // One cursor serves every edge scan, so each kind of edge index reaches the
+  // same code by a different operator. Asking only one of them would leave the
+  // others free to drift.
+  Run("MATCH (n) DETACH DELETE n;");
+  Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
+      "CREATE (a)-[:D {p: 1}]->(a), (a)-[:D {p: 1}]->(b);");
+
+  auto const query = std::string{
+      "MATCH (x:S)-[r:D]-(y:S) "
+      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
+  auto const filtered = std::string{
+      "MATCH (x:S)-[r:D]-(y:S) WHERE r.p = 1 "
+      "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;"};
+
+  auto const reads = [&](std::string const &q, std::string_view op) {
+    auto stream = interpreter.Interpret("EXPLAIN " + q);
+    return std::ranges::any_of(
+        stream.GetResults(), [&](auto const &row) { return row.front().ValueString().find(op) != std::string::npos; });
+  };
+  auto const expected = std::vector<std::string>{R"("0-0")", R"("0-1")", R"("1-0")"};
+
+  Run("CREATE EDGE INDEX ON :D;");
+  EXPECT_TRUE(reads(query, "ScanAllByEdgeType")) << "no edge-type scan, so this asked a filtering plan";
+  EXPECT_EQ(Ordered(query), expected) << "an edge-type index doubled a self-loop";
+  Run("DROP EDGE INDEX ON :D;");
+
+  Run("CREATE GLOBAL EDGE INDEX ON :(p);");
+  EXPECT_TRUE(reads(filtered, "ScanAllByEdgeProperty"))
+      << "no global edge-property scan, so this asked a filtering plan";
+  EXPECT_EQ(Ordered(filtered), expected) << "a global edge-property index doubled a self-loop";
+  Run("DROP GLOBAL EDGE INDEX ON :(p);");
+}
