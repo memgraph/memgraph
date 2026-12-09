@@ -83,6 +83,11 @@ if(MG_ENTERPRISE)
     # Run by hand: GidTable lookups against the sharded map they replaced.
     add_local_benchmark(versioning_overlay_lookup.cpp)
     target_link_libraries(${test_prefix}versioning_overlay_lookup mg::versioning mg::storage mg-memory-utils)
+
+    # Run by hand: ns per edge of expanding a 1M-edge hub on a branch (overlay edge gate) against main.
+    add_local_benchmark(versioning_branch_reads.cpp)
+    target_link_libraries(${test_prefix}versioning_branch_reads mg::versioning mg::storage mg-memory-utils)
+    target_include_directories(${test_prefix}versioning_branch_reads PRIVATE ${CMAKE_SOURCE_DIR}/tests/unit)
 endif()
 
 add_benchmark(query/planner.cpp)

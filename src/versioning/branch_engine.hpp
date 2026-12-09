@@ -43,9 +43,9 @@
 #include "storage/v2/view.hpp"
 #include "utils/logging.hpp"
 #include "utils/resource_lock.hpp"
-#include "versioning/base_edge_filter.hpp"
 #include "versioning/branch_change_filter.hpp"
 #include "versioning/branch_info.hpp"
+#include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
 #include "versioning/overlay_index.hpp"
 
@@ -444,12 +444,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The base vertices whose overlay is deleted as of `view`.
   uint64_t DeletedBaseVertexCount(storage::View view);
 
-  // How to expand `vertex` through its own In/OutEdges: the `view` to call it with, which base edges the branch deleted
-  // (the caller drops them without charging a hop; inactive when the vertex has no overlay or its overlay never claimed
-  // a base edge), and branch-native edges on a base vertex, which come first.
+  // How to expand `vertex` through its own In/OutEdges: the `view` to call it with, the deleted base edges (the caller
+  // drops them without charging a hop), and branch-native edges on a base vertex, which come first.
   struct DirectExpansionPlan {
     storage::View view;
-    BaseEdgeFilter deleted;
+    DeletedBaseEdges deleted;
     storage::ExpandedEdges natives;
   };
 
@@ -516,7 +515,7 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
 
   // The edge's overlay with its endpoints' overlays, each created on first touch, for a property write or a delete. The
   // edge overlay is published before the endpoints', and every delete goes through here, so a base vertex without an
-  // overlay has no deleted base edge (BaseEdgeFilter relies on it). @throw OutOfMemoryException with the overlays
+  // overlay has no deleted base edge (ExpandOverlay relies on it). @throw OutOfMemoryException with the overlays
   // already published (a retry finds them).
   EdgeOverlay GetOrCreateOverlay(const storage::EdgeAccessor &base_edge);
 
@@ -530,9 +529,15 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // with VERTEX_HAS_EDGES, as stock checks the write before it looks at the edges.
   bool CanWriteBaseVertex(storage::Gid gid);
 
-  // `overlay`'s own edges as `view` sees them, less the claimed base edges (ClaimBaseEdge) that sit in its adjacency
-  // next to the native ones. Every read of an overlay's adjacency goes through here.
-  storage::ExpandedEdges NativeEdges(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
+  struct OverlayExpansion {
+    // Its own edges, less the claimed base edges (ClaimBaseEdge) that sit in its adjacency next to them.
+    storage::ExpandedEdges natives;
+    DeletedBaseEdges deleted;
+  };
+
+  // The non-null `overlay`'s adjacency in `direction`; every read of it goes through here. Only claimed edges
+  // (BaseVertexOverlay::claims) can be deleted: one is, at `view`, exactly when the replayed adjacency lacks it.
+  OverlayExpansion ExpandOverlay(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
 
   // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to the overlay of
   // the base vertex or edge, in one overlay::WriteProperties. Returns the overlay's old entries.
@@ -588,10 +593,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
   // so without a lookup).
   storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
-
-  // Whether a base edge of `vertex_gid`'s adjacency is deleted at `view`: inactive when the vertex has no overlay. A
-  // fresh lookup each call, never kept across statements.
-  BaseEdgeFilter MakeBaseEdgeFilter(storage::Gid vertex_gid, storage::View view) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.
