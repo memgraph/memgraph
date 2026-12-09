@@ -70,7 +70,6 @@ LoadedDump LoadIntoFreshDatabase(const std::vector<std::string> &lines, const st
     memgraph::storage::Config config{};
     config.durability.storage_directory = directory;
     config.durability.snapshot_wal_mode = memgraph::storage::Config::Durability::SnapshotWalMode::DISABLED;
-    config.disk.main_storage_directory = directory / "disk";
     config.salient.items.properties_on_edges = true;
 
     memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
