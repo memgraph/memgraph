@@ -3070,10 +3070,10 @@ TEST_F(VersioningBranchEdgeWriteTest, PeriodicCommitCountsEachBatchsBaseDeletesO
   Fork();
   Begin(ms::WRITE, kSnapshotIsolation);
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1)));
-  ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs(), {}).has_value());
   EXPECT_EQ(DeletedBaseVertices(), 0U);
   ASSERT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e2)));
-  ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_TRUE(Ctx().PeriodicCommit(memgraph::tests::MakeMainCommitArgs(), {}).has_value());
   EXPECT_EQ(DeletedBaseVertices(), 0U);
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.c, true));
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(g.a, true)) << "its edges are already deleted";
