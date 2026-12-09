@@ -225,27 +225,30 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
   if (current_version_) [[unlikely]] {
     ThrowIfBranchGone();
     db_transactional_accessor_ = branch_core_->Access(acc_type, override_isolation_level, timeout);
-  } else
+  } else {
 #endif
-  switch (acc_type) {
-    case storage::StorageAccessType::READ:
-      [[fallthrough]];
-    case storage::StorageAccessType::WRITE:
-      db_transactional_accessor_ = db_acc->Access(acc_type,
-                                                  override_isolation_level,
-                                                  /*allow timeout*/ timeout);
-      break;
-    case storage::StorageAccessType::UNIQUE:
-      db_transactional_accessor_ = db_acc->UniqueAccess(override_isolation_level, /*allow timeout*/ timeout);
-      break;
-    case storage::StorageAccessType::READ_ONLY:
-      db_transactional_accessor_ = db_acc->ReadOnlyAccess(override_isolation_level, /*allow timeout*/ timeout);
-      break;
-    default:
-      // TODO: no access case
-      spdlog::error("Unknown accessor type: {}", static_cast<int>(acc_type));
-      throw QueryRuntimeException("Failed to gain storage access! Unknown accessor type.");
+    switch (acc_type) {
+      case storage::StorageAccessType::READ:
+        [[fallthrough]];
+      case storage::StorageAccessType::WRITE:
+        db_transactional_accessor_ = db_acc->Access(acc_type,
+                                                    override_isolation_level,
+                                                    /*allow timeout*/ timeout);
+        break;
+      case storage::StorageAccessType::UNIQUE:
+        db_transactional_accessor_ = db_acc->UniqueAccess(override_isolation_level, /*allow timeout*/ timeout);
+        break;
+      case storage::StorageAccessType::READ_ONLY:
+        db_transactional_accessor_ = db_acc->ReadOnlyAccess(override_isolation_level, /*allow timeout*/ timeout);
+        break;
+      default:
+        // TODO: no access case
+        spdlog::error("Unknown accessor type: {}", static_cast<int>(acc_type));
+        throw QueryRuntimeException("Failed to gain storage access! Unknown accessor type.");
+    }
+#ifdef MG_ENTERPRISE
   }
+#endif
   execution_db_accessor_.emplace(db_transactional_accessor_.get());
 
   transaction_gauge_ = metrics::ScopedGauge{db_acc->metric_handles()->active_transactions.gauge};
