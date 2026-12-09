@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -82,6 +83,34 @@ std::string HistoricalOpenFailure(storage::InMemoryStorage::HistoricalAccessErro
       return fmt::format("{}: graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode.", what);
   }
   std::unreachable();
+}
+
+// Mirrors main's index definitions (not contents) so the planner picks index scans on the branch. The branch storage's
+// indexes hold the branch-native objects and the overlays of changed base objects.
+void MirrorMainIndexDefinitionsIntoBranchStorage(storage::InMemoryStorage &branch_storage,
+                                                 const storage::IndicesInfo &main_indices) {
+  // One accessor per index: CreateIndex downgrades READ_ONLY access to READ.
+  auto const mirror = [&branch_storage](auto &&create) {
+    auto acc = branch_storage.ReadOnlyAccess();
+    auto const created = create(*acc);
+    MG_ASSERT(created.has_value(),
+              "BranchCore::Build: mirroring one of main's indexes onto the empty branch storage failed.");
+    auto protector = branch_storage.make_database_protector();
+    MG_ASSERT(protector != nullptr, "BranchCore::Build: no database protector for the branch storage.");
+    auto const committed =
+        acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)).without_wal());
+    MG_ASSERT(committed.has_value(), "BranchCore::Build: index-definition mirror commit failed.");
+  };
+  for (const auto &label : main_indices.label) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateIndex(label); });
+  }
+  for (const auto &entry : main_indices.label_properties) {
+    mirror(
+        [&](storage::Storage::Accessor &acc) { return acc.CreateIndex(entry.label, entry.properties, entry.order); });
+  }
+  for (const auto &property : main_indices.vertex_property) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateGlobalVertexIndex(property); });
+  }
 }
 
 }  // namespace
@@ -170,10 +199,13 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
 
   // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards. Mirror
   // commits are rebuilt on every build, so they stay out of the branch WAL.
+  const auto main_indices = historical->ListAllIndices();
+  MirrorMainIndexDefinitionsIntoBranchStorage(*branch_storage, main_indices);
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
   auto core = std::shared_ptr<BranchCore>(
       new BranchCore(&main, fork, fork_ts, std::move(delta_gauge), std::move(branch_storage)));
+  core->key_parts_ = IndexKeyParts{main_indices.label_properties};
   core->id_ = branch_id.value_or(0);
   core->name_ = std::move(name);
   return core;
@@ -194,6 +226,8 @@ BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, ui
   // counters start at the floors; native gids come from main's counters and raise these again by fetch_max.
   atomic_fetch_max_explicit(&branch_storage_->vertex_id_, fork_.vertex_gid_floor, std::memory_order_acq_rel);
   atomic_fetch_max_explicit(&branch_storage_->edge_id_, fork_.edge_gid_floor, std::memory_order_acq_rel);
+  static_cast<storage::InMemoryLabelPropertyIndex &>(*branch_storage_->indices_.label_property_index_)
+      .SetKeyBloom(&lookup_key_bloom_);
 }
 
 ObjectCounts BranchCore::ApproximateCounts() const {
@@ -537,6 +571,73 @@ void MarkBranched(MainObject *main_object) {
   main_object->SetBranched();
 }
 
+// The stock index insert reads the overlay's own labels and properties. An overlay has the base's labels but holds only
+// the properties the branch changed, so a write moving one part of a mirrored key first copies the base's other
+// properties as delta-free base state: no read changes, and abort, GC and the WAL never see it. A property the overlay
+// holds, or holds as an explicit null, is never overwritten.
+using WantedProperties = boost::container::small_vector<storage::PropertyId, 4>;
+
+void AddDistinct(WantedProperties &ids, storage::PropertyId id) {
+  if (!std::ranges::contains(ids, id)) ids.push_back(id);
+}
+
+// The other properties of the keys `property` belongs to. Removing one part of a key moves it only while the key keeps
+// another part, so a removal skips the keys of a single property.
+WantedProperties PropertiesAroundProperty(const IndexKeyParts &parts, storage::PropertyId property, bool removal) {
+  WantedProperties around;
+  parts.ForEachKeyOfProperty(property, [&](const IndexKeyParts::Key &key) {
+    if (removal && key.properties.size() == 1) return;
+    for (auto const other : key.properties) {
+      if (other != property) AddDistinct(around, other);
+    }
+  });
+  return around;
+}
+
+WantedProperties PropertiesAroundLabel(const IndexKeyParts &parts, storage::LabelId label) {
+  WantedProperties around;
+  parts.ForEachKeyOfLabel(label, [&](const IndexKeyParts::Key &key) {
+    for (auto const property : key.properties) AddDistinct(around, property);
+  });
+  return around;
+}
+
+// Copies onto `overlay` the base's value of each `wanted` property it does not hold. Only key parts of mirrored
+// label+property indexes are wanted (a nested-path index wants its whole root property), and the copy carries no delta:
+// it equals the base value. So the overlay's raw property store is not a record of branch changes; those come from the
+// deltas and change filters. Checks for a conflict first, as
+// the write it precedes would, so an overlay another transaction holds fails here and nothing is copied.
+std::optional<storage::Error> CopyKeyProperties(storage::Transaction *transaction,
+                                                const storage::VertexAccessor &base_vertex, storage::Vertex &overlay,
+                                                WantedProperties wanted) {
+  {
+    auto guard = std::shared_lock{overlay.lock};
+    wanted.erase(std::ranges::remove_if(
+                     wanted, [&](storage::PropertyId property) { return overlay.properties.HasProperty(property); })
+                     .begin(),
+                 wanted.end());
+  }
+  if (wanted.empty()) return std::nullopt;
+
+  boost::container::small_vector<std::pair<storage::PropertyId, storage::PropertyValue>, 4> properties;
+  for (auto const property : wanted) {
+    auto value = base_vertex.GetProperty(property, storage::View::OLD);
+    if (!value) return value.error();
+    if (!value->IsNull()) properties.emplace_back(property, std::move(*value));
+  }
+  if (properties.empty()) return std::nullopt;
+
+  auto guard = std::unique_lock{overlay.lock};
+  if (!storage::PrepareForWrite(transaction, &overlay)) return storage::Error::SERIALIZATION_ERROR;
+  utils::AtomicMemoryBlock([&] {
+    // Asked again under the lock: a writer may have decided the property since the check above.
+    for (auto const &[property, value] : properties) {
+      if (!overlay.properties.HasProperty(property)) overlay.properties.SetProperty(property, value);
+    }
+  });
+  return std::nullopt;
+}
+
 }  // namespace
 
 storage::VertexAccessor BranchContext::GetOrCreateOverlay(const storage::VertexAccessor &base_vertex) {
@@ -606,6 +707,21 @@ storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, s
   auto overlay = GetOrCreateOverlay(vertex);
   core_->RecordLabelChange(vertex.Gid());
   core_->RecordLabelTouched(label);
+  if (!core_->key_parts().empty()) {
+    // The stock insert of a new label reads the overlay's own properties: give it the keys' other parts first.
+    auto *const overlay_vertex = overlay.vertex_;
+    bool held;
+    {
+      auto guard = std::shared_lock{overlay_vertex->lock};
+      held = std::ranges::contains(overlay_vertex->labels, label);
+    }
+    if (!held) {
+      if (auto error = CopyKeyProperties(
+              &transaction_, vertex, *overlay_vertex, PropertiesAroundLabel(core_->key_parts(), label))) {
+        return std::unexpected(*error);
+      }
+    }
+  }
   return overlay.AddLabel(label);
 }
 
@@ -618,9 +734,42 @@ storage::Result<bool> BranchContext::RemoveLabel(storage::VertexAccessor &vertex
 }
 
 template <typename Writes>
-storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor & /*base*/,
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor &base,
                                                                     const storage::VertexAccessor &overlay,
                                                                     const Writes &writes) {
+  // Writes planned under the lock (InitPropertiesAt, ClearPropertiesAt) copy nothing: an Init writes only where no
+  // property is left and a Clear removes every one, so neither leaves a key with a base part to copy.
+  if constexpr (!std::invocable<const Writes &, PropertyMap>) {
+    if (!core_->key_parts().empty()) {
+      WantedProperties around;
+      for (auto const &[key, value] : writes) {
+        auto parts = PropertiesAroundProperty(core_->key_parts(), key, value.IsNull());
+        if (parts.empty()) continue;
+        if (value.IsNull()) {
+          // Removing a value nobody holds moves no key.
+          auto prior = overlay::ReadProperty(&transaction_, *overlay.vertex_, key, storage::View::NEW);
+          if (!prior) return std::unexpected(prior.error());
+          auto merged = OldValue(base, key, *std::move(prior));
+          if (!merged) return std::unexpected(merged.error());
+          if (merged->IsNull()) continue;
+        }
+        for (auto const other : parts) AddDistinct(around, other);
+      }
+      // A key this write sets is not copied: the write decides it.
+      around.erase(std::ranges::remove_if(around,
+                                          [&](storage::PropertyId property) {
+                                            return std::ranges::any_of(
+                                                writes, [&](auto const &write) { return write.first == property; });
+                                          })
+                       .begin(),
+                   around.end());
+      if (!around.empty()) {
+        if (auto error = CopyKeyProperties(&transaction_, base, *overlay.vertex_, std::move(around))) {
+          return std::unexpected(*error);
+        }
+      }
+    }
+  }
   return overlay::WriteProperties(&transaction_, branch_storage(), overlay.vertex_, writes);
 }
 
