@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <span>
+#include <vector>
 
 #include "auth/exceptions.hpp"
 #include "auth/models.hpp"
@@ -642,6 +643,42 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) 
   std::vector<memgraph::storage::LabelId> label_ids2(labels2->begin(), labels2->end());
   EXPECT_FALSE(auth_checker.HasPropertyPermission(
       label_ids2, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
+}
+
+// A label list may name a label twice (SET n:A:A): MATCHING EXACTLY must judge the list as its label set.
+TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
+  using memgraph::auth::FineGrainedPermission;
+  using memgraph::auth::MatchingMode;
+  using memgraph::auth::PropertyPermissionType;
+  using memgraph::storage::LabelId;
+  auto const create = memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE;
+  auto const write = memgraph::query::AuthQuery::PropertyPermissionType::WRITE;
+  auto const a = this->dba.NameToLabel("A");
+  auto const b = this->dba.NameToLabel("B");
+  auto const c = this->dba.NameToLabel("C");
+  auto const p = this->dba.NameToProperty("p");
+
+  // Deny on exactly {A}: [A, A] is {A}, so the deny holds; [A, B] is another set, so the grant holds.
+  memgraph::auth::User deny_user{"deny"};
+  auto &labels = deny_user.fine_grained_access_handler().label_permissions();
+  labels.Grant({"A"}, FineGrainedPermission::CREATE);
+  labels.Deny({"A"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  auto &props = deny_user.property_access_handler().label_properties();
+  props.Grant({"A"}, "p", PropertyPermissionType::WRITE);
+  props.Deny({"A"}, "p", PropertyPermissionType::WRITE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker deny_checker{deny_user, &this->dba};
+  EXPECT_FALSE(deny_checker.Has(std::vector<LabelId>{a, a}, create));
+  EXPECT_TRUE(deny_checker.Has(std::vector<LabelId>{a, b}, create));
+  EXPECT_FALSE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, a}, p, write));
+  EXPECT_TRUE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, b}, p, write));
+
+  // Grant on exactly {B, C}: [B, B] is {B}, so the grant does not hold.
+  memgraph::auth::User grant_user{"grant"};
+  grant_user.fine_grained_access_handler().label_permissions().Grant(
+      {"B", "C"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker grant_checker{grant_user, &this->dba};
+  EXPECT_FALSE(grant_checker.Has(std::vector<LabelId>{b, b}, create));
+  EXPECT_TRUE(grant_checker.Has(std::vector<LabelId>{b, c}, create));
 }
 
 TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabeledVertex) {
