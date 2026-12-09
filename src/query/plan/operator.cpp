@@ -660,23 +660,23 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
                             DbAccessor *dba, LabelLookup lookup) {
   RowLabels row;
   row.ids.reserve(labels.size());
-  for (const auto &label : labels) {
-    if (const auto *label_atom = std::get_if<storage::LabelId>(&label)) {
-      row.ids.emplace_back(*label_atom);
-      continue;
+  auto add_name = [&](std::optional<std::string_view> name) {
+    if (!name || name->empty()) {
+      if (!row.unnamed_error) row.unnamed_error = UnnamedLabelError(name);
+      return;
     }
-    ForEachDynamicLabelName(
-        std::get<Expression *>(label)->Accept(evaluator), [&](std::optional<std::string_view> name) {
-          if (!name || name->empty()) {
-            if (!row.unnamed_error) row.unnamed_error = UnnamedLabelError(name);
-            return;
-          }
-          if (lookup == LabelLookup::kIntern) {
-            row.ids.emplace_back(dba->NameToLabel(*name));
-          } else {
-            row.ids.emplace_back(dba->NameToLabelIfExists(*name).value_or(storage::kInvalidLabelId));
-          }
-        });
+    if (lookup == LabelLookup::kIntern) {
+      row.ids.emplace_back(dba->NameToLabel(*name));
+    } else {
+      row.ids.emplace_back(dba->NameToLabelIfExists(*name).value_or(storage::kInvalidLabelId));
+    }
+  };
+  for (const auto &label : labels) {
+    std::visit(utils::Overloaded{
+                   [&](storage::LabelId id) { row.ids.emplace_back(id); },
+                   [&](Expression *expression) { ForEachDynamicLabelName(expression->Accept(evaluator), add_name); },
+               },
+               label);
   }
   return row;
 }
