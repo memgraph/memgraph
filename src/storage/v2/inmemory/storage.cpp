@@ -3258,7 +3258,6 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
                           fork_ts,
                           IsolationLevel::SNAPSHOT_ISOLATION,
                           storage_mode_,
-                          false,
                           *std::move(point_index_context),
                           std::move(active_indices),
                           std::move(active_constraints),
