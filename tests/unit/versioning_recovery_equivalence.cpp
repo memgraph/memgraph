@@ -591,14 +591,14 @@ TEST_F(VersioningRecoveryEquivalenceTest, BaseEdgeOverlaysRecordTheirBaseEdgeLiv
       ASSERT_TRUE(*c.DeleteBaseEdge(e2));
     });
     expect_base_records(*ctx);
-    live = Visible(Capture(db, *ctx, base));
+    live = Capture(db, *ctx, base).Render();
   }
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   auto ctx = Checkout(db, "b");
   ASSERT_NE(ctx, nullptr);
   expect_base_records(*ctx);
-  EXPECT_EQ(Visible(Capture(db, *ctx, base)), live);
+  EXPECT_EQ(Capture(db, *ctx, base).Render(), live);
 }
 
 // Every key-moving writer leaves the same index live and replayed: two-key map update, label-first and property-first
