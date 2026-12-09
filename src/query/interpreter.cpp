@@ -7049,7 +7049,7 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
 #ifdef MG_ENTERPRISE
   // A request for the current mode replaces nothing. Re-checked under the exclusive hold the switch takes, since a
   // branch can appear after this check.
-  if (requested_mode != current_mode) {
+  if (requested_mode != db_acc->storage()->GetStorageMode()) {
     ThrowIfBranchesExist(*db_acc.get(), "switch storage mode", kReplacesBranchData);
   }
 #endif
