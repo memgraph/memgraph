@@ -612,8 +612,6 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
 
 namespace {
 
-enum class LabelLookup : uint8_t { kIntern, kIfExists };
-
 /// The labels a SET, REMOVE or CREATE names on one row. A null value or an empty name names no label: that is
 /// an error once the subject is a node, and nothing for a null subject, so the error waits in `unnamed_error`.
 struct RowLabels {
@@ -654,10 +652,10 @@ void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
   }
 }
 
-/// With `kIfExists` a name no label has is not interned; it becomes `kInvalidLabelId`, which no node carries,
-/// so removing it runs the checks removing an absent label runs and removes nothing.
+/// Every name is interned, as the static spelling interns it, REMOVE included: a never-stored name then removes
+/// nothing, like `REMOVE n:NeverStored`.
 RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, ExpressionEvaluator &evaluator,
-                            DbAccessor *dba, LabelLookup lookup) {
+                            DbAccessor *dba) {
   RowLabels row;
   row.ids.reserve(labels.size());
   auto add_name = [&](std::optional<std::string_view> name) {
@@ -665,11 +663,7 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
       if (!row.unnamed_error) row.unnamed_error = UnnamedLabelError(name);
       return;
     }
-    if (lookup == LabelLookup::kIntern) {
-      row.ids.emplace_back(dba->NameToLabel(*name));
-    } else {
-      row.ids.emplace_back(dba->NameToLabelIfExists(*name).value_or(storage::kInvalidLabelId));
-    }
+    row.ids.emplace_back(dba->NameToLabel(*name));
   };
   for (const auto &label : labels) {
     std::visit(utils::Overloaded{
@@ -683,7 +677,7 @@ RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, Express
 
 std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
                                              ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  auto row = EvaluateRowLabels(labels, evaluator, dba, LabelLookup::kIntern);
+  auto row = EvaluateRowLabels(labels, evaluator, dba);
   row.ThrowIfUnnamed();
   return std::move(row.ids);
 }
@@ -7091,7 +7085,7 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor, LabelLookup::kIntern);
+  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor);
   const auto &labels = row.ids;
 
 #ifdef MG_ENTERPRISE
@@ -7463,20 +7457,13 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  // The label checks take ids, so under them a name is interned as the static spelling interns it; one license
-  // read decides the lookup and the DELETE check, or a never-stored name's placeholder id reaches the checker.
-#ifdef MG_ENTERPRISE
-  const bool checks_labels = license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker;
-#else
-  constexpr bool checks_labels = false;
-#endif
-  const auto row = EvaluateRowLabels(
-      self_.labels_, evaluator, context.db_accessor, checks_labels ? LabelLookup::kIntern : LabelLookup::kIfExists);
+  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor);
   const auto &labels = row.ids;
 
 #ifdef MG_ENTERPRISE
   // Check DELETE on the target labels being removed
-  if (checks_labels && !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
+      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
     throw QueryRuntimeException("Removing label failed: missing DELETE permission on target labels.");
   }
 #endif
