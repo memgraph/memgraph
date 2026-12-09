@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -48,6 +49,16 @@ struct LabelTerm {
     static Dynamic Any(Expression *expression) { return {expression, Quantifier::kAny, false}; }
 
     static Dynamic PropertyLookup(Expression *expression) { return {expression, Quantifier::kAll, true}; }
+
+    /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
+    /// it for a term built after symbol generation, which no query produces.
+    constexpr std::string_view ReadRefusal() const {
+      return property_lookup
+                 ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
+                   "For a label whose name contains a dot, put the name in backticks."
+                 : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
+                   "CREATE, SET and REMOVE.";
+    }
 
     Expression *expression{nullptr};
     Quantifier quantifier{Quantifier::kAll};

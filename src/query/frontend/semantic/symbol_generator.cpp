@@ -686,7 +686,7 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
 
   if (labelled_node_symbol_ == symbol) {
     throw SemanticException(
-        "A dynamic label in CREATE or MERGE cannot read the node being created ('{}'). Compute the label first: "
+        "A dynamic label in CREATE cannot read the node being created ('{}'). Compute the label first: "
         "WITH ... AS l CREATE ({}:$(l)).",
         ident.name_,
         ident.name_);
@@ -945,34 +945,6 @@ bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
   return true;
 }
 
-bool SymbolGenerator::PreVisit(SetLabels & /*set_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_set_labels = true;
-
-  return true;
-}
-
-bool SymbolGenerator::PostVisit(SetLabels & /*set_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_set_labels = false;
-
-  return true;
-}
-
-bool SymbolGenerator::PreVisit(RemoveLabels & /*remove_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_remove_labels = true;
-
-  return true;
-}
-
-bool SymbolGenerator::PostVisit(RemoveLabels & /*remove_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_remove_labels = false;
-
-  return true;
-}
-
 bool SymbolGenerator::PreVisit(Delete & /*delete*/) {
   global_scope_.has_delete = true;
   return true;
@@ -1000,16 +972,7 @@ bool SymbolGenerator::PostVisit(Pattern &) {
 
 namespace {
 
-constexpr std::string_view kDynamicLabelReadRefusal =
-    "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET "
-    "and REMOVE.";
-constexpr std::string_view kPropertyLookupLabelRefusal =
-    "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
-    "whose name contains a dot, put the name in backticks.";
-
-[[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) {
-  throw SemanticException(leaf.property_lookup ? kPropertyLookupLabelRefusal : kDynamicLabelReadRefusal);
-}
+[[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) { throw SemanticException(leaf.ReadRefusal()); }
 
 }  // namespace
 
