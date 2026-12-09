@@ -3358,10 +3358,10 @@ bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.
 
 /// A label named by a property lookup (`m.k`) is written only, so only a conjunction can hold one: an
 /// alternative leaves no one set of labels to write.
-LabelTerm OnlyConjoined(LabelTerm term) {
+LabelTerm PropertyLookupOnlyConjoined(LabelTerm term) {
   const auto *conjunction = term.As<LabelTerm::And>();
-  const bool conjoined = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
-  if (NamesALabelByPropertyLookup(term) && !conjoined) {
+  const bool leaf_conjunction = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
+  if (NamesALabelByPropertyLookup(term) && !leaf_conjunction) {
     throw SyntaxException(
         "A label named by a property lookup ('m.k') can only be joined by ':' or '&'. For a label whose name "
         "contains a dot, put the name in backticks.");
@@ -3480,7 +3480,7 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
 
   if (segments.size() == 1U && term_of(segments.front()) != nullptr &&
       PlainLabelLeaf(term_of(segments.front())) == nullptr) {
-    return OnlyConjoined(WithoutRepeatedLabels(LabelTermFrom(term_of(segments.front()))));
+    return PropertyLookupOnlyConjoined(WithoutRepeatedLabels(LabelTermFrom(term_of(segments.front()))));
   }
 
   // A bare label, or the legacy ':A:B' chain of them, including the `variable.prop` leaf only CREATE
