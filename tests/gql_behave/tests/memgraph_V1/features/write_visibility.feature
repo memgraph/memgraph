@@ -774,3 +774,19 @@ Feature: Write visibility
     Then the result should be:
       | leaked |
       | 0      |
+
+  # A procedure's own WHERE is a read of the clause it belongs to, so it answers about the writes of
+  # the clauses before it, as the same predicate does anywhere else.
+  Scenario: A procedure call's WHERE reads what an earlier clause wrote
+    Given an empty graph
+    When executing query:
+      """
+      CREATE (n:L {a: 0})
+      WITH n
+      SET n.a = 7
+      CALL mg.procedures() YIELD name WHERE n.a = 7
+      RETURN count(*) > 0 AS any
+      """
+    Then the result should be:
+      | any  |
+      | true |
