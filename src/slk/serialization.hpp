@@ -197,17 +197,27 @@ inline void CheckLengthFitsStream(uint64_t const length, Reader *reader) {
   }
 }
 
+/// The fewest bytes an element of type T can occupy on the wire.
+///
+/// A primitive costs its own width. A string or a container writes its length before any
+/// content, so even an empty one costs that length field. The smaller of the two is a
+/// lower bound for either, and it has to be a lower bound on the ENCODED size rather than
+/// the in-memory size: a short string occupies far less on the wire than std::string does
+/// in memory, and dividing by the larger figure would shrink a legitimate reservation.
+template <typename T>
+inline constexpr uint64_t kMinEncodedSize = std::min(sizeof(T), sizeof(uint64_t));
+
 /// How many elements to reserve for a declared count of `length`.
 ///
 /// `CheckLengthFitsStream` bounds the count by the bytes left, which is exact only when
 /// an element is a byte. For anything wider, reserving the full count would still commit
 /// `length * sizeof(T)` on a count the stream cannot back, so the reservation is capped
-/// at the element count those bytes could hold. That keeps the memory committed up front
-/// no larger than the data actually received; a well-formed message reserves its true
-/// length and still allocates once.
+/// at the element count those bytes could actually encode. The memory committed up front
+/// then stays proportional to the data received, and a well-formed message reserves its
+/// true length and allocates once.
 template <typename T>
 inline uint64_t ReserveCountFor(uint64_t const length, Reader *reader) {
-  return std::min<uint64_t>(length, reader->RemainingBytes() / sizeof(T));
+  return std::min<uint64_t>(length, reader->RemainingBytes() / kMinEncodedSize<T>);
 }
 
 inline void Save(const std::string &obj, Builder *builder) {

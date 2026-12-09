@@ -124,6 +124,24 @@ TEST(SlkCore, WideElementCountDoesNotReserveBeyondTheBytesReceived) {
   EXPECT_LE(decoded.capacity(), kDeclared / sizeof(uint64_t));
 }
 
+TEST(SlkCore, ReservationIsExactForAWellFormedMessage) {
+  // The cap that stops a bogus count from committing memory must not shrink the
+  // reservation for a message that is entirely well formed. A short string costs fewer
+  // bytes on the wire than std::string occupies in memory, so a cap derived from
+  // sizeof(T) under-reserves here and makes the decode reallocate as it fills.
+  std::vector<std::string> const original(1000, "abcd");
+  memgraph::slk::Loopback loopback;
+  auto *builder = loopback.GetBuilder();
+  memgraph::slk::Save(original, builder);
+
+  std::vector<std::string> decoded;
+  auto *reader = loopback.GetReader();
+  memgraph::slk::Load(&decoded, reader);
+
+  ASSERT_EQ(decoded, original);
+  EXPECT_EQ(decoded.capacity(), decoded.size());
+}
+
 TEST(SlkCore, ArrayElementCountMismatchIsRejected) {
   // The destination array is fixed at two elements. Honouring a count of four would
   // write two elements past its end, so the count has to be refused outright.
