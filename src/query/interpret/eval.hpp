@@ -56,10 +56,7 @@ bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAn
   return std::visit(
       utils::Overloaded{
           [&](const LabelTerm::Label &leaf) -> bool { return has_label(leaf.label); },
-          [](const LabelTerm::Dynamic &) -> bool {
-            // Unreachable: symbol generation refuses a dynamic label in any read position.
-            throw QueryRuntimeException("A dynamic label cannot be tested here.");
-          },
+          [](const LabelTerm::Dynamic &leaf) -> bool { throw QueryRuntimeException(leaf.ReadRefusal()); },
           [&](const LabelTerm::Wildcard &) -> bool { return has_any_label(); },
           [&](const LabelTerm::Not &negation) -> bool { return !holds(*negation.operand); },
           [&](const LabelTerm::And &conjunction) -> bool { return std::ranges::all_of(conjunction.operands, holds); },

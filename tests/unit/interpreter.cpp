@@ -3748,8 +3748,9 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   // The first name that names no label decides the text.
   EXPECT_EQ(error_of("MATCH (n:A) SET n:$(null):$('')"), not_a_name + "null.");
   // A node's labels cannot read the node CREATE is making, directly or through a pattern comprehension.
+  // MERGE never reaches this: a dynamic label in MERGE is refused as a read before the node is reached.
   const std::string reads_created_node =
-      "A dynamic label in CREATE or MERGE cannot read the node being created ('m'). Compute the label first: WITH "
+      "A dynamic label in CREATE cannot read the node being created ('m'). Compute the label first: WITH "
       "... AS l CREATE (m:$(l)).";
   EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);

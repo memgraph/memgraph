@@ -80,10 +80,6 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   bool PostVisit(Foreach &) override;
   bool PostVisit(SetProperty & /*set_property*/) override;
   bool PostVisit(RemoveProperty & /*remove_property*/) override;
-  bool PreVisit(SetLabels &) override;
-  bool PostVisit(SetLabels & /*set_labels*/) override;
-  bool PreVisit(RemoveLabels &) override;
-  bool PostVisit(RemoveLabels & /*remove_labels*/) override;
   bool PreVisit(Delete & /*delete*/) override;
 
   // Expressions
@@ -155,8 +151,6 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
     bool in_reduce{false};
     bool in_call_subquery{false};
     bool has_return{false};
-    bool in_set_labels{false};
-    bool in_remove_labels{false};
     bool in_pattern_comprehension{false};
     bool in_list_comprehension{false};
     /// Nesting depth of expressions that bind a per-element identifier and evaluate a body once per element: a list
