@@ -671,7 +671,6 @@ TEST_F(VersioningGatedTest, DropBranchForceTerminatesOtherSessions) {
   other_config.durability.recover_on_startup = true;
   other_config.durability.snapshot_wal_mode =
       memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-  other_config.disk.main_storage_directory = data_directory / "other_db" / "disk";
   other_config.experimental_versioning = true;
   other_config.salient.name = "other_db";
   memgraph::kvstore::KVStore other_ledger_store{data_directory / "other_db_kv"};
