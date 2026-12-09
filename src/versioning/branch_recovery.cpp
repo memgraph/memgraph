@@ -37,8 +37,10 @@
 #include "utils/atomic_utils.hpp"
 #include "utils/crc_accumulator.hpp"
 #include "utils/exceptions.hpp"
+#include "utils/file.hpp"
 #include "utils/variant_helpers.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/version_store.hpp"
 
 namespace memgraph::versioning {
@@ -255,17 +257,14 @@ class BranchWalReplayer {
 }  // namespace
 
 std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
-                                                 const std::filesystem::path &wal_dir) {
+                                                 std::span<const storage::durability::WalDurabilityInfo> files) {
   const memory::DbArenaScope arena_scope{core->main().DbArenaPool()};
   try {
-    // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
-    const auto files = dur::GetWalFiles(wal_dir, "");
-    if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
-    if (files->empty()) return {};
-    // Main's chain rules with no snapshot. Run continues the numbering across runs, so a missing file anywhere shows as
-    // a gap; a skipped newest file leaves none, as its number is reused.
-    dur::CheckWalChain(*files, std::nullopt);
-    BranchWalReplayer{*core}.Run(*files);
+    if (files.empty()) return {};
+    // Run continues the numbering across runs, so a missing file anywhere shows as a gap; a skipped newest file leaves
+    // none, as its number is reused.
+    dur::CheckWalChain(files, std::nullopt);
+    BranchWalReplayer{*core}.Run(files);
     return {};
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
@@ -274,53 +273,38 @@ std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> cor
 
 namespace {
 
-// CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed, not
-// that the branch never wrote.
-void RequireDirectory(const std::filesystem::path &dir, std::string_view what) {
-  std::error_code ec;
-  if (std::filesystem::is_directory(dir, ec)) return;
-  if (ec && ec != std::errc::no_such_file_or_directory) {
-    throw utils::BasicException("Cannot inspect '{}': {}", dir.string(), ec.message());
-  }
-  throw utils::BasicException("The {} '{}' is missing, so the branch's committed writes are lost", what, dir.string());
-}
-
-// False when the branch never committed (no WAL file). Throws when the directory cannot be listed.
-bool HasWalFiles(const std::filesystem::path &dir) {
-  std::error_code ec;
-  for (std::filesystem::directory_iterator it{dir, ec}, end; !ec && it != end; it.increment(ec)) {
-    if (it->is_regular_file(ec)) return true;
-  }
-  if (ec) throw utils::BasicException("Cannot list '{}': {}", dir.string(), ec.message());
-  return false;
-}
-
-// Builds `name`'s core in the store with its WAL replayed and raises main's id counters past the gids the branch holds,
-// or returns the reason it cannot.
-std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InMemoryStorage &main,
-                                               const std::string &name, const std::filesystem::path &wal_dir) {
+// Builds `name`'s core in the store with its WAL replayed, or returns the reason it cannot. The core is null for a
+// branch with no WAL file, which has nothing to replay.
+std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionStore &store,
+                                                                      storage::InMemoryStorage &main,
+                                                                      const std::string &name) {
   try {
-    RequireDirectory(wal_dir.parent_path(), "branch directory");
-    RequireDirectory(wal_dir, "WAL directory");
-    if (!HasWalFiles(wal_dir)) return {};
     auto branch = store.Checkout(name);
     if (!branch) return std::unexpected(std::move(branch.error()));
+    // CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed,
+    // not that the branch never wrote.
+    const auto &directory = (*branch)->directory();
+    const auto wal_dir = directory / kBranchWalDirectory;
+    if (!utils::DirExists(directory)) {
+      throw utils::BasicException("The branch directory '{}' is missing, so the branch's committed writes are lost",
+                                  directory.string());
+    }
+    if (!utils::DirExists(wal_dir)) {
+      throw utils::BasicException("The WAL directory '{}' is missing, so the branch's committed writes are lost",
+                                  wal_dir.string());
+    }
+    // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
+    const auto files = dur::GetWalFiles(wal_dir, "");
+    if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
+    if (files->empty()) return nullptr;
     const auto &info = (*branch)->info();
-    const auto core = (*branch)->GetOrBuildCore([&]() -> CoreResult {
+    return (*branch)->GetOrBuildCore([&]() -> CoreResult {
       auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
       if (!built) return std::unexpected(std::move(built.error().message));
-      auto replayed = ReplayBranchWal(*built, wal_dir);
+      auto replayed = ReplayBranchWal(*built, *files);
       if (!replayed) return std::unexpected(std::move(replayed.error()));
       return std::move(*built);
     });
-    if (!core) return std::unexpected(core.error());
-    // The branch storage's counters already hold its floors and every replayed native gid.
-    const auto &branch_storage = (*core)->branch_storage();
-    atomic_fetch_max_explicit(
-        &main.vertex_id_, branch_storage.vertex_id_.load(std::memory_order_acquire), std::memory_order_acq_rel);
-    atomic_fetch_max_explicit(
-        &main.edge_id_, branch_storage.edge_id_.load(std::memory_order_acquire), std::memory_order_acq_rel);
-    return {};
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
   }
@@ -347,27 +331,32 @@ void WarnAboutOrphanBranchDirectories(const std::filesystem::path &branches_dir,
 
 void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
   const memory::DbArenaScope arena_scope{main.DbArenaPool()};
-  const auto branches_dir = main.config_.durability.storage_directory / "branches";
   const auto listings = store.List();
   for (const auto &listing : listings) {
-    if (listing.unavailable_reason) continue;
-    const auto &info = listing.info;
-    const auto recovered = RecoverBranch(store, main, listing.name, branches_dir / std::to_string(info.id) / "wal");
-    if (!recovered) {
-      store.MarkUnavailable(info.id, recovered.error());
-      spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
-                   listing.name,
-                   main.config_.salient.name.str(),
-                   recovered.error());
+    std::shared_ptr<BranchCore> core;
+    if (!listing.unavailable_reason) {
+      auto recovered = RecoverBranch(store, main, listing.name);
+      if (recovered) {
+        core = std::move(*recovered);
+      } else {
+        store.MarkUnavailable(listing.info.id, recovered.error());
+        spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
+                     listing.name,
+                     main.config_.salient.name.str(),
+                     recovered.error());
+      }
     }
+    // A replayed branch's counters hold its floors and every native gid it replayed. Main recovers its counters from
+    // the gids it holds, which can be below a floor when the last gids before a fork went to an aborted transaction; a
+    // native created later must still get a gid at or above its branch's floor.
+    const auto vertex_gid =
+        core ? core->branch_storage().vertex_id_.load(std::memory_order_acquire) : listing.info.fork.vertex_gid_floor;
+    const auto edge_gid =
+        core ? core->branch_storage().edge_id_.load(std::memory_order_acquire) : listing.info.fork.edge_gid_floor;
+    atomic_fetch_max_explicit(&main.vertex_id_, vertex_gid, std::memory_order_acq_rel);
+    atomic_fetch_max_explicit(&main.edge_id_, edge_gid, std::memory_order_acq_rel);
   }
-  // Main recovers its counters from the gids it holds, which can be below a floor when the last gids before a fork went
-  // to an aborted transaction; a native created later must still get a gid at or above its branch's floor.
-  for (const auto &listing : listings) {
-    atomic_fetch_max_explicit(&main.vertex_id_, listing.info.fork.vertex_gid_floor, std::memory_order_acq_rel);
-    atomic_fetch_max_explicit(&main.edge_id_, listing.info.fork.edge_gid_floor, std::memory_order_acq_rel);
-  }
-  WarnAboutOrphanBranchDirectories(branches_dir, listings);
+  WarnAboutOrphanBranchDirectories(store.branches_root(), listings);
 }
 
 }  // namespace memgraph::versioning

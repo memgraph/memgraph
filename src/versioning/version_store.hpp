@@ -65,6 +65,9 @@ class Branch {
   // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
+  // The branch's directory, holding its WAL in kBranchWalDirectory.
+  const std::filesystem::path &directory() const { return directory_; }
+
   bool dropped() const { return dropped_.load(std::memory_order_acquire); }
 
   // Returns the core, building it on first use. Concurrent first callers share one build; a failed build is not cached.
@@ -187,6 +190,9 @@ class VersionStore {
   std::vector<Listing> List() const;
 
   bool Exists(std::string_view name) const;
+
+  // The directory holding one subdirectory per branch id.
+  const std::filesystem::path &branches_root() const { return branches_root_; }
 
   // True iff no branches exist (`main` is not counted). Gates storage-global destructive ops.
   bool Empty() const;

@@ -35,6 +35,7 @@
 #include "utils/logging.hpp"
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/overlay_merge.hpp"
 #include "versioning/overlay_state.hpp"
 

@@ -37,6 +37,7 @@
 #include "dbms/database.hpp"
 #include "kvstore/kvstore.hpp"
 #include "memory/db_arena.hpp"
+#include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
@@ -58,6 +59,14 @@ namespace {
 using ::testing::HasSubstr;
 using namespace memgraph::tests::versioning_recovery;  // NOLINT(google-build-using-namespace)
 
+// Replays every WAL file in `wal_dir` into `core`, listed as RecoverBranches does.
+std::expected<void, std::string> ReplayDir(const std::shared_ptr<mv::BranchCore> &core,
+                                           const std::filesystem::path &wal_dir) {
+  const auto files = memgraph::storage::durability::GetWalFiles(wal_dir, "");
+  if (!files) return std::unexpected("cannot list the WAL files");
+  return mv::ReplayBranchWal(core, *files);
+}
+
 // The branch's WAL replayed into a standalone core built from its recorded fork, whose gid floors are moved by
 // `floor_shift` to feed the replay a misread log.
 std::expected<void, std::string> Replay(memgraph::dbms::Database &db, std::string_view name, int64_t floor_shift) {
@@ -68,7 +77,7 @@ std::expected<void, std::string> Replay(memgraph::dbms::Database &db, std::strin
   fork.edge_gid_floor += floor_shift;
   auto built = mv::BranchCore::Build(*Mem(db), fork, listing->fork_ts, listing->info.id);
   if (!built) return std::unexpected(built.error().message);
-  return mv::ReplayBranchWal(*built, BranchWalDir(listing->info.id));
+  return ReplayDir(*built, BranchWalDir(listing->info.id));
 }
 
 class VersioningBranchRecoveryTest : public RecoveryTest {};
@@ -722,7 +731,7 @@ TEST_F(VersioningBranchRecoveryTest, ABranchWhoseMainHistoryLacksABaseObjectIsRe
   ASSERT_TRUE(info.has_value());
   auto core = mv::BranchCore::Build(*Mem(other), fork_of_b, other.version_store()->Get("o")->fork_ts, info->id);
   ASSERT_TRUE(core.has_value());
-  const auto replayed = mv::ReplayBranchWal(*core, BranchWalDir(id));
+  const auto replayed = ReplayDir(*core, BranchWalDir(id));
   ASSERT_FALSE(replayed.has_value());
   EXPECT_THAT(replayed.error(), HasSubstr("is not in the branch"));
 }
@@ -847,8 +856,8 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
     const auto id = listing->info.id;
     auto core = mv::BranchCore::Build(*Mem(db), listing->info.fork, listing->fork_ts, id);
     ASSERT_TRUE(core.has_value());
-    ASSERT_TRUE(mv::ReplayBranchWal(*core, BranchWalDir(id)).has_value());
-    const auto again = mv::ReplayBranchWal(*core, BranchWalDir(id));
+    ASSERT_TRUE(ReplayDir(*core, BranchWalDir(id)).has_value());
+    const auto again = ReplayDir(*core, BranchWalDir(id));
     ASSERT_FALSE(again.has_value());
     EXPECT_THAT(again.error(), HasSubstr(expected));
   }
