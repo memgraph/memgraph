@@ -230,6 +230,24 @@ TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
   }
 }
 
+// Every write to /dev/full fails with ENOSPC, which stands in for a full disk.
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TYPED_TEST(DecoderEncoderTest, StagedNoSpaceIsReported) {
+  for (int completion = 0; completion < 2; ++completion) {
+    SCOPED_TRACE(completion);  // Sync, then Finalize.
+    memgraph::storage::durability::Encoder<TypeParam> encoder{memgraph::utils::OnNoSpace::kReportError};
+    ASSERT_TRUE(encoder.Initialize("/dev/full"));
+    const std::vector<uint8_t> staged{1, 2, 3};
+    encoder.Write(staged.data(), staged.size());
+    EXPECT_FALSE(encoder.WriteFailed());  // The bytes have not reached the file yet.
+    const auto completed = completion == 0 ? encoder.Sync() : encoder.Finalize();
+    ASSERT_FALSE(completed.has_value());
+    EXPECT_EQ(completed.error(), memgraph::utils::FileWriteError::kNoSpace);
+    EXPECT_TRUE(encoder.WriteFailed());
+    encoder.Close();
+  }
+}
+
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DecoderEncoderTest, ReadMarker) {
   {

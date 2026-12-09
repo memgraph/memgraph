@@ -97,7 +97,8 @@ class Encoder final : public BaseEncoder {
   /// Running out of space in an earlier write is reported here, see `utils::OnNoSpace`.
   std::expected<void, utils::FileWriteError> Sync();
 
-  /// See OutputFile::WriteFailed.
+  /// See OutputFile::WriteFailed. Staged bytes reach the file when the stage drains, so this trails
+  /// the stream by up to one stage, as it already trails it by the file's own buffer.
   bool WriteFailed() const { return file_.WriteFailed(); }
 
   /// See NonConcurrentOutputFile::EnableWritebackPacing.
