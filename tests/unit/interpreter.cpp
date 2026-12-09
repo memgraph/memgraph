@@ -3626,7 +3626,7 @@ namespace {
 constexpr std::string_view kDynamicLabelReadRefusal =
     "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET and "
     "REMOVE.";
-constexpr std::string_view kLegacyLabelRefusal =
+constexpr std::string_view kPropertyLookupLabelRefusal =
     "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label whose "
     "name contains a dot, put the name in backticks.";
 }  // namespace
@@ -3673,7 +3673,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [null] AS k SET n:$(k)"), not_a_name + "a LIST holding null.");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n:$(k)"), "<no error>");
   EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n:$(k)"), "<no error>");
-  // The legacy `m.k` spelling shares the validator.
+  // The property-lookup `m.k` spelling shares the validator.
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l)"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.xs)"), not_a_name + "a LIST holding int.");
   EXPECT_EQ(error_of("MATCH (m:A) SET m:m.i"), not_a_name + "int.");
@@ -3703,7 +3703,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
                             "MATCH (n) WHERE n:x.y RETURN n",
                             "MATCH (n) RETURN n:x.y AS v",
                             "MATCH (m) MERGE (n:m.l)"}) {
-    EXPECT_EQ(error_of(query), kLegacyLabelRefusal) << query;
+    EXPECT_EQ(error_of(query), kPropertyLookupLabelRefusal) << query;
   }
 }
 
