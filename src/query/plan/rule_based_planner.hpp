@@ -801,7 +801,19 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                      std::ranges::to<std::unordered_set<Symbol>>();
             });
             auto const &subquery = single_query_part.subqueries[subquery_id++];
-            if (subquery->writes) drain_before_a_write();
+            // The body reads the graph as the clauses around it do, so it owes the writes of the clauses before it.
+            // Nothing stood between the two, so the body read a view predating them, and a `WITH` in the same place
+            // repaired it by being a boundary. This is that boundary: it holds the rows and moves the command on, so
+            // it serves the drain a writing body would otherwise ask for.
+            if (wrote_since_the_last_boundary()) {
+              input_op = std::make_unique<Accumulate>(std::move(input_op),
+                                                      input_op->ModifiedSymbols(*context.symbol_table),
+                                                      /*advance_command=*/true);
+              command_at_the_last_boundary = command;
+              read_at_the_newer_view.reset();
+            } else if (subquery->writes) {
+              drain_before_a_write();
+            }
             input_op = HandleSubquery(std::move(input_op),
                                       subquery,
                                       *context.symbol_table,

@@ -659,3 +659,41 @@ Feature: Write visibility
     Then the result should be:
       | leaked |
       | 0      |
+
+  Scenario: A subquery sees a write the clauses before it made
+    Given an empty graph
+    When executing query:
+      """
+      CREATE (:X)
+      CALL { MATCH (x:X) RETURN count(x) AS c }
+      RETURN c
+      """
+    Then the result should be:
+      | c |
+      | 1 |
+
+  Scenario: A scoped subquery sees a write the clauses before it made
+    Given an empty graph
+    When executing query:
+      """
+      CREATE (:X)
+      CALL () { MATCH (x:X) RETURN count(x) AS c }
+      RETURN c
+      """
+    Then the result should be:
+      | c |
+      | 1 |
+
+  Scenario: Wrapping a read in a subquery does not change what it sees
+    Given an empty graph
+    When executing query:
+      """
+      UNWIND [1, 2] AS x
+      CREATE ()
+      CALL { OPTIONAL MATCH (v) RETURN count(v) AS seen }
+      RETURN x, seen ORDER BY x
+      """
+    Then the result should be, in order:
+      | x | seen |
+      | 1 | 2    |
+      | 2 | 2    |
