@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <string>
@@ -379,22 +378,22 @@ class Decoder {
     }
     // The decoder only runs once the whole message is in the buffer, and every element
     // costs at least its marker byte, so a count above the bytes left is unsatisfiable.
+    // That ties what the list can cost to what the peer actually sent, where before a
+    // five-byte message could name a count of its own choosing. A Value still occupies
+    // far more in memory than the byte that encodes it, so the ceiling is a multiple of
+    // the bytes received rather than equal to them, and a tighter one is not worth
+    // buying: sizing the list to a count those bytes could not hold would be exact only
+    // for the shortest elements, and would reallocate through every legitimate list.
     if (std::cmp_greater(size, buffer_.Size())) {
       return false;
     }
-    // Capacity is capped by the element count those bytes could hold, not by the count
-    // claimed, because a Value in memory is many times the one byte that can encode it.
-    // Reserving the claim would let a few bytes on the wire commit gigabytes.
-    std::vector<Value> list;
-    list.reserve(std::min<size_t>(size, buffer_.Size() / sizeof(Value)));
+    *data = Value(std::vector<Value>(size));
+    auto &ret = data->ValueList();
     for (int64_t i = 0; i < size; ++i) {
-      Value item;
-      if (!ReadValue(&item)) {
+      if (!ReadValue(&ret[i])) {
         return false;
       }
-      list.emplace_back(std::move(item));
     }
-    *data = Value(std::move(list));
     return true;
   }
 
