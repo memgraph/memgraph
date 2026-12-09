@@ -55,6 +55,9 @@ QUERIES = [
     ("MATCH (n {test: $test}) REMOVE n.value", {"test": 48}),
     ("MATCH (n), (m) REMOVE n.value, m.value", {}),
     ("CREATE INDEX ON :User (id)", {}),
+    # Redaction must leave a query that merely looks like a credential clause alone:
+    # "fireplace" ends in "replace". Expected back unchanged, like every other entry here.
+    ("MATCH (n) WHERE n.description = 'the old fireplace' RETURN n", {}),
 ]
 
 CREATE_DB_QUERIES = [

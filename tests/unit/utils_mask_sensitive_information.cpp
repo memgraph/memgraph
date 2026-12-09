@@ -86,6 +86,22 @@ TEST(MaskPasswords, TextWithoutACredentialIsNotCopied) {
   EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("").has_value());
 }
 
+TEST(MaskPasswords, OrdinaryTextIsNotMistakenForACredential) {
+  // REPLACE is matched loosely so a typo still redacts, but the loose form must not fire
+  // inside a longer word: "fireplace'" ends in "replace'". A match there redacts from the
+  // quote onwards, and when no closing quote follows it swallows the rest of the text, so
+  // the record stops saying what ran.
+  EXPECT_FALSE(
+      memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.description = 'the old fireplace' RETURN n")
+          .has_value());
+
+  EXPECT_FALSE(
+      memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.d = 'a fireplace' AND n.e = 'cozy' RETURN n")
+          .has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("RETURN 'rpa' AS x, 'tail value' AS y").has_value());
+}
+
 TEST(MaskPasswords, ValueQuoteDoesNotEndTheRedaction) {
   EXPECT_EQ(Logged(R"(CREATE USER u IDENTIFIED BY 'pa\'ss';)"), R"(CREATE USER u IDENTIFIED BY '****';)");
 
