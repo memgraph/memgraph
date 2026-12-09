@@ -410,7 +410,7 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
           [&in_memory](uint64_t fork_ts) { in_memory.ReleaseForkPin(fork_ts); },
           [&in_memory](uint64_t floor) { in_memory.SetRetentionFloor(floor); },
           std::move(ledger),
-          config.durability.storage_directory / "branches");
+          config.durability.storage_directory / versioning::kBranchesDirectory);
       RestoreBranches(*version_store_, in_memory, recovered, name());
       // Main's id counters must pass the branches' gids before main's first write.
       versioning::RecoverBranches(*version_store_, in_memory);
