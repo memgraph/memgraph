@@ -612,25 +612,9 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
 
 namespace {
 
-/// The labels a SET, REMOVE or CREATE names on one row. A null value or an empty name names no label: that is
-/// an error once the subject is a node, and nothing for a null subject, so the error waits in `unnamed_error`.
-struct RowLabels {
-  std::vector<storage::LabelId> ids;
-  const char *unnamed_error{nullptr};
-
-  void ThrowIfUnnamed() const {
-    if (unnamed_error) throw QueryRuntimeException(std::string_view{unnamed_error});
-  }
-};
-
 constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
-constexpr const char *kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
-constexpr const char *kEmptyLabelName = "A dynamic label must not be empty.";
-
-/// The error for a name that names no label: null (nullopt) or empty.
-constexpr const char *UnnamedLabelError(std::optional<std::string_view> name) {
-  return name ? kEmptyLabelName : kNullLabelName;
-}
+constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
 
 /// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
 /// cannot name a label raises at once.
@@ -652,34 +636,27 @@ void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
   }
 }
 
-/// Every name is interned, as the static spelling interns it, REMOVE included: a never-stored name then removes
-/// nothing, like `REMOVE n:NeverStored`.
-RowLabels EvaluateRowLabels(const std::vector<StorageLabelType> &labels, ExpressionEvaluator &evaluator,
-                            DbAccessor *dba) {
-  RowLabels row;
-  row.ids.reserve(labels.size());
+/// The label ids a CREATE, SET or REMOVE writes on one row, every name interned like the static spelling, REMOVE
+/// too. A wrong type raises even for a null subject; a null or empty name raises for a node, names nothing for null.
+std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool null_subject,
+                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
+  std::vector<storage::LabelId> ids;
+  ids.reserve(labels.size());
   auto add_name = [&](std::optional<std::string_view> name) {
-    if (!name || name->empty()) {
-      if (!row.unnamed_error) row.unnamed_error = UnnamedLabelError(name);
-      return;
+    if (name && !name->empty()) {
+      ids.emplace_back(dba->NameToLabel(*name));
+    } else if (!null_subject) {
+      throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
     }
-    row.ids.emplace_back(dba->NameToLabel(*name));
   };
   for (const auto &label : labels) {
     std::visit(utils::Overloaded{
-                   [&](storage::LabelId id) { row.ids.emplace_back(id); },
+                   [&](storage::LabelId id) { ids.emplace_back(id); },
                    [&](Expression *expression) { ForEachDynamicLabelName(expression->Accept(evaluator), add_name); },
                },
                label);
   }
-  return row;
-}
-
-std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  auto row = EvaluateRowLabels(labels, evaluator, dba);
-  row.ThrowIfUnnamed();
-  return std::move(row.ids);
+  return ids;
 }
 
 }  // namespace
@@ -976,7 +953,7 @@ bool CreateNode::CreateNodeCursor::Pull(Frame &frame, ExecutionContext &context)
 
   if (input_cursor_->Pull(frame, context)) {
     // we have to resolve the labels before we can check for permissions
-    auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
+    auto labels = EvaluateLabels(self_.node_info_.labels, /*null_subject=*/false, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
@@ -1124,7 +1101,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
+  auto labels = EvaluateLabels(self_.node_info_.labels, /*null_subject=*/false, evaluator, context.db_accessor);
   auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
@@ -7085,8 +7062,8 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor);
-  const auto &labels = row.ids;
+  const auto labels =
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsNull(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check CREATE on the labels being added (target check)
@@ -7100,7 +7077,6 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
     // Skip setting labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
-    row.ThrowIfUnnamed();
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
@@ -7457,8 +7433,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  const auto row = EvaluateRowLabels(self_.labels_, evaluator, context.db_accessor);
-  const auto &labels = row.ids;
+  const auto labels =
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsNull(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check DELETE on the target labels being removed
@@ -7472,7 +7448,6 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
     // Skip removing labels on Null (can occur in optional match).
     if (vertex_value.IsNull()) return true;
     ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
-    row.ThrowIfUnnamed();
     auto &vertex = vertex_value.ValueVertex();
 
 #ifdef MG_ENTERPRISE
