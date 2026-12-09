@@ -54,7 +54,10 @@
 #include "utils/exceptions.hpp"
 #include "utils/on_scope_exit.hpp"
 #ifdef MG_ENTERPRISE
+#include "kvstore/kvstore.hpp"
 #include "query/exceptions.hpp"
+#include "versioning/branch_info.hpp"
+#include "versioning/branch_ledger.hpp"
 #include "versioning/version_store.hpp"
 #endif
 
@@ -2826,6 +2829,36 @@ Config WithVersioning(Config config) {
   return config;
 }
 
+// Rebuilds `db`'s VersionStore in place (it has no setter) with its branches plus `extra` and `next_branch_id`, its
+// ledger in `ledger_kv` (which must outlive `db`). Call only while nothing else uses the store.
+void RebuildVersionStore(memgraph::dbms::Database &db, memgraph::kvstore::KVStore &ledger_kv, uint64_t next_branch_id,
+                         std::vector<memgraph::versioning::LedgerBranch> extra = {}) {
+  using memgraph::versioning::VersionStore;
+  auto *const store = db.version_store();
+  auto &main = static_cast<InMemoryStorage &>(*db.storage());
+  std::vector<VersionStore::RestoredBranch> restored;
+  for (auto const &listing : store->List()) {
+    restored.push_back({.branch = {.name = listing.name, .info = listing.info}, .runtime_pin = main.RegisterForkPin()});
+  }
+  for (auto &branch : extra) restored.push_back({.branch = std::move(branch), .runtime_pin = main.RegisterForkPin()});
+  std::destroy_at(store);
+  std::construct_at(
+      store,
+      [&main] { return memgraph::versioning::ForkPoint{.durable_fork_ts = main.RegisterBranchForkPin()}; },
+      [&main](uint64_t fork_ts) { main.ReleaseForkPin(fork_ts); },
+      [&main](uint64_t floor) { main.SetRetentionFloor(floor); },
+      memgraph::versioning::BranchLedger{ledger_kv, "ledger"},
+      main.config_.durability.storage_directory / memgraph::versioning::kBranchesDirectory,
+      next_branch_id,
+      restored);
+}
+
+// Makes the ledger refuse every write, standing in for a failing KVStore: next_branch_id 2 with every branch id at or
+// above it, plus one more such branch so that the registry stays invalid whichever branch a drop removes.
+void BreakBranchLedger(memgraph::dbms::Database &db, memgraph::kvstore::KVStore &ledger_kv) {
+  RebuildVersionStore(db, ledger_kv, 2, {{.name = "extra", .info = {.id = 100}}});
+}
+
 TEST_F(ReplicationTest, DemoteToReplicaDropsBranches) {
   MinMemgraph instance(WithVersioning(main_conf));
 
@@ -2869,20 +2902,20 @@ TEST_F(ReplicationTest, UserDemoteToReplicaIsRefusedWhileBranchesExist) {
 }
 
 TEST_F(ReplicationTest, DemoteFailingToDropBranchesStaysMain) {
+  memgraph::kvstore::KVStore ledger_kv{repl2_storage_directory};
   MinMemgraph instance(WithVersioning(main_conf));
 
   auto *store = instance.db.version_store();
   ASSERT_NE(store, nullptr);
   ASSERT_TRUE(store->CreateBranch("kept").has_value());
 
-  // A next_branch_id below 2 makes the ledger refuse every write, standing in for a failing KVStore.
-  store->Restore(1, {});
+  BreakBranchLedger(instance.db, ledger_kv);
 
   EXPECT_FALSE(instance.repl_handler.SetReplicationRoleReplica(
       ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])}, std::nullopt));
 
   EXPECT_FALSE(instance.repl_handler.IsReplica());
-  EXPECT_EQ(store->List().size(), 1U);
+  EXPECT_TRUE(store->Exists("kept"));
 }
 
 TEST_F(ReplicationTest, DemoteFailingToLockTheRoleKeepsBranches) {
@@ -2943,6 +2976,7 @@ TEST_F(ReplicationTest, ReplicaResyncDropsBranches) {
 }
 
 TEST_F(ReplicationTest, ReplicaResyncIsRefusedWhenDroppingBranchesFails) {
+  memgraph::kvstore::KVStore ledger_kv{repl2_storage_directory};
   MinMemgraph main(WithVersioning(main_conf));
   MinMemgraph replica(WithVersioning(repl_conf));
 
@@ -2969,8 +3003,7 @@ TEST_F(ReplicationTest, ReplicaResyncIsRefusedWhenDroppingBranchesFails) {
   ASSERT_TRUE(mem_storage->CreateSnapshot(true).has_value());
   ASSERT_TRUE(replica_store->CreateBranch("stale").has_value());
 
-  // A next_branch_id below 2 makes the ledger refuse every write, standing in for a failing KVStore.
-  replica_store->Restore(1, {});
+  BreakBranchLedger(replica.db, ledger_kv);
   auto const force_resync = [&] {
     auto const locked_clients = mem_storage->repl_storage_state_.replication_storage_clients_.ReadLock();
     auto const protector = memgraph::dbms::DatabaseProtector{main.db_acc};
@@ -2981,19 +3014,26 @@ TEST_F(ReplicationTest, ReplicaResyncIsRefusedWhenDroppingBranchesFails) {
 
   // The heartbeat can mark an in-sync replica READY again right after a refused resync, so the recovery counters
   // tell what the resync did.
-  auto const &metrics = memgraph::metrics::Metrics().global;
-  auto const success_before = metrics.replica_recovery_success->Value();
-  auto const fail_before = metrics.replica_recovery_fail->Value();
+  auto const recovery_count = [](std::string_view family_name) {
+    double sum = 0;
+    for (auto const &family : memgraph::metrics::Metrics().CollectForScrape()) {
+      if (family.name != family_name) continue;
+      for (auto const &metric : family.metric) sum += metric.counter.value;
+    }
+    return sum;
+  };
+  constexpr std::string_view kSuccess = "memgraph_replica_recovery_success_total";
+  constexpr std::string_view kFail = "memgraph_replica_recovery_fail_total";
+  auto const success_before = recovery_count(kSuccess);
+  auto const fail_before = recovery_count(kFail);
   force_resync();
-  ASSERT_TRUE(WaitUntil([&] { return metrics.replica_recovery_fail->Value() > fail_before; }))
-      << "the resync was not refused";
-  EXPECT_EQ(metrics.replica_recovery_success->Value(), success_before)
-      << "the resync went ahead with a branch in place";
-  EXPECT_EQ(replica_store->List().size(), 1U) << "the branch was dropped although the drop failed";
+  ASSERT_TRUE(WaitUntil([&] { return recovery_count(kFail) > fail_before; })) << "the resync was not refused";
+  EXPECT_EQ(recovery_count(kSuccess), success_before) << "the resync went ahead with a branch in place";
+  EXPECT_TRUE(replica_store->Exists("stale")) << "the branch was dropped although the drop failed";
 
-  replica_store->Restore(10, {});
+  RebuildVersionStore(replica.db, ledger_kv, 101);
   force_resync();
-  ASSERT_TRUE(WaitUntil([&] { return metrics.replica_recovery_success->Value() > success_before; }));
+  ASSERT_TRUE(WaitUntil([&] { return recovery_count(kSuccess) > success_before; }));
   EXPECT_TRUE(replica_store->List().empty());
   EXPECT_EQ(replica_vertices(), 1U);
 }
