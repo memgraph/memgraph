@@ -858,7 +858,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   auto new_node = dba.InsertVertex();
   context.execution_stats[ExecutionStats::Key::CREATED_NODES] += 1;
   for (const auto &label : labels) {
-    auto maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
+    auto const maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
     if (!maybe_error) {
       switch (maybe_error.error()) {
         case storage::Error::SERIALIZATION_ERROR:
@@ -872,7 +872,8 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
           throw QueryRuntimeException("Unexpected error when setting a label.");
       }
     }
-    context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
+    // A name the node already carries adds nothing; a dynamic list is the only way to name one twice.
+    if (*maybe_error) context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
   }
   // TODO: PropsSetChecked allocates a PropertyValue, make it use context.memory
   // when we update PropertyValue with custom allocator.

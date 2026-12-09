@@ -2861,6 +2861,34 @@ TYPED_TEST(InterpreterTest, ExecutionStatsValues) {
   }
 }
 
+// A name a node already carries adds no label, so it is not counted. A dynamic list is the only way to
+// name one twice: the static spelling `:X:X` is folded before the count is reached.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:$(['X', 'X']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["nodes-created"].ValueInt(), 1);
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 1);
+    AssertAllValuesAreZero(stats, {"nodes-created", "labels-added"});
+  }
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:Y:$(['Y', 'Z']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:$(['A', 'B']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+}
+
 #if defined(MG_ENTERPRISE) && USE_JEMALLOC
 TYPED_TEST(InterpreterTest, UserTransactionMemoryLimitWithoutExplicitQueryLimitIsEnforced) {
   memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_enabler;
