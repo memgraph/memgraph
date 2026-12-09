@@ -215,7 +215,6 @@ relationshipTypes : ':' relTypeName ( '|' ':'? relTypeName )* ;
 
 nodeLabels : nodeLabel ( nodeLabel )* ;
 
-// SET and REMOVE take `$(...)`: it names labels to write. `$any` names none for certain.
 nodeLabel : ':' labelName
           | ':' '$' '(' expression ')'
           ;
