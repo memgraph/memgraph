@@ -253,8 +253,8 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
       // touches nothing. Only the properties every row reads can stand for that, since a lookup the
       // user may read is a lookup that reached the record. A node's permissions are decided from its
       // labels, which the pass reads first and which answer for a record that is gone.
-      auto const takes = [reads_every_row = symbol.type() == Symbol::Type::EDGE](GatheredProperty const &property) {
-        return !reads_every_row || property.unconditional_lookups > 0;
+      auto const takes = [on_a_relationship = symbol.type() == Symbol::Type::EDGE](GatheredProperty const &property) {
+        return !on_a_relationship || property.unconditional_lookups > 0;
       };
 
       auto const reads_one_on_every_row = std::ranges::any_of(
