@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "query/plan/operator.hpp"
@@ -22,11 +23,14 @@
 namespace memgraph::query::plan {
 
 /// What one operator does with a row, as far as reading several of a record's properties at once is
-/// concerned. Four facts, each needed in more than one place and each quiet when wrong:
+/// concerned. Five facts, each needed in more than one place and each quiet when wrong:
 ///
 ///   - `kEvaluatesAt`, the view its expressions read a record at. A read standing in for one of its
 ///     lookups has to be made at the same view, or it answers what the operator would never have
-///     seen. Empty where an operator evaluates nothing against a record.
+///     seen. Empty where no pass serves the operator, which is not the same as evaluating nothing
+///     against a record: a sort, an unwind and every write evaluate one, and are empty here because
+///     nothing reads a view for them yet. Giving one a pass means deriving its view rather than
+///     reading the empty one as the answer.
 ///   - `kKeepsSlotsFilledBelow`, whether a slot filled below it still holds that read above it. An
 ///     operator qualifies only if it writes no record, restores no row from the symbols it was told
 ///     to carry, and does not end the transaction the read was made in. The last is the one an
@@ -38,36 +42,52 @@ namespace memgraph::query::plan {
 ///     for a single read has a commit land between two of them, and from there a lookup reads the
 ///     record again and sees what the commit made visible while the slot still holds what the
 ///     record said before it.
+///   - `kCommitsPartWayThrough`, whether running it ends the transaction its input's reads were
+///     made in before the query is done. This is what makes the fact above load-bearing, so the two
+///     are answered in one place: an operator that commits and is not named here leaves a slot
+///     kept across an expansion holding what the record said before the commit.
 ///   - `ForEachExpression`, where its expressions are, for an operator a pass may serve.
 ///
-/// Every operator answers the first three, and one saying nothing is a compile error rather than a
+/// Every operator answers the first four, and one saying nothing is a compile error rather than a
 /// silent answer: the specialisations are folded over the list of operators the visitor is built
 /// from, which an operator has to be in to be visited at all.
 template <class TOperator>
 struct OperatorEvaluation;
 
-/// An operator evaluating nothing against a record, which a filled slot does not outlive.
+/// No pass serves this operator, and a filled slot does not outlive it.
 struct EvaluatesNoRecord {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
   static constexpr bool kKeepsSlotsFilledBelow = false;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = false;
 };
 
-/// The same, except that it hands a row on with the frame as its input left it, one row for each
-/// row it reads.
+/// The same, except that every row it hands on was made from the input row it is holding. Nothing
+/// of its own runs between a slot being filled below and being read above, whatever it does with
+/// the rows it reads.
 struct EvaluatesNoRecordAndKeepsSlots {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
   static constexpr bool kKeepsSlotsFilledBelow = true;
   static constexpr bool kKeepsSlotsAcrossACommit = true;
+  static constexpr bool kCommitsPartWayThrough = false;
 };
 
-/// The same, for an operator handing on many rows for each row it reads. A query that commits part
-/// way through can commit between two of them, and the rows after that carry a slot the record has
-/// moved on from.
+/// The same, for an operator handing on rows made from an input row it has moved past. A query that
+/// commits part way through can commit between two of them, and the rows after that carry a slot
+/// the record has moved on from.
 struct EvaluatesNoRecordAndKeepsSlotsUntilACommit {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
   static constexpr bool kKeepsSlotsFilledBelow = true;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = false;
+};
+
+/// An operator that ends the transaction its input's reads were made in before the query is done.
+struct EvaluatesNoRecordAndCommits {
+  static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
+  static constexpr bool kKeepsSlotsFilledBelow = false;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = true;
 };
 
 /// Names what one operator does with a row.
@@ -133,8 +153,8 @@ MG_OPERATOR_EVALUATION(IndexedJoin, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(HashJoin, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(RollUpApply, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(Conditional, EvaluatesNoRecord);
-MG_OPERATOR_EVALUATION(PeriodicCommit, EvaluatesNoRecord);
-MG_OPERATOR_EVALUATION(PeriodicSubquery, EvaluatesNoRecord);
+MG_OPERATOR_EVALUATION(PeriodicCommit, EvaluatesNoRecordAndCommits);
+MG_OPERATOR_EVALUATION(PeriodicSubquery, EvaluatesNoRecordAndCommits);
 MG_OPERATOR_EVALUATION(SetNestedProperty, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(RemoveNestedProperty, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(LoadParquet, EvaluatesNoRecord);
@@ -160,6 +180,7 @@ struct OperatorEvaluation<Produce> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
   static constexpr bool kKeepsSlotsFilledBelow = false;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = false;
 
   template <class TEach>
   static void ForEachExpression(Produce &op, TEach &&each) {
@@ -174,6 +195,7 @@ struct OperatorEvaluation<Filter> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::OLD};
   static constexpr bool kKeepsSlotsFilledBelow = true;
   static constexpr bool kKeepsSlotsAcrossACommit = true;
+  static constexpr bool kCommitsPartWayThrough = false;
 
   template <class TEach>
   static void ForEachExpression(Filter &op, TEach &&each) {
@@ -190,6 +212,7 @@ struct OperatorEvaluation<Aggregate> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
   static constexpr bool kKeepsSlotsFilledBelow = false;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = false;
 
   template <class TEach>
   static void ForEachExpression(Aggregate &op, TEach &&each) {
@@ -218,10 +241,19 @@ struct EvaluationOfOperators<utils::CompositeVisitor<TOperators...>> {
                    OperatorEvaluation<TOperators>::kEvaluatesAt;
                    OperatorEvaluation<TOperators>::kKeepsSlotsFilledBelow;
                    OperatorEvaluation<TOperators>::kKeepsSlotsAcrossACommit;
+                   OperatorEvaluation<TOperators>::kCommitsPartWayThrough;
                  }) && ...),
                 "every logical operator has to say which view it evaluates a record at, whether a slot filled "
-                "below it survives, and whether that holds across a commit: give it an OperatorEvaluation "
-                "specialisation");
+                "below it survives, whether that holds across a commit, and whether it commits: give it an "
+                "OperatorEvaluation specialisation");
+
+  // The walk that asks whether a plan commits intercepts these two by name, so a third would be
+  // read as committing here and walked past there, which is how a stale slot gets back in.
+  static_assert(((!OperatorEvaluation<TOperators>::kCommitsPartWayThrough ||
+                  std::is_same_v<TOperators, PeriodicCommit> || std::is_same_v<TOperators, PeriodicSubquery>) &&
+                 ...),
+                "a new operator that commits part way through has to be intercepted by CommitsPartWayThrough "
+                "in prefetch_properties.hpp as well as answering here");
 
   struct Entry {
     utils::TypeId type;
