@@ -359,12 +359,8 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                                  PlanInvalidatorPtr invalidator, metrics::DatabaseMetricHandles metric_handles,
                                  std::function<storage::DatabaseProtectorPtr()> database_protector_factory,
                                  memgraph::memory::ArenaPool *db_arena,
-                                 utils::MemoryTracker *db_embedding_memory_tracker
-#ifdef MG_ENTERPRISE
-                                 ,
-                                 durability::HistoryBounds history_bounds
-#endif
-                                 )
+                                 utils::MemoryTracker *db_embedding_memory_tracker,
+                                 durability::HistoryFloor history_floor)
     : Storage(config, config.salient.storage_mode, std::move(invalidator), metric_handles, db_arena,
               db_embedding_memory_tracker, std::move(database_protector_factory)),
       db_arena_(db_arena),
@@ -382,7 +378,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
 #ifdef MG_ENTERPRISE
-  SetRetentionFloor(history_bounds.floor);
+  SetRetentionFloor(history_floor.floor);
 #endif
   if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
       config_.durability.snapshot_on_exit || config_.durability.recover_on_startup) {
@@ -434,9 +430,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     // Destroy is noexcept; deleted_edges_/graveyard are empty at recovery time
     // because the WAL edge-delete replay arm calls LightEdgePool::Destroy
     // directly without queuing).
-#ifdef MG_ENTERPRISE
     durability::RecoveryTail recovery_tail;
-#endif
+    auto const recovery_floor =
+        history_floor.recover_only_to_floor ? history_floor.floor : durability::kNoRetentionFloor;
     auto info = std::invoke([&] -> std::optional<durability::RecoveryInfo> {
       try {
         return recovery_.RecoverData(
@@ -457,13 +453,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
             [this](Gid edge_gid) { return FindEdge(edge_gid); },
             name(),
             &ttl_,
-#ifdef MG_ENTERPRISE
             &description_store_,
-            history_bounds.recover_only_to_floor ? std::optional{history_bounds.floor} : std::nullopt,
-            history_bounds.recover_only_to_floor ? &recovery_tail : nullptr);
-#else
-            &description_store_);
-#endif
+            recovery_floor,
+            &recovery_tail);
       } catch (...) {
         // --storage-allow-recovery-failure: instead of crashing the process, bring this
         // database up empty and broken. RecoverData only reads durability files, so the
@@ -496,7 +488,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
         std::chrono::duration<double>(recovery_timer.Elapsed()).count());
     if (info) {
 #ifdef MG_ENTERPRISE
-      if (history_bounds.recover_only_to_floor) recovery_tail_ = std::move(recovery_tail);
+      recovery_tail_ = std::move(recovery_tail);
 #endif
       vertex_id_.store(info->next_vertex_id, std::memory_order_release);
       edge_id_.store(info->next_edge_id, std::memory_order_release);

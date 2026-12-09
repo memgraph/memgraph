@@ -162,12 +162,8 @@ class InMemoryStorage final : public Storage {
                            metrics::DatabaseMetricHandles metric_handles = {},
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
-                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr
-#ifdef MG_ENTERPRISE
-                           ,
-                           durability::HistoryBounds history_bounds = {}
-#endif
-  );
+                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           durability::HistoryFloor history_floor = {});
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -1072,9 +1068,9 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
 #ifdef MG_ENTERPRISE
-  /// Files left out of the recovered state by `HistoryBounds::recover_only_to_floor`. Moves them out: the
-  /// second call, and any call without a bound, returns nullopt.
-  [[nodiscard]] std::optional<durability::RecoveryTail> TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
+  /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
+  /// and any call without the flag, returns an empty tail.
+  [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
 #endif
 
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
@@ -1244,7 +1240,7 @@ class InMemoryStorage final : public Storage {
   uint64_t wal_unsynced_transactions_{0};
 
 #ifdef MG_ENTERPRISE
-  std::optional<durability::RecoveryTail> recovery_tail_;
+  durability::RecoveryTail recovery_tail_;
 #endif
 
   utils::FileRetainer file_retainer_;
