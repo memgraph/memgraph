@@ -9587,19 +9587,52 @@ PreparedQuery PrepareCreateBranchQuery(ParsedQuery parsed_query, std::string nam
       .privileges = std::move(parsed_query.required_privileges),
       .query_handler = [version_store, main, name = std::move(name)](
                            AnyStream * /*stream*/, std::optional<int> /*n*/) -> std::optional<QueryHandlerResult> {
-        // Shared access to main until the branch is registered keeps out operations that refuse while branches exist
-        // (they check under exclusive access), and holds the storage mode checked below. Taken on main, not the branch.
-        const utils::SharedResourceLockGuard main_access{main->main_lock_, utils::SharedResourceLockGuard::READ};
-        if (main->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
-          throw QueryRuntimeException(
-              std::string{versioning::GateErrorMessage(versioning::GateError::kUnsupportedStorageMode)});
+        uint64_t id = 0;
+        {
+          // Shared access to main until the branch is registered keeps out operations that refuse while branches exist
+          // (they check under exclusive access), and holds the storage mode checked below. Taken on main, not the
+          // branch. Released before the core is built: the build opens main again, and a thread holding main_lock_
+          // must not take a second hold.
+          const utils::SharedResourceLockGuard main_access{main->main_lock_, utils::SharedResourceLockGuard::READ};
+          if (main->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
+            throw QueryRuntimeException(
+                std::string{versioning::GateErrorMessage(versioning::GateError::kUnsupportedStorageMode)});
+          }
+          // A broken main came up empty; a branch forked from it would hide that.
+          if (main->IsBroken()) throw QueryException(kBrokenDatabaseError);
+          auto created = version_store->CreateBranch(name);
+          if (!created) throw QueryRuntimeException(created.error());
+          id = created->id;
         }
-        // A broken main came up empty; a branch forked from it would hide that.
-        if (main->IsBroken()) throw QueryException(kBrokenDatabaseError);
-        if (auto created = version_store->CreateBranch(name); !created) {
-          throw QueryRuntimeException(created.error());
+        // Every branch has its core from creation on, as after a restart. A branch that cannot be built is dropped
+        // again, so a failed CREATE leaves nothing behind. FORCE: a session that raced onto the half-made branch must
+        // not keep it registered; it has no core and fails.
+        std::string failure;
+        {
+          auto checkout = version_store->Checkout(name);
+          if (!checkout) {
+            failure = std::move(checkout.error());
+          } else if ((*checkout)->info().id != id) {
+            failure = fmt::format("Branch '{}' was dropped while it was being created.", name);
+          } else {
+            try {
+              auto core = (*checkout)->GetOrBuildCore(
+                  [&] { return versioning::BuildCore(*static_cast<storage::InMemoryStorage *>(main), **checkout); });
+              if (core) return QueryHandlerResult::COMMIT;
+              failure = std::move(core.error());
+            } catch (const std::exception &e) {
+              failure = e.what();
+            }
+            // Dropped while the checkout is held: our own checkout counts, and the branch directory goes with it.
+            const auto dropped = version_store->DropBranch(name, true, 1, id);
+            if (!dropped) {
+              spdlog::error("Graph Versioning: cannot drop branch '{}' after its core failed to build: {}",
+                            name,
+                            dropped.error());
+            }
+          }
         }
-        return QueryHandlerResult::COMMIT;
+        throw QueryRuntimeException(std::move(failure));
       },
       .rw_type = RWType::W};
 }
