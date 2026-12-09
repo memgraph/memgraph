@@ -237,7 +237,7 @@ TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
   ASSERT_EQ(decoder.ReadValue(&dv), false);
 }
 
-TEST_F(BoltDecoder, MultiChunkListIsNotRefusedByTheSizeBound) {
+TEST_F(BoltDecoder, MultiChunkListArrivingOverManyBufferLoadsIsNotRefused) {
   // The size bound compares the declared element count against the bytes the buffer
   // holds, so it is only sound if the whole message is buffered before decoding starts.
   // A client sending a list too large for one chunk is the case that tells the two
@@ -255,11 +255,14 @@ TEST_F(BoltDecoder, MultiChunkListIsNotRefusedByTheSizeBound) {
     message.push_back(static_cast<uint8_t>(i % 0x7F));  // one-byte tiny int
   }
 
-  // Framed the way a client frames it: chunks of at most kChunkMaxDataSize, then the
-  // zero-length end marker.
+  // Framed the way a client frames it: chunks no larger than kChunkMaxDataSize, then
+  // the zero-length end marker. A size well under the maximum keeps several chunks in
+  // flight without filling the raw buffer exactly.
+  constexpr size_t kChunkSize = 20'000;
+  static_assert(kChunkSize <= kChunkMaxDataSize);
   std::vector<uint8_t> framed;
   for (size_t offset = 0; offset < message.size();) {
-    auto const take = std::min<size_t>(kChunkMaxDataSize, message.size() - offset);
+    auto const take = std::min<size_t>(kChunkSize, message.size() - offset);
     framed.push_back(static_cast<uint8_t>((take >> 8) & 0xFF));
     framed.push_back(static_cast<uint8_t>(take & 0xFF));
     framed.insert(framed.end(), message.begin() + offset, message.begin() + offset + take);
@@ -268,25 +271,40 @@ TEST_F(BoltDecoder, MultiChunkListIsNotRefusedByTheSizeBound) {
   framed.push_back(0);
   framed.push_back(0);
 
-  memgraph::communication::Buffer buffer;
-  buffer.write_end()->Resize(framed.size() + 2);
-  auto stream_buffer = buffer.write_end()->GetBuffer();
-  ASSERT_GE(stream_buffer.len, framed.size());
-  memcpy(stream_buffer.data, framed.data(), framed.size());
-  buffer.write_end()->Written(framed.size());
+  // The session sizes the raw buffer to hold one chunk and refills it from the socket,
+  // so the message arrives over many loads of it. Deliver it in socket-sized pieces,
+  // draining chunks between them, to decode it the way the session does. What the size
+  // bound reads is the decoder buffer's accumulator, which keeps every chunk taken so
+  // far, rather than whatever the raw buffer happens to hold at the time.
+  memgraph::communication::Buffer raw;
+  raw.write_end()->Resize(memgraph::communication::bolt::kChunkWholeSize);
 
   memgraph::communication::bolt::ChunkedDecoderBuffer<memgraph::communication::Buffer::ReadEnd> decoder_buffer(
-      *buffer.read_end());
+      *raw.read_end());
   memgraph::communication::bolt::Decoder<decltype(decoder_buffer)> decoder(decoder_buffer);
 
+  constexpr size_t kSocketRead = 4096;
+  auto chunk_state = memgraph::communication::bolt::ChunkState::Partial;
+  size_t delivered = 0;
+  int loads = 0;
   int whole_chunks = 0;
-  auto chunk_state = decoder_buffer.GetChunk();
-  while (chunk_state == memgraph::communication::bolt::ChunkState::Whole) {
-    ++whole_chunks;
-    chunk_state = decoder_buffer.GetChunk();
+  while (chunk_state != memgraph::communication::bolt::ChunkState::Done && delivered < framed.size()) {
+    auto const stream_buffer = raw.write_end()->GetBuffer();
+    auto const take = std::min({kSocketRead, stream_buffer.len, framed.size() - delivered});
+    ASSERT_GT(take, 0U) << "raw buffer full and nothing consumed, so no progress is possible";
+    memcpy(stream_buffer.data, framed.data() + delivered, take);
+    raw.write_end()->Written(take);
+    delivered += take;
+    ++loads;
+
+    for (chunk_state = decoder_buffer.GetChunk(); chunk_state == memgraph::communication::bolt::ChunkState::Whole;
+         chunk_state = decoder_buffer.GetChunk()) {
+      ++whole_chunks;
+    }
   }
   ASSERT_EQ(chunk_state, memgraph::communication::bolt::ChunkState::Done);
   ASSERT_GT(whole_chunks, 1) << "one chunk only, so this tests nothing";
+  ASSERT_GT(loads, 2) << "arrived in one load, so the split is untested";
 
   Value dv;
   ASSERT_EQ(decoder.ReadValue(&dv), true);
