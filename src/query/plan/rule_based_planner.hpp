@@ -267,27 +267,73 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
                                            const std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                            SubqueryContext &subquery_ctx, Expression *commit_frequency);
 
-/// Whether an expression reads anything out of a record: a property, the whole property map, a label test, or a
-/// function given a record. Such a read holds a value a later write could have changed had it run first, where a
-/// value computed from literals or carried in a symbol holds the same thing whatever any write does.
+/// The parts of a record a clause consults or changes.
+///
+/// A read's answer is a function of the features it names, so a write that names none of them
+/// cannot change that answer however the rows interleave. Where a clause names a property or a
+/// label per row, the planner cannot know which, and the clause is taken to touch every one.
+struct RecordFeatures {
+  bool every_property = false;
+  bool every_label = false;
+  /// Which records exist, and which edges they have.
+  bool structure = false;
+  std::set<std::string> properties;
+
+  void Everything() {
+    every_property = true;
+    every_label = true;
+    structure = true;
+  }
+
+  [[nodiscard]] bool Empty() const { return !every_property && !every_label && !structure && properties.empty(); }
+
+  /// Whether a write of @p other can change what a read of this answers.
+  [[nodiscard]] bool Intersects(const RecordFeatures &other) const {
+    if (structure && other.structure) return true;
+    if (every_label && other.every_label) return true;
+    if (every_property && (other.every_property || !other.properties.empty())) return true;
+    if (other.every_property && !properties.empty()) return true;
+    return std::ranges::any_of(properties, [&](auto const &name) { return other.properties.contains(name); });
+  }
+};
+
+/// What an expression reads out of a record: a property, the whole property map, a label test, or a function given
+/// a record. Such a read holds a value a later write could have changed had it run first, where a value computed
+/// from literals or carried in a symbol holds the same thing whatever any write does.
 class RecordReadFinder final : public HierarchicalTreeVisitor {
  public:
   using HierarchicalTreeVisitor::PostVisit;
   using HierarchicalTreeVisitor::PreVisit;
   using HierarchicalTreeVisitor::Visit;
 
-  bool PostVisit(query::PropertyLookup & /*unused*/) override { return Found(); }
+  bool PostVisit(query::PropertyLookup &lookup) override {
+    for (auto const &property : lookup.property_path_) features_.properties.insert(property.name);
+    if (lookup.property_path_.empty()) features_.every_property = true;
+    return true;
+  }
 
-  bool PostVisit(query::AllPropertiesLookup & /*unused*/) override { return Found(); }
+  bool PostVisit(query::AllPropertiesLookup & /*unused*/) override {
+    features_.every_property = true;
+    return true;
+  }
 
-  // The property is named by an expression evaluated per row, so a record is read whatever that names.
-  bool PostVisit(query::SubscriptOperator & /*unused*/) override { return Found(); }
+  // The property is named by an expression evaluated per row, so which one it is cannot be known here.
+  bool PostVisit(query::SubscriptOperator & /*unused*/) override {
+    features_.every_property = true;
+    return true;
+  }
 
-  bool PostVisit(query::LabelsTest & /*unused*/) override { return Found(); }
+  bool PostVisit(query::LabelsTest & /*unused*/) override {
+    features_.every_label = true;
+    return true;
+  }
 
   // Covers the functions that read a record whole, `properties`, `keys`, `labels` and the degrees among them. Taken
   // broadly: the cost of saying yes too often is a drain that was not needed.
-  bool PostVisit(query::Function & /*unused*/) override { return Found(); }
+  bool PostVisit(query::Function & /*unused*/) override {
+    features_.Everything();
+    return true;
+  }
 
   // The leaves the visitor must name; none of them reads a record on its own.
   bool Visit(query::Identifier & /*unused*/) override { return true; }
@@ -298,15 +344,12 @@ class RecordReadFinder final : public HierarchicalTreeVisitor {
 
   bool Visit(query::EnumValueAccess & /*unused*/) override { return true; }
 
-  bool found() const { return found_; }
+  bool found() const { return !features_.Empty(); }
+
+  const RecordFeatures &features() const { return features_; }
 
  private:
-  bool Found() {
-    found_ = true;
-    return false;
-  }
-
-  bool found_ = false;
+  RecordFeatures features_;
 };
 
 /// Whether a projection read anything out of a record, rather than passing symbols or computed values through. Only
@@ -321,70 +364,125 @@ inline bool ProjectionReadsARecord(const query::With &with) {
   });
 }
 
-/// Whether @p clause evaluates anything that reads out of a record. A write clause's own expressions are evaluated
-/// at the newer view, so such a read can be contradicted by a later write of this command; a read in a pattern or a
-/// filter is taken at the view its own clause stands at and cannot be.
-inline bool ClauseReadsARecord(query::Clause *clause);
+/// What @p clause reads out of a record. A write clause's own expressions are evaluated at the newer view, so
+/// such a read can be contradicted by a later write of this command; a read in a pattern or a filter is taken
+/// at the view its own clause stands at and cannot be.
+inline RecordFeatures ReadFeaturesOfClause(query::Clause *clause);
 
-/// Whether the property a SET or REMOVE names is chosen by reading a record.
+/// What the expression naming a SET or REMOVE target reads.
 ///
-/// `n.key` names the record it writes and nothing else, so it offers no read. `n[key]` evaluates
+/// `n.key` names the record it writes and nothing else, so it reads nothing. `n[key]` evaluates
 /// `key` for every row, and that expression may read a record other than the one being written.
-inline bool TargetKeyReadsARecord(const query::PropertyTarget &target) {
+inline RecordFeatures TargetKeyReads(const query::PropertyTarget &target) {
   auto *const *subscript = std::get_if<query::SubscriptOperator *>(&target);
-  if (subscript == nullptr || *subscript == nullptr || (*subscript)->expression2_ == nullptr) return false;
+  if (subscript == nullptr || *subscript == nullptr || (*subscript)->expression2_ == nullptr) return {};
   RecordReadFinder finder;
   (*subscript)->expression2_->Accept(finder);
-  return finder.found();
+  return finder.features();
 }
 
-inline bool ClauseReadsARecord(query::Clause *clause) {
-  if (clause == nullptr) return false;
+/// What the property a SET or REMOVE writes is called, where the planner can know.
+inline RecordFeatures TargetWrites(const query::PropertyTarget &target) {
+  RecordFeatures features;
+  if (auto *const *lookup = std::get_if<query::PropertyLookup *>(&target); lookup != nullptr && *lookup != nullptr) {
+    for (auto const &property : (*lookup)->property_path_) features.properties.insert(property.name);
+    if ((*lookup)->property_path_.empty()) features.every_property = true;
+    return features;
+  }
+  // The key is an expression evaluated per row, so which property it names cannot be known here.
+  features.every_property = true;
+  return features;
+}
+
+inline void Merge(RecordFeatures &into, const RecordFeatures &from) {
+  into.every_property |= from.every_property;
+  into.every_label |= from.every_label;
+  into.structure |= from.structure;
+  into.properties.insert(from.properties.begin(), from.properties.end());
+}
+
+inline RecordFeatures ReadFeaturesOfClause(query::Clause *clause) {
+  if (clause == nullptr) return {};
 
   // A property lookup to the left of an assignment, or under a REMOVE, names what the clause writes
   // rather than anything it reads, so those clauses offer only the expressions they evaluate.
   if (auto *set_property = utils::Downcast<query::SetProperty>(clause)) {
-    if (TargetKeyReadsARecord(set_property->target_)) return true;
-    if (set_property->expression_ == nullptr) return false;
-    RecordReadFinder finder;
-    set_property->expression_->Accept(finder);
-    return finder.found();
+    auto features = TargetKeyReads(set_property->target_);
+    if (set_property->expression_ != nullptr) {
+      RecordReadFinder finder;
+      set_property->expression_->Accept(finder);
+      Merge(features, finder.features());
+    }
+    return features;
   }
   if (auto *set_properties = utils::Downcast<query::SetProperties>(clause)) {
-    if (set_properties->expression_ == nullptr) return false;
+    if (set_properties->expression_ == nullptr) return {};
     RecordReadFinder finder;
     set_properties->expression_->Accept(finder);
-    return finder.found();
+    return finder.features();
   }
   // A removal evaluates no value, so the property it names is the only thing it can read.
   if (auto *remove_property = utils::Downcast<query::RemoveProperty>(clause)) {
-    return TargetKeyReadsARecord(remove_property->target_);
+    return TargetKeyReads(remove_property->target_);
   }
   if (utils::IsSubtype(*clause, query::SetLabels::kType) || utils::IsSubtype(*clause, query::RemoveLabels::kType)) {
-    return false;
+    return {};
   }
 
   // A MERGE carries whole clauses of its own, which are judged by the same rule.
   if (auto *merge = utils::Downcast<query::Merge>(clause)) {
-    auto const reads = [](query::Clause *inner) { return ClauseReadsARecord(inner); };
-    if (std::ranges::any_of(merge->on_create_, reads) || std::ranges::any_of(merge->on_match_, reads)) return true;
-    RecordReadFinder finder;
-    if (merge->pattern_ != nullptr) merge->pattern_->Accept(finder);
-    return finder.found();
+    RecordFeatures features;
+    for (auto *inner : merge->on_create_) Merge(features, ReadFeaturesOfClause(inner));
+    for (auto *inner : merge->on_match_) Merge(features, ReadFeaturesOfClause(inner));
+    if (merge->pattern_ != nullptr) {
+      RecordReadFinder finder;
+      merge->pattern_->Accept(finder);
+      Merge(features, finder.features());
+    }
+    return features;
   }
-  if (auto *foreach = utils::Downcast<query::Foreach>(clause)) {
-    auto const reads = [](query::Clause *inner) { return ClauseReadsARecord(inner); };
-    if (std::ranges::any_of(foreach->clauses_, reads)) return true;
-    RecordReadFinder finder;
-    if (foreach->named_expression_ != nullptr)
-      foreach
-        ->named_expression_->Accept(finder);
-    return finder.found();
+  if (auto *for_each = utils::Downcast<query::Foreach>(clause)) {
+    RecordFeatures features;
+    for (auto *inner : for_each->clauses_) Merge(features, ReadFeaturesOfClause(inner));
+    if (for_each->named_expression_ != nullptr) {
+      RecordReadFinder finder;
+      for_each->named_expression_->Accept(finder);
+      Merge(features, finder.features());
+    }
+    return features;
   }
 
   RecordReadFinder finder;
   clause->Accept(finder);
-  return finder.found();
+  return finder.features();
+}
+
+/// What a clause can change about a record.
+///
+/// Anything this cannot name exactly is taken to change everything, because a barrier left out
+/// where one was owed returns a wrong answer, while one left in costs only time.
+inline RecordFeatures WriteFeaturesOfClause(query::Clause *clause) {
+  RecordFeatures features;
+  if (clause == nullptr) return features;
+
+  if (auto *set_property = utils::Downcast<query::SetProperty>(clause)) {
+    return TargetWrites(set_property->target_);
+  }
+  if (auto *remove_property = utils::Downcast<query::RemoveProperty>(clause)) {
+    return TargetWrites(remove_property->target_);
+  }
+  // A map names its properties per row.
+  if (utils::IsSubtype(*clause, query::SetProperties::kType)) {
+    features.every_property = true;
+    return features;
+  }
+  if (utils::IsSubtype(*clause, query::SetLabels::kType) || utils::IsSubtype(*clause, query::RemoveLabels::kType)) {
+    features.every_label = true;
+    return features;
+  }
+
+  features.Everything();
+  return features;
 }
 
 std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOperator> input_op,
@@ -523,30 +621,39 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       /// The command at which something last read out of a record in a way a later write could contradict: a
       /// projection, or a write clause's own expressions. Both are evaluated at the newer view.
       std::optional<uint64_t> read_at_the_newer_view{};
+      /// What that read consulted. A write naming none of it cannot change the answer, so it owes no drain.
+      impl::RecordFeatures features_read_at_the_newer_view{};
 
       auto const wrote_since_the_last_boundary = [&] { return command != command_at_the_last_boundary; };
       auto const wrote_in_this_part = [&] { return command != command_when_this_part_began; };
       // A projection earlier in this command reads a record a write is about to change. Rows stream, so without
       // draining them first that write lands before a later row reaches the projection, which then answers with
       // what the write left rather than with what the clause before it saw.
-      auto drain_before_a_write = [&]() {
+      auto drain_before_a_write = [&](const impl::RecordFeatures &the_write_changes) {
         // Only a read sharing this command can be contradicted by the write. One from an earlier command has a
         // boundary between it and this write, which orders the two already.
         if (read_at_the_newer_view != command) return;
+        // A write naming none of what that read consulted leaves its answer alone, however the rows interleave.
+        if (!features_read_at_the_newer_view.Intersects(the_write_changes)) return;
         auto const carried = input_op->ModifiedSymbols(*context.symbol_table);
         input_op = std::make_unique<Accumulate>(std::move(input_op), carried, /*advance_command=*/false);
         read_at_the_newer_view.reset();
+        features_read_at_the_newer_view = {};
       };
       // What every clause that writes the graph does, whichever arm below plans it. The order is forced:
       // draining after the count moved on would test a read against a command it no longer shares, and
       // marking before it would name the command the write is leaving rather than the one it begins.
       auto begin_a_write = [&](query::Clause *writing_clause) {
         DMG_ASSERT(WritesTheGraph(writing_clause), "A clause that does not write must not begin one");
-        drain_before_a_write();
+        drain_before_a_write(impl::WriteFeaturesOfClause(writing_clause));
         ++command;
         // Its own expressions read at the newer view, so a write of this command landing before a later row
         // reaches them would answer with what that write left.
-        if (impl::ClauseReadsARecord(writing_clause)) read_at_the_newer_view = command;
+        auto const reads = impl::ReadFeaturesOfClause(writing_clause);
+        if (!reads.Empty()) {
+          read_at_the_newer_view = command;
+          features_read_at_the_newer_view = reads;
+        }
       };
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
@@ -701,7 +808,11 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             CheckSubqueryBodyInvariants(context, wrote_since_the_last_boundary(), /*commit_frequency=*/nullptr);
             // Noted here and paid for at the next write clause: a projection that read a record must not be
             // contradicted by a write that had not run when it read.
-            if (impl::ProjectionReadsARecord(*with)) read_at_the_newer_view = command;
+            if (impl::ProjectionReadsARecord(*with)) {
+              read_at_the_newer_view = command;
+              // A projection is judged whole rather than feature by feature, so it is taken to read everything.
+              features_read_at_the_newer_view.Everything();
+            }
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
                                      *context.symbol_table,
@@ -844,8 +955,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                       /*advance_command=*/true);
               command_at_the_last_boundary = command;
               read_at_the_newer_view.reset();
+              features_read_at_the_newer_view = {};
             } else if (subquery->writes) {
-              drain_before_a_write();
+              // A body is planned elsewhere, so what it changes is not read from here: take it to change everything.
+              impl::RecordFeatures everything;
+              everything.Everything();
+              drain_before_a_write(everything);
             }
             input_op = HandleSubquery(std::move(input_op),
                                       subquery,
