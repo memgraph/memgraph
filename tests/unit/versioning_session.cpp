@@ -48,7 +48,6 @@ TEST_F(VersioningGatedTest, LeavingTheDatabaseLeavesTheBranch) {
 
   memgraph::storage::Config other_config{};
   other_config.durability.storage_directory = data_directory / "other_db";
-  other_config.disk.main_storage_directory = data_directory / "other_db" / "disk";
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> other_gk{other_config};
   auto other_db_acc_opt = other_gk.access();
   ASSERT_TRUE(other_db_acc_opt);
