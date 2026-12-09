@@ -14,7 +14,9 @@
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "dbms/database.hpp"
@@ -596,4 +598,25 @@ TEST_F(CreateSnapshotTest, LightEdgeWalReplayRoundTrip) {
       ASSERT_NE(ea.EdgeType(), acc->NameToEdgeType("TEMP")) << "Deleted TEMP edge must not survive WAL replay";
     }
   }
+}
+
+TEST_F(CreateSnapshotTest, ShowSnapshotsDoesNotWaitForARunningSnapshot) {
+  auto config = CreateConfig();
+  memgraph::dbms::Database db{config};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(db.storage());
+
+  auto unique_acc = mem_storage->UniqueAccess();
+  auto snapshot = std::jthread{[&] {
+    const memgraph::memory::DbArenaScope thread_arena_scope{&db.Arena()};
+    (void)mem_storage->CreateSnapshot(true);
+  }};
+  while (!mem_storage->TryGetSnapshotProgress()) std::this_thread::yield();
+
+  auto show_snapshots = std::async(std::launch::async, [&] { return mem_storage->ShowSnapshots(); });
+  auto show_next_snapshot = std::async(std::launch::async, [&] { return mem_storage->ShowNextSnapshot(); });
+  EXPECT_EQ(show_snapshots.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+  EXPECT_EQ(show_next_snapshot.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+
+  unique_acc.reset();
 }
