@@ -74,10 +74,10 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   // with a WAL-enabled main: its WAL is then under <main storage dir>/branches/<branch_id>/wal/. The
   // branch storage has properties_on_edges and heavy edges whatever main's config says, so code that interprets an
   // EdgeRef read from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
-  // (Branch::fork_ts()).
+  // (Branch::fork_ts()). `branch_id` and `name` identify the registered branch the core belongs to.
   static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
                                                                       const ForkPoint &fork, uint64_t fork_ts,
-                                                                      uint64_t branch_id);
+                                                                      uint64_t branch_id, std::string name = {});
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;
@@ -97,6 +97,10 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   storage::InMemoryStorage &branch_storage() { return *branch_storage_; }
 
   storage::InMemoryStorage &main() { return *main_; }
+
+  uint64_t id() const { return id_; }
+
+  const std::string &name() const { return name_; }
 
   uint64_t fork_ts() const { return fork_ts_; }
 
@@ -162,6 +166,9 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   storage::InMemoryStorage *main_;  // Not owned.
   ForkPoint fork_;
   uint64_t fork_ts_;
+  // Set once by Build, before the core is shared.
+  uint64_t id_{0};
+  std::string name_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
 
   BranchChangeFilters change_filters_;

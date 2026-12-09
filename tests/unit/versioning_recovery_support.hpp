@@ -432,6 +432,7 @@ inline RoundTrip RunRoundTrip(const std::function<void(Env &)> &workload, Option
   EXPECT_NE(ctx, nullptr);
   EXPECT_FALSE(built) << "recovery registered the core";
   if (ctx == nullptr) return out;
+  EXPECT_EQ(ctx->name(), "b") << "a recovered core knows its branch";
   out.replayed = Capture(db, *ctx, out.base);
   EXPECT_EQ(out.replayed.Render(), out.live.Render());
   EXPECT_EQ(DumpMain(db), main_before) << "branch writes must not reach main";
