@@ -231,9 +231,9 @@ patternLabelSegment : patternLabelTerm ;
 patternLabelTerm : patternLabelAnd ( '|' patternLabelAnd )* ;
 
 patternLabelAnd : patternLabelConjunct ( '&' patternLabelConjunct )* ;
-patternLabelConjunct : dynamicLabel | labelTermNot ;
+patternLabelConjunct : propertyLookupLabel | labelTermNot ;
 
-labelSegment : dynamicLabel
+labelSegment : propertyLookupLabel
              | labelTerm
              ;
 
@@ -241,8 +241,8 @@ labelSegment : dynamicLabel
 // join it to a plain label alike, and only a conjunction may hold one. An expression takes it as a whole segment
 // only: after '|' it would compete with the projection in '[x IN xs WHERE x:A | x.v]', and that
 // ambiguity costs a full-context prediction per comprehension.
-dynamicLabel : variable ( propertyLookup )+
-             | '(' dynamicLabel ')'
+propertyLookupLabel : variable ( propertyLookup )+
+             | '(' propertyLookupLabel ')'
              ;
 
 // Non-greedy, so '[x IN xs WHERE x:A | x]' keeps '| x' as the projection, as before label expressions.

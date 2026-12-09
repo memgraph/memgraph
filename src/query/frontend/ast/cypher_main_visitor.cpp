@@ -3264,8 +3264,8 @@ Expression *CypherMainVisitor::PropertyLookupLabel(
   return expression;
 }
 
-Expression *CypherMainVisitor::DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx) {
-  if (ctx->dynamicLabel() != nullptr) return DynamicLabelFrom(ctx->dynamicLabel());
+Expression *CypherMainVisitor::PropertyLookupLabelFrom(MemgraphCypher::PropertyLookupLabelContext *ctx) {
+  if (ctx->propertyLookupLabel() != nullptr) return PropertyLookupLabelFrom(ctx->propertyLookupLabel());
   return PropertyLookupLabel(ctx->variable(), ctx->propertyLookup());
 }
 
@@ -3325,11 +3325,11 @@ MemgraphCypher::LabelLeafContext *PlainLabelLeaf(TTerm *term) {
 }
 
 /// The `variable.prop` a pattern's term names, when that is all it names.
-MemgraphCypher::DynamicLabelContext *PlainDynamicLabel(MemgraphCypher::PatternLabelTermContext *term) {
+MemgraphCypher::PropertyLookupLabelContext *PlainPropertyLookupLabel(MemgraphCypher::PatternLabelTermContext *term) {
   if (term->patternLabelAnd().size() != 1U) return nullptr;
   auto *conjunction = term->patternLabelAnd().front();
   if (conjunction->patternLabelConjunct().size() != 1U) return nullptr;
-  return conjunction->patternLabelConjunct().front()->dynamicLabel();
+  return conjunction->patternLabelConjunct().front()->propertyLookupLabel();
 }
 
 /// `A|(B|C)` and `A|B|C` name the same disjunction, so the tree is kept flat. Nothing else is folded:
@@ -3438,8 +3438,8 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContex
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctContext *ctx) {
-  if (auto *dynamic = ctx->dynamicLabel()) {
-    return LabelTerm{LabelTerm::Dynamic::PropertyLookup(DynamicLabelFrom(dynamic))};
+  if (auto *dynamic = ctx->propertyLookupLabel()) {
+    return LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))};
   }
   return LabelTermFrom(ctx->labelTermNot());
 }
@@ -3470,11 +3470,11 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   };
 
   // A pattern names a `variable.prop` label through its term; an expression has it as a whole segment.
-  auto dynamic_of = [&](TSegment *segment) -> MemgraphCypher::DynamicLabelContext * {
-    if constexpr (requires { segment->dynamicLabel(); }) {
-      return segment->dynamicLabel();
+  auto property_lookup_of = [&](TSegment *segment) -> MemgraphCypher::PropertyLookupLabelContext * {
+    if constexpr (requires { segment->propertyLookupLabel(); }) {
+      return segment->propertyLookupLabel();
     } else {
-      return PlainDynamicLabel(term_of(segment));
+      return PlainPropertyLookupLabel(term_of(segment));
     }
   };
 
@@ -3487,8 +3487,8 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   // accepts. That a chain takes bare labels only is also the rule against mixing ':' with the operators.
   std::vector<LabelTerm> leaves;
   for (auto *segment : segments) {
-    if (auto *dynamic = dynamic_of(segment)) {
-      leaves.push_back(LabelTerm{LabelTerm::Dynamic::PropertyLookup(DynamicLabelFrom(dynamic))});
+    if (auto *dynamic = property_lookup_of(segment)) {
+      leaves.push_back(LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))});
       continue;
     }
     auto *leaf = PlainLabelLeaf(term_of(segment));
