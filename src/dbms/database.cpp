@@ -51,6 +51,7 @@
 #include "utils/logging.hpp"
 #include "utils/string.hpp"
 #include "versioning/branch_ledger.hpp"
+#include "versioning/branch_recovery.hpp"
 #include "versioning/gate.hpp"
 #include "versioning/version_store.hpp"
 #endif
@@ -411,6 +412,8 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
           std::move(ledger),
           config.durability.storage_directory / "branches");
       RestoreBranches(*version_store_, in_memory, recovered, name());
+      // Main's id counters must pass the branches' gids before main's first write.
+      versioning::RecoverBranches(*version_store_, in_memory);
     }
 #endif
 

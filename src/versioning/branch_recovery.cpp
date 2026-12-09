@@ -11,6 +11,8 @@
 
 #include "versioning/branch_recovery.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -18,7 +20,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+
+#include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
@@ -27,10 +33,12 @@
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
+#include "utils/atomic_utils.hpp"
 #include "utils/crc_accumulator.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/variant_helpers.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/version_store.hpp"
 
 namespace memgraph::versioning {
 
@@ -284,6 +292,104 @@ std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> cor
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
   }
+}
+
+namespace {
+
+// CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed, not
+// that the branch never wrote.
+void RequireDirectory(const std::filesystem::path &dir, std::string_view what) {
+  std::error_code ec;
+  if (std::filesystem::is_directory(dir, ec)) return;
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    throw utils::BasicException("Cannot inspect '{}': {}", dir.string(), ec.message());
+  }
+  throw utils::BasicException("The {} '{}' is missing, so the branch's committed writes are lost", what, dir.string());
+}
+
+// False when the branch never committed (no WAL file). Throws when the directory cannot be listed.
+bool HasWalFiles(const std::filesystem::path &dir) {
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it{dir, ec}, end; !ec && it != end; it.increment(ec)) {
+    if (it->is_regular_file(ec)) return true;
+  }
+  if (ec) throw utils::BasicException("Cannot list '{}': {}", dir.string(), ec.message());
+  return false;
+}
+
+// Builds `name`'s core in the store with its WAL replayed and raises main's id counters past the gids the branch holds,
+// or returns the reason it cannot.
+std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InMemoryStorage &main,
+                                               const std::string &name, const std::filesystem::path &wal_dir) {
+  try {
+    RequireDirectory(wal_dir.parent_path(), "branch directory");
+    RequireDirectory(wal_dir, "WAL directory");
+    if (!HasWalFiles(wal_dir)) return {};
+    auto branch = store.Checkout(name);
+    if (!branch) return std::unexpected(std::move(branch.error()));
+    const auto &info = (*branch)->info();
+    const auto core = (*branch)->GetOrBuildCore([&]() -> CoreResult {
+      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+      if (!built) return std::unexpected(std::move(built.error().message));
+      auto replayed = ReplayBranchWal(*built, wal_dir);
+      if (!replayed) return std::unexpected(std::move(replayed.error()));
+      return std::move(*built);
+    });
+    if (!core) return std::unexpected(core.error());
+    // The branch storage's counters already hold its floors and every replayed native gid.
+    const auto &branch_storage = (*core)->branch_storage();
+    atomic_fetch_max_explicit(
+        &main.vertex_id_, branch_storage.vertex_id_.load(std::memory_order_acquire), std::memory_order_acq_rel);
+    atomic_fetch_max_explicit(
+        &main.edge_id_, branch_storage.edge_id_.load(std::memory_order_acquire), std::memory_order_acq_rel);
+    return {};
+  } catch (const std::exception &e) {
+    return std::unexpected(std::string{e.what()});
+  }
+}
+
+// A directory CREATE BRANCH left behind without a ledger entry (a crash before the ledger write) or a drop's leftovers.
+void WarnAboutOrphanBranchDirectories(const std::filesystem::path &branches_dir,
+                                      std::span<const VersionStore::Listing> listings) {
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it{branches_dir, ec}, end; !ec && it != end; it.increment(ec)) {
+    std::error_code type_ec;
+    if (!it->is_directory(type_ec)) continue;
+    const auto name = it->path().filename().string();
+    if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c) != 0; })) continue;
+    if (std::ranges::any_of(listings, [&](const auto &l) { return std::to_string(l.info.id) == name; })) continue;
+    spdlog::warn(
+        "Graph Versioning: branch directory {} has no ledger entry; it is ignored and will be replaced if a branch "
+        "with that id is created.",
+        it->path().string());
+  }
+}
+
+}  // namespace
+
+void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
+  const memory::DbArenaScope arena_scope{main.DbArenaPool()};
+  const auto branches_dir = main.config_.durability.storage_directory / "branches";
+  const auto listings = store.List();
+  for (const auto &listing : listings) {
+    if (listing.unavailable_reason) continue;
+    const auto &info = listing.info;
+    const auto recovered = RecoverBranch(store, main, listing.name, branches_dir / std::to_string(info.id) / "wal");
+    if (!recovered) {
+      store.MarkUnavailable(info.id, recovered.error());
+      spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
+                   listing.name,
+                   main.config_.salient.name.str(),
+                   recovered.error());
+    }
+  }
+  // Main recovers its counters from the gids it holds, which can be below a floor when the last gids before a fork went
+  // to an aborted transaction; a native created later must still get a gid at or above its branch's floor.
+  for (const auto &listing : listings) {
+    atomic_fetch_max_explicit(&main.vertex_id_, listing.info.fork.vertex_gid_floor, std::memory_order_acq_rel);
+    atomic_fetch_max_explicit(&main.edge_id_, listing.info.fork.edge_gid_floor, std::memory_order_acq_rel);
+  }
+  WarnAboutOrphanBranchDirectories(branches_dir, listings);
 }
 
 }  // namespace memgraph::versioning
