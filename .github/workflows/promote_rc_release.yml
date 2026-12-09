@@ -59,7 +59,7 @@ env:
 
 jobs:
   PromotePackage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -261,7 +261,7 @@ jobs:
           echo "Promoted debuginfo companion to $dst"
 
   PromoteDocker:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write   # keyless cosign signing via GitHub OIDC (Fulcio/Rekor)
       contents: read
@@ -525,7 +525,7 @@ jobs:
             image_ext: "-relwithdebinfo-malloc"
           - build_type: "RelWithDebInfo"
             image_ext: "-relwithdebinfo-cugraph"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write   # keyless cosign signing via GitHub OIDC (Fulcio/Rekor)
       contents: read
@@ -840,7 +840,7 @@ jobs:
 
   PromotePackageMAGE:
     name: Promote MAGE packages (${{ matrix.arch }}${{ matrix.flavour }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -913,7 +913,7 @@ jobs:
 
   PromoteSBOM:
     name: Promote SBOMs (${{ matrix.product }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -985,7 +985,7 @@ jobs:
   PromoteDebugSymbols:
     name: Promote debug symbols to memgraph-debugsym
     needs: [PromotePackage, PromoteDocker, PromoteDockerMAGE, PromotePackageMAGE]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Validate “use_test_rc” only with test
         if: inputs.use_test_rc && ! inputs.test
