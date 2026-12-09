@@ -38,9 +38,6 @@ std::expected<void, GateError> CheckVersioningGate(GateOperation op, GateState c
 
 std::string_view GateErrorMessage(GateError err);
 
-// Branches survive a restart: WAL on (PERIODIC_SNAPSHOT_WITH_WAL) and --data-recovery-on-startup=true.
-bool BranchesDurable(const storage::Config &config);
-
 // With versioning on, why the startup settings cannot host branches (storage mode, then WAL and recovery on startup),
 // naming the setting; ok when they can. Storage mode uses the CREATE BRANCH gate's reason. Checked once at startup,
 // before any database is built: nothing is read from disk, so it is the same with or without branch files.
