@@ -359,7 +359,16 @@ TEST_F(VersioningGatedTest, SessionOnDroppedBranchStaysDeadWhenTheNameIsReused) 
   faker.Interpret("USE BRANCH b");
   faker.Interpret("CREATE (:Old)");
   ForceDrop(db->version_store(), "b");
+  // The session is dead, so the branch is created beside it, with the core CREATE BRANCH would build.
   ASSERT_TRUE(db->version_store()->CreateBranch("b"));
+  {
+    auto checkout = db->version_store()->Checkout("b");
+    ASSERT_TRUE(checkout) << checkout.error();
+    ASSERT_TRUE((*checkout)->GetOrBuildCore([&] {
+      return memgraph::versioning::BuildCore(*static_cast<memgraph::storage::InMemoryStorage *>(db->storage()),
+                                             **checkout);
+    }));
+  }
 
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("MATCH (n) RETURN n"); }),
             "Branch 'b' was dropped (a branch with the same name was created since). Run USE BRANCH b to use the new "

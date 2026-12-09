@@ -9666,8 +9666,11 @@ PreparedQuery PrepareCreateBranchQuery(ParsedQuery parsed_query, std::string nam
             failure = fmt::format("Branch '{}' was dropped while it was being created.", name);
           } else {
             try {
-              auto core = (*checkout)->GetOrBuildCore(
-                  [&] { return versioning::BuildCore(*static_cast<storage::InMemoryStorage *>(main), **checkout); });
+              auto core = (*checkout)->GetOrBuildCore([&] {
+                return versioning::BuildCore(*static_cast<storage::InMemoryStorage *>(main),
+                                             **checkout,
+                                             flags::run_time::GetStorageAccessTimeoutSec());
+              });
               if (core) return QueryHandlerResult::COMMIT;
               failure = std::move(core.error());
             } catch (const std::exception &e) {
@@ -9750,31 +9753,21 @@ PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
 
 // Attaches the session to branch `name` with a counted checkout. A failure leaves the session without a branch; the
 // checkout is released on unwind.
-void AttachBranchEngine(CurrentDB &current_db, versioning::VersionStore *version_store, storage::Storage *main,
-                        const std::string &name) {
+void AttachBranchEngine(CurrentDB &current_db, versioning::VersionStore *version_store, const std::string &name) {
   auto checkout = version_store->Checkout(name);
   if (!checkout) throw QueryRuntimeException(checkout.error());
-  const auto &info = (*checkout)->info();
-  auto core = (*checkout)->GetOrBuildCore([&]() -> versioning::CoreResult {
-    auto built = versioning::BranchCore::Build(*static_cast<storage::InMemoryStorage *>(main),
-                                               info.fork,
-                                               (*checkout)->fork_ts(),
-                                               info.id,
-                                               flags::run_time::GetStorageAccessTimeoutSec(),
-                                               name);
-    if (!built) return std::unexpected(std::move(built.error().message));
-    return std::move(*built);
-  });
-  if (!core) throw QueryRuntimeException(core.error());
-  current_db.SetBranch(std::move(*core), std::move(*checkout));
+  // CREATE BRANCH and startup recovery build every core. None is left only for a branch whose CREATE just failed and
+  // is being dropped.
+  auto core = (*checkout)->BuiltCore();
+  if (!core) throw QueryRuntimeException("Branch '{}' does not exist.", name);
+  current_db.SetBranch(std::move(core), std::move(*checkout));
 }
 
 // Parks the session's branch and attaches `target` ("main" attaches nothing). A failure restores the parked branch.
-void ParkAndAttach(CurrentDB &current_db, versioning::VersionStore *version_store, storage::Storage *main,
-                   const std::string &target) {
+void ParkAndAttach(CurrentDB &current_db, versioning::VersionStore *version_store, const std::string &target) {
   current_db.ParkSessionBranch();
   try {
-    if (target != "main") AttachBranchEngine(current_db, version_store, main, target);
+    if (target != "main") AttachBranchEngine(current_db, version_store, target);
   } catch (...) {
     current_db.RestoreSessionBranch();
     throw;
@@ -9783,8 +9776,7 @@ void ParkAndAttach(CurrentDB &current_db, versioning::VersionStore *version_stor
 
 // Moves the session to `target` ("main" or a branch); a failure leaves it where it was. False when it already was
 // there. A session whose branch was dropped is never on it, even when the name was reused.
-bool EnterSessionBranch(CurrentDB &current_db, versioning::VersionStore *version_store, storage::Storage *main,
-                        const std::string &target) {
+bool EnterSessionBranch(CurrentDB &current_db, versioning::VersionStore *version_store, const std::string &target) {
   if (target == "main") {
     if (!current_db.CurrentVersion()) return false;
   } else {
@@ -9792,7 +9784,7 @@ bool EnterSessionBranch(CurrentDB &current_db, versioning::VersionStore *version
     if (!info) throw QueryRuntimeException("Branch '{}' does not exist.", target);
     if (current_db.OnBranch(info->info.id)) return false;
   }
-  ParkAndAttach(current_db, version_store, main, target);
+  ParkAndAttach(current_db, version_store, target);
   current_db.DiscardParkedBranch();
   return true;
 }
@@ -9814,7 +9806,7 @@ PreparedQuery PrepareUseBranchQuery(ParsedQuery parsed_query, std::string target
                         pull_plan = std::shared_ptr<PullPlanVector>(nullptr)](
                            AnyStream *stream, std::optional<int> n) mutable -> std::optional<QueryHandlerResult> {
         if (!pull_plan) {
-          const bool moved = EnterSessionBranch(current_db, version_store, (*current_db.db_acc_)->storage(), target);
+          const bool moved = EnterSessionBranch(current_db, version_store, target);
           std::vector<std::vector<TypedValue>> rows;
           rows.push_back({TypedValue(fmt::format("{} branch {}", moved ? "Using" : "Already using", target))});
           pull_plan = std::make_shared<PullPlanVector>(std::move(rows));
