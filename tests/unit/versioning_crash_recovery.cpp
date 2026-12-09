@@ -705,10 +705,10 @@ void BuildTwoRunChainScenario(ChainScenario &out, State &final_state) {
   final_state = StateOf(db, *ctx, out.base);
 }
 
-// A file missing from the chain is a gap, and a finalized file that cannot be read is damage; either sets the branch
-// aside, keeping its files. A newest file still named as being written is skipped as in main and the branch recovers
-// from the files before it.
-TEST_F(VersioningCrashRecoveryTest, ADamagedFinalizedWalFileOrAGapSetsTheBranchAsideButATornNewestFileIsSkipped) {
+// A file missing from the chain is a gap, and an unreadable middle file is skipped as main skips it, so it is a gap
+// too; either sets the branch aside, keeping its files. An unreadable newest file is skipped as in main and the branch
+// recovers from the files before it.
+TEST_F(VersioningCrashRecoveryTest, AGapSetsTheBranchAsideButATornNewestFileIsSkipped) {
   struct Row {
     const char *name;
     size_t file;
@@ -718,7 +718,7 @@ TEST_F(VersioningCrashRecoveryTest, ADamagedFinalizedWalFileOrAGapSetsTheBranchA
   };
 
   const Row rows[] = {
-      {"unreadable finalized middle file", 1, false, false, "damaged"},
+      {"unreadable finalized middle file", 1, false, false, "missing a WAL file"},
       {"missing middle file", 1, true, false, "missing a WAL file"},
       {"unreadable unfinalized newest file", 2, false, true, ""},
   };
