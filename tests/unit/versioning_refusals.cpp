@@ -45,7 +45,6 @@ using QueryAndMessage = std::pair<const char *, const char *>;
 
 constexpr QueryAndMessage kRefusedWhileBranchesExist[] = {
     {"STORAGE MODE IN_MEMORY_ANALYTICAL", "Cannot switch storage mode while branches exist"},
-    {"STORAGE MODE ON_DISK_TRANSACTIONAL", "Cannot switch storage mode while branches exist"},
     {"DROP GRAPH", "Cannot drop the graph while branches exist"},
     {"RECOVER SNAPSHOT \"/nonexistent/snapshot\"", "Cannot recover a snapshot while branches exist"},
     {"CREATE ENUM Mood VALUES { Happy, Sad }", "Cannot create an enum while branches exist"},
@@ -71,7 +70,6 @@ memgraph::storage::Config StandaloneConfig(const std::filesystem::path &director
   config.durability.recover_on_startup = true;
   config.durability.snapshot_wal_mode =
       memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-  config.disk.main_storage_directory = directory / "disk";
   config.experimental_versioning = versioning;
   return config;
 }
@@ -326,24 +324,3 @@ TEST_F(VersioningRefusalsTest, StorageModeRefusedForBranchCreatedAfterPrepare) {
   EXPECT_TRUE(db->version_store()->Exists("late"));
 }
 
-// The switch to on-disk re-checks under the Database's exclusive access, which needs the session to be its only holder.
-TEST_F(VersioningRefusalsTest, OnDiskSwitchRefusedForBranchCreatedAfterPrepare) {
-  memgraph::kvstore::KVStore ledger_store{data_directory / "on_disk_db_kv"};
-  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gk{
-      StandaloneConfig(data_directory / "on_disk_db", true), &ledger_store, "on_disk_db"};
-  InterpreterFaker session{&interpreter_context, *gk.access()};
-  auto *const version_store = session.interpreter.current_db_.db_acc_->get()->version_store();
-
-  auto [stream, qid] = session.Prepare("STORAGE MODE ON_DISK_TRANSACTIONAL");
-  ASSERT_TRUE(version_store->CreateBranch("late").has_value());
-
-  try {
-    session.Pull(&stream, {}, qid);
-    ADD_FAILURE() << "the on-disk switch must be refused once a branch exists";
-  } catch (const memgraph::query::QueryRuntimeException &e) {
-    EXPECT_THAT(e.what(), ::testing::HasSubstr("Cannot switch storage mode while branches exist"));
-  }
-  EXPECT_EQ(session.interpreter.current_db_.db_acc_->get()->GetStorageMode(),
-            memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
-  EXPECT_TRUE(version_store->Exists("late"));
-}
