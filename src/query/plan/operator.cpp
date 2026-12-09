@@ -659,6 +659,20 @@ std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType>
   return ids;
 }
 
+/// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
+/// removing one it never had, is no error and no change. A write that changed nothing counts for nothing and
+/// notifies nobody, so both records are made here and cannot drift apart.
+template <typename RegisterTrigger>
+void RecordLabelWrite(ExecutionContext &context, bool changed, ExecutionStats::Key counter,
+                      const RegisterTrigger &register_trigger) {
+  if (!changed) return;
+  context.execution_stats[counter] += 1;
+  if (context.trigger_context_collector) register_trigger(*context.trigger_context_collector);
+}
+
+/// The trigger for a label a CREATE writes: a new vertex is reported whole, not label by label.
+constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
+
 }  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
@@ -872,8 +886,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
           throw QueryRuntimeException("Unexpected error when setting a label.");
       }
     }
-    // A name the node already carries adds nothing; a dynamic list is the only way to name one twice.
-    if (*maybe_error) context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
+    RecordLabelWrite(context, *maybe_error, ExecutionStats::Key::CREATED_LABELS, kNoLabelTrigger);
   }
   // TODO: PropsSetChecked allocates a PropertyValue, make it use context.memory
   // when we update PropertyValue with custom allocator.
@@ -7103,9 +7116,10 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
         }
       }
 
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterSetVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::CREATED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterSetVertexLabel(vertex, label);
+          });
     }
     return true;
   };
@@ -7475,11 +7489,10 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
         }
       }
 
-      // A label the node does not carry is removed by nobody, so it counts for nothing.
-      if (*maybe_value) context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterRemovedVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::DELETED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterRemovedVertexLabel(vertex, label);
+          });
     }
     return true;
   };

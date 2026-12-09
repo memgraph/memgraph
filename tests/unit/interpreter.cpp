@@ -2943,6 +2943,25 @@ TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
   }
 }
 
+// SET reports an added label on the same terms CREATE does: a name the node already carries adds nothing.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelSetAdds) {
+  this->Interpret("CREATE (:A)");
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:A) SET n:Added:AlsoAdded;");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+  {
+    // Already carried, so nothing is added and the summary carries no stats at all.
+    auto [stream, qid] = this->Prepare("MATCH (n:A) SET n:Added;");
+    this->Pull(&stream);
+
+    EXPECT_EQ(stream.GetSummary().count("stats"), 0);
+  }
+}
+
 // A label the node does not carry is removed by nobody, so it is not counted. The static spelling reaches this
 // with a name no node carries; a dynamic list reaches it with a name written twice.
 TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsRemoved) {
