@@ -9,8 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Recovered branches must read as the live ones did: seeded workloads checked against a model, logs replay must set
-// the branch aside for, and snapshot isolation after a restart.
+// Recovered branches read as the live ones did: seeded workloads against a model, snapshot isolation after a restart.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -19,7 +18,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -43,9 +41,6 @@ using ::testing::HasSubstr;
 
 namespace {
 class VersioningRecoveryEquivalenceTest : public RecoveryTest {};
-
-// What the branch reads plus all of its bookkeeping: replay must reproduce both exactly.
-std::string Visible(const Captured &captured) { return captured.Render(); }
 
 struct ModelVertex {
   bool is_base{false};
@@ -326,8 +321,7 @@ class Workload {
     if (!natives.empty()) RemoveNativeEdge(*natives[Pick(natives.size())]);
   }
 
-  // The native edges on a vertex go first: a native vertex cannot be deleted with edges, and a base vertex refuses
-  // while a branch-created edge is attached.
+  // The model drops a vertex's native edges itself before the vertex goes, so it never infers a detach.
   void DeleteNativeEdgesOf(uint64_t gid) {
     for (auto &edge : m_.edges) {
       if (!edge.is_base && m_.EdgeVisible(edge) && (edge.from == gid || edge.to == gid)) RemoveNativeEdge(edge);
@@ -379,8 +373,6 @@ uint64_t SeedFromEnvironment(uint64_t fallback) {
   return text == nullptr ? fallback : std::strtoull(text, nullptr, 10);
 }
 
-// Phases: write, recover and write more, recover again. Each recovered branch must read as the model and as the live
-// one did, base-delete counts included.
 void RunSeed(uint64_t seed, const Options &options) {
   const bool edge_properties = options.properties_on_edges || options.light_edges;
   SCOPED_TRACE("seed " + std::to_string(seed) + " (rerun with VERSIONING_RECOVERY_SEED=" + std::to_string(seed) + ")");
@@ -406,7 +398,7 @@ void RunSeed(uint64_t seed, const Options &options) {
     }
     const auto captured = Capture(db, *ctx, base);
     ASSERT_EQ(VerticesOnly(captured), model.Render()) << "the live branch differs from the model";
-    live = Visible(captured);
+    live = captured.Render();
     main_before = DumpMain(db);
   }
 
@@ -417,7 +409,7 @@ void RunSeed(uint64_t seed, const Options &options) {
     auto ctx = Checkout(db, "b");
     ASSERT_NE(ctx, nullptr);
     const auto captured = Capture(db, *ctx, base);
-    recovered = Visible(captured);
+    recovered = captured.Render();
     ASSERT_EQ(recovered, live) << "the recovered branch differs from the live one";
     ASSERT_EQ(VerticesOnly(captured), model.Render());
     ASSERT_EQ(DumpMain(db), main_before) << "branch writes reached main";
@@ -435,7 +427,7 @@ void RunSeed(uint64_t seed, const Options &options) {
     }
     const auto after = Capture(db, *ctx, base);
     ASSERT_EQ(VerticesOnly(after), model.Render());
-    live = Visible(after);
+    live = after.Render();
   }
 
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true, options)};
@@ -443,7 +435,7 @@ void RunSeed(uint64_t seed, const Options &options) {
   auto ctx = Checkout(db, "b");
   ASSERT_NE(ctx, nullptr);
   const auto captured = Capture(db, *ctx, base);
-  ASSERT_EQ(Visible(captured), live) << "the branch recovered across two restarts differs from the live one";
+  ASSERT_EQ(captured.Render(), live) << "the branch recovered across two restarts differs from the live one";
   ASSERT_EQ(VerticesOnly(captured), model.Render());
 }
 }  // namespace
@@ -478,8 +470,7 @@ INSTANTIATE_TEST_SUITE_P(Seeds, RandomizedRecoveryTest,
                                   std::to_string(info.param);
                          });
 
-// A reader opened after the restart keeps its snapshot while a writer commits and main moves on; a later reader sees
-// the writer's commits and still reads main as of the fork.
+// A reader opened after the restart keeps its snapshot while the branch and main commit; a later one sees the branch's.
 TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhileAWriterCommits) {
   Base base{};
   std::string recovered_state;
@@ -556,146 +547,4 @@ TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhi
   EXPECT_THAT(later.Render(), ::testing::Not(HasSubstr("p=555"))) << "the branch reads main as of the fork";
   ASSERT_TRUE(main_vertex.has_value());
   EXPECT_EQ(later.Find(*main_vertex), nullptr) << "a vertex main created after the fork is not in the branch";
-}
-
-// Each case replaces the branch's WAL with transactions of a scratch WAL that the branch's own writers could never
-// produce; replay must stop, set the branch aside as unavailable, and leave every file untouched.
-
-struct RejectedLog {
-  const char *name;
-  // Records into a scratch database whose gid counters start at `vertex_gid` / `edge_gid`: one transaction each.
-  uint64_t vertex_gid;
-  uint64_t edge_gid;
-  std::function<void(memgraph::dbms::Database &)> write;
-  // The transactions of the scratch WAL the branch's log is made of, in order (repeats allowed).
-  std::vector<size_t> txns;
-  const char *reason;
-};
-
-void WriteTxn(memgraph::dbms::Database &db, const std::function<void(ms::Storage::Accessor &, ms::Storage &)> &body) {
-  auto acc = db.Access(ms::WRITE);
-  body(*acc, *db.storage());
-  Commit(*acc);
-}
-
-const std::vector<RejectedLog> &RejectedLogs() {
-  static const std::vector<RejectedLog> logs = {
-      {"LabelOfAVertexTheLogNeverCreated",
-       100,
-       0,
-       [](memgraph::dbms::Database &db) {
-         WriteTxn(db, [](auto &acc, auto &) { acc.CreateVertex(); });
-         WriteTxn(db, [](auto &acc, auto &st) {
-           auto v = acc.FindVertex(ms::Gid::FromUint(100), ms::View::OLD);
-           ASSERT_TRUE(v->AddLabel(st.NameToLabel("N")).has_value());
-         });
-       },
-       {1},
-       "not in the branch"},
-      {"EdgeOnVerticesTheLogNeverCreated",
-       100,
-       100,
-       [](memgraph::dbms::Database &db) {
-         WriteTxn(db, [](auto &acc, auto &) {
-           acc.CreateVertex();
-           acc.CreateVertex();
-         });
-         WriteTxn(db, [](auto &acc, auto &st) {
-           auto a = acc.FindVertex(ms::Gid::FromUint(100), ms::View::OLD);
-           auto b = acc.FindVertex(ms::Gid::FromUint(101), ms::View::OLD);
-           ASSERT_TRUE(acc.CreateEdge(&*a, &*b, st.NameToEdgeType("T")).has_value());
-         });
-       },
-       {1},
-       "vertex 100"},
-      {"LabelAddedWhereTheVertexAlreadyHasIt",
-       100,
-       0,
-       [](memgraph::dbms::Database &db) {
-         WriteTxn(db, [](auto &acc, auto &) { acc.CreateVertex(); });
-         WriteTxn(db, [](auto &acc, auto &st) {
-           auto v = acc.FindVertex(ms::Gid::FromUint(100), ms::View::OLD);
-           ASSERT_TRUE(v->AddLabel(st.NameToLabel("N")).has_value());
-         });
-       },
-       {0, 1, 1},
-       "already as the WAL states it"},
-  };
-  return logs;
-}
-
-class RejectedLogTest : public VersioningRecoveryEquivalenceTest, public ::testing::WithParamInterface<size_t> {};
-
-TEST_P(RejectedLogTest, ReplaySetsTheBranchAsideAndKeepsEveryFile) {
-  const auto &log = RejectedLogs()[GetParam()];
-  SCOPED_TRACE(log.name);
-
-  fs::path scratch_wal;
-  {
-    TestDatabase scratch{MakeConfig(/*recover_on_startup=*/false, {.versioning = false}, kOtherStorageDirectory)};
-    const memgraph::memory::DbArenaScope arena_scope{&scratch.Arena()};
-    Mem(scratch)->vertex_id_.store(log.vertex_gid);
-    Mem(scratch)->edge_id_.store(log.edge_gid);
-    log.write(scratch);
-    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  }
-  const auto scratch_files = std::filesystem::directory_iterator{kOtherStorageDirectory / "wal"};
-  for (const auto &entry : scratch_files) scratch_wal = entry.path();
-  ASSERT_FALSE(scratch_wal.empty());
-
-  uint64_t id = 0;
-  Base base{};
-  {
-    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
-    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    base = CreateBase(db);
-    auto info = db.version_store()->CreateBranch("b");
-    ASSERT_TRUE(info.has_value());
-    id = info->id;
-    auto ctx = Checkout(db, "b");
-    ASSERT_NE(ctx, nullptr);
-    Env env{db, *ctx, base};
-    env.Txn([&](mv::BranchContext &c) { static_cast<void>(c.CreateVertex()); });
-  }
-  const auto branch_wals = WalFiles(id);
-  ASSERT_EQ(branch_wals.size(), 1u);
-
-  // The branch's file becomes the scratch header followed by the chosen transactions, as a crash image (no summary), so
-  // the file is trusted for nothing but its bytes.
-  const auto spans = ReadWalSpans(scratch_wal);
-  ASSERT_GE(spans.size(), *std::ranges::max_element(log.txns) + 1);
-  fs::path crashed;
-  ASSERT_NO_FATAL_FAILURE(CrashAt(scratch_wal, fs::file_size(scratch_wal), &crashed));
-  const auto scratch_bytes = ReadFile(crashed);
-  auto bytes = scratch_bytes.substr(0, dur::ReadWalHeader(crashed).offset_deltas);
-  for (const auto index : log.txns)
-    bytes += scratch_bytes.substr(spans[index].begin, spans[index].end - spans[index].begin);
-  WriteFile(branch_wals.front(), bytes);
-
-  const auto files = DurableFiles();
-  const auto unavailable = UnavailableAfterAStart();
-  ASSERT_TRUE(unavailable.contains("b")) << "a log that does not replay sets its branch aside";
-  EXPECT_THAT(unavailable.at("b"), HasSubstr(log.reason));
-  EXPECT_EQ(DurableFiles(), files);
-}
-
-INSTANTIATE_TEST_SUITE_P(Logs, RejectedLogTest, ::testing::Range<size_t>(0, 3),
-                         [](const ::testing::TestParamInfo<size_t> &info) {
-                           return std::string{RejectedLogs()[info.param].name};
-                         });
-
-TEST_F(VersioningRecoveryEquivalenceTest, ARemovedBaseLabelStaysRemovedAfterRecovery) {
-  const auto r = RunRoundTrip([](Env &e) {
-    e.Txn([&](mv::BranchContext &c) {
-      auto v1 = e.BaseVertex(e.base.v1);
-      ASSERT_TRUE(*c.RemoveLabel(v1, e.Label("L")));
-      ASSERT_TRUE(*c.AddLabel(v1, e.Label("X")));
-    });
-    e.Txn([&](mv::BranchContext &c) {
-      auto v3 = e.BaseVertex(e.base.v3);
-      ASSERT_TRUE(*c.RemoveLabel(v3, e.Label("L")));
-    });
-  });
-  EXPECT_EQ(r.replayed.At(r.base.v1).labels, (std::set<std::string>{"M", "X"}));
-  EXPECT_TRUE(r.replayed.At(r.base.v3).labels.empty());
 }

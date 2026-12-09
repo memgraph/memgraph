@@ -44,6 +44,7 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "tests/versioning_durable_files.hpp"
 #include "tests/versioning_ledger_kv.hpp"
 #include "utils/file.hpp"
 #include "utils/scheduler.hpp"
@@ -92,7 +93,6 @@ struct Options {
   bool auto_index{false};
   bool light_edges{false};     // forces properties_on_edges
   bool edges_metadata{false};  // needs properties_on_edges
-  bool versioning{true};
 };
 
 inline ms::Config MakeConfig(bool recover_on_startup, Options options = {},
@@ -103,7 +103,7 @@ inline ms::Config MakeConfig(bool recover_on_startup, Options options = {},
                      .snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL,
                      // Effectively disable periodic snapshotting so recovery is WAL-only.
                      .snapshot_interval = memgraph::utils::SchedulerInterval{std::chrono::hours(24)}},
-      .experimental_versioning = options.versioning,
+      .experimental_versioning = true,
   };
   config.salient.items.properties_on_edges = options.properties_on_edges || options.light_edges;
   config.salient.items.storage_light_edge = options.light_edges;
@@ -133,19 +133,7 @@ inline std::optional<ms::Gid> NewMainVertex(memgraph::dbms::Database &db) {
   return gid;
 }
 
-inline std::map<std::string, std::string> FileContents(const std::filesystem::path &directory) {
-  std::map<std::string, std::string> files;
-  for (const auto &entry : std::filesystem::recursive_directory_iterator(directory)) {
-    if (!entry.is_regular_file()) continue;
-    std::ifstream in{entry.path(), std::ios::binary};
-    files.emplace(std::filesystem::relative(entry.path(), directory).string(),
-                  std::string{std::istreambuf_iterator<char>{in}, {}});
-  }
-  return files;
-}
-
-// Starts the database over kStorageDirectory and returns why each branch it set aside is unavailable, by name. A start
-// that throws fails the test: a damaged branch is set aside, never a reason to refuse startup.
+// Why each branch a start sets aside is unavailable, by name; a start that throws fails the test.
 inline std::map<std::string, std::string> UnavailableAfterAStart() {
   std::map<std::string, std::string> unavailable;
   try {
@@ -157,16 +145,6 @@ inline std::map<std::string, std::string> UnavailableAfterAStart() {
     ADD_FAILURE() << "the start must not fail over a damaged branch: " << e.what();
   }
   return unavailable;
-}
-
-// Everything a start that sets a branch aside must leave alone: main's snapshots and WAL and every branch file. The
-// trigger and stream stores are opened by every start.
-inline std::map<std::string, std::string> DurableFiles() {
-  auto files = FileContents(kStorageDirectory);
-  std::erase_if(files, [](const auto &file) {
-    return file.first.starts_with("triggers/") || file.first.starts_with("streams/");
-  });
-  return files;
 }
 
 inline std::filesystem::path BranchWalDir(uint64_t id, const std::filesystem::path &directory = kStorageDirectory) {
@@ -217,6 +195,7 @@ inline Base CreateBase(memgraph::dbms::Database &db, bool properties_on_edges = 
   return base;
 }
 
+// What a session reads of the branch, as plain data by names, plus what the branch's bookkeeping says about it.
 struct EdgeDump {
   uint64_t gid;
   std::string type;
@@ -240,6 +219,7 @@ struct Captured {
     return it == vertices.end() ? nullptr : &*it;
   }
 
+  // The vertex a test expects to exist; a missing one fails the test and yields an empty dump.
   const VertexDump &At(ms::Gid gid) const {
     static const VertexDump kMissing{};
     const auto *found = Find(gid);
@@ -493,8 +473,7 @@ struct TxnSpan {
   std::vector<DeltaSpan> deltas;
 };
 
-// The byte range of every transaction of a cleanly finalized WAL, or of an unfinalized one with whole transactions;
-// `on_base` classifies each record.
+// The byte range of every transaction of a WAL holding whole transactions; `on_base` classifies each record.
 inline std::vector<TxnSpan> ReadWalSpans(
     const fs::path &wal,
     const std::function<bool(const dur::WalDeltaData &)> &on_base = [](const auto &) { return false; }) {
@@ -527,8 +506,7 @@ inline std::vector<TxnSpan> ReadWalSpans(
   return txns;
 }
 
-// The summary region of a never-finalized file: three zero values and their CRC trailer, as WalFile's constructor
-// writes them. Produced by the same encoder so the CRC is right by construction.
+// The summary region of a never-finalized file (three zeros and their CRC), written by the encoder WalFile uses.
 inline std::string SummaryPlaceholder() {
   const fs::path scratch{kStorageDirectory.string() + "_summary"};
   {
@@ -546,8 +524,15 @@ inline std::string SummaryPlaceholder() {
   return bytes;
 }
 
-// Leaves `wal` as a crash would have: only its first `keep` bytes, without the summary FinalizeWal wrote, and still
-// named as being written (`_current`; the new path goes to `crashed`). `wal` must be a cleanly finalized file.
+// Renames a finalized WAL file to the name of the file being written, as a crash leaves it; returns the new path.
+inline fs::path MarkUnfinalized(const fs::path &wal) {
+  const auto name = wal.filename().string();
+  auto current = wal.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
+  fs::rename(wal, current);
+  return current;
+}
+
+// Leaves finalized `wal` as a crash would: its first `keep` bytes, no summary, renamed `_current` (into `crashed`).
 inline void CrashAt(const fs::path &wal, uint64_t keep, fs::path *crashed = nullptr) {
   const auto header = dur::ReadWalHeader(wal);
   constexpr uint64_t kSummaryBytes = 4 * (sizeof(dur::Marker) + sizeof(uint64_t));
@@ -561,9 +546,7 @@ inline void CrashAt(const fs::path &wal, uint64_t keep, fs::path *crashed = null
   if (keep >= header.offset_deltas) {
     ASSERT_FALSE(dur::ReadWalHeader(wal).summary.has_value()) << "the crash image must read as unfinalized";
   }
-  const auto name = wal.filename().string();
-  const auto current = wal.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
-  fs::rename(wal, current);
+  const auto current = MarkUnfinalized(wal);
   if (crashed != nullptr) *crashed = current;
 }
 

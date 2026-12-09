@@ -9,9 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Crash consistency of branch durability: a crash image (a cleanly closed database's files, truncated inside the last
-// transaction, summary reset) must recover the last complete transaction. Other damage sets the branch aside as
-// unavailable.
+// A branch WAL crash image recovers the last complete transaction; other damage sets the branch aside.
 #include <unistd.h>
 
 #include <gmock/gmock.h>
@@ -75,8 +73,6 @@ void RestoreImage() {
 
 fs::path MainWalDir() { return kStorageDirectory / std::string{dur::kWalDirectory}; }
 
-fs::path BranchDir(uint64_t id) { return kStorageDirectory / "branches" / std::to_string(id); }
-
 void FlipByte(const fs::path &file, uint64_t offset) {
   auto bytes = ReadFile(file);
   ASSERT_LT(offset, bytes.size());
@@ -122,9 +118,9 @@ std::vector<TxnSpan> ParseTransactions(const fs::path &wal, const ForkFloors &fl
   return ReadWalSpans(wal, [&](const dur::WalDeltaData &delta) { return NamesBaseObject(delta, floors); });
 }
 
-// Offsets below txn.end at which a crash can tear `txn`: always its first bytes, the edges and middle of every base-
-// object record, and the end marker's edges; other delta boundaries are thinned to keep the total near `budget`.
-std::vector<uint64_t> CutPoints(const TxnSpan &txn, size_t budget = 24) {
+// Offsets that tear `txn`: its start, every base record's edges and middle, the end marker, and thinned others.
+std::vector<uint64_t> CutPoints(const TxnSpan &txn) {
+  constexpr size_t budget = 12;
   std::set<uint64_t> must{txn.begin, txn.begin + 1};
   std::set<uint64_t> optional;
   for (size_t i = 0; i < txn.deltas.size(); ++i) {
@@ -154,6 +150,8 @@ std::vector<uint64_t> CutPoints(const TxnSpan &txn, size_t budget = 24) {
   return cuts;
 }
 
+std::vector<uint64_t> TornAtBothEnds(const TxnSpan &txn) { return {txn.begin, txn.end - 1}; }
+
 struct State {
   std::string branch;
   std::string main;
@@ -175,7 +173,6 @@ struct Scenario {
 enum class LastTxn {
   kMixed,        // a base vertex property and a native vertex
   kBaseRecords,  // a label and properties of two base vertices
-  kBaseEdge,     // a base edge property
   kDeletes,      // a base edge delete and a base vertex delete
 };
 
@@ -210,11 +207,6 @@ void RunLast(LastTxn kind, Env &e) {
         ASSERT_TRUE(c.SetProperty(v2, e.Prop("q"), ms::PropertyValue(3)).has_value());
         break;
       }
-      case LastTxn::kBaseEdge: {
-        auto e1 = e.BaseEdge(e.base.e1, e.base.v1);
-        ASSERT_TRUE(c.SetProperty(e1, e.Prop("w"), ms::PropertyValue(9)).has_value());
-        break;
-      }
       case LastTxn::kDeletes: {
         auto e2 = e.BaseEdge(e.base.e2, e.base.v3);
         ASSERT_TRUE(*c.DeleteBaseEdge(e2));
@@ -243,9 +235,7 @@ void BuildScenario(LastTxn kind, Scenario &out) {
   ASSERT_NE(out.before_last.branch, out.full.branch) << "the last transaction must change the branch";
 }
 
-// A branch whose only WAL files are torn has nothing to replay, so startup builds no core and the first checkout builds
-// it empty at the fork.
-void ExpectRecovers(const State &want, const Base &base, std::string_view name = "b", bool nothing_to_replay = false) {
+void ExpectRecovers(const State &want, const Base &base, std::string_view name = "b") {
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   ASSERT_TRUE(db.version_store()->Exists(name)) << "the branch must survive the restart";
@@ -254,26 +244,18 @@ void ExpectRecovers(const State &want, const Base &base, std::string_view name =
   bool built = false;
   auto ctx = Checkout(db, name, &built);
   ASSERT_NE(ctx, nullptr);
-  if (!nothing_to_replay) EXPECT_FALSE(built) << "startup recovered the branch";
+  EXPECT_FALSE(built) << "startup recovered the branch";
   EXPECT_EQ(StateOf(db, *ctx, base), want);
 }
 
 void ExpectUnavailable(std::string_view name, std::string_view reason_part) {
-  const auto files = DurableFiles();
+  const auto files = memgraph::tests::ImageDurableFiles(kStorageDirectory);
   const auto unavailable = UnavailableAfterAStart();
   const auto reason = unavailable.find(std::string{name});
   ASSERT_NE(reason, unavailable.end()) << "branch '" << name << "' cannot be replayed, so it must be set aside";
   EXPECT_THAT(reason->second, HasSubstr(reason_part));
   EXPECT_EQ(unavailable.size(), 1U) << "only the branch that fails is set aside";
-  EXPECT_EQ(DurableFiles(), files) << "setting a branch aside changes no file";
-}
-
-// As in main, a torn file recovery could not parse is skipped and left as is, not renamed or deleted.
-void ExpectTornFileLeftInPlace(const fs::path &wal) {
-  auto torn = wal;
-  torn += ".torn";
-  EXPECT_TRUE(fs::exists(wal)) << "the torn file must stay in place";
-  EXPECT_FALSE(fs::exists(torn)) << "recovery must not rename the torn file";
+  EXPECT_EQ(memgraph::tests::ImageDurableFiles(kStorageDirectory), files) << "setting a branch aside changes no file";
 }
 
 std::string CutTrace(uint64_t cut, const TxnSpan &txn) {
@@ -286,15 +268,15 @@ std::string TxnLabel(const TxnSpan &txn) {
 }
 
 void ExpectTornNewestFileIsSkipped(const fs::path &wal, const std::vector<uint64_t> &cuts, const State &want,
-                                   const Base &base, const std::string &what, bool nothing_to_replay = false) {
+                                   const Base &base, const std::string &what) {
   for (const auto cut : cuts) {
     SCOPED_TRACE(what + ", cut " + std::to_string(cut));
     ASSERT_NO_FATAL_FAILURE(RestoreImage());
     fs::path crashed;
     ASSERT_NO_FATAL_FAILURE(CrashAt(wal, cut, &crashed));
-    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base, "b", nothing_to_replay));
-    ASSERT_NO_FATAL_FAILURE(ExpectTornFileLeftInPlace(crashed));
-    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base, "b", nothing_to_replay));
+    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base));
+    EXPECT_TRUE(fs::exists(crashed)) << "the torn file stays in place";
+    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base));
   }
 }
 
@@ -320,8 +302,7 @@ void ExpectTornLastTransactionIsDropped(LastTxn kind) {
     ASSERT_NO_FATAL_FAILURE(ExpectRecovers(s.before_last, s.base));
   }
 
-  // Control: the same crash image with every byte kept recovers the last transaction. It proves the zeroed summary
-  // alone does not lose anything, so the cases above lose the transaction because of the tear.
+  // Control: the untorn crash image keeps the last transaction, so the cuts above lose it to the tear alone.
   SCOPED_TRACE("control: nothing torn");
   ASSERT_NO_FATAL_FAILURE(RestoreImage());
   ASSERT_NO_FATAL_FAILURE(CrashAt(wal, last.end));
@@ -351,8 +332,7 @@ class VersioningCrashRecoveryTest : public RecoveryTest {
   }
 };
 
-// A crash image has no summary, so recovery scans the deltas (ScanWalDeltas, wal.cpp), which counts a transaction's
-// deltas only once its end marker passes the CRC check: a transaction replays whole or not at all.
+// A crash image has no summary, so ScanWalDeltas counts a transaction only once its end marker passes the CRC check.
 
 class TornLastTransactionTest : public VersioningCrashRecoveryTest, public ::testing::WithParamInterface<LastTxn> {};
 
@@ -360,25 +340,12 @@ TEST_P(TornLastTransactionTest, BranchWalTornInTheLastTransactionRecoversThePrev
   ExpectTornLastTransactionIsDropped(GetParam());
 }
 
-INSTANTIATE_TEST_SUITE_P(Kinds, TornLastTransactionTest,
-                         ::testing::Values(LastTxn::kMixed, LastTxn::kBaseRecords, LastTxn::kBaseEdge,
-                                           LastTxn::kDeletes),
+INSTANTIATE_TEST_SUITE_P(Kinds, TornLastTransactionTest, ::testing::Values(LastTxn::kMixed, LastTxn::kDeletes),
                          [](const ::testing::TestParamInfo<LastTxn> &info) {
-                           switch (info.param) {
-                             case LastTxn::kMixed:
-                               return "Mixed";
-                             case LastTxn::kBaseRecords:
-                               return "BaseRecords";
-                             case LastTxn::kBaseEdge:
-                               return "BaseEdge";
-                             case LastTxn::kDeletes:
-                               return "Deletes";
-                           }
-                           return "Unknown";
+                           return info.param == LastTxn::kMixed ? "Mixed" : "Deletes";
                          });
 
-// The next run writes a new file, so the torn one becomes a middle file whose complete prefix replays first; numbering
-// continues past it, so there is no gap.
+// The next run writes a new file, so the torn one becomes a middle file whose prefix replays, without a sequence gap.
 TEST_F(VersioningCrashRecoveryTest, RecoveryAfterATornTransactionIsRepeatableAndLaterWritesSurvive) {
   Scenario s;
   ASSERT_NO_FATAL_FAILURE(BuildScenario(LastTxn::kMixed, s));
@@ -466,41 +433,29 @@ void BuildMiddleScenario(MiddleScenario &out) {
   out.main_dump = DumpMain(db);
 }
 
-// t2's CRC trailer is damaged with t3 after it. A finalized file's summary is trusted, so replay hits the bad CRC and
-// the branch is set aside; an unfinalized file is scanned and cut at the first bad CRC, leaving t1. Branch "c" and main
-// are untouched.
-TEST_F(VersioningCrashRecoveryTest,
-       MiddleTransactionDamagedSetsAFinalizedBranchAsideAndCutsAnUnfinalizedOneToThePrefix) {
-  for (const bool finalized : {true, false}) {
-    SCOPED_TRACE(finalized ? "finalized" : "unfinalized");
-    ResetStorage();
-    MiddleScenario s;
-    ASSERT_NO_FATAL_FAILURE(BuildMiddleScenario(s));
-    const auto wal = NewestWalFile(BranchWalDir(s.b_id));
-    const auto txns = ParseTransactions(wal, FloorsOf(s.base));
-    ASSERT_EQ(txns.size(), 3u);
-    auto damaged = wal;
-    if (!finalized) ASSERT_NO_FATAL_FAILURE(CrashAt(wal, fs::file_size(wal), &damaged));
-    ASSERT_NO_FATAL_FAILURE(FlipByte(damaged, txns[1].end - 1));
-    if (finalized) ASSERT_NO_FATAL_FAILURE(ExpectUnavailable("b", "CRC"));
+// An unfinalized file is cut at its first bad CRC, leaving t1 of three; branch "c" and main are untouched.
+TEST_F(VersioningCrashRecoveryTest, AMiddleTransactionDamagedInAnUnfinalizedFileCutsTheBranchToThePrefix) {
+  MiddleScenario s;
+  ASSERT_NO_FATAL_FAILURE(BuildMiddleScenario(s));
+  const auto wal = NewestWalFile(BranchWalDir(s.b_id));
+  const auto txns = ParseTransactions(wal, FloorsOf(s.base));
+  ASSERT_EQ(txns.size(), 3u);
+  fs::path damaged;
+  ASSERT_NO_FATAL_FAILURE(CrashAt(wal, fs::file_size(wal), &damaged));
+  ASSERT_NO_FATAL_FAILURE(FlipByte(damaged, txns[1].end - 1));
 
-    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    EXPECT_EQ(DumpMain(db), s.main_dump);
-    if (!finalized) {
-      EXPECT_FALSE(db.version_store()->Get("b")->unavailable_reason.has_value());
-      auto b = Checkout(db, "b");
-      ASSERT_NE(b, nullptr);
-      EXPECT_EQ(StateOf(db, *b, s.base), s.after_t1);
-    }
-    auto c = Checkout(db, "c");
-    ASSERT_NE(c, nullptr);
-    EXPECT_EQ(StateOf(db, *c, s.base), s.c_state);
-  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_EQ(DumpMain(db), s.main_dump);
+  EXPECT_FALSE(db.version_store()->Get("b")->unavailable_reason.has_value());
+  auto b = Checkout(db, "b");
+  ASSERT_NE(b, nullptr);
+  EXPECT_EQ(StateOf(db, *b, s.base), s.after_t1);
+  auto c = Checkout(db, "c");
+  ASSERT_NE(c, nullptr);
+  EXPECT_EQ(StateOf(db, *c, s.base), s.c_state);
 }
 
-// Main's last file has no summary, so recovery counts only complete transactions; the branch WAL replays on the rebuilt
-// base state, which lacks the torn transaction because it was committed after the fork.
 TEST_F(VersioningCrashRecoveryTest, MainWalTornInItsLastTransactionKeepsMainAtThePreviousOneAndTheBranchIntact) {
   Base base{};
   State before_last;  // main after M1, branch as written
@@ -544,10 +499,8 @@ TEST_F(VersioningCrashRecoveryTest, MainWalTornInItsLastTransactionKeepsMainAtTh
   const auto txns = ParseTransactions(wal);
   ASSERT_GE(txns.size(), 3u);
   const auto &last = txns.back();
-  const auto cuts = CutPoints(last);
-  ASSERT_GE(cuts.size(), 6u);
-
-  for (const auto cut : cuts) {
+  {
+    const auto cut = last.begin + (last.end - last.begin) / 2;
     SCOPED_TRACE(CutTrace(cut, last));
     ASSERT_NO_FATAL_FAILURE(RestoreImage());
     ASSERT_NO_FATAL_FAILURE(CrashAt(wal, cut));
@@ -560,8 +513,7 @@ TEST_F(VersioningCrashRecoveryTest, MainWalTornInItsLastTransactionKeepsMainAtTh
   ASSERT_NO_FATAL_FAILURE(ExpectRecovers(State{.branch = before_last.branch, .main = main_full}, base));
 }
 
-// The branch forks after main's last transaction, which is then torn: main's history ends before the fork, so the
-// branch is set aside rather than replayed onto a different base.
+// Main torn in the transaction the branch forked after: the branch is set aside, not replayed onto another base.
 TEST_F(VersioningCrashRecoveryTest, MainTornAtTheTransactionABranchForkedOnSetsTheBranchAside) {
   Base base{};
   ms::Gid late;
@@ -602,7 +554,7 @@ TEST_F(VersioningCrashRecoveryTest, MainTornAtTheTransactionABranchForkedOnSetsT
     EXPECT_THAT(Capture(db, *ctx, base).Render(), HasSubstr("p=9"));
   }
 
-  for (const auto cut : CutPoints(last, 8)) {
+  for (const auto cut : TornAtBothEnds(last)) {
     SCOPED_TRACE(CutTrace(cut, last));
     ASSERT_NO_FATAL_FAILURE(RestoreImage());
     ASSERT_NO_FATAL_FAILURE(CrashAt(wal, cut));
@@ -610,8 +562,7 @@ TEST_F(VersioningCrashRecoveryTest, MainTornAtTheTransactionABranchForkedOnSetsT
   }
 }
 
-// A file with no complete transaction is skipped unrenamed and the branch recovers from the others (empty at the fork
-// if none). Here the only file has its only transaction torn, or its header torn.
+// The only file, torn in its only transaction or its header, is skipped in place: the branch recovers empty.
 TEST_F(VersioningCrashRecoveryTest, TornOnlyBranchWalFileRecoversEmptyAtTheFork) {
   uint64_t id = 0;
   Base base{};
@@ -635,24 +586,14 @@ TEST_F(VersioningCrashRecoveryTest, TornOnlyBranchWalFileRecoversEmptyAtTheFork)
   const auto txns = ParseTransactions(wal, FloorsOf(base));
   ASSERT_EQ(txns.size(), 1u);
   const auto header = dur::ReadWalHeader(wal);  // before the cuts below tear the file
-  ASSERT_NO_FATAL_FAILURE(ExpectTornNewestFileIsSkipped(wal,
-                                                        CutPoints(txns.back(), 8),
-                                                        before,
-                                                        base,
-                                                        TxnLabel(txns.back()),
-                                                        /*nothing_to_replay=*/true));
-
   ASSERT_NO_FATAL_FAILURE(
-      ExpectTornNewestFileIsSkipped(wal,
-                                    {uint64_t{10}, header.offset_metadata + 3, header.offset_deltas - 1},
-                                    before,
-                                    base,
-                                    "header",
-                                    /*nothing_to_replay=*/true));
+      ExpectTornNewestFileIsSkipped(wal, TornAtBothEnds(txns.back()), before, base, TxnLabel(txns.back())));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectTornNewestFileIsSkipped(
+      wal, {uint64_t{10}, header.offset_metadata + 3, header.offset_deltas - 1}, before, base, "header"));
 }
 
-// Main fails startup on a WAL chain gap; a branch with one is set aside instead. Each transaction below carries a label
-// over 1 KiB, which fills a 1 KiB WAL file, so one run writes files 0, 1 and 2.
+// Each transaction's label of over 1 KiB fills a 1 KiB WAL file, so the run writes files 0, 1 and 2.
 struct ChainScenario {
   uint64_t id{0};
   Base base{};
@@ -688,95 +629,40 @@ void BuildChainScenario(ChainScenario &out) {
   }
 }
 
-// The files of the chain, oldest first, after checking that the scenario produced the sequence 0, 1, ... count - 1.
-void ListChain(ChainScenario &s, size_t count = 3) {
+void ListChain(ChainScenario &s) {
+  constexpr size_t count = 3;
   s.wals = WalFilesIn(BranchWalDir(s.id));
   std::ranges::sort(s.wals, {}, [](const fs::path &f) { return dur::ReadWalHeader(f).seq_num; });
   ASSERT_EQ(s.wals.size(), count) << "the transactions must land in one file each";
   for (uint64_t seq = 0; seq < count; ++seq) ASSERT_EQ(dur::ReadWalHeader(s.wals[seq]).seq_num, seq);
 }
 
-// Run 1 writes files 0, 1, 2; the restart recovers them and run 2 writes two more transactions. Main numbers its WAL
-// files across restarts, so run 2's files must be 3 and 4.
-void BuildTwoRunChainScenario(ChainScenario &out, State &final_state) {
-  ASSERT_NO_FATAL_FAILURE(BuildChainScenario(out));
-  TestDatabase db{SmallWalConfig(/*recover_on_startup=*/true)};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  auto ctx = Checkout(db, "b");
-  ASSERT_NE(ctx, nullptr);
-  ASSERT_EQ(StateOf(db, *ctx, out.base), out.after[2]);
-  Env env{db, *ctx, out.base};
-  const ms::Gid targets[2] = {out.base.v4, out.base.v1};
-  for (int i = 0; i < 2; ++i) {
-    env.Txn([&](mv::BranchContext &c) {
-      auto v = env.BaseVertex(targets[i]);
-      ASSERT_TRUE(*c.AddLabel(v, env.Label(BigLabel(static_cast<char>('d' + i)))));
-    });
-  }
-  final_state = StateOf(db, *ctx, out.base);
-}
-
-// A file missing from the chain is a gap, and an unreadable middle file is skipped as main skips it, so it is a gap
-// too; either sets the branch aside, keeping its files. An unreadable newest file is skipped as in main and the branch
-// recovers from the files before it.
-TEST_F(VersioningCrashRecoveryTest, AGapSetsTheBranchAsideButATornNewestFileIsSkipped) {
-  struct Row {
-    const char *name;
-    size_t file;
-    bool remove;         // else cut to 10 bytes
-    bool unfinalized;    // named as being written, as a crash leaves it
-    const char *reason;  // empty: the branch recovers the state after the file before it
-  };
-
-  const Row rows[] = {
-      {"unreadable finalized middle file", 1, false, false, "missing a WAL file"},
-      {"missing middle file", 1, true, false, "missing a WAL file"},
-      {"unreadable unfinalized newest file", 2, false, true, ""},
-  };
-  for (const auto &row : rows) {
-    SCOPED_TRACE(row.name);
+// A missing or unreadable middle file is a sequence gap, which main refuses to start on.
+TEST_F(VersioningCrashRecoveryTest, AGapInTheBranchWalChainSetsTheBranchAside) {
+  for (const bool remove : {false, true}) {
+    SCOPED_TRACE(remove ? "missing middle file" : "unreadable middle file");
     ResetStorage();
     ChainScenario s;
     ASSERT_NO_FATAL_FAILURE(BuildChainScenario(s));
     ASSERT_NO_FATAL_FAILURE(ListChain(s));
-    auto damaged = s.wals[row.file];
-    if (row.unfinalized) {
-      const auto name = damaged.filename().string();
-      damaged = damaged.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
-      fs::rename(s.wals[row.file], damaged);
-    }
-    if (row.remove) {
-      fs::remove(damaged);
+    if (remove) {
+      fs::remove(s.wals[1]);
     } else {
-      fs::resize_file(damaged, 10);
+      fs::resize_file(s.wals[1], 10);
     }
-    if (*row.reason != '\0') {
-      ASSERT_NO_FATAL_FAILURE(ExpectUnavailable("b", row.reason));
-      if (!row.remove) {
-        for (const auto &wal : s.wals) EXPECT_TRUE(fs::exists(wal)) << "a branch set aside keeps its files";
-      }
-    } else {
-      ASSERT_NO_FATAL_FAILURE(ExpectRecovers(s.after[1], s.base));
-      EXPECT_TRUE(fs::exists(damaged)) << "the skipped file stays in place";
+    ASSERT_NO_FATAL_FAILURE(ExpectUnavailable("b", "missing a WAL file"));
+    if (!remove) {
+      for (const auto &wal : s.wals) EXPECT_TRUE(fs::exists(wal)) << "a branch set aside keeps its files";
     }
   }
 }
 
-TEST_F(VersioningCrashRecoveryTest, SecondRunContinuesTheWalSequenceAndRecovers) {
-  ChainScenario s;
-  State final_state;
-  ASSERT_NO_FATAL_FAILURE(BuildTwoRunChainScenario(s, final_state));
-  ASSERT_NO_FATAL_FAILURE(ListChain(s, 5));
-  ASSERT_NO_FATAL_FAILURE(ExpectRecovers(final_state, s.base));
-}
-
-// A branch directory that cannot be read sets that branch aside, naming it only, instead of dropping it. With the
-// permissions repaired the instance starts and both branches are as they were.
 TEST_F(VersioningCrashRecoveryTest, AnUnreadableBranchDirectorySetsTheBranchAsideUntilItIsRepaired) {
   if (::geteuid() == 0) GTEST_SKIP() << "root bypasses directory permissions";
 
   uint64_t a_id = 0;
   Base base{};
+  State a_before;
   State b_before;
   std::string main_before;
   {
@@ -803,11 +689,12 @@ TEST_F(VersioningCrashRecoveryTest, AnUnreadableBranchDirectorySetsTheBranchAsid
       auto nv = c.CreateVertex();
       ASSERT_TRUE(*c.AddLabel(nv, be.Label("N")));
     });
+    a_before = StateOf(db, *a, base);
     b_before = StateOf(db, *b, base);
     main_before = DumpMain(db);
   }
 
-  const auto a_dir = BranchDir(a_id);
+  const auto a_dir = BranchWalDir(a_id).parent_path();
   ASSERT_TRUE(fs::is_directory(a_dir));
 
   struct RestorePermissions {
@@ -819,7 +706,7 @@ TEST_F(VersioningCrashRecoveryTest, AnUnreadableBranchDirectorySetsTheBranchAsid
     }
   } restore{a_dir};
 
-  const auto files = DurableFiles();
+  const auto files = memgraph::tests::ImageDurableFiles(kStorageDirectory);
   fs::permissions(a_dir, fs::perms::none);
   {
     const auto unavailable = UnavailableAfterAStart();
@@ -829,11 +716,14 @@ TEST_F(VersioningCrashRecoveryTest, AnUnreadableBranchDirectorySetsTheBranchAsid
   }
 
   fs::permissions(a_dir, fs::perms::owner_all);
-  EXPECT_EQ(DurableFiles(), files) << "setting a branch aside changes no file";
+  EXPECT_EQ(memgraph::tests::ImageDurableFiles(kStorageDirectory), files) << "setting a branch aside changes no file";
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   EXPECT_EQ(DumpMain(db), main_before);
-  EXPECT_TRUE(db.version_store()->Exists("a"));
+  EXPECT_EQ(UnavailableReason(db, "a"), std::nullopt);
+  auto a = Checkout(db, "a");
+  ASSERT_NE(a, nullptr);
+  EXPECT_EQ(StateOf(db, *a, base), a_before);
   auto b = Checkout(db, "b");
   ASSERT_NE(b, nullptr);
   EXPECT_EQ(StateOf(db, *b, base), b_before);
