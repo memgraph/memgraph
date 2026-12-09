@@ -127,7 +127,6 @@ class VersioningFixture : public ::testing::Test {
     config.durability.snapshot_wal_mode =
         kWal ? memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL
              : memgraph::storage::Config::Durability::SnapshotWalMode::DISABLED;
-    config.disk.main_storage_directory = data_directory / "disk";
     config.salient.items.properties_on_edges = kPropertiesOnEdges;
     return config;
   }()};
