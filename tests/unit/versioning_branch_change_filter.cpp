@@ -60,6 +60,36 @@ TEST(VersioningBranchChangeFilter, EachRecordHitsOnlyItsOwnKind) {
   }
 }
 
+// The per-vertex probes a scan tests inline stand in for the kind filters: the change probe is fed by every record that
+// can make a scan lose or move a vertex, the dropped probe only by those that can make a label scan lose it.
+TEST(VersioningBranchChangeFilter, VertexProbesAreFedByTheRecordsTheyStandFor) {
+  using Record = void (*)(BranchChangeFilters &, ms::Gid, ms::PropertyId);
+
+  struct Case {
+    Record record;
+    bool change;
+    bool dropped;
+  };
+
+  const std::vector<Case> cases = {
+      {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, true, true},
+      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, true, true},
+      {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, true, false},
+      {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, false, false},
+  };
+  for (size_t i = 0; i < cases.size(); ++i) {
+    BranchChangeFilters filters{0};
+    EXPECT_FALSE(filters.MayHaveVertexChange(G(1))) << i;
+    EXPECT_FALSE(filters.MayHaveVertexDropped(G(1))) << i;
+    cases[i].record(filters, G(1), P(7));
+    EXPECT_EQ(filters.MayHaveVertexChange(G(1)), cases[i].change) << i;
+    EXPECT_EQ(filters.MayHaveVertexDropped(G(1)), cases[i].dropped) << i;
+    EXPECT_EQ(filters.VertexChangeProbe().MayContain(G(1)), cases[i].change) << "the inline view agrees, case " << i;
+    EXPECT_EQ(filters.VertexDroppedProbe().MayContain(G(1)), cases[i].dropped) << i;
+    EXPECT_FALSE(filters.MayHaveVertexChange(G(1'000'000))) << "an unrecorded gid, case " << i;
+  }
+}
+
 TEST(VersioningBranchChangeFilter, LabelGateNeverMissesARecordedLabel) {
   BranchChangeFilters filters{0};
   const auto l = [](uint64_t id) { return ms::LabelId::FromUint(id); };
@@ -209,13 +239,32 @@ TEST(VersioningBranchChangeFilter, LazyPropertyFieldConcurrentFirstRecord) {
   }
 }
 
+// A filter nothing was recorded into holds no words; a probe taken then must still see what is recorded later, since a
+// scan may start before the branch's first write.
+TEST(VersioningBranchChangeFilter, ProbeTakenBeforeTheFirstRecordSeesLaterRecords) {
+  BranchChangeFilters filters{0};
+  auto const change = filters.VertexChangeProbe();
+  auto const dropped = filters.VertexDroppedProbe();
+  EXPECT_FALSE(change.MayContain(G(1)));
+  EXPECT_FALSE(dropped.MayContain(G(1)));
+  filters.RecordPropertyField(G(1), P(7));
+  EXPECT_TRUE(change.MayContain(G(1)));
+  EXPECT_FALSE(dropped.MayContain(G(1)));
+  filters.RecordLabelChange(G(2));
+  EXPECT_TRUE(change.MayContain(G(2)));
+  EXPECT_TRUE(dropped.MayContain(G(2)));
+  EXPECT_FALSE(change.MayContain(G(1'000'000)));
+}
+
 TEST(VersioningBranchChangeFilter, LazyFilterReadsAbsentBeforeAllocationAndNeverMissesAfter) {
   ms::LazyGidFilter filter(BranchChangeFilters::kFilterWords);
   for (uint64_t g = 0; g < 1'000; ++g) ASSERT_FALSE(filter.MayContain(G(g))) << g;
+  EXPECT_EQ(filter.Probe().words, nullptr) << "nothing is allocated before the first insert";
   for (uint64_t g = 0; g < 1'000; ++g) {
     filter.Insert(G(g));
     for (uint64_t seen = 0; seen <= g; ++seen) ASSERT_TRUE(filter.MayContain(G(seen))) << g << " " << seen;
   }
+  EXPECT_NE(filter.Probe().words, nullptr);
 }
 
 // Every kind allocates on its own first record; threads race on each kind's first insert, one allocation wins and no
@@ -247,6 +296,8 @@ TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisibl
     ASSERT_TRUE(filters.MayHavePropertyChange(G(g))) << g;
     ASSERT_TRUE(filters.MayHaveLabelChange(G(g))) << g;
     ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(3))) << g;
+    ASSERT_TRUE(filters.MayHaveVertexChange(G(g))) << g;
+    ASSERT_TRUE(filters.MayHaveVertexDropped(G(g))) << g;
     if (g % kPerWriter % 2 == 0) ASSERT_TRUE(filters.MayHaveVertexDeleted(G(g))) << g;
   }
 }

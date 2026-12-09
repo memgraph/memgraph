@@ -20,8 +20,8 @@
 
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/property_path.hpp"
+#include "storage/v2/lazy_gid_filter.hpp"
 #include "storage/v2/property_value.hpp"
-#include "storage/v2/vertex_row_filter.hpp"
 
 namespace memgraph::storage {
 

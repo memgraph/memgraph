@@ -168,12 +168,12 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   bool MayHavePropertyChange(storage::Gid gid) const noexcept { return change_filters_.MayHavePropertyChange(gid); }
 
-  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
-  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
-
   // False if no entry whose label+property key hashes to `key_hash` (storage::KeyHash) was ever inserted into the
   // branch storage's indexes: a lookup of that key then has nothing to find there.
   bool MayHaveBranchKey(uint64_t key_hash) const noexcept { return lookup_key_bloom_.MayContain(key_hash); }
+
+  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
+  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
@@ -564,9 +564,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // edge's overlay. The vertex one first copies the base's other parts of any mirrored index key the write moves.
   // Returns the overlay's old entries.
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &base,
+                                                       const storage::VertexAccessor &overlay, const Writes &writes);
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const EdgeOverlay &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::EdgeAccessor &base, const EdgeOverlay &overlay,
+                                                       const Writes &writes);
 
   // The merged value `key` had before a write: the overlay's old entry, else the base's.
   template <typename Object>

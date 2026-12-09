@@ -695,7 +695,7 @@ TEST_F(VersioningRecoveryEquivalenceTest, EveryKeyChangingWriterLeavesTheSameInd
                     {base.v4.AsUint(), ints({11})}}));
     EXPECT_TRUE(BloomCoversBranchKeys(db, *ctx, "L", {"p", "q"}, live_keys.first));
     EXPECT_TRUE(BloomCoversBranchKeys(db, *ctx, "M", {"q"}, live_keys.second));
-    live = Visible(Capture(db, *ctx, base));
+    live = Capture(db, *ctx, base).Render();
   }
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
@@ -706,7 +706,7 @@ TEST_F(VersioningRecoveryEquivalenceTest, EveryKeyChangingWriterLeavesTheSameInd
   EXPECT_EQ(recovered.second, live_keys.second);
   EXPECT_TRUE(BloomCoversBranchKeys(db, *ctx, "L", {"p", "q"}, recovered.first)) << "after the WAL replay";
   EXPECT_TRUE(BloomCoversBranchKeys(db, *ctx, "M", {"q"}, recovered.second)) << "after the WAL replay";
-  EXPECT_EQ(Visible(Capture(db, *ctx, base)), live);
+  EXPECT_EQ(Capture(db, *ctx, base).Render(), live);
 }
 
 // A reader opened after the restart keeps its snapshot while the branch and main commit; a later one sees the branch's.

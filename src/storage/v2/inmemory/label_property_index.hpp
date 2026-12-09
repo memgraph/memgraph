@@ -33,8 +33,8 @@
 #include "storage/v2/indices/label_property_index_stats.hpp"
 #include "storage/v2/inmemory/indices_mvcc.hpp"
 #include "storage/v2/key_bloom.hpp"
+#include "storage/v2/lazy_gid_filter.hpp"
 #include "storage/v2/property_value.hpp"
-#include "storage/v2/vertex_row_filter.hpp"
 #include "utils/rw_lock.hpp"
 #include "utils/synchronized.hpp"
 

@@ -45,7 +45,9 @@ class BranchChangeFilters {
       : property_(kFilterWords),
         label_(kFilterWords),
         property_field_(PropertyFieldWords(base_vertex_count)),
-        deleted_(kFilterWords) {}
+        deleted_(kFilterWords),
+        vertex_change_(kFilterWords),
+        vertex_dropped_(kFilterWords) {}
 
   BranchChangeFilters(const BranchChangeFilters &) = delete;
   BranchChangeFilters &operator=(const BranchChangeFilters &) = delete;
@@ -53,7 +55,11 @@ class BranchChangeFilters {
   BranchChangeFilters &operator=(BranchChangeFilters &&) = delete;
   ~BranchChangeFilters() = default;
 
-  void RecordLabelChange(storage::Gid gid) { label_.Insert(gid); }
+  void RecordLabelChange(storage::Gid gid) {
+    label_.Insert(gid);
+    vertex_change_.Insert(gid);
+    vertex_dropped_.Insert(gid);
+  }
 
   void RecordPropertyChange(storage::Gid gid) { property_.Insert(gid); }
 
@@ -72,6 +78,7 @@ class BranchChangeFilters {
   void RecordPropertyField(storage::Gid gid, storage::PropertyId pid) {
     property_field_.Insert(storage::Gid::FromUint(CombineGidProp(gid, pid)));
     pid_gate_[PidWord(pid)].fetch_or(PidBit(pid), std::memory_order_release);
+    vertex_change_.Insert(gid);
   }
 
   // False if no property field `pid` was ever recorded on this branch.
@@ -86,6 +93,8 @@ class BranchChangeFilters {
 
   void RecordVertexDeleted(storage::Gid gid) {
     deleted_.Insert(gid);
+    vertex_change_.Insert(gid);
+    vertex_dropped_.Insert(gid);
     any_vertex_deleted_.store(true, std::memory_order_release);
   }
 
@@ -96,6 +105,19 @@ class BranchChangeFilters {
   [[nodiscard]] bool MayHaveAnyVertexDeleted() const noexcept {
     return any_vertex_deleted_.load(std::memory_order_acquire);
   }
+
+  // The views of `MayHaveVertexChange` and `MayHaveVertexDropped` for a scan's inline probe.
+  [[nodiscard]] storage::GidBloomProbe VertexDroppedProbe() const noexcept { return vertex_dropped_.Probe(); }
+
+  [[nodiscard]] storage::GidBloomProbe VertexChangeProbe() const noexcept { return vertex_change_.Probe(); }
+
+  // False if the branch never deleted the base vertex, changed its labels or wrote any of its properties: one probe
+  // that stands in for the deleted, label and property-field filters. Insert-only, like them.
+  [[nodiscard]] bool MayHaveVertexChange(storage::Gid gid) const noexcept { return vertex_change_.MayContain(gid); }
+
+  // False if the branch never deleted the base vertex nor changed its labels: the rows a label scan can lose. A
+  // property write does not feed it, so it stays sparse when a branch only rewrites properties.
+  [[nodiscard]] bool MayHaveVertexDropped(storage::Gid gid) const noexcept { return vertex_dropped_.MayContain(gid); }
 
   [[nodiscard]] bool MayHaveLabelChange(storage::Gid gid) const noexcept { return label_.MayContain(gid); }
 
@@ -132,6 +154,8 @@ class BranchChangeFilters {
   LazyGidFilter label_;
   LazyGidFilter property_field_;
   LazyGidFilter deleted_;
+  LazyGidFilter vertex_change_;
+  LazyGidFilter vertex_dropped_;
 };
 
 }  // namespace memgraph::versioning

@@ -54,14 +54,22 @@ struct GidBloomProbe {
     return shift;
   }
 
+  // A probe of a LazyGidFilter that had no words yet carries `slot`: it re-reads the filter's word pointer, so a scan
+  // that began before the first insert still sees later ones.
   [[nodiscard]] bool MayContain(Gid gid) const noexcept {
-    if (words == nullptr) return false;
+    auto const *w = words;
+    if (w == nullptr) [[unlikely]] {
+      if (slot == nullptr) return false;
+      w = slot->load(std::memory_order_acquire);
+      if (w == nullptr) return false;
+    }
     auto const [idx, bits] = Locate(gid.AsUint(), index_shift);
-    return (words[idx].load(std::memory_order_acquire) & bits) == bits;
+    return (w[idx].load(std::memory_order_acquire) & bits) == bits;
   }
 
   std::atomic<uint64_t> const *words{nullptr};
   unsigned index_shift{0};
+  std::atomic<std::atomic<uint64_t> *> const *slot{nullptr};
 };
 
 /// The owner of a GidBloomProbe's words, allocated on the first Insert so an empty filter holds no memory. Fixed size
@@ -93,6 +101,11 @@ class LazyGidFilter {
     auto const *words = words_.load(std::memory_order_acquire);
     if (words == nullptr) return false;
     return GidBloomProbe{.words = words, .index_shift = index_shift_}.MayContain(gid);
+  }
+
+  /// The same filter as a read-only view an index scan can test inline.
+  [[nodiscard]] GidBloomProbe Probe() const noexcept {
+    return {.words = words_.load(std::memory_order_acquire), .index_shift = index_shift_, .slot = &words_};
   }
 
  private:

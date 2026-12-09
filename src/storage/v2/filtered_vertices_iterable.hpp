@@ -18,7 +18,7 @@
 #include <type_traits>
 #include <variant>
 
-#include "storage/v2/vertex_row_filter.hpp"
+#include "storage/v2/lazy_gid_filter.hpp"
 #include "storage/v2/vertices_iterable.hpp"
 
 namespace memgraph::storage {

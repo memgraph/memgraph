@@ -953,7 +953,7 @@ TEST_F(VersioningIndexTest, BranchScansSkipFilteredOverlaysAndNeverYieldAnOverla
   faker.Interpret("RETURN 1");
   auto *ctx = faker.interpreter.current_db_.execution_db_accessor_->branch_context();
   ASSERT_NE(ctx, nullptr);
-  auto overlay = ctx->FindStorageVertex(memgraph::storage::Gid::FromUint(1));
+  auto overlay = ctx->VertexForWrite(memgraph::storage::Gid::FromUint(1));
   ASSERT_TRUE(overlay);
   auto *storage = db->storage();
   ASSERT_TRUE(overlay->AddLabel(storage->NameToLabel("M")).has_value());

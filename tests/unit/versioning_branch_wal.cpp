@@ -646,6 +646,7 @@ TEST_F(VersioningBranchWalTest, RolledBackTransactionWritesNothing) {
 TEST_F(VersioningBranchWalTest, KeyPartCopiesAreNeverLogged) {
   auto const records_of = [](bool index) {
     std::filesystem::remove_all(kStorageDirectory);
+    std::filesystem::remove_all(kKvDirectory);
     auto out = RunBranch(
         [&](Fixture &f) {
           auto &ctx = *f.core;

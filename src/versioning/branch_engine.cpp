@@ -148,11 +148,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   return config;
 }
 
-std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
-                                                                                     const ForkPoint &fork,
-                                                                                     uint64_t fork_ts,
-                                                                                     uint64_t branch_id,
-                                                                                     std::string name) {
+std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
+    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, uint64_t branch_id, std::string name) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -764,7 +761,8 @@ storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storag
 }
 
 template <typename Writes>
-storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const EdgeOverlay &overlay, const Writes &writes) {
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::EdgeAccessor & /*base*/,
+                                                                    const EdgeOverlay &overlay, const Writes &writes) {
   return overlay::WriteProperties(
       &transaction_, branch_storage(), overlay.edge, overlay.from, overlay.to, overlay.type, writes);
 }
@@ -785,7 +783,7 @@ storage::Result<storage::PropertyValue> BranchContext::SetPropertyAt(Object &obj
   auto const overlay = GetOrCreateOverlay(object);
   RecordPropertyWrites(object, std::array{key});
   std::array<std::pair<storage::PropertyId, const storage::PropertyValue &>, 1> const writes{{{key, value}}};
-  auto old = WriteProperties(overlay, writes);
+  auto old = WriteProperties(object, overlay, writes);
   if (!old) return std::unexpected(old.error());
   return OldValue(object, key, std::move(old->front()));
 }
@@ -802,7 +800,7 @@ storage::Result<bool> BranchContext::InitPropertiesAt(Object &object, PropertyMa
   if (!base) return std::unexpected(base.error());
   RecordPropertyWrites(object, std::views::keys(properties));
   bool initialised = false;
-  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+  auto written = WriteProperties(object, overlay, [&](const PropertyMap &own) {
     if (!overlay::MergePropertyMaps(own, *base).empty()) return PropertyMap{};
     initialised = true;
     return properties;
@@ -821,7 +819,7 @@ storage::Result<std::vector<PropertyChange>> BranchContext::UpdatePropertiesAt(O
   auto base = object.Properties(storage::View::OLD);
   if (!base) return std::unexpected(base.error());
   RecordPropertyWrites(object, std::views::keys(properties));
-  auto old = WriteProperties(overlay, properties);
+  auto old = WriteProperties(object, overlay, properties);
   if (!old) return std::unexpected(old.error());
   std::vector<PropertyChange> changes;
   changes.reserve(properties.size());
@@ -857,7 +855,7 @@ storage::Result<PropertyMap> BranchContext::ClearPropertiesAt(Object &object) {
   // A key the overlay holds was recorded when it was written, so the base's keys are the ones left to record.
   RecordPropertyWrites(object, std::views::keys(*base));
   PropertyMap cleared;
-  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+  auto written = WriteProperties(object, overlay, [&](const PropertyMap &own) {
     cleared = overlay::MergePropertyMaps(own, *base);
     PropertyMap removals;
     for (auto const &entry : cleared) removals.emplace(entry.first, storage::PropertyValue{});
