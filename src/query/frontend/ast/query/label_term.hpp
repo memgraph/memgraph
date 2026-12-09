@@ -137,10 +137,18 @@ bool LabelTerm::AnyDynamic(const Pred &pred) const {
 
 template <typename Fn>
 void LabelTerm::ForEachDynamic(const Fn &fn) const {
-  AnyDynamic([&](const Dynamic &leaf) {
-    fn(leaf);
-    return false;
-  });
+  auto each_operand = [&](const std::vector<LabelTerm> &operands) {
+    for (const auto &operand : operands) operand.ForEachDynamic(fn);
+  };
+  std::visit(utils::Overloaded{
+                 [&](const Dynamic &leaf) { fn(leaf); },
+                 [&](const And &conjunction) { each_operand(conjunction.operands); },
+                 [&](const Or &disjunction) { each_operand(disjunction.operands); },
+                 [&](const Not &negation) { negation.operand->ForEachDynamic(fn); },
+                 [](const Label &) {},
+                 [](const Wildcard &) {},
+             },
+             node);
 }
 
 }  // namespace memgraph::query
