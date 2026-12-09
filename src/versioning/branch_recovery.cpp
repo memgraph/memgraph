@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
@@ -63,23 +64,16 @@ class BranchWalReplayer {
  private:
   void ReplayFile(const dur::WalDurabilityInfo &file) {
     try {
-      const auto info = dur::ReadWalContents(file.path);
-      dur::Decoder decoder;
-      const auto version = dur::OpenWalAtDeltas(decoder, file.path, info);
-
-      uint64_t consumed = 0;
-      while (consumed < info.num_deltas) consumed += ReplayTransaction(decoder, version);
-      // A transaction runs to its end marker, so overshooting means a marker rotted into another delta.
-      if (consumed != info.num_deltas) {
-        throw utils::BasicException(
-            "WAL '{}' states {} deltas but replaying it consumed {}.", file.path.string(), info.num_deltas, consumed);
-      }
+      dur::ForEachWalTransaction(
+          file.path, dur::ReadWalContents(file.path), [this](dur::BaseDecoder &decoder, uint64_t version) {
+            return ReplayTransaction(decoder, version);
+          });
     } catch (const std::exception &e) {
       throw utils::BasicException("The branch WAL file '{}' is damaged: {}", file.path.string(), e.what());
     }
   }
 
-  uint64_t ReplayTransaction(dur::Decoder &decoder, uint64_t version) {
+  uint64_t ReplayTransaction(dur::BaseDecoder &decoder, uint64_t version) {
     decoder.ResetCrcAcc();
     TxnState txn;
     uint64_t consumed = 0;
@@ -115,25 +109,27 @@ class BranchWalReplayer {
     return std::move(*result);
   }
 
-  static storage::VertexAccessor Vertex(BranchContext &acc, storage::Gid gid) {
+  std::pair<BranchContext &, storage::VertexAccessor> Vertex(TxnState &txn, uint64_t ts, storage::Gid gid) {
+    auto &acc = Acc(txn, ts);
     auto vertex = acc.ResolveVertex(gid, storage::View::NEW);
     if (!vertex) throw utils::BasicException("Vertex {} is not in the branch.", gid.AsUint());
-    return *vertex;
+    return {acc, *vertex};
   }
 
   // The record carries the FROM gid, as an edge id names no endpoints.
-  static storage::EdgeAccessor Edge(BranchContext &acc, storage::Gid gid, std::optional<storage::Gid> from) {
+  std::pair<BranchContext &, storage::EdgeAccessor> Edge(TxnState &txn, uint64_t ts, storage::Gid gid,
+                                                         std::optional<storage::Gid> from) {
+    auto &acc = Acc(txn, ts);
     if (!from || *from == storage::kInvalidGid) {
       throw utils::BasicException("Edge {} names no endpoints.", gid.AsUint());
     }
     auto edge = acc.ResolveEdge(gid, *from, storage::View::NEW);
     if (!edge) throw utils::BasicException("Edge {} is not in the branch.", gid.AsUint());
-    return *edge;
+    return {acc, *edge};
   }
 
   void ToggleLabel(TxnState &txn, uint64_t ts, storage::Gid gid, const std::string &name, bool add) {
-    auto &acc = Acc(txn, ts);
-    auto vertex = Vertex(acc, gid);
+    auto [acc, vertex] = Vertex(txn, ts, gid);
     const auto label = core_.NameToLabel(name);
     const bool changed = Require(add ? acc.AddLabel(vertex, label) : acc.RemoveLabel(vertex, label),
                                  add ? "adding a label to vertex" : "removing a label from vertex",
@@ -144,7 +140,12 @@ class BranchWalReplayer {
     }
   }
 
-  void Apply(TxnState &txn, dur::Decoder &decoder, uint64_t ts, const dur::WalDeltaData &delta) {
+  void Apply(TxnState &txn, dur::BaseDecoder &decoder, uint64_t ts, const dur::WalDeltaData &delta) {
+    // An uncommitted transaction's deltas only feed its CRC.
+    if (txn.skip && !std::holds_alternative<dur::WalTransactionStart>(delta.data_) &&
+        !std::holds_alternative<dur::WalTransactionEnd>(delta.data_)) {
+      return;
+    }
     std::visit(
         utils::Overloaded{
             [&](const dur::WalTransactionStart &start) {
@@ -163,7 +164,6 @@ class BranchWalReplayer {
               Commit(txn);
             },
             [&](const dur::WalVertexCreate &d) {
-              if (txn.skip) return;
               auto &acc = Acc(txn, ts);
               if (acc.IsBaseVertexGid(d.gid)) {
                 throw utils::BasicException("The branch WAL creates vertex {}, a gid of the base state.",
@@ -174,7 +174,6 @@ class BranchWalReplayer {
               }
             },
             [&](const dur::WalVertexDelete &d) {
-              if (txn.skip) return;
               auto &acc = Acc(txn, ts);
               if (acc.IsBaseVertexGid(d.gid)) {
                 // Not a detach, as stock replay: the WAL records every edge delete of the vertex before its own, so an
@@ -184,48 +183,36 @@ class BranchWalReplayer {
                 }
                 return;
               }
-              auto vertex = Vertex(acc, d.gid);
-              auto deleted = acc.DeleteVertex(&vertex);
+              auto [vertex_acc, vertex] = Vertex(txn, ts, d.gid);
+              auto deleted = vertex_acc.DeleteVertex(&vertex);
               if (!deleted || !deleted.value()) {
                 throw utils::BasicException("Deleting vertex {} failed.", d.gid.AsUint());
               }
             },
-            [&](const dur::WalVertexAddLabel &d) {
-              if (!txn.skip) ToggleLabel(txn, ts, d.gid, d.label, /*add=*/true);
-            },
-            [&](const dur::WalVertexRemoveLabel &d) {
-              if (!txn.skip) ToggleLabel(txn, ts, d.gid, d.label, /*add=*/false);
-            },
+            [&](const dur::WalVertexAddLabel &d) { ToggleLabel(txn, ts, d.gid, d.label, /*add=*/true); },
+            [&](const dur::WalVertexRemoveLabel &d) { ToggleLabel(txn, ts, d.gid, d.label, /*add=*/false); },
             [&](const dur::WalVertexSetProperty &d) {
-              if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto vertex = Vertex(acc, d.gid);
+              auto [acc, vertex] = Vertex(txn, ts, d.gid);
               Require(
                   acc.SetProperty(vertex, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of vertex",
                   d.gid);
             },
             [&](const dur::WalEdgeCreate &d) {
-              if (txn.skip) return;
               auto &acc = Acc(txn, ts);
               if (acc.IsBaseEdgeGid(d.gid)) {
                 throw utils::BasicException("The branch WAL creates edge {}, a gid of the base state.", d.gid.AsUint());
               }
-              if (acc.FindCreatedEdge(d.gid, d.from_vertex, storage::View::NEW)) {
+              // Stock edge creation aborts on a taken gid. A deleted edge stays in the store until GC.
+              if (branch_storage_.HoldsEdgeObject(d.gid)) {
                 throw utils::BasicException("Edge {} already exists in the branch.", d.gid.AsUint());
               }
-              // A deleted edge stays in the store until GC, and FindCreatedEdge no longer sees it.
-              if (branch_storage_.HoldsEdgeObject(d.gid)) {
-                throw utils::BasicException("Edge with gid {} already exists.", d.gid.AsUint());
-              }
-              auto from = Require(acc.FindStorageVertex(d.from_vertex), "attaching an edge to vertex", d.from_vertex);
-              auto to = Require(acc.FindStorageVertex(d.to_vertex), "attaching an edge to vertex", d.to_vertex);
+              auto from = Require(acc.VertexForWrite(d.from_vertex), "attaching an edge to vertex", d.from_vertex);
+              auto to = Require(acc.VertexForWrite(d.to_vertex), "attaching an edge to vertex", d.to_vertex);
               Require(acc.CreateEdgeAt(d.gid, from, to, core_.NameToEdgeType(d.edge_type)), "creating edge", d.gid);
             },
             [&](const dur::WalEdgeDelete &d) {
-              if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto edge = Edge(acc, d.gid, d.from_vertex);
+              auto [acc, edge] = Edge(txn, ts, d.gid, d.from_vertex);
               if (acc.IsBaseEdgeGid(d.gid)) {
                 Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid);
                 return;
@@ -233,9 +220,7 @@ class BranchWalReplayer {
               if (!acc.DeleteEdge(&edge)) throw utils::BasicException("Deleting edge {} failed.", d.gid.AsUint());
             },
             [&](const dur::WalEdgeSetProperty &d) {
-              if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto edge = Edge(acc, d.gid, d.from_gid);
+              auto [acc, edge] = Edge(txn, ts, d.gid, d.from_gid);
               Require(
                   acc.SetProperty(edge, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of edge",
@@ -269,18 +254,9 @@ std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> cor
     const auto files = dur::GetWalFiles(wal_dir, "");
     if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
     if (files->empty()) return {};
-    // Main's chain rules (RecoverData) with no snapshot. Run continues the numbering across runs, so a missing file
-    // anywhere shows as a gap; a skipped newest file leaves none, as its number is reused.
-    if (files->front().seq_num != 0) {
-      throw utils::BasicException("There are missing prefix WAL files: '{}' has sequence number {}, not 0.",
-                                  files->front().path.string(),
-                                  files->front().seq_num);
-    }
-    std::optional<uint64_t> previous_seq_num;
-    for (const auto &file : *files) {
-      dur::CheckWalSeqNumFollows(previous_seq_num, file.seq_num);
-      previous_seq_num = file.seq_num;
-    }
+    // Main's chain rules with no snapshot. Run continues the numbering across runs, so a missing file anywhere shows as
+    // a gap; a skipped newest file leaves none, as its number is reused.
+    dur::CheckWalChain(*files, std::nullopt);
     BranchWalReplayer{*core}.Run(*files);
     return {};
   } catch (const std::exception &e) {

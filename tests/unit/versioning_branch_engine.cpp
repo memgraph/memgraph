@@ -95,7 +95,7 @@ class VersioningBranchCoreTest : public testing::Test {
     fork_ts_ = storage_->RegisterForkPin();
     fork_.vertex_gid_floor = storage_->vertex_id_.load(std::memory_order_acquire);
     fork_.edge_gid_floor = storage_->edge_id_.load(std::memory_order_acquire);
-    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_);
+    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0);
     ASSERT_TRUE(built.has_value());
     core_ = std::move(*built);
   }
@@ -367,7 +367,8 @@ TEST_F(VersioningBranchCoreTest, GidFloorsComeFromTheForkPointAndSeedTheBranchSt
   }
   EXPECT_EQ(core_->vertex_gid_floor(), 2U) << "main's later creates must not move the floor";
 
-  auto other = mv::BranchCore::Build(*storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_);
+  auto other =
+      mv::BranchCore::Build(*storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_, /*branch_id=*/1);
   ASSERT_TRUE(other.has_value());
   EXPECT_EQ((*other)->vertex_gid_floor(), 7U);
   EXPECT_EQ((*other)->edge_gid_floor(), 5U);
@@ -420,7 +421,7 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
   const uint64_t never_pinned_ts = fork_ts_ + 1000;
-  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts);
+  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts, /*branch_id=*/0);
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message.find(std::to_string(never_pinned_ts)), std::string::npos) << result.error().message;
   EXPECT_EQ(storage_->OldestForkPin(), std::optional<uint64_t>{fork_ts_}) << "a failed build must leak no pin";
@@ -550,7 +551,7 @@ class VersioningBranchEngineTest : public testing::Test {
   }
 
   void Fork() {
-    auto result = memgraph::tests::versioning_core::CoreFromFork(*storage_, ForkNow());
+    auto result = memgraph::tests::versioning_core::CoreFromFork(*storage_, ForkNow(), /*branch_id=*/0);
     ASSERT_TRUE(result.has_value());
     core_ = std::move(*result);
   }
@@ -1756,7 +1757,7 @@ TEST_F(VersioningBranchEngineTest, PostForkPreBuildMainObjectsAreBaseCandidatesB
   inflight.reset();
 
   // Lazy first build, after all of the above.
-  auto built = memgraph::tests::versioning_core::CoreFromFork(storage, *fork_ts_);
+  auto built = memgraph::tests::versioning_core::CoreFromFork(storage, *fork_ts_, /*branch_id=*/0);
   ASSERT_TRUE(built.has_value());
   core_ = std::move(*built);
   auto const vertex_floor = Core().vertex_gid_floor();

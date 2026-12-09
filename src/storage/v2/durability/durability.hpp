@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "storage/v2/config.hpp"
@@ -102,10 +103,10 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
                                                           std::string_view uuid = "",
                                                           std::optional<size_t> current_seq_num = {});
 
-/// Checks that WAL file `seq_num`, taken in sequence order, follows `previous_seq_num` (none for the first file)
-/// without a gap.
+/// Checks that `wal_files`, in sequence order, form a chain recovery can use: no gap between consecutive files, and a
+/// first file at sequence number 0 unless it starts at or below `snapshot_durable_timestamp`.
 /// @throw RecoveryFailure
-void CheckWalSeqNumFollows(std::optional<uint64_t> previous_seq_num, uint64_t seq_num);
+void CheckWalChain(std::span<const WalDurabilityInfo> wal_files, std::optional<uint64_t> snapshot_durable_timestamp);
 
 bool ValidateDurabilityFile(std::filesystem::directory_entry const &dir_entry);
 

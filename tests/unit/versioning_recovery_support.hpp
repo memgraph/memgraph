@@ -348,7 +348,7 @@ struct Env {
   }
 
   ms::VertexAccessor Overlay(ms::Gid gid) {
-    auto overlay = open->FindStorageVertex(gid);
+    auto overlay = open->VertexForWrite(gid);
     EXPECT_TRUE(overlay.has_value());
     return std::move(*overlay);
   }

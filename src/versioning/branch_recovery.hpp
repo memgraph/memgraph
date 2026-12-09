@@ -27,7 +27,8 @@ class BranchCore;
 // counters end past them. Afterwards the branch-storage clock is past every replayed commit and WAL numbering
 // continues. Files are chosen and chained as main's recovery does: an unreadable file or one with no whole transaction
 // is skipped with a warning, an unfinalized one with some is replayed to its last whole transaction, and a seq-num gap,
-// a CRC failure or an inapplicable record is an error. No file is renamed, deleted or written. Never throws.
+// a CRC failure or an inapplicable record is an error. No file is renamed, deleted or written. Never throws. Called by
+// startup recovery (RecoverBranches) for each durable branch.
 [[nodiscard]] std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
                                                                const std::filesystem::path &wal_dir);
 

@@ -70,13 +70,13 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   };
 
   // Builds an empty branch storage whose gid floors are `fork`'s, and mirrors main's enum definitions. Durable only
-  // with a `branch_id` and a WAL-enabled main: its WAL is then under <main storage dir>/branches/<branch_id>/wal/. The
+  // with a WAL-enabled main: its WAL is then under <main storage dir>/branches/<branch_id>/wal/. The
   // branch storage has properties_on_edges and heavy edges whatever main's config says, so code that interprets an
   // EdgeRef read from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
   // (Branch::fork_ts()).
   static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
                                                                       const ForkPoint &fork, uint64_t fork_ts,
-                                                                      std::optional<uint64_t> branch_id = std::nullopt);
+                                                                      uint64_t branch_id);
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;
@@ -386,6 +386,12 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // All the branch's edges of `vertex`, unfiltered. DELETED_OBJECT when the vertex is deleted at `view`.
   storage::Result<storage::ExpandedEdges> OutEdges(const storage::VertexAccessor &vertex, storage::View view);
   storage::Result<storage::ExpandedEdges> InEdges(const storage::VertexAccessor &vertex, storage::View view);
+
+  // The base vertices whose overlay is deleted as of `view`.
+  uint64_t DeletedBaseVertexCount(storage::View view);
+
+  // Recovery only: the branch storage's creation at a recorded gid.
+  using storage::InMemoryStorage::InMemoryAccessor::CreateVertexEx;
 
  private:
   friend class BranchCore;

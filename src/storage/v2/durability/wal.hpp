@@ -515,10 +515,6 @@ WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHead
 uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
                                const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn);
 
-/// Opens `path` into `decoder` positioned at the first delta of `info` and returns the file's version.
-/// @throw RecoveryFailure
-uint64_t OpenWalAtDeltas(Decoder &decoder, const std::filesystem::path &path, const WalInfo &info);
-
 /// Function used to read the WAL delta header. The function returns the delta
 /// timestamp.
 /// @throw RecoveryFailure

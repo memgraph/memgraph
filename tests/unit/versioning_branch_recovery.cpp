@@ -736,7 +736,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
          });
        }},
       // The deleted edge's gid is still in the branch storage, so the second replay's create is a collision.
-      {"Edge with gid",
+      {"already exists in the branch",
        [](Env &e) {
          ms::Gid edge;
          e.Txn([&](mv::BranchContext &c) {

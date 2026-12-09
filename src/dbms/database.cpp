@@ -51,6 +51,7 @@
 #ifdef MG_ENTERPRISE
 #include "utils/logging.hpp"
 #include "utils/string.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/branch_ledger.hpp"
 #include "versioning/gate.hpp"
 #include "versioning/version_store.hpp"
@@ -411,7 +412,7 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
           [&in_memory](uint64_t fork_ts) { in_memory.ReleaseForkPin(fork_ts); },
           [&in_memory](uint64_t floor) { in_memory.SetRetentionFloor(floor); },
           std::move(ledger),
-          config.durability.storage_directory / "branches",
+          config.durability.storage_directory / versioning::kBranchesDirectory,
           recovered.ledger.next_branch_id,
           RestoredBranches(recovered));
       MarkUnavailableBranches(*version_store_, in_memory, recovered, name());

@@ -18,6 +18,9 @@
 
 namespace memgraph::versioning {
 
+// A database keeps its branches under <storage dir>/kBranchesDirectory/<branch id>/.
+inline constexpr std::string_view kBranchesDirectory = "branches";
+
 // Ok if `name` is a valid branch name, else a user-facing error.
 // Valid: 1..63 chars of [A-Za-z0-9._-], alphanumeric at both ends. Exact "main" is reserved;
 // '@' is rejected as the <database>@<branch> separator.

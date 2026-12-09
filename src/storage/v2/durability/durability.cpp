@@ -244,9 +244,26 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
   return wal_files;
 }
 
-void CheckWalSeqNumFollows(std::optional<uint64_t> previous_seq_num, uint64_t seq_num) {
-  if (previous_seq_num && (seq_num - *previous_seq_num) > 1) {
-    throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", *previous_seq_num + 1);
+void CheckWalChain(std::span<const WalDurabilityInfo> wal_files, std::optional<uint64_t> snapshot_durable_timestamp) {
+  if (wal_files.empty()) return;
+  const auto &first_wal = wal_files.front();
+  spdlog::trace("Checking 1st wal file: {}.", first_wal.path);
+  if (first_wal.seq_num != 0) {
+    spdlog::trace("1st wal file {} has sequence number {} which is != 0.", first_wal.path, first_wal.seq_num);
+    if (!snapshot_durable_timestamp) {
+      // Without a snapshot the chain must start at seq_num == 0.
+      throw RecoveryFailure("There are missing prefix WAL files and data can't be recovered without them!");
+    } else if (first_wal.from_timestamp > *snapshot_durable_timestamp) {
+      // With a snapshot, some WAL file must start at or before it to show nothing is missing from the chain's start.
+      throw RecoveryFailure(
+          "You must have at least one WAL file that contains at least one delta that was created before the "
+          "snapshot file!");
+    }
+  }
+  for (const auto &[previous, current] : std::views::pairwise(wal_files)) {
+    if (current.seq_num - previous.seq_num > 1) {
+      throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", previous.seq_num + 1);
+    }
   }
 }
 
@@ -765,34 +782,11 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     spdlog::info("Checking WAL files.");
     r::for_each(wal_files,
                 [](auto &&wal_file) { spdlog::trace("Wal file: {}. Seq num: {}.", wal_file.path, wal_file.seq_num); });
-    {
-      const auto &first_wal = wal_files[0];
-      spdlog::trace("Checking 1st wal file: {}.", first_wal.path);
-      if (first_wal.seq_num != 0) {
-        spdlog::trace("1st wal file {} has sequence number {} which is != 0.", first_wal.path, first_wal.seq_num);
-        // We don't have all WAL files. We need to see whether we need them all.
-        if (!snapshot_durable_timestamp) {
-          // We didn't recover from a snapshot, and we must have all WAL files
-          // starting from the first one (seq_num == 0) to be able to recover
-          // data from them.
-          throw RecoveryFailure("There are missing prefix WAL files and data can't be recovered without them!");
-        } else if (first_wal.from_timestamp > *snapshot_durable_timestamp) {
-          // We recovered from a snapshot and we must have at least one WAL file
-          // that has at least one delta that was created before the snapshot in order to
-          // verify that nothing is missing from the beginning of the WAL chain.
-          throw RecoveryFailure(
-              "You must have at least one WAL file that contains at least one delta that was created before the "
-              "snapshot file!");
-        }
-      }
-    }
-    std::optional<uint64_t> previous_seq_num;
+    CheckWalChain(wal_files, snapshot_durable_timestamp);
     auto last_loaded_timestamp = snapshot_durable_timestamp;
     spdlog::info("Trying to load WAL files.");
 
     for (const auto &wal_file : wal_files) {
-      CheckWalSeqNumFollows(previous_seq_num, wal_file.seq_num);
-      previous_seq_num = wal_file.seq_num;
       // A file straddling the floor is both tailed and loaded up to it, so tail replay resumes from the recovered
       // durable timestamp; a file wholly past the floor is tail-only.
       if (wal_file.to_timestamp > recovery_floor) {
@@ -841,7 +835,7 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     }
     // The sequence number needs to be recovered even though `LoadWal` didn't
     // load any deltas from that file.
-    *wal_seq_num = *previous_seq_num + 1;
+    *wal_seq_num = wal_files.back().seq_num + 1;
 
     spdlog::info("All necessary WAL files are loaded successfully.");
 

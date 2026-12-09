@@ -115,8 +115,10 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   return config;
 }
 
-std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
-    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, std::optional<uint64_t> branch_id) {
+std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
+                                                                                     const ForkPoint &fork,
+                                                                                     uint64_t fork_ts,
+                                                                                     uint64_t branch_id) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -129,9 +131,8 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
   storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
-  bool const durable =
-      branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
-                                   storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+  bool const durable = main.config_.durability.snapshot_wal_mode ==
+                       storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
   // A durable branch's directory holds its own WAL, which the replay reads after a restart: never moved aside.
   config.durability.keep_existing_files = durable;
   // A durable branch keeps its WAL in its own directory; BranchStorageConfig's snapshot interval stays empty because no
@@ -139,7 +140,7 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   if (durable) {
     config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config.durability.storage_directory =
-        main.config_.durability.storage_directory / "branches" / std::to_string(*branch_id);
+        main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(branch_id);
     config.durability.root_data_directory = config.durability.storage_directory;
   }
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
@@ -291,6 +292,15 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   auto edge = FindBaseEdge(edge_gid, from_gid);
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
+}
+
+uint64_t BranchContext::DeletedBaseVertexCount(storage::View view) {
+  uint64_t deleted = 0;
+  overlays().ForEachOverlay([&](storage::Vertex *overlay) {
+    deleted += Deleted(overlay, view);
+    return true;
+  });
+  return deleted;
 }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {

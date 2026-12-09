@@ -61,7 +61,7 @@ struct Fixture {
       MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     fork_ts = main->RegisterForkPin();
-    auto built = memgraph::tests::versioning_core::CoreFromFork(*main, fork_ts);
+    auto built = memgraph::tests::versioning_core::CoreFromFork(*main, fork_ts, /*branch_id=*/0);
     MG_ASSERT(built.has_value());
     core = std::move(*built);
     for (int64_t round = 0; round < history; ++round) {

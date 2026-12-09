@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
-#include <optional>
 
 #include "storage/v2/inmemory/storage.hpp"
 #include "versioning/branch_engine.hpp"
@@ -25,8 +24,7 @@ namespace memgraph::tests::versioning_core {
 // main's current counters as the registry does. For unit tests that have no registry; a session reaches a core through
 // the registry. Each transaction on it is `core->Access(...)`.
 inline std::expected<std::shared_ptr<memgraph::versioning::BranchCore>, memgraph::versioning::BranchCore::BuildError>
-CoreFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts,
-             std::optional<uint64_t> branch_id = std::nullopt) {
+CoreFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts, uint64_t branch_id) {
   // Read after the fork pin, as AcquireForkPoint does (src/dbms/database.cpp).
   auto const vertex_gid_floor = main.vertex_id_.load(std::memory_order_acquire);
   auto const edge_gid_floor = main.edge_id_.load(std::memory_order_acquire);
