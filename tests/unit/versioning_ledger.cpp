@@ -34,8 +34,8 @@
 namespace fs = std::filesystem;
 using memgraph::versioning::BranchInfo;
 using memgraph::versioning::BranchLedger;
+using memgraph::versioning::BranchLedgerKey;
 using memgraph::versioning::ForkPoint;
-using memgraph::versioning::kBranchLedgerKeyPrefix;
 using memgraph::versioning::LedgerContents;
 using memgraph::versioning::ObjectCounts;
 using nlohmann::json;
@@ -83,7 +83,6 @@ std::string Payload(json branches, uint64_t next_branch_id = 3, uint32_t version
 
 std::string OneBranch(const json &branch) { return Payload(json::array({branch})); }
 
-std::string KeyOf(const fs::path &rel_dir) { return std::string{kBranchLedgerKeyPrefix} + rel_dir.generic_string(); }
 }  // namespace
 
 class BranchLedgerTest : public ::testing::Test {
@@ -99,7 +98,7 @@ class BranchLedgerTest : public ::testing::Test {
     fs::remove_all(dir_, ec);
   }
 
-  void Put(const std::string &value) { ASSERT_TRUE(store_->Put(KeyOf(rel_dir_), value)); }
+  void Put(const std::string &value) { ASSERT_TRUE(store_->Put(BranchLedgerKey(rel_dir_), value)); }
 
   std::expected<std::optional<LedgerContents>, std::string> Read() const {
     return BranchLedger{*store_, rel_dir_}.Read();
@@ -272,7 +271,7 @@ TEST_F(BranchLedgerTest, DatabasesInOneStoreAreIndependent) {
   ASSERT_TRUE(
       (BranchLedger{*store_, other}.Write({.next_branch_id = 4, .branches = {{"b", InfoOf(3, 2)}}}).has_value()));
 
-  ASSERT_TRUE(store_->Put(KeyOf(rel_dir_), "garbage"));
+  ASSERT_TRUE(store_->Put(BranchLedgerKey(rel_dir_), "garbage"));
   EXPECT_FALSE(Read().has_value());
   const auto res = BranchLedger{*store_, other}.Read();
   ASSERT_TRUE(res.has_value() && res->has_value()) << (res ? "" : res.error());

@@ -25,20 +25,22 @@ namespace memgraph::versioning {
 namespace {
 
 // What Read accepts and Write persists.
-std::optional<std::string> Validate(const LedgerContents &contents) {
-  if (contents.next_branch_id < 2) return fmt::format("next_branch_id {} is below 2", contents.next_branch_id);
+std::expected<void, std::string> Validate(const LedgerContents &contents) {
+  if (contents.next_branch_id < 2)
+    return std::unexpected(fmt::format("next_branch_id {} is below 2", contents.next_branch_id));
   std::set<std::string_view> names;
   std::set<uint64_t> ids;
   for (const auto &[name, info] : contents.branches) {
-    if (const auto valid = ValidateBranchName(name); !valid) return fmt::format("branch '{}': {}", name, valid.error());
+    if (const auto valid = ValidateBranchName(name); !valid)
+      return std::unexpected(fmt::format("branch '{}': {}", name, valid.error()));
     if (info.id < 2 || info.id >= contents.next_branch_id) {
-      return fmt::format(
-          "branch '{}' has id {} outside [2, next_branch_id {})", name, info.id, contents.next_branch_id);
+      return std::unexpected(
+          fmt::format("branch '{}' has id {} outside [2, next_branch_id {})", name, info.id, contents.next_branch_id));
     }
-    if (!names.insert(name).second) return fmt::format("branch '{}' is listed twice", name);
-    if (!ids.insert(info.id).second) return fmt::format("branch id {} is used twice", info.id);
+    if (!names.insert(name).second) return std::unexpected(fmt::format("branch '{}' is listed twice", name));
+    if (!ids.insert(info.id).second) return std::unexpected(fmt::format("branch id {} is used twice", info.id));
   }
-  return std::nullopt;
+  return {};
 }
 
 // get<uint64_t>() would silently convert a negative or fractional number.
@@ -92,7 +94,7 @@ std::expected<LedgerContents, std::string> Deserialize(std::string_view payload)
   } catch (const std::invalid_argument &e) {
     return std::unexpected(fmt::format("malformed payload: {}", e.what()));
   }
-  if (auto invalid = Validate(out)) return std::unexpected(std::move(*invalid));
+  if (const auto valid = Validate(out); !valid) return std::unexpected(valid.error());
   return out;
 }
 
@@ -103,8 +105,8 @@ BranchLedger::BranchLedger(kvstore::KVStore &store, const std::filesystem::path 
 
 std::expected<void, std::string> BranchLedger::Write(const LedgerContents &contents) const {
   // Also keeps dump() from throwing: valid names are ASCII.
-  if (auto invalid = Validate(contents)) {
-    return std::unexpected(fmt::format("Branch ledger: refusing to write an invalid registry: {}.", *invalid));
+  if (const auto valid = Validate(contents); !valid) {
+    return std::unexpected(fmt::format("Branch ledger: refusing to write an invalid registry: {}.", valid.error()));
   }
   if (!store_.Put(key_, Serialize(contents)) || !store_.SyncWal()) {
     return std::unexpected(fmt::format("Branch ledger: cannot persist '{}'.", key_));
