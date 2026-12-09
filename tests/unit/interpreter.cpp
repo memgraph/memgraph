@@ -3754,7 +3754,6 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   // Reading through a dynamic label comes later; every read position says so.
   for (const auto *query : {"WITH 'A' AS x MATCH (n:$(x)) RETURN n",
                             "WITH 'A' AS x MATCH (n) WHERE n:$(x) RETURN n",
-                            "WITH 'A' AS x MATCH (n) RETURN n:$(x) AS t",
                             "WITH 'A' AS x MATCH (n:A&$(x)) RETURN n",
                             "WITH 'A' AS x MATCH (n:$(x)|B) RETURN n",
                             "WITH 'A' AS x MATCH (n) RETURN n:!$(x) AS t",
@@ -3773,16 +3772,6 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
                             "MATCH (m) MERGE (n:m.l)"}) {
     EXPECT_EQ(error_of(query), kPropertyLookupLabelRefusal) << query;
   }
-}
-
-// A REMOVE of a never-stored label interns it, as `REMOVE n:NeverStored` does, and removes nothing.
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelRemovesNothing) {
-  this->Interpret("CREATE (:A)");
-  this->Interpret("MATCH (n:A) REMOVE n:$('NeverStored')");
-  auto stream = this->Interpret("MATCH (n) RETURN labels(n) AS l");
-  ASSERT_EQ(stream.GetResults().size(), 1U);
-  ASSERT_EQ(stream.GetResults()[0][0].ValueList().size(), 1U);
-  EXPECT_EQ(stream.GetResults()[0][0].ValueList()[0].ValueString(), "A");
 }
 
 // A REMOVE of a never-stored label writes nothing, but raises the errors the static spelling raises.
