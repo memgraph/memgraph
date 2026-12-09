@@ -228,11 +228,7 @@ TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
   DecoderT decoder(buffer);
   Value dv;
 
-  // A List32 marker and a count of 2^32-1, in five bytes, with nothing after it. The
-  // whole message is already in the buffer by the time it is decoded, so a count that
-  // large can never be satisfied and must be refused before the list is sized. Sizing
-  // first lets five bytes on the wire ask for hundreds of gigabytes, since every element
-  // is a Value.
+  // A List32 marker and a count of 2^32-1, in five bytes, with nothing after it.
   buffer.Write((const uint8_t *)"\xD6\xFF\xFF\xFF\xFF", 5);
   ASSERT_EQ(decoder.ReadValue(&dv), false);
 }
@@ -265,11 +261,9 @@ TEST_F(BoltDecoder, ListWithEnoughBytesButTooFewElementsIsRejected) {
 }
 
 TEST_F(BoltDecoder, MultiChunkListArrivingOverManyBufferLoadsIsNotRefused) {
-  // The size bound compares the declared element count against the bytes the buffer
-  // holds, so it is only sound if the whole message is buffered before decoding starts.
-  // A client sending a list too large for one chunk is the case that tells the two
-  // apart: were the bound to see a single chunk, this legitimate list would be refused.
-  // Driven through the real ChunkedDecoderBuffer rather than the stub used above.
+  // Driven through the real ChunkedDecoderBuffer. The stub the other tests use hands
+  // over a whole message at once, so it cannot tell a bound reading the reassembled
+  // message from one reading a single chunk.
   using memgraph::communication::bolt::kChunkMaxDataSize;
   constexpr uint32_t kElements = 100'000;
 
@@ -298,11 +292,9 @@ TEST_F(BoltDecoder, MultiChunkListArrivingOverManyBufferLoadsIsNotRefused) {
   framed.push_back(0);
   framed.push_back(0);
 
-  // The session sizes the raw buffer to hold one chunk and refills it from the socket,
-  // so the message arrives over many loads of it. Deliver it in socket-sized pieces,
-  // draining chunks between them, to decode it the way the session does. What the size
-  // bound reads is the decoder buffer's accumulator, which keeps every chunk taken so
-  // far, rather than whatever the raw buffer happens to hold at the time.
+  // The session sizes the raw buffer to one chunk and refills it from the socket, so
+  // deliver the bytes in pieces the same way. The bound reads the decoder buffer's
+  // accumulator, which keeps every chunk taken so far, not the raw buffer.
   memgraph::communication::Buffer raw;
   raw.write_end()->Resize(memgraph::communication::bolt::kChunkWholeSize);
 

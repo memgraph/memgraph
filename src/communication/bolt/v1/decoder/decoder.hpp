@@ -383,8 +383,8 @@ class Decoder {
       return false;
     }
     // Capacity is capped by the element count those bytes could hold, not by the count
-    // claimed. Sizing to the claim would let five bytes on the wire commit gigabytes,
-    // because every element is a value-initialized Value.
+    // claimed, because a Value in memory is many times the one byte that can encode it.
+    // Reserving the claim would let a few bytes on the wire commit gigabytes.
     std::vector<Value> list;
     list.reserve(std::min<size_t>(size, buffer_.Size() / sizeof(Value)));
     for (int64_t i = 0; i < size; ++i) {
