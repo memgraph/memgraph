@@ -15,7 +15,10 @@
 #include "storage/v2/indices/index_order.hpp"
 #include "storage/v2/indices/label_properties_indices_info.hpp"
 #include "storage/v2/indices/label_property_index_entry.hpp"
+#include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/indices/property_path.hpp"
+#include "storage/v2/name_id_mapper.hpp"
+#include "storage/v2/value_field.hpp"
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "utils/bound.hpp"
@@ -230,6 +233,10 @@ using IndexOrderedValues =
  * This class efficiently handles reading an abitrarily ordered list of
  * properties, rearranging the reads them so that the internal ordering
  * requirement is handled transparently.
+ *
+ * A path that arrives at nothing, because the record lacks the property or the value it lands
+ * on holds neither that key nor that field, is keyed as Null and compared as Null. Every
+ * reading below answers that way, so a record is never judged to lack what it holds.
  */
 struct PropertiesPermutationHelper {
   using permutation_cycles = std::vector<std::vector<std::size_t>>;
@@ -237,8 +244,18 @@ struct PropertiesPermutationHelper {
   /**
    * @param properties The ids of the properties to be read, specified in the
    *                   required index order.
+   * @param name_id_mapper Resolves a path ending in the name of a field once here rather than
+   *                   for every record read. An id it does not know names no field.
    */
-  explicit PropertiesPermutationHelper(std::span<PropertyPath const> properties);
+  PropertiesPermutationHelper(std::span<PropertyPath const> properties, NameIdMapper &name_id_mapper);
+
+  /// Says that a caller has no names to resolve against, which it may only say when every one
+  /// of `properties` is a whole property: telling a key inside a value from a field of it
+  /// takes the name behind the id, so a path of more than one is refused here rather than read
+  /// as naming no field.
+  struct WithoutNames {};
+
+  PropertiesPermutationHelper(std::span<PropertyPath const> properties, WithoutNames);
 
   /** Rearranges monotonically ordered properties (as returned by `Extract` /
    * written by `ExtractInto`) into the index order, in place.
@@ -290,20 +307,54 @@ struct PropertiesPermutationHelper {
    */
   void MatchesValues(PropertyStore const &properties, IndexOrderedValuesView values, std::vector<bool> &out) const;
 
+  /// Reads the path at `pos` out of `value`, which must be the record's own property that
+  /// path starts at, with the field this index resolved for that path. `WithPropertyId` hands
+  /// out the positions.
+  ///
+  /// Only the value in hand settles whether a path's last segment is a key or a field, so
+  /// reading a record's bytes answers the key and nothing else. Anything holding an outer
+  /// value and wanting what the path names has to come through here.
+  auto ReadPath(std::size_t pos, PropertyValue const &value) const -> std::optional<PropertyValue>;
+
   /** Returns an augmented view over the values in the given vector, where each
    * element is a tuple comprising: (position, [property id path], and value).
    */
   auto WithPropertyId(IndexOrderedValuesView values) const {
-    return ranges::views::enumerate(sorted_properties_) | ranges::views::transform([&, values](auto &&p) {
-             return std::tuple{p.first, std::cref(p.second), std::cref(values[position_lookup_[p.first]])};
+    return ranges::views::enumerate(ordered_.paths()) | ranges::views::transform([&, values](auto &&p) {
+             return std::tuple{p.first, std::cref(p.second), std::cref(values[ordered_.position_lookup()[p.first]])};
            });
   }
 
  private:
-  std::vector<PropertyPath> sorted_properties_;
-  std::vector<std::size_t> position_lookup_;
+  /// Works out the bookkeeping that follows from the order a single pass over a record
+  /// requires, the paths themselves being put in that order by the type that holds them.
+  void OrderPaths(std::span<PropertyPath const> properties);
+
+  /// Which field the path at `pos` names, where it names one.
+  auto FieldAt(std::size_t pos) const -> std::optional<ValueField>;
+
+  /// Re-reads the paths that name a field, of which there are usually none. Leaves every
+  /// other position as it was.
+  void ReadFieldsInto(PropertyStore const &properties, std::span<PropertyValue> out) const;
+
+  OrderedPropertyPaths ordered_;
   permutation_cycles cycles_;
   std::map<PropertyId, std::vector<std::size_t>> grouped_by_outer_prop_id_;
+
+  /// The paths that name a field, gathered under the property each starts at, so that reading
+  /// them reads that property once however many of them there are. An index over whole
+  /// properties holds no groups, and then reading a record is reading its properties with
+  /// nothing further to do.
+  struct FieldsOf {
+    PropertyId outer;
+    std::vector<std::pair<std::size_t, ValueField>> named;
+  };
+
+  /// Which of `properties` name a field, gathered under the property each starts at.
+  static auto GatherFields(std::span<PropertyPath const> properties, NameIdMapper &name_id_mapper)
+      -> std::vector<FieldsOf>;
+
+  std::vector<FieldsOf> fields_;
 };
 
 using LabelPropertyIndexAbortableInfo =

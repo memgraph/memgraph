@@ -124,6 +124,12 @@ auto CoordinatorState::ShowInstance() const -> InstanceStatus {
   return std::get<CoordinatorInstance>(data_).ShowInstance();
 }
 
+auto CoordinatorState::GetRaftStatus() const -> RaftStatus {
+  MG_ASSERT(std::holds_alternative<CoordinatorInstance>(data_),
+            "Can't get Raft status on data_, as variant holds wrong alternative");
+  return std::get<CoordinatorInstance>(data_).GetRaftStatus();
+}
+
 auto CoordinatorState::ShowInstances() const -> std::optional<std::vector<InstanceStatus>> {
   MG_ASSERT(std::holds_alternative<CoordinatorInstance>(data_),
             "Can't call show instances on data_, as variant holds wrong alternative");
@@ -180,6 +186,12 @@ auto CoordinatorState::GetRoles() const -> std::optional<std::vector<Coordinator
   MG_ASSERT(std::holds_alternative<CoordinatorInstance>(data_),
             "Coordinator roles cannot be retrieved since variant holds wrong alternative");
   return std::get<CoordinatorInstance>(data_).GetRoles();
+}
+
+auto CoordinatorState::GetLocalRoles() const -> std::vector<CoordinatorRole> {
+  MG_ASSERT(std::holds_alternative<CoordinatorInstance>(data_),
+            "Coordinator roles cannot be retrieved since variant holds wrong alternative");
+  return std::get<CoordinatorInstance>(data_).GetLocalRoles();
 }
 
 auto CoordinatorState::GrantPrivilege(std::string_view const role_name, uint64_t const privileges) const

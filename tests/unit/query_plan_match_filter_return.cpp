@@ -9,7 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query_plan_common.hpp"
 
@@ -39,7 +39,6 @@
 #include "query/plan/operator.hpp"
 #include "query/virtual_edge.hpp"
 #include "query/virtual_node.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/synchronized.hpp"
@@ -47,12 +46,10 @@
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
 
-const std::string testSuite = "query_plan_match_filter_return";
-
 template <typename StorageType>
 class MatchReturnFixture : public testing::Test {
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -61,11 +58,7 @@ class MatchReturnFixture : public testing::Test {
 
   void SetUp() override { memgraph::license::global_license_checker.EnableTesting(); }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   void AddVertices(int count) {
     for (int i = 0; i < count; i++) dba.InsertVertex();
@@ -91,7 +84,7 @@ class MatchReturnFixture : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(MatchReturnFixture, StorageTypes);
 
 TYPED_TEST(MatchReturnFixture, MatchReturn) {
@@ -165,9 +158,6 @@ TYPED_TEST(MatchReturnFixture, ScanAllByIdString) {
 }
 
 TYPED_TEST(MatchReturnFixture, ScanAllByEdgeIdString) {
-  if (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Id based edge lookup is not implemented for on-disk storage";
-  }
   auto v1 = this->dba.InsertVertex();
   auto v2 = this->dba.InsertVertex();
   auto edge = this->dba.InsertEdge(&v1, &v2, this->dba.NameToEdgeType("Type"));
@@ -293,15 +283,11 @@ TYPED_TEST(MatchReturnFixture, ScanAllWithAuthChecker) {
 template <typename StorageType>
 class QueryPlan : public testing::Test {
  public:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   AstStorage storage;
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
 TYPED_TEST_SUITE(QueryPlan, StorageTypes);
@@ -557,7 +543,7 @@ TYPED_TEST(QueryPlan, CartesianThreeWay) {
 template <typename StorageType>
 class ExpandFixture : public testing::Test {
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -581,14 +567,10 @@ class ExpandFixture : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ExpandFixture, StorageTypes);
 
 TYPED_TEST(ExpandFixture, Expand) {
@@ -723,7 +705,7 @@ class QueryPlanExpandVariable : public testing::Test {
   // type returned by the GetEdgeListSizes function, used
   // a lot below in test declaration
 
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -768,11 +750,7 @@ class QueryPlanExpandVariable : public testing::Test {
     ASSERT_EQ(CountEdges(&dba, memgraph::storage::View::OLD), 4 * (chain_length - 1));
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   /**
    * Expands the given LogicalOperator input with a match
@@ -907,7 +885,7 @@ class QueryPlanExpandVariable : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(QueryPlanExpandVariable, StorageTypes);
 
 TYPED_TEST(QueryPlanExpandVariable, OneVariableExpansion) {
@@ -1954,7 +1932,7 @@ class QueryPlanExpandWeightedShortestPath : public testing::Test {
   };
 
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -2013,11 +1991,7 @@ class QueryPlanExpandWeightedShortestPath : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   // defines and performs a weighted shortest expansion with the given
   // params returns a vector of pairs. each pair is (vector-of-edges,
@@ -2101,7 +2075,7 @@ class QueryPlanExpandWeightedShortestPath : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(QueryPlanExpandWeightedShortestPath, StorageTypes);
 
 // Testing weighted shortest path on this graph:
@@ -2427,7 +2401,7 @@ class QueryPlanExpandAllShortestPaths : public testing::Test {
   };
 
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -2486,11 +2460,7 @@ class QueryPlanExpandAllShortestPaths : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   // defines and performs an all shortest paths expansion with the given
   // params returns a vector of pairs. each pair is (vector-of-edges,
@@ -2573,7 +2543,7 @@ class QueryPlanExpandAllShortestPaths : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(QueryPlanExpandAllShortestPaths, StorageTypes);
 
 template <typename StorageType>
@@ -3137,6 +3107,70 @@ TYPED_TEST(QueryPlan, ExpandBothCycleEdgeCase) {
                        memgraph::storage::View::OLD);
   auto context = MakeContext(this->storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*r_.op_, &context));
+}
+
+TYPED_TEST(QueryPlan, ExpandVariableBothSelfLoopEdgeCase) {
+  // Each vertex carries a loop and a plain edge, and the two differ in which was added first,
+  // because an expansion yields them in that order and skipping the loop must not take the edge
+  // beside it. The edge types confine a walk to one vertex, so each order is counted on its own.
+  // The third carries two loops, the shape that puts another edge between a loop's two copies and
+  // so leaves the duplicate for this rule to refuse rather than edge-uniqueness.
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  auto loop_first = dba.InsertVertex();
+  auto loop_first_other = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&loop_first, &loop_first, dba.NameToEdgeType("loop_a")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&loop_first, &loop_first_other, dba.NameToEdgeType("to_a")).has_value());
+
+  auto two_loops = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&two_loops, &two_loops, dba.NameToEdgeType("loop_c1")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&two_loops, &two_loops, dba.NameToEdgeType("loop_c2")).has_value());
+
+  auto loop_last = dba.InsertVertex();
+  auto loop_last_other = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&loop_last, &loop_last_other, dba.NameToEdgeType("to_b")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&loop_last, &loop_last, dba.NameToEdgeType("loop_b")).has_value());
+
+  dba.AdvanceCommand();
+
+  auto count_walks = [&](const std::string &loop_type, const std::string &to_type, int64_t upper) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto expand = std::make_shared<ExpandVariable>(
+        n.op_,
+        n.sym_,
+        symbol_table.CreateSymbol("m", true),
+        symbol_table.CreateSymbol("r", true),
+        EdgeAtom::Type::DEPTH_FIRST,
+        EdgeAtom::Direction::BOTH,
+        std::vector<memgraph::storage::EdgeTypeId>{dba.NameToEdgeType(loop_type), dba.NameToEdgeType(to_type)},
+        false,
+        LITERAL(static_cast<int64_t>(1)),
+        LITERAL(upper),
+        false,
+        ExpansionLambda{
+            symbol_table.CreateSymbol("inner_edge", false), symbol_table.CreateSymbol("inner_node", false), nullptr},
+        std::nullopt,
+        std::nullopt,
+        nullptr);
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    return PullAll(*expand, &context);
+  };
+
+  // One hop from the looped vertex is the loop or the edge beside it, and one from the other
+  // vertex is that edge back.
+  EXPECT_EQ(3, count_walks("loop_a", "to_a", 1));
+  EXPECT_EQ(3, count_walks("loop_b", "to_b", 1));
+
+  // Two hops add the loop and the edge beside it taken in either order, and nothing else: every
+  // other continuation would reuse an edge.
+  EXPECT_EQ(5, count_walks("loop_a", "to_a", 2));
+  EXPECT_EQ(5, count_walks("loop_b", "to_b", 2));
+
+  // Two loops on one vertex are one path each, and two hops take them in either order.
+  EXPECT_EQ(2, count_walks("loop_c1", "loop_c2", 1));
+  EXPECT_EQ(4, count_walks("loop_c1", "loop_c2", 2));
 }
 
 TYPED_TEST(QueryPlan, EdgeFilter) {
@@ -3942,7 +3976,7 @@ TYPED_TEST(QueryPlan, ScanAllEqualsScanAllByLabelProperty) {
 template <typename StorageType>
 class ExistsFixture : public testing::Test {
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -3979,11 +4013,7 @@ class ExistsFixture : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   int TestExists(std::string match_label, EdgeAtom::Direction direction,
                  std::vector<memgraph::storage::EdgeTypeId> edge_types,
@@ -4136,7 +4166,7 @@ class ExistsFixture : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ExistsFixture, StorageTypes);
 
 TYPED_TEST(ExistsFixture, BasicExists) {
@@ -4174,7 +4204,7 @@ TYPED_TEST(ExistsFixture, DoubleFilters) {
 template <typename StorageType>
 class SubqueriesFeature : public testing::Test {
  protected:
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -4202,11 +4232,7 @@ class SubqueriesFeature : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   struct WhenBranch {
     Expression *predicate;  // nullptr = ELSE
@@ -4256,7 +4282,7 @@ class SubqueriesFeature : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(SubqueriesFeature, StorageTypes);
 
 TYPED_TEST(SubqueriesFeature, BasicCartesian) {

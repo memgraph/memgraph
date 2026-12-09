@@ -9,8 +9,12 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <sys/resource.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -25,11 +29,13 @@
 #include "audit/log.hpp"
 #include "auth/auth.hpp"
 #include "auth/crypto.hpp"
+#include "auth/system_user.hpp"
 #include "communication/cluster_tls.hpp"
 #include "communication/init.hpp"
 #include "communication/v2/server.hpp"
 #include "communication/websocket/server.hpp"
 #include "coordination/coordinator_state.hpp"
+#include "coordination/raft_status.hpp"
 #include "dbms/constants.hpp"
 #include "dbms/dbms_handler.hpp"
 #include "dbms/inmemory/two_pc_commit_cache.hpp"
@@ -71,12 +77,15 @@
 #include "requests/requests.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/durability/durability.hpp"
+#include "storage/v2/durability/paths.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "system/system.hpp"
 #include "telemetry/telemetry.hpp"
 #include "utils/build_info.hpp"
 #include "utils/file.hpp"
 #include "utils/logging.hpp"
+#include "utils/nofile_limit.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/page_cache_releaser.hpp"
 #include "utils/readable_size.hpp"
 #include "utils/resource_monitoring.hpp"
@@ -90,6 +99,7 @@
 #include "utils/variant_helpers.hpp"
 #include "version.hpp"
 
+#include <fmt/format.h>
 #include <gflags/gflags.h>
 #include <spdlog/spdlog.h>
 #include <boost/asio/ip/address.hpp>
@@ -104,6 +114,7 @@ constexpr const char *kMgBoltPort = "MEMGRAPH_BOLT_PORT";
 constexpr const char *kMgHaClusterInitQueries = "MEMGRAPH_HA_CLUSTER_INIT_QUERIES";
 
 constexpr uint64_t kMgVmMaxMapCount = 524'288;
+constexpr uint64_t kMgMinOpenFiles = 65'536;
 
 void WarnDeprecatedFlags() {
   [[maybe_unused]] auto warn_if_set = [](std::string_view name, std::string_view message) {
@@ -237,6 +248,48 @@ void WaitForShutdownSignal(const std::function<void()> &shutdown_fun) {
   shutdown_fun();
 }
 
+// The port the Bolt server listens on: MEMGRAPH_BOLT_PORT, when set, overrides --bolt-port.
+int BoltPort() {
+  if (auto const *env_bolt_port = std::getenv(kMgBoltPort); env_bolt_port) {
+    return std::stoi(env_bolt_port);
+  }
+  return FLAGS_bolt_port;
+}
+
+// Bolt uses TLS only when both the key and the certificate are given.
+bool BoltUsesTls() { return !FLAGS_bolt_key_file.empty() && !FLAGS_bolt_cert_file.empty(); }
+
+// The Bolt URI for reaching this server from the same machine (or container). A wildcard bind address is reached
+// through localhost; with TLS on, bolt+ssc accepts the server's certificate even when it is self-signed.
+std::string LocalBoltUri() {
+  std::string_view const address = FLAGS_bolt_address;
+  std::string host = "localhost";
+  if (!address.empty() && address != "0.0.0.0" && address != "::") {
+    host = address.contains(':') ? fmt::format("[{}]", address) : std::string{address};
+  }
+  auto const *scheme = BoltUsesTls() ? "bolt+ssc" : "bolt";
+  return fmt::format("{}://{}:{}", scheme, host, BoltPort());
+}
+
+// Points users at Memgraph Agent: how to run it when it is installed (the Docker images ship it), otherwise where to
+// get it. Matches the hint mgconsole shows on startup. mgagent doesn't connect to anything by default, so the command
+// includes --connect for this server.
+std::string MgAgentStartupMessage() {
+  constexpr std::string_view kDescription = "Memgraph Agent (mgagent), an AI-powered terminal assistant for Memgraph";
+  auto const *path = std::getenv("PATH");
+  if (!memgraph::utils::FindExecutableInPath("mgagent", path ? path : "")) {
+    return fmt::format("Try {}: https://memgraph.com/download#memgraph-agent", kDescription);
+  }
+  auto const command = fmt::format("mgagent --connect {}", LocalBoltUri());
+  // The images set this for telemetry; there mgagent runs inside the container, next to this server.
+  auto const *telemetry_id = std::getenv("MEMGRAPH_TELEMETRY_ID");
+  if (telemetry_id && std::string_view{telemetry_id} == "DOCKER") {
+    return fmt::format(
+        "{}, is installed in this image. Try it with: docker exec -it <container> {}", kDescription, command);
+  }
+  return fmt::format("{}, is installed. Try it by running: {}", kDescription, command);
+}
+
 // Cleans all folders and files that aren't necessary anymore
 void CleanDataDir(std::filesystem::path const &data_directory) {
   // Clean tmp folders from the data directory
@@ -246,6 +299,14 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   auto const mg_db_tmp = data_directory / "tmp";
   spdlog::trace("Deleting dir: {}", mg_db_tmp);
   memgraph::utils::DeleteDir(mg_db_tmp);
+  // Main copies the current WAL here before sending it to a replica; a crash mid-transfer leaves the copy behind.
+  auto const mg_db_repl_tmp = data_directory / memgraph::storage::durability::kReplicationTmpDirectory;
+  spdlog::trace("Deleting dir: {}", mg_db_repl_tmp);
+  memgraph::utils::DeleteDir(mg_db_repl_tmp);
+  // A snapshot is written under a temporary name and renamed once complete; a crash mid-write leaves the temporary
+  // file behind.
+  memgraph::storage::durability::DeleteInterruptedSnapshotFiles(data_directory /
+                                                                memgraph::storage::durability::kSnapshotDirectory);
   // Optionally clean .old directories if flag set to false
   if (!FLAGS_storage_backup_dir_enabled) {
     // Delete .old for snapshots of the default db
@@ -262,6 +323,9 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
   std::error_code ec;
   for (auto const &db : std::filesystem::directory_iterator(dbs, ec)) {
     memgraph::utils::DeleteDir(db.path() / "tmp");
+    memgraph::utils::DeleteDir(db.path() / memgraph::storage::durability::kReplicationTmpDirectory);
+    memgraph::storage::durability::DeleteInterruptedSnapshotFiles(db.path() /
+                                                                  memgraph::storage::durability::kSnapshotDirectory);
     if (!FLAGS_storage_backup_dir_enabled) {
       auto const db_snp_old = db.path() / "snapshots" / ".old";
       auto const db_wal_old = db.path() / "wal" / ".old";
@@ -276,6 +340,8 @@ void CleanDataDir(std::filesystem::path const &data_directory) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  // Unhandled exception handler init.
+  std::set_terminate(&memgraph::utils::TerminateHandler);
   memgraph::memory::SetHooks();
   memgraph::memory::EnableBackgroundThreads();
   google::SetUsageMessage("Memgraph database server");
@@ -287,6 +353,9 @@ int main(int argc, char **argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   if (!CheckSuspiciousPositionalArgs(argc, argv)) return EXIT_FAILURE;
   WarnDeprecatedFlags();
+
+  // Raise before startup opens files (Python init, recovery).
+  const auto nofile_result = memgraph::utils::RaiseNoFileSoftLimit();
 
   // Publish worker count early so allocators can pre-size thread-local structures
   memgraph::utils::SetNumWorkers(FLAGS_bolt_num_workers);
@@ -350,9 +419,6 @@ int main(int argc, char **argv) {
   // inherits the blocked mask.  The main thread will consume them
   // synchronously via sigwait() later.
   BlockShutdownSignals();
-
-  // Unhandled exception handler init.
-  std::set_terminate(&memgraph::utils::TerminateHandler);
 
 #ifdef MG_ENTERPRISE
   memgraph::flags::SetFinalCoordinationSetup();
@@ -454,20 +520,54 @@ int main(int argc, char **argv) {
   }
   std::cout << "You are running Memgraph v" << gflags::VersionString() << std::endl;
   std::cout << "To get started with Memgraph, visit https://memgr.ph/start" << std::endl;
+  std::cout << MgAgentStartupMessage() << '\n' << std::flush;
 
+  // Logged as an error as well as printed: once the process reaches the limit, the allocator can no longer return
+  // memory to the OS and resident memory only grows, and the log is what reaches log collectors.
   const auto vm_max_map_count = memgraph::utils::GetVmMaxMapCount();
   if (vm_max_map_count) {
     if (vm_max_map_count.value() < kMgVmMaxMapCount) {
-      std::cout << "Max virtual memory areas vm.max_map_count " << vm_max_map_count.value()
-                << " is too low, increase to at least " << kMgVmMaxMapCount << std::endl;
+      auto const message =
+          fmt::format("Max virtual memory areas vm.max_map_count {} is too low, increase to at least {}",
+                      vm_max_map_count.value(),
+                      kMgVmMaxMapCount);
+      std::cout << message << '\n' << std::flush;
+      spdlog::error("{}", message);
     }
   } else {
-    std::cout << "Can't get info on vm.max_map_count, check whether it is too low, vm.max_map_count is at least "
-              << kMgVmMaxMapCount << std::endl;
+    auto const message =
+        fmt::format("Can't get info on vm.max_map_count, check whether it is too low, vm.max_map_count is at least {}",
+                    kMgVmMaxMapCount);
+    std::cout << message << '\n' << std::flush;
+    spdlog::warn("{}", message);
+  }
+
+  if (nofile_result) {
+    const auto &nofile = nofile_result->limit;
+    const auto fmt_limit = [](rlim_t v) { return v == RLIM_INFINITY ? std::string{"unlimited"} : std::to_string(v); };
+    spdlog::info(
+        "Open files limit (RLIMIT_NOFILE): soft {}, hard {}.", fmt_limit(nofile.rlim_cur), fmt_limit(nofile.rlim_max));
+    if (nofile_result->raise_errno != 0) {
+      spdlog::warn("Failed to raise the soft open files limit (RLIMIT_NOFILE): {} ({}).",
+                   std::strerror(nofile_result->raise_errno),
+                   nofile_result->raise_errno);
+    }
+    if (nofile.rlim_cur < kMgMinOpenFiles) {
+      spdlog::warn(memgraph::utils::MessageWithLink(
+          "Open files limit is too low (soft {}, hard {}), increase it to at least {} (systemd LimitNOFILE, docker "
+          "--ulimit nofile; the limit cannot exceed fs.nr_open). Connections and storage files will fail with "
+          "\"Too many open files\" once it is exhausted.",
+          fmt_limit(nofile.rlim_cur),
+          fmt_limit(nofile.rlim_max),
+          kMgMinOpenFiles,
+          "https://memgraph.com/docs/database-management/"
+          "system-configuration#handle-numerous-open-files-simultaneously"));
+    }
+  } else {
+    spdlog::warn("Can't get info on the open files limit (RLIMIT_NOFILE).");
   }
 
   auto data_directory = std::filesystem::path(FLAGS_data_directory);
-  CleanDataDir(data_directory);
   memgraph::flags::CleanLogsDir();
 
   memgraph::utils::EnsureDirOrDie(data_directory);
@@ -490,6 +590,9 @@ int main(int argc, char **argv) {
             FLAGS_data_dir_lock_acquisition_timeout_sec);
 
   spdlog::trace("Successfully acquired lock on data directory");
+  // Only once the lock is held, so a second process started on the same directory can't delete files the running
+  // instance is still writing.
+  CleanDataDir(data_directory);
 
   const auto memory_limit = memgraph::flags::GetMemoryLimit();
   // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
@@ -503,23 +606,43 @@ int main(int argc, char **argv) {
   // register all runtime settings
   memgraph::license::RegisterLicenseSettings(memgraph::license::global_license_checker, *settings);
 
-  memgraph::license::global_license_checker.CheckEnvLicense(*settings);
-  if (!FLAGS_organization_name.empty() && !FLAGS_license_key.empty()) {
+  memgraph::license::global_license_checker.CheckEnvLicense();
+  if (!FLAGS_organization_name.empty() || !FLAGS_license_key.empty()) {
     memgraph::license::global_license_checker.SetCliLicense(FLAGS_license_key, FLAGS_organization_name, *settings);
   }
 
   memgraph::license::global_license_checker.StartBackgroundLicenseChecker(settings);
+  // Stopped before the globals its validity listeners use are destroyed.
+  memgraph::utils::OnScopeExit const stop_license_checker{[] { memgraph::license::global_license_checker.Finalize(); }};
 
 #ifdef MG_ENTERPRISE
   // FIPS mode engages much earlier (it has to precede the first SSL context and
   // password hash), but the license cannot be evaluated until here — it may come
-  // from settings, which need the data directory. Both are still well before the
-  // Bolt server starts, so no traffic is ever served in approved mode without a
-  // valid licence.
+  // from settings, which need the data directory. An unlicensed instance still
+  // starts, because the license may only arrive over Bolt (a Kubernetes operator
+  // delivers it that way, so a fresh pod has none at startup), but until it does
+  // the interpreter accepts nothing except the license info, reading the
+  // settings and setting the license and organization name, so no data is
+  // served in approved mode without a valid licence.
   if (FLAGS_fips_mode) {
     if (auto const res = memgraph::license::global_license_checker.IsEnterpriseValid(*settings); !res.has_value()) {
-      memgraph::utils::FailStartup(memgraph::utils::ExitCode::FipsModeRequiresEnterprise,
-                                   memgraph::license::LicenseCheckErrorToString(res.error(), "--fips-mode"));
+      // The init queries run once, below, before a license can arrive over Bolt, so every one of them would be refused
+      // and lost -- users an init file creates among them, leaving the instance open once it is licensed.
+      if (!FLAGS_init_file.empty() || !FLAGS_init_data_file.empty() || std::getenv(kMgHaClusterInitQueries)) {
+        memgraph::utils::FailStartup(
+            memgraph::utils::ExitCode::FipsModeRequiresEnterprise,
+            fmt::format("The init queries (--init-file, --init-data-file, {}) run at startup, before a license can "
+                        "be set over Bolt. Provide the license at startup (--license-key and --organization-name, or "
+                        "MEMGRAPH_ENTERPRISE_LICENSE and MEMGRAPH_ORGANIZATION_NAME), or start without the init "
+                        "queries.",
+                        kMgHaClusterInitQueries));
+      }
+      spdlog::warn(
+          "{}\nUntil a valid license is set, only SHOW LICENSE INFO, SHOW DATABASE SETTINGS, SET DATABASE SETTING '{}' "
+          "and SET DATABASE SETTING '{}' are accepted.",
+          memgraph::license::LicenseCheckErrorToString(res.error(), "--fips-mode"),
+          memgraph::license::kOrganizationNameSettingKey,
+          memgraph::license::kEnterpriseLicenseSettingKey);
     }
   }
 #endif
@@ -581,15 +704,9 @@ int main(int argc, char **argv) {
                      .release_sent_snapshot_page_cache = FLAGS_storage_release_sent_snapshot_page_cache,
                      .allow_parallel_snapshot_creation = FLAGS_storage_parallel_snapshot_creation,
                      .allow_parallel_schema_creation = FLAGS_storage_parallel_schema_recovery},
+      .experimental_commit_lock_narrowing =
+          memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::COMMIT_LOCK_NARROWING),
       .transaction = {.isolation_level = memgraph::flags::ParseIsolationLevel()},
-      .disk = {.main_storage_directory = FLAGS_data_directory + "/rocksdb_main_storage",
-               .label_index_directory = FLAGS_data_directory + "/rocksdb_label_index",
-               .label_property_index_directory = FLAGS_data_directory + "/rocksdb_label_property_index",
-               .unique_constraints_directory = FLAGS_data_directory + "/rocksdb_unique_constraints",
-               .name_id_mapper_directory = FLAGS_data_directory + "/rocksdb_name_id_mapper",
-               .id_name_mapper_directory = FLAGS_data_directory + "/rocksdb_id_name_mapper",
-               .durability_directory = FLAGS_data_directory + "/rocksdb_durability",
-               .wal_directory = FLAGS_data_directory + "/rocksdb_wal"},
       .salient.items = {.properties_on_edges = FLAGS_storage_properties_on_edges,
                         .enable_edges_metadata =
                             FLAGS_storage_properties_on_edges ? FLAGS_storage_enable_edges_metadata : false,
@@ -654,7 +771,7 @@ int main(int argc, char **argv) {
         }
       }
     } else {
-      // IN_MEMORY_ANALYTICAL and ON_DISK_TRANSACTIONAL do not support periodic snapshots
+      // IN_MEMORY_ANALYTICAL does not support periodic snapshots
       db_config.durability.snapshot_wal_mode = DISABLED;
     }
   }
@@ -721,11 +838,11 @@ int main(int argc, char **argv) {
 #else
         if (maybe_username && maybe_password) {
 #endif
-          ah->CreateUser(maybe_username, maybe_password, nullptr);
+          ah->CreateUser(maybe_username, maybe_password, nullptr, nullptr);
         } else if (maybe_pass_file) {
           const auto [username, password] = LoadUsernameAndPassword(maybe_pass_file);
           if (!username.empty() && !password.empty()) {
-            ah->CreateUser(username, password, nullptr);
+            ah->CreateUser(username, password, nullptr, nullptr);
           }
         }
       };
@@ -749,7 +866,54 @@ int main(int argc, char **argv) {
     spdlog::error("Exception was thrown on creating SyncedAuth object, shutting down Memgraph. {}", e.what());
     return EXIT_FAILURE;
   }
-  auth_glue(auth_.get(), auth_handler, auth_checker);
+  try {
+    auth_glue(auth_.get(), auth_handler, auth_checker);
+  } catch (std::exception const &e) {
+    spdlog::error(
+        "Couldn't create the user given by {} or {}, shutting down Memgraph. {}", kMgUser, kMgPassfile, e.what());
+    return EXIT_FAILURE;
+  }
+
+  // Only a version from before the name was reserved can have stored a user or role under it. Coordinators keep their
+  // roles in the Raft state, not the auth store, and are checked once that is restored.
+  if (!is_coordinator_instance) {
+    auto const reserved_name = std::string{memgraph::auth::kInternalSystemUsername};
+    auto const stored_kind = std::invoke([&]() -> std::optional<std::string_view> {
+      auto const locked = auth_->ReadLock();
+      if (locked->GetUser(reserved_name)) return "user";
+      if (locked->GetRole(reserved_name)) return "role";
+      return std::nullopt;
+    });
+    if (stored_kind) {
+      if (!FLAGS_system_user_internal_hash_file.empty()) {
+        spdlog::error(
+            "A {} named {} exists in the auth store, but the name is reserved for the internal system user. Rename the "
+            "stored {} (create one under another name with the same privileges and drop this one) or leave "
+            "--system-user-internal-hash-file empty. Shutting down Memgraph.",
+            *stored_kind,
+            reserved_name,
+            *stored_kind);
+        return EXIT_FAILURE;
+      }
+      spdlog::warn(
+          "A {} named {} exists in the auth store, but the name is reserved for the internal system user. Rename it: "
+          "create a {} under another name with the same privileges and drop this one. Until then Memgraph won't start "
+          "with --system-user-internal-hash-file set.",
+          *stored_kind,
+          reserved_name,
+          *stored_kind);
+    }
+  }
+
+  if (!FLAGS_system_user_internal_hash_file.empty()) {
+    try {
+      memgraph::auth::LoadInternalSystemUser(FLAGS_system_user_internal_hash_file);
+    } catch (memgraph::auth::AuthException const &e) {
+      spdlog::error("{} Shutting down Memgraph.", e.what());
+      return EXIT_FAILURE;
+    }
+    spdlog::info("Internal system user {} is enabled.", memgraph::auth::kInternalSystemUsername);
+  }
 
 #ifdef MG_ENTERPRISE
   if (FLAGS_fips_mode) {
@@ -784,12 +948,7 @@ int main(int argc, char **argv) {
 
   auto system = memgraph::system::System{db_config.durability.storage_directory, FLAGS_data_recovery_on_startup};
 
-  int const extracted_bolt_port = [&]() {
-    if (auto *maybe_env_bolt_port = std::getenv(kMgBoltPort); maybe_env_bolt_port) {
-      return std::stoi(maybe_env_bolt_port);
-    }
-    return FLAGS_bolt_port;
-  }();  // iile
+  int const extracted_bolt_port = BoltPort();
 
 // singleton coordinator state
 #ifdef MG_ENTERPRISE
@@ -858,6 +1017,26 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  // The coordinator counterpart of the auth store check above: its roles live in the Raft state, restored from disk by
+  // now. The role set is shared, so every coordinator started with the flag refuses alike.
+  if (is_coordinator_instance && std::ranges::any_of(coordinator_state->GetLocalRoles(),
+                                                     memgraph::auth::IsInternalSystemUsername,
+                                                     &memgraph::coordination::CoordinatorRole::name)) {
+    if (!FLAGS_system_user_internal_hash_file.empty()) {
+      spdlog::error(
+          "A coordinator role named {} exists, but the name is reserved for the internal system user. Start the "
+          "coordinators without --system-user-internal-hash-file and rename the role (create one under another name "
+          "with the same privileges and drop this one), then restart them with it. Shutting down Memgraph.",
+          memgraph::auth::kInternalSystemUsername);
+      return EXIT_FAILURE;
+    }
+    spdlog::warn(
+        "A coordinator role named {} exists, but the name is reserved for the internal system user. Rename it: create "
+        "a role under another name with the same privileges and drop this one. Until then the coordinators won't start "
+        "with --system-user-internal-hash-file set.",
+        memgraph::auth::kInternalSystemUsername);
+  }
+
 #endif
 
   // Owns the process-wide 2PC commit-accessor slot. Declared BEFORE dbms_handler so it is destroyed
@@ -893,6 +1072,11 @@ int main(int argc, char **argv) {
         if (!coordinator_state || !coordinator_state->IsCoordinator()) return {};
         return coordinator_state->ShowInstances().value_or(std::vector<memgraph::coordination::InstanceStatus>{});
       });
+  memgraph::metrics::Metrics().SetRaftStatusResolver(
+      [&coordinator_state]() -> std::optional<memgraph::coordination::RaftStatus> {
+        if (!coordinator_state || !coordinator_state->IsCoordinator()) return std::nullopt;
+        return coordinator_state->GetRaftStatus();
+      });
 #endif
 
   // singleton replication state
@@ -910,11 +1094,9 @@ int main(int argc, char **argv) {
 
   // TTL will be stopped with StopAllBackgroundTasks in DatabaseHandler
   if (!is_coordinator_instance) {
-    dbms_handler->ForEach([&repl_state](memgraph::dbms::DatabaseAccess db_acc) {
-      db_acc->storage()->ttl_.SetUserCheck([&repl_state]() {
-        const auto locked_repl_state = repl_state->ReadLock();
-        return locked_repl_state->IsMainWriteable();
-      });
+    dbms_handler->SetTtlUserCheck([&repl_state]() {
+      const auto locked_repl_state = repl_state->ReadLock();
+      return locked_repl_state->IsMainWriteable() && memgraph::license::global_license_checker.IsEnterpriseValidFast();
     });
   }
 
@@ -930,6 +1112,8 @@ int main(int argc, char **argv) {
 #else
     replication_handler.emplace(*repl_state, *dbms_handler, system, *parameters);
 #endif
+    memgraph::metrics::Metrics().SetReplicationHealthResolver(
+        [&replication_handler] { return replication_handler->GetReplicationHealth(); });
     db_acc.emplace(dbms_handler->Get());
   }
 
@@ -955,13 +1139,16 @@ int main(int argc, char **argv) {
                          []() {});
 #endif
     io_n_threads = 1U;
+    memgraph::metrics::Metrics().SetWorkerPoolResolver([&worker_pool_] {
+      return memgraph::metrics::WorkerPoolStats{.workers = worker_pool_->GetNumMixedWorkers(),
+                                                .busy = worker_pool_->GetNumBusyMixedWorkers(),
+                                                .queued = worker_pool_->GetNumQueuedTasks()};
+    });
   }
 
   // Used by interpreter context
   std::string service_name = "Bolt";
-  auto bolt_server_context = !FLAGS_bolt_key_file.empty() && !FLAGS_bolt_cert_file.empty()
-                                 ? ServerContext(FLAGS_bolt_key_file, FLAGS_bolt_cert_file)
-                                 : ServerContext{};
+  auto bolt_server_context = BoltUsesTls() ? ServerContext(FLAGS_bolt_key_file, FLAGS_bolt_cert_file) : ServerContext{};
   if (bolt_server_context.use_ssl()) {
     service_name = "BoltS";
     spdlog::info("Using secure Bolt connection (with SSL)");
@@ -988,6 +1175,11 @@ int main(int argc, char **argv) {
       worker_pool_ ? &*worker_pool_ : nullptr);
 
   auto &interpreter_context_ = memgraph::query::InterpreterContextHolder::GetInstance();
+  memgraph::metrics::Metrics().SetTransactionAgeResolver([&interpreter_context_] {
+    return interpreter_context_.interpreters.WithLock([](auto const &interpreters) {
+      return memgraph::query::InterpreterContext::LongestTransactionSeconds(interpreters);
+    });
+  });
   if (!is_coordinator_instance) {
     MG_ASSERT(db_acc.has_value(), "Failed to access the main database");
 
@@ -1043,13 +1235,9 @@ int main(int argc, char **argv) {
     dh->SetOnSuspend(
         [](memgraph::dbms::DatabaseAccess db_acc) { memgraph::dbms::DbmsHandler::StopStreamsFor(db_acc); });
     dh->SetRestoreStreams([dh, ic](memgraph::dbms::DatabaseAccess db_acc) { dh->RestoreStreamsFor(db_acc, ic); });
-    dh->SetOnResume([dh, ic, &repl_state](memgraph::dbms::DatabaseAccess db_acc) {
+    dh->SetOnResume([dh, ic](memgraph::dbms::DatabaseAccess db_acc) {
       memgraph::dbms::DbmsHandler::RestoreTriggersFor(db_acc, ic);
       dh->RestoreStreamsFor(db_acc, ic);
-      db_acc->storage()->ttl_.SetUserCheck([&repl_state]() {
-        const auto locked_repl_state = repl_state->ReadLock();
-        return locked_repl_state->IsMainWriteable();
-      });
     });
   }
 #endif
@@ -1231,7 +1419,13 @@ int main(int argc, char **argv) {
     spdlog::trace("Shutting down websocket server");
     websocket_server.Shutdown();
 #ifdef MG_ENTERPRISE
-    std::visit([](auto &s) { s.Shutdown(); }, metrics_server);
+    // A scrape reads the coordinator, so the metrics server must finish its running scrape before the reset below.
+    std::visit(
+        [](auto &s) {
+          s.Shutdown();
+          s.AwaitShutdown();
+        },
+        metrics_server);
     if (coordinator_state && coordinator_state->IsCoordinator()) {
       // Coordinator instance destruction will handle the complete shutdown
       coordinator_state.reset();
@@ -1290,9 +1484,6 @@ int main(int argc, char **argv) {
   interpreter_context_.UnregisterDropDrainHook();
   websocket_server.AwaitShutdown();
   memgraph::memory::UnsetHooks();
-#ifdef MG_ENTERPRISE
-  std::visit([](auto &s) { s.AwaitShutdown(); }, metrics_server);
-#endif
 
   if (!is_coordinator_instance) {
     try {

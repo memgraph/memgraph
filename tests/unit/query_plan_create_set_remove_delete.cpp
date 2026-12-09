@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "auth/models.hpp"
-#include "disk_test_utils.hpp"
 #include "glue/auth_checker.hpp"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -29,12 +28,15 @@
 #include "query/plan/operator.hpp"
 
 #include "query_plan_common.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/vertex_accessor.hpp"
+
+#include "dbms/constants.hpp"
+#include "tests/test_commit_args_helper.hpp"
 
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
@@ -43,18 +45,14 @@ template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
   const std::string testSuite = "query_plan_create_set_remove_delete";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
   AstStorage storage;
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
 
 TYPED_TEST(QueryPlanTest, CreateNodeWithAttributes) {
@@ -1467,6 +1465,47 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
       EXPECT_EQ(to.GetProperty(memgraph::storage::View::OLD, prop1)->type(),
                 memgraph::storage::PropertyValue::Type::Int);
     }
+  }
+}
+
+// A rewrite that removes the root operator clones the plan: the clone owns its own key and subject and still runs.
+TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  dba.InsertVertex();
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  Expression *key = LITERAL("cloned");
+  auto set = std::make_shared<plan::SetProperty>(n.op_, StorageProperty{key}, IDENT("n")->MapTo(n.sym_), LITERAL(1));
+  auto clone = set->Clone(&this->storage);
+  const auto &cloned_set = dynamic_cast<const plan::SetProperty &>(*clone);
+  EXPECT_NE(std::get<Expression *>(cloned_set.property_), key);
+  EXPECT_NE(cloned_set.subject_, set->subject_);
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(1, PullAll(*clone, &context));
+  dba.AdvanceCommand();
+  auto cloned = dba.NameToPropertyIfExists("cloned");
+  ASSERT_TRUE(cloned.has_value());
+  for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    auto value = vertex.GetProperty(memgraph::storage::View::OLD, *cloned);
+    ASSERT_TRUE(value.has_value());
+    EXPECT_EQ(value->ValueInt(), 1);
+  }
+
+  Expression *remove_key = LITERAL("cloned");
+  auto remove = std::make_shared<plan::RemoveProperty>(n.op_, StorageProperty{remove_key}, IDENT("n")->MapTo(n.sym_));
+  auto remove_clone = remove->Clone(&this->storage);
+  const auto &cloned_remove = dynamic_cast<const plan::RemoveProperty &>(*remove_clone);
+  EXPECT_NE(std::get<Expression *>(cloned_remove.property_), remove_key);
+  EXPECT_NE(cloned_remove.subject_, remove->subject_);
+  EXPECT_EQ(1, PullAll(*remove_clone, &context));
+  dba.AdvanceCommand();
+  for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    auto value = vertex.GetProperty(memgraph::storage::View::OLD, *cloned);
+    ASSERT_TRUE(value.has_value());
+    EXPECT_TRUE(value->IsNull());
   }
 }
 
@@ -2892,6 +2931,80 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
   }
 }
 
+// `n[key]` runs the property permission check on the id the key evaluated to, for a node and an edge.
+TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
+  auto from = this->dba.InsertVertex();
+  auto to = this->dba.InsertVertex();
+  ASSERT_TRUE(from.AddLabel(this->vertex_label).has_value());
+  ASSERT_TRUE(from.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
+  auto edge = this->dba.InsertEdge(&from, &to, this->dba.NameToEdgeType("edge_type"));
+  ASSERT_TRUE(edge.has_value());
+  ASSERT_TRUE(edge->SetProperty(this->entity_prop, this->entity_prop_value).has_value());
+  this->dba.AdvanceCommand();
+
+  // WRITE only on `write_prop`: the dynamic key "prop" must be checked as `prop`, not skipped or misresolved.
+  auto const make_user = [&](std::string const &write_prop) {
+    memgraph::auth::User user{"pbac_dynamic"};
+    user.fine_grained_access_handler().label_permissions().GrantGlobal(
+        static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
+                                                           memgraph::auth::FineGrainedPermission::READ));
+    user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+    user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
+    user.property_access_handler().edge_type_properties().GrantGlobal("*",
+                                                                      memgraph::auth::PropertyPermissionType::READ);
+    user.property_access_handler().label_properties().GrantGlobal(write_prop,
+                                                                  memgraph::auth::PropertyPermissionType::WRITE);
+    user.property_access_handler().edge_type_properties().GrantGlobal(write_prop,
+                                                                      memgraph::auth::PropertyPermissionType::WRITE);
+    return user;
+  };
+  auto const run = [&](memgraph::auth::User const &user, bool on_edge, bool remove) {
+    auto scan_all = MakeScanAll(this->storage, this->symbol_table, "n");
+    auto expand = MakeExpand(this->storage,
+                             this->symbol_table,
+                             scan_all.op_,
+                             scan_all.sym_,
+                             "r",
+                             EdgeAtom::Direction::OUT,
+                             {},
+                             "m",
+                             false,
+                             memgraph::storage::View::OLD);
+    auto *subject = on_edge ? IDENT("r")->MapTo(expand.edge_sym_) : IDENT("n")->MapTo(scan_all.sym_);
+    StorageProperty key{LITERAL(this->entity_prop_name)};
+    std::shared_ptr<LogicalOperator> op;
+    if (remove) {
+      op = std::make_shared<plan::RemoveProperty>(expand.op_, key, subject);
+    } else {
+      op = std::make_shared<plan::SetProperty>(expand.op_, key, subject, LITERAL(2));
+    }
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+    auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+    PullAll(*op, &context);
+    this->dba.AdvanceCommand();
+  };
+  auto const value_of = [&](bool on_edge) {
+    auto vertex = this->dba.FindVertex(from.Gid(), memgraph::storage::View::NEW);
+    if (!on_edge) return *vertex->GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto edges = vertex->OutEdges(memgraph::storage::View::NEW);
+    return *(*edges->edges.begin()).GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+  };
+
+  for (bool const on_edge : {false, true}) {
+    SCOPED_TRACE(on_edge ? "edge" : "node");
+    auto const denied = make_user(this->entity_prop_2_name);
+    EXPECT_THROW(run(denied, on_edge, /*remove=*/false), QueryRuntimeException);
+    EXPECT_THROW(run(denied, on_edge, /*remove=*/true), QueryRuntimeException);
+    EXPECT_EQ(value_of(on_edge).ValueInt(), 1);
+
+    auto const allowed = make_user(this->entity_prop_name);
+    run(allowed, on_edge, /*remove=*/false);
+    EXPECT_EQ(value_of(on_edge).ValueInt(), 2);
+    run(allowed, on_edge, /*remove=*/true);
+    EXPECT_TRUE(value_of(on_edge).IsNull());
+  }
+}
+
 TYPED_TEST(UpdatePropertiesWithAuthFixture, RemoveNestedPropertyPbacOnVertex) {
   // Create a vertex with a map property: prop = {inner: 42}
   auto v = this->dba.InsertVertex();
@@ -3053,13 +3166,139 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesUpdateDeniedSourcePrope
   ASSERT_NE(it, maybe_props->end());
   EXPECT_EQ(it->second.ValueInt(), 2);
 }
+
+// The store holds an indexed property as its index ids rather than as the vector, so a record
+// holding one is the case where naming a record's properties could come back without it. A write
+// denied that property must still be refused. Only in-memory storage keeps a vector index.
+class SetPropertiesIndexedPropertyFixture : public testing::Test {
+ public:
+  static constexpr std::string_view kIndexedLabel = "Doc";
+  static constexpr std::string_view kOtherLabel = "Other";
+  static constexpr std::string_view kIndexedProp = "emb";
+  static constexpr std::uint16_t kDimension = 4;
+
+  // A user's permissions are resolved against the database the accessor names, so a nameless one
+  // leaves the user holding access to nothing and every read denied.
+  memgraph::storage::Config config{.salient = {.name = std::string{memgraph::dbms::kDefaultDB}}};
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+  AstStorage storage;
+  SymbolTable symbol_table;
+
+  void SetUp() override {
+    memgraph::license::global_license_checker.EnableTesting();
+    auto unique_acc = db->UniqueAccess();
+    auto const spec = memgraph::storage::VectorIndexSpec{
+        .index_name = "emb_index",
+        .label_filter =
+            memgraph::storage::VectorLabelFilter{.mode = memgraph::storage::VectorMatchMode::SINGLE,
+                                                 .ids = {unique_acc->NameToLabel(std::string{kIndexedLabel})}},
+        .property = unique_acc->NameToProperty(std::string{kIndexedProp}),
+        .metric_kind = unum::usearch::metric_kind_t::cos_k,
+        .dimension = kDimension,
+        .resize_coefficient = 2,
+        .capacity = 16,
+        .scalar_kind = unum::usearch::scalar_kind_t::f32_k};
+    ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  // Every label is readable and writable and no property is writable, so a refusal is a property
+  // having been named by a read of a record's properties rather than anything about its labels. The
+  // records below hold one property between them, which is the indexed one.
+  static memgraph::auth::User MakeUserDeniedEveryPropertyWrite() {
+    memgraph::auth::User user{"denied_property_writes"};
+    user.fine_grained_access_handler().label_permissions().GrantGlobal(
+        static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
+                                                           memgraph::auth::FineGrainedPermission::READ));
+    user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
+    return user;
+  }
+
+  static memgraph::storage::PropertyValue MakeEmbedding() {
+    std::vector<double> embedding(kDimension, 0.5);
+    return memgraph::storage::PropertyValue(embedding);
+  }
+
+  // The index takes an embedding as the write committing it lands, and the store holds the index ids
+  // in its place from then on. A plan reading an uncommitted write would read a plain list instead,
+  // which is the case these tests are not about.
+  void WriteAndCommit(auto const &write) {
+    auto acc = db->Access(memgraph::storage::WRITE);
+    memgraph::query::DbAccessor dba{acc.get()};
+    write(dba);
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+};
+
+TEST_F(SetPropertiesIndexedPropertyFixture, SetPropertiesFromRecordChecksTheIndexedProperty) {
+  // MATCH (n:Other), (m:Doc) SET n = m, and the same with SET n += m. The source holds the indexed
+  // property and n holds nothing, so a refusal is the read of the source.
+  WriteAndCommit([&](memgraph::query::DbAccessor &writer) {
+    auto src = writer.InsertVertex();
+    ASSERT_TRUE(src.AddLabel(writer.NameToLabel(std::string{kIndexedLabel})).has_value());
+    ASSERT_TRUE(src.SetProperty(writer.NameToProperty(std::string{kIndexedProp}), MakeEmbedding()).has_value());
+
+    auto dst = writer.InsertVertex();
+    ASSERT_TRUE(dst.AddLabel(writer.NameToLabel(std::string{kOtherLabel})).has_value());
+  });
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+
+  for (auto const op : {plan::SetProperties::Op::REPLACE, plan::SetProperties::Op::UPDATE}) {
+    SCOPED_TRACE(op == plan::SetProperties::Op::REPLACE ? "SET n = m" : "SET n += m");
+
+    auto scan_n = MakeScanAll(storage, symbol_table, "n");
+    std::vector<LabelIx> n_labels{storage.GetLabelIx(std::string{kOtherLabel})};
+    auto *n_filter_expr = storage.Create<LabelsTest>(scan_n.node_->identifier_, n_labels);
+    auto n_filter =
+        std::make_shared<Filter>(scan_n.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, n_filter_expr);
+
+    auto scan_m = MakeScanAll(storage, symbol_table, "m", n_filter);
+    std::vector<LabelIx> m_labels{storage.GetLabelIx(std::string{kIndexedLabel})};
+    auto *m_filter_expr = storage.Create<LabelsTest>(scan_m.node_->identifier_, m_labels);
+    auto m_filter =
+        std::make_shared<Filter>(scan_m.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, m_filter_expr);
+
+    auto *m_ident = IDENT("m")->MapTo(scan_m.sym_);
+    auto set_props = std::make_shared<plan::SetProperties>(m_filter, scan_n.sym_, m_ident, op);
+
+    auto user = MakeUserDeniedEveryPropertyWrite();
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+    EXPECT_THROW(PullAll(*set_props, &context), QueryRuntimeException);
+  }
+}
+
+TEST_F(SetPropertiesIndexedPropertyFixture, ReplacePropertiesChecksTheIndexedPropertyAlreadyHeld) {
+  // MATCH (n:Doc) SET n = {}. The map names nothing, so a refusal is the read of what n already
+  // holds, which is the indexed property.
+  WriteAndCommit([&](memgraph::query::DbAccessor &writer) {
+    auto vertex = writer.InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(writer.NameToLabel(std::string{kIndexedLabel})).has_value());
+    ASSERT_TRUE(vertex.SetProperty(writer.NameToProperty(std::string{kIndexedProp}), MakeEmbedding()).has_value());
+  });
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+
+  auto scan_n = MakeScanAll(storage, symbol_table, "n");
+  auto *rhs = storage.Create<MapLiteral>();
+  auto set_props =
+      std::make_shared<plan::SetProperties>(scan_n.op_, scan_n.sym_, rhs, plan::SetProperties::Op::REPLACE);
+
+  auto user = MakeUserDeniedEveryPropertyWrite();
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+  EXPECT_THROW(PullAll(*set_props, &context), QueryRuntimeException);
+}
 #endif
 
 template <typename StorageType>
 class DynamicExpandFixture : public testing::Test {
  protected:
   const std::string testSuite = "query_plan_create_set_remove_delete_dynamic_expand";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -3092,14 +3331,10 @@ class DynamicExpandFixture : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(DynamicExpandFixture, StorageTypes);
 
 TYPED_TEST(DynamicExpandFixture, Expand) {

@@ -144,6 +144,10 @@ workloads:
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/show_while_creating_invalid_state.py"]
 
+  - name: "Show replicas without a licence"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/show_replicas_without_licence.py"]
+
   - name: "Replicate Enum"
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/replicate_enum.py"]
@@ -152,6 +156,10 @@ workloads:
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/replicate_periodic_commit.py"]
     <<: *template_simple_cluster
+
+  - name: "Replicate with mixed commit-lock-narrowing"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/replicate_mixed_narrowing.py"]
 
   - name: "Replicate periodic commit (light-edge)"
     binary: "tests/e2e/pytest_runner.sh"
@@ -204,3 +212,15 @@ workloads:
   - name: "TTL replication"
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/ttl.py"]
+
+  - name: "Replication metrics"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/replication_metrics.py"]
+
+  - name: "Replication failures metric"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/replication_failures.py"]
+
+  - name: "Replication latency metrics"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["replication/replication_latency_metrics.py"]

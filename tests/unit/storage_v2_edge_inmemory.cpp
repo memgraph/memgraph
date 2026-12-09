@@ -12,12 +12,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <limits>
+#include <vector>
 
+#include "materialise_edges.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
 
+using memgraph::test::Materialise;
 using testing::UnorderedElementsAre;
 
 struct StorageEdgeConfig {
@@ -3488,7 +3493,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex1.InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1.InDegree(memgraph::storage::View::NEW), 2);
@@ -3508,7 +3513,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex1.OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1.OutDegree(memgraph::storage::View::NEW), 2);
@@ -3528,7 +3533,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex2.InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2.InDegree(memgraph::storage::View::NEW), 2);
@@ -3548,7 +3553,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex2.OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2.OutDegree(memgraph::storage::View::NEW), 2);
@@ -3600,7 +3605,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex1->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->InDegree(memgraph::storage::View::OLD), 2);
@@ -3622,7 +3627,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex1->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->OutDegree(memgraph::storage::View::OLD), 2);
@@ -3644,7 +3649,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 2);
@@ -3675,7 +3680,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4063,7 +4068,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1.InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1.InDegree(memgraph::storage::View::NEW), 2);
@@ -4083,7 +4088,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1.OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1.OutDegree(memgraph::storage::View::NEW), 2);
@@ -4103,7 +4108,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2.InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2.InDegree(memgraph::storage::View::NEW), 2);
@@ -4123,7 +4128,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2.OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2.OutDegree(memgraph::storage::View::NEW), 2);
@@ -4175,7 +4180,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->InDegree(memgraph::storage::View::OLD), 2);
@@ -4197,7 +4202,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4219,7 +4224,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 2);
@@ -4250,7 +4255,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4299,7 +4304,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->InDegree(memgraph::storage::View::OLD), 2);
@@ -4319,7 +4324,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->InDegree(memgraph::storage::View::NEW), 2);
@@ -4339,7 +4344,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4359,7 +4364,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->OutDegree(memgraph::storage::View::NEW), 2);
@@ -4379,7 +4384,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 2);
@@ -4399,7 +4404,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 2);
@@ -4419,7 +4424,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4439,7 +4444,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 2);
@@ -4491,7 +4496,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->InDegree(memgraph::storage::View::OLD), 2);
@@ -4513,7 +4518,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex1->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex1->OutDegree(memgraph::storage::View::OLD), 2);
@@ -4535,7 +4540,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 2);
@@ -4566,7 +4571,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
+      auto edges = Materialise(ret.value().edges);
       std::sort(edges.begin(), edges.end(), [](const auto &a, const auto &b) { return a.EdgeType() < b.EdgeType(); });
       ASSERT_EQ(edges.size(), 2);
       ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 2);
@@ -5556,4 +5561,311 @@ TEST_P(StorageEdgeTest, OnlyNonSequentialOperationsCanBePerformedWhenHeadOperati
   EXPECT_EQ(label_result.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
 
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+namespace {
+// A dense vertex fed by many sources, plus one source linked to it by two parallel edges and one edge back.
+// Deleting next to the dense vertex has to pick the right entries out of its adjacency even when several of them
+// point at the same opposing vertex.
+struct DenseVertexDataset {
+  static constexpr int kOtherSources = 50;
+
+  memgraph::storage::Gid hub;
+  memgraph::storage::Gid source;
+  memgraph::storage::Gid deleted_edge;
+  memgraph::storage::Gid parallel_edge;
+  memgraph::storage::Gid back_edge;
+  std::vector<memgraph::storage::Gid> other_edges;
+};
+
+DenseVertexDataset CreateDenseVertexDataset(memgraph::storage::Storage &store) {
+  DenseVertexDataset dataset;
+  auto acc = store.Access(memgraph::storage::WRITE);
+  auto hub = acc->CreateVertex();
+  auto source = acc->CreateVertex();
+  auto et = acc->NameToEdgeType("et");
+  for (int i = 0; i < DenseVertexDataset::kOtherSources; ++i) {
+    auto other = acc->CreateVertex();
+    dataset.other_edges.push_back(acc->CreateEdge(&other, &hub, et)->Gid());
+  }
+  dataset.deleted_edge = acc->CreateEdge(&source, &hub, et)->Gid();
+  dataset.parallel_edge = acc->CreateEdge(&source, &hub, et)->Gid();
+  dataset.back_edge = acc->CreateEdge(&hub, &source, et)->Gid();
+  dataset.hub = hub.Gid();
+  dataset.source = source.Gid();
+  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  return dataset;
+}
+
+std::vector<memgraph::storage::Gid> EdgeGids(auto const &edges) {
+  std::vector<memgraph::storage::Gid> gids;
+  for (auto const &edge : edges) gids.push_back(edge.Gid());
+  return gids;
+}
+}  // namespace
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(StorageEdgeTest, DeleteOneOfParallelEdgesIntoDenseVertex) {
+  using memgraph::storage::View;
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
+      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
+                             .storage_light_edge = GetParam().light_edge}}}));
+  auto const dataset = CreateDenseVertexDataset(*store);
+
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto source = acc->FindVertex(dataset.source, View::OLD);
+    ASSERT_TRUE(source);
+    auto out_edges = Materialise(source->OutEdges(View::OLD)->edges);
+    auto to_delete = std::ranges::find_if(out_edges, [&](auto const &e) { return e.Gid() == dataset.deleted_edge; });
+    ASSERT_NE(to_delete, out_edges.end());
+    auto res = acc->DetachDelete({}, {&*to_delete}, false);
+    ASSERT_TRUE(res.has_value());
+    ASSERT_TRUE(*res);
+    EXPECT_THAT(EdgeGids((*res)->second), UnorderedElementsAre(dataset.deleted_edge));
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto acc = store->Access(memgraph::storage::WRITE);
+  auto hub = acc->FindVertex(dataset.hub, View::OLD);
+  auto source = acc->FindVertex(dataset.source, View::OLD);
+  ASSERT_TRUE(hub);
+  ASSERT_TRUE(source);
+  auto expected_hub_in = dataset.other_edges;
+  expected_hub_in.push_back(dataset.parallel_edge);
+  EXPECT_THAT(EdgeGids(hub->InEdges(View::OLD)->edges), testing::UnorderedElementsAreArray(expected_hub_in));
+  EXPECT_THAT(EdgeGids(hub->OutEdges(View::OLD)->edges), UnorderedElementsAre(dataset.back_edge));
+  EXPECT_THAT(EdgeGids(source->OutEdges(View::OLD)->edges), UnorderedElementsAre(dataset.parallel_edge));
+  EXPECT_THAT(EdgeGids(source->InEdges(View::OLD)->edges), UnorderedElementsAre(dataset.back_edge));
+}
+
+// Edges at the front of the dense vertex's adjacency, so its scan has to walk the whole vector to find them all.
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(StorageEdgeTest, DeleteEdgesFromManySourcesIntoDenseVertex) {
+  using memgraph::storage::View;
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
+      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
+                             .storage_light_edge = GetParam().light_edge}}}));
+  auto const dataset = CreateDenseVertexDataset(*store);
+  constexpr int kDeletedOtherEdges = 30;
+  std::vector<memgraph::storage::Gid> to_delete_gids(dataset.other_edges.begin(),
+                                                     dataset.other_edges.begin() + kDeletedOtherEdges);
+  to_delete_gids.push_back(dataset.deleted_edge);
+
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto hub = acc->FindVertex(dataset.hub, View::OLD);
+    ASSERT_TRUE(hub);
+    auto in_edges = Materialise(hub->InEdges(View::OLD)->edges);
+    std::vector<memgraph::storage::EdgeAccessor *> to_delete;
+    for (auto &edge : in_edges) {
+      if (std::ranges::find(to_delete_gids, edge.Gid()) != to_delete_gids.end()) to_delete.push_back(&edge);
+    }
+    ASSERT_EQ(to_delete.size(), to_delete_gids.size());
+    auto res = acc->DetachDelete({}, to_delete, false);
+    ASSERT_TRUE(res.has_value());
+    ASSERT_TRUE(*res);
+    EXPECT_THAT(EdgeGids((*res)->second), testing::UnorderedElementsAreArray(to_delete_gids));
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto acc = store->Access(memgraph::storage::WRITE);
+  auto hub = acc->FindVertex(dataset.hub, View::OLD);
+  auto source = acc->FindVertex(dataset.source, View::OLD);
+  ASSERT_TRUE(hub);
+  ASSERT_TRUE(source);
+  std::vector<memgraph::storage::Gid> expected_hub_in(dataset.other_edges.begin() + kDeletedOtherEdges,
+                                                      dataset.other_edges.end());
+  expected_hub_in.push_back(dataset.parallel_edge);
+  EXPECT_THAT(EdgeGids(hub->InEdges(View::OLD)->edges), testing::UnorderedElementsAreArray(expected_hub_in));
+  EXPECT_THAT(EdgeGids(hub->OutEdges(View::OLD)->edges), UnorderedElementsAre(dataset.back_edge));
+  EXPECT_THAT(EdgeGids(source->OutEdges(View::OLD)->edges), UnorderedElementsAre(dataset.parallel_edge));
+}
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(StorageEdgeTest, DetachDeleteVertexWithParallelEdgesIntoDenseVertex) {
+  using memgraph::storage::View;
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
+      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
+                             .storage_light_edge = GetParam().light_edge}}}));
+  auto const dataset = CreateDenseVertexDataset(*store);
+
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto source = acc->FindVertex(dataset.source, View::OLD);
+    ASSERT_TRUE(source);
+    auto res = acc->DetachDeleteVertex(&*source);
+    ASSERT_TRUE(res.has_value());
+    ASSERT_TRUE(*res);
+    EXPECT_THAT(EdgeGids((*res)->second),
+                UnorderedElementsAre(dataset.deleted_edge, dataset.parallel_edge, dataset.back_edge));
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto acc = store->Access(memgraph::storage::WRITE);
+  auto hub = acc->FindVertex(dataset.hub, View::OLD);
+  ASSERT_TRUE(hub);
+  EXPECT_FALSE(acc->FindVertex(dataset.source, View::OLD));
+  EXPECT_THAT(EdgeGids(hub->InEdges(View::OLD)->edges), testing::UnorderedElementsAreArray(dataset.other_edges));
+  EXPECT_TRUE(hub->OutEdges(View::OLD)->edges.empty());
+}
+
+TEST(StorageEdgeDeleteAbort, SerializationErrorMidDeleteLeavesNoDuplicateAdjacency) {
+  using memgraph::storage::View;
+  std::unique_ptr<memgraph::storage::Storage> store(
+      new memgraph::storage::InMemoryStorage({.salient = {.items = {.properties_on_edges = true}}}));
+
+  memgraph::storage::Gid gid_from;
+  memgraph::storage::Gid gid_to;
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto from = acc->CreateVertex();
+    auto to = acc->CreateVertex();
+    gid_from = from.Gid();
+    gid_to = to.Gid();
+    auto et = acc->NameToEdgeType("et");
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(acc->CreateEdge(&from, &to, et).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
+
+  // acc2 holds an uncommitted write on the middle edge, so acc1's delete fails part-way whichever end it starts from.
+  {
+    auto from = acc2->FindVertex(gid_from, View::OLD);
+    ASSERT_TRUE(from);
+    auto edges = from->OutEdges(View::NEW)->edges;
+    ASSERT_EQ(edges.size(), 3);
+    ASSERT_TRUE(edges[1].SetProperty(acc2->NameToProperty("p"), memgraph::storage::PropertyValue(1)).has_value());
+  }
+  {
+    auto from = acc1->FindVertex(gid_from, View::OLD);
+    ASSERT_TRUE(from);
+    // DetachDelete takes pointers, so this is one of the few callers that needs the edges to
+    // exist somewhere it can point at rather than be built as it looks at them.
+    auto edges = Materialise(from->OutEdges(View::NEW)->edges);
+    ASSERT_EQ(edges.size(), 3);
+    std::vector<memgraph::storage::EdgeAccessor *> to_delete{&edges[0], &edges[1], &edges[2]};
+    auto res = acc1->DetachDelete({}, to_delete, false);
+    ASSERT_FALSE(res.has_value());
+    ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
+  }
+  acc1->Abort();
+  acc2->Abort();
+
+  auto acc = store->Access(memgraph::storage::WRITE);
+  auto from = acc->FindVertex(gid_from, View::OLD);
+  auto to = acc->FindVertex(gid_to, View::OLD);
+  ASSERT_TRUE(from);
+  ASSERT_TRUE(to);
+  EXPECT_EQ(from->OutEdges(View::OLD)->edges.size(), 3);
+  EXPECT_EQ(to->InEdges(View::OLD)->edges.size(), 3);
+  EXPECT_EQ(store->GetBaseInfo().edge_count, 3);
+}
+
+class StorageEdgeCreateAbort : public ::testing::TestWithParam<memgraph::storage::Error> {};
+
+INSTANTIATE_TEST_SUITE_P(ToVertexFailures, StorageEdgeCreateAbort,
+                         ::testing::Values(memgraph::storage::Error::SERIALIZATION_ERROR,
+                                           memgraph::storage::Error::DELETED_OBJECT));
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(StorageEdgeCreateAbort, FailureOnToVertexLeavesFromVertexWritable) {
+  using memgraph::storage::View;
+  memgraph::storage::Config config{};
+  config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(config));
+
+  memgraph::storage::Gid gid_from;
+  memgraph::storage::Gid gid_to;
+  memgraph::storage::Gid gid_other;
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    gid_from = acc->CreateVertex().Gid();
+    gid_to = acc->CreateVertex().Gid();
+    gid_other = acc->CreateVertex().Gid();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto const et = store->NameToEdgeType("et");
+  auto const prop = store->NameToProperty("p");
+
+  // acc1 has an uncommitted sequential edge create on `from`. For SERIALIZATION_ERROR, acc2 blocks `to`.
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  {
+    auto from = acc1->FindVertex(gid_from, View::OLD);
+    auto other = acc1->FindVertex(gid_other, View::OLD);
+    ASSERT_TRUE(from && other);
+    ASSERT_TRUE(acc1->CreateEdge(&*from, &*other, et).has_value());
+  }
+  auto acc2 = store->Access(memgraph::storage::WRITE);
+  if (GetParam() == memgraph::storage::Error::SERIALIZATION_ERROR) {
+    auto to = acc2->FindVertex(gid_to, View::OLD);
+    ASSERT_TRUE(to);
+    ASSERT_TRUE(to->SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  }
+
+  // acc3 passes the check on `from` as non-sequential, then fails on `to`.
+  {
+    auto acc3 = store->Access(memgraph::storage::WRITE);
+    auto from = acc3->FindVertex(gid_from, View::OLD);
+    auto to = acc3->FindVertex(gid_to, View::OLD);
+    ASSERT_TRUE(from && to);
+    if (GetParam() == memgraph::storage::Error::DELETED_OBJECT) ASSERT_TRUE(acc3->DeleteVertex(&*to).has_value());
+    auto const res = acc3->CreateEdge(&*from, &*to, et);
+    ASSERT_FALSE(res.has_value());
+    ASSERT_EQ(res.error(), GetParam());
+    acc3->Abort();
+  }
+  acc2->Abort();
+  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+
+  auto acc4 = store->Access(memgraph::storage::WRITE);
+  auto from = acc4->FindVertex(gid_from, View::OLD);
+  ASSERT_TRUE(from);
+  EXPECT_TRUE(from->SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+}
+
+// An edge keeps its properties in the same store a vertex does, so it answers a set of them in one
+// pass over the record the same way. Values come back in the order the read needed, and anything
+// the edge does not carry reads back as Null so every slot is filled.
+TEST_P(StorageEdgeTest, EdgeReadsASetOfPropertiesInOnePass) {
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
+      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
+                             .storage_light_edge = GetParam().light_edge}}}));
+
+  auto acc = store->Access(memgraph::storage::WRITE);
+  auto vertex = acc->CreateVertex();
+  auto et = acc->NameToEdgeType("et");
+  auto edge = acc->CreateEdge(&vertex, &vertex, et).value();
+
+  // Interned in this order, so their ids ascend in it and name order is the order the record holds.
+  auto const first = acc->NameToProperty("first");
+  auto const second = acc->NameToProperty("second");
+  auto const absent = acc->NameToProperty("absent");
+
+  if (GetParam().properties_on_edges) {
+    ASSERT_TRUE(edge.SetProperty(first, memgraph::storage::PropertyValue(7)).has_value());
+    ASSERT_TRUE(edge.SetProperty(second, memgraph::storage::PropertyValue("seven")).has_value());
+  }
+
+  auto const paths =
+      memgraph::storage::OrderedPropertyPaths{std::vector<memgraph::storage::PropertyPath>{first, second, absent}};
+  auto values = std::array<memgraph::storage::PropertyValue, 3>{};
+  auto const read =
+      edge.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(paths, values, memgraph::storage::View::NEW);
+  ASSERT_TRUE(read.has_value());
+
+  if (GetParam().properties_on_edges) {
+    EXPECT_EQ(values[0].ValueInt(), 7);
+    EXPECT_EQ(values[1].ValueString(), "seven");
+  } else {
+    // An edge that holds no properties answers Null for every one asked for, which is what reading
+    // them one at a time does, so moving a read into one pass cannot change an answer.
+    EXPECT_TRUE(values[0].IsNull());
+    EXPECT_TRUE(values[1].IsNull());
+  }
+  EXPECT_TRUE(values[2].IsNull());
 }

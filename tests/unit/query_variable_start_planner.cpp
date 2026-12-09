@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <variant>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "gtest/gtest.h"
 
 // Has to be before the rest of includes because of TRUE redefinition. Antlr
@@ -22,7 +22,6 @@
 #include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/planner.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "typed_value.hpp"
 #include "utils/algorithm.hpp"
@@ -99,19 +98,14 @@ void CheckPlansProduce(size_t expected_plan_count, memgraph::query::CypherQuery 
 template <typename StorageType>
 class TestVariableStartPlanner : public testing::Test {
  public:
-  const std::string testSuite = "query_variable_start_planner";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   AstStorage storage;
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(TestVariableStartPlanner, StorageTypes);
 
 TYPED_TEST(TestVariableStartPlanner, MatchReturn) {
@@ -186,6 +180,30 @@ TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchReturn) {
     AssertRows(results,
                {{TypedValue(memgraph::query::VertexAccessor(v1)), TypedValue(memgraph::query::VertexAccessor(v3))},
                 {TypedValue(memgraph::query::VertexAccessor(v2)), TypedValue()}},
+               dba);
+  });
+}
+
+TYPED_TEST(TestVariableStartPlanner, OptionalMatchThenMatchReturn) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  // Graph (v1) -[:r]-> (v2) -[:r]-> (v3)
+  auto v1 = dba.InsertVertex();
+  auto v2 = dba.InsertVertex();
+  auto v3 = dba.InsertVertex();
+  ASSERT_TRUE(dba.InsertEdge(&v1, &v2, dba.NameToEdgeType("r")).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&v2, &v3, dba.NameToEdgeType("r")).has_value());
+  dba.AdvanceCommand();
+  // OPTIONAL MATCH (n) -[e]-> (x) MATCH (x) -[r]-> (y) RETURN n, x, y
+  auto *query = QUERY(SINGLE_QUERY(OPTIONAL_MATCH(PATTERN(NODE("n"), EDGE("e", Direction::OUT), NODE("x"))),
+                                   MATCH(PATTERN(NODE("x"), EDGE("r", Direction::OUT), NODE("y"))),
+                                   RETURN("n", "x", "y")));
+  // 3 start entities for the OPTIONAL MATCH times 3 for the MATCH. Only (v1)->(v2) has an x that expands on.
+  CheckPlansProduce(9, query, this->storage, &dba, [&](const auto &results) {
+    AssertRows(results,
+               {{TypedValue(memgraph::query::VertexAccessor(v1)),
+                 TypedValue(memgraph::query::VertexAccessor(v2)),
+                 TypedValue(memgraph::query::VertexAccessor(v3))}},
                dba);
   });
 }

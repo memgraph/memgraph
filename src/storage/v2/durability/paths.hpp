@@ -22,6 +22,8 @@ namespace memgraph::storage::durability {
 static constexpr std::string_view kSnapshotDirectory{"snapshots"};
 static constexpr std::string_view kWalDirectory{"wal"};
 static constexpr std::string_view kBackupDirectory{".backup"};
+// Temporary copies of the current WAL while they are shipped to a replica.
+static constexpr std::string_view kReplicationTmpDirectory{".replication_tmp"};
 static constexpr std::string_view kLockFile{".lock"};
 static constexpr std::string_view kReplicaDurabilityDirectory{"durability"};
 
@@ -34,6 +36,18 @@ const std::string kTimestampFormat = "{:04d}{:02d}{:02d}{:02d}{:02d}{:02d}{:06d}
 inline auto MakeSnapshotName(uint64_t const last_durable_ts) -> std::string {
   auto const date_str = utils::Timestamp::Now().ToString(kTimestampFormat);
   return fmt::format("{}_timestamp_{}", date_str, std::to_string(last_durable_ts));
+}
+
+// Suffix of a snapshot file (or one of its parts) that is still being written. A complete snapshot is renamed to its
+// final name, so a file with this suffix found at startup was interrupted and can be deleted.
+static constexpr std::string_view kSnapshotTmpSuffix{".tmp"};
+
+inline auto MakeSnapshotTmpPath(std::filesystem::path const &path) -> std::filesystem::path {
+  return fmt::format("{}{}", path.string(), kSnapshotTmpSuffix);
+}
+
+inline auto IsSnapshotTmpFile(std::filesystem::path const &path) -> bool {
+  return path.filename().string().ends_with(kSnapshotTmpSuffix);
 }
 
 // Generates the name for a WAL file in a well-defined sortable format.

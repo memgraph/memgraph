@@ -183,7 +183,7 @@ class OrderByEliminator {
            type_info == Distinct::kType || type_info == EvaluatePatternFilter::kType ||
            type_info == RollUpApply::kType || type_info == Apply::kType || type_info == Unwind::kType ||
            type_info == Produce::kType || type_info == Accumulate::kType || type_info == SetLabels::kType ||
-           type_info == RemoveLabels::kType;
+           type_info == RemoveLabels::kType || type_info == PrefetchProperties::kType;
   }
 
   static bool IsScanAllVariant(const utils::TypeInfo &type_info) {
@@ -199,21 +199,14 @@ class OrderByEliminator {
   /// that does not overlap with the ORDER BY columns. Returns true only for mutations
   /// that provably leave the ordering intact.
   static bool IsMutationOrderPreserving(const LogicalOperator &op, const OrderByInfo &ctx) {
-    // SetProperty/RemoveProperty have a statically-known PropertyId. SetProperties
-    // (SET n = expr / SET n += expr) is not handled because the map expression is
-    // opaque at plan time and may touch any property, so it falls through to false.
-    // TODO: SetProperties with a MapLiteral RHS could be handled -- the map keys are
-    // literal PropertyIx values, so we could check overlap. Needs db_ access to resolve.
-    const auto property_overlaps_order_by = [&ctx](storage::PropertyId prop) {
-      return std::ranges::any_of(ctx.entries, [prop](const auto &entry) { return entry.may_overlap(prop); });
+    // A SetProperty/RemoveProperty with a PropertyId key can keep the order; a per-row key or SetProperties
+    // (map RHS, any property) cannot. TODO: a MapLiteral RHS of SetProperties has literal keys to check.
+    const auto keeps_order = [&ctx](const StorageProperty &property) {
+      const auto *id = std::get_if<storage::PropertyId>(&property);
+      return id && std::ranges::none_of(ctx.entries, [id](const auto &entry) { return entry.may_overlap(*id); });
     };
-
-    if (const auto *sp = dynamic_cast<const SetProperty *>(&op)) {
-      return !property_overlaps_order_by(sp->property_);
-    }
-    if (const auto *rp = dynamic_cast<const RemoveProperty *>(&op)) {
-      return !property_overlaps_order_by(rp->property_);
-    }
+    if (const auto *sp = dynamic_cast<const SetProperty *>(&op)) return keeps_order(sp->property_);
+    if (const auto *rp = dynamic_cast<const RemoveProperty *>(&op)) return keeps_order(rp->property_);
     return false;
   }
 

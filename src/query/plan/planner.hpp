@@ -34,6 +34,7 @@
 #include "query/plan/rewrite/parallel_rewrite.hpp"
 #include "query/plan/rewrite/periodic_delete.hpp"
 #include "query/plan/rewrite/plan_validator.hpp"
+#include "query/plan/rewrite/prefetch_properties.hpp"
 #include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/rule_based_planner.hpp"
 #include "query/plan/variable_start_planner.hpp"
@@ -58,6 +59,7 @@ auto operator|(T &&value, F &&func) -> decltype(func(std::forward<T>(value))) {
 
 class PostProcessor final {
   Parameters parameters_;
+  PassPlanning pass_planning_;
 
  public:
   IndexHints index_hints_{};
@@ -86,7 +88,8 @@ class PostProcessor final {
            [&](auto p) { return RewriteWithJoinRewriter(std::move(p), symbol_table, ast, db); } |
            [&](auto p) { return RewriteWithEdgeIndexRewriter(std::move(p), symbol_table, ast, db, parallel_exec); } |
            [&](auto p) { return RewritePeriodicDelete(std::move(p), symbol_table, ast, db); } |
-           [&](auto p) { return RewriteWithPruningBFS(std::move(p), symbol_table); }
+           [&](auto p) { return RewriteWithPruningBFS(std::move(p), symbol_table); } |
+           [&](auto p) { return RewritePrefetchProperties(std::move(p), symbol_table, ast, db, &pass_planning_); }
 #ifdef MG_ENTERPRISE
            |
            // Keep at the end

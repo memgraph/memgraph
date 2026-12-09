@@ -11,11 +11,17 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <concepts>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <storage/v2/replication/rpc.hpp>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "communication/client.hpp"
@@ -126,7 +132,11 @@ class Connection {
  */
 class Client {
  public:
-  inline static std::unordered_map<std::string_view, int> const default_rpc_timeouts_ms{
+  /// A request name to its timeout in milliseconds. Borrowed, so a caller
+  /// passing a table of its own must keep it alive for the client's lifetime.
+  using RpcTimeoutTable = std::span<std::pair<std::string_view, int> const>;
+
+  static constexpr auto kDefaultRpcTimeoutsMs = std::to_array<std::pair<std::string_view, int>>({
       {"ShowInstancesReq"sv, 10'000},          // coordinator sending to coordinator
       {"YieldLeadershipReq"sv, 10'000},        // coordinator sending to coordinator
       {"ShowCoordSettingsReq"sv, 10'000},      // coordinator sending to coordinator
@@ -193,11 +203,19 @@ class Client {
       {"SetParameterReq"sv, 10'000},
       {"UnsetParameterReq"sv, 10'000},
       {"DeleteAllParametersReq"sv, 10'000},
-  };
+  });
   // Dependency injection of rpc_timeouts
   Client(io::network::Endpoint endpoint, communication::ClientContext *context,
-         std::unordered_map<std::string_view, int> const &rpc_timeouts_ms = Client::default_rpc_timeouts_ms,
+         RpcTimeoutTable rpc_timeouts_ms = Client::kDefaultRpcTimeoutsMs,
          std::chrono::milliseconds connect_timeout_ms = std::chrono::milliseconds{5000});
+
+  /// A table that owns its entries has to outlive the client, which keeps only a
+  /// span of it, so it cannot be passed as a temporary. A span may be, being a
+  /// view onto something that lives elsewhere.
+  template <typename TTable>
+    requires(!std::is_reference_v<TTable> && !std::same_as<std::remove_cvref_t<TTable>, RpcTimeoutTable>)
+  Client(io::network::Endpoint endpoint, communication::ClientContext *context, TTable &&rpc_timeouts_ms,
+         std::chrono::milliseconds connect_timeout_ms = std::chrono::milliseconds{5000}) = delete;
 
   // Holding the connection by shared_ptr would otherwise make Client copyable, where it used to be
   // pinned by its ResourceLock member. Two Clients sharing one socket is not a meaningful state.
@@ -495,35 +513,8 @@ class Client {
           TRequestResponse::Response::Load(&response, reader);
           return response;
         },
-        /*try_lock_timeout*/ std::nullopt,
         /*guard*/ std::nullopt,
         std::forward<Args>(args)...);
-  }
-
-  /**
-   * Tries to obtain RPC stream by try locking RPC lock, otherwise returns std::nullopt
-   * @tparam TRequestResponse RPC type
-   * @tparam Args Type of arguments to propagate to StreamWithLoad
-   * @param try_lock_timeout Optional timeout for try lock on RPC lock
-   * @param args  Arguments to propagate to StreamWithLoad
-   * @return nullopt if couldn't try_lock, StreamHandler otherwise
-   */
-  template <class TRequestResponse, class... Args>
-  std::optional<StreamHandler<TRequestResponse>> TryStream(
-      std::optional<std::chrono::milliseconds> const &try_lock_timeout, Args &&...args) {
-    try {
-      return StreamWithLoad<TRequestResponse>(
-          [](auto *reader) {
-            typename TRequestResponse::Response response;
-            TRequestResponse::Response::Load(&response, reader);
-            return response;
-          },
-          /*try_lock_timeout*/ try_lock_timeout,
-          /*guard*/ std::nullopt,
-          std::forward<Args>(args)...);
-    } catch (FailedToGetRpcStreamException const &) {
-      return std::nullopt;
-    }
   }
 
   template <class TRequestResponseNew, class TRequestResponseOld, class... Args>
@@ -535,7 +526,6 @@ class Client {
           TRequestResponseNew::Response::Load(&response, reader);
           return response;
         },
-        /*try_lock_timeout*/ std::nullopt,
         /*guard*/ std::move(old_stream_handler.guard_),
         std::forward<Args>(args)...);
   }
@@ -544,26 +534,13 @@ class Client {
   template <class TRequestResponse, class... Args>
   StreamHandler<TRequestResponse> StreamWithLoad(
       std::function<typename TRequestResponse::Response(slk::Reader *)> res_load,
-      std::optional<std::chrono::milliseconds> const &try_lock_timeout,
       std::optional<std::unique_lock<utils::ResourceLock>> guard_arg, Args &&...args) {
     typename TRequestResponse::Request request(std::forward<Args>(args)...);
     auto req_type = TRequestResponse::Request::kType;
     auto req_type_name = std::string_view{req_type.name};
 
-    auto guard = std::invoke([&]() -> std::unique_lock<utils::ResourceLock> {
-      // Upgrade stream with existing lock
-      if (guard_arg) {
-        return std::move(*guard_arg);
-      }
-      // New stream, new lock, maybe use try_lock_timeout
-      auto local_guard = std::unique_lock{conn_->mutex_, std::defer_lock};
-      if (!try_lock_timeout) {
-        local_guard.lock();
-      } else if (!local_guard.try_lock_for(*try_lock_timeout)) {
-        throw FailedToGetRpcStreamException();
-      }
-      return local_guard;  // RVO
-    });
+    // An upgraded stream carries the lock of the stream it replaces; a new stream waits for it.
+    auto guard = guard_arg ? std::move(*guard_arg) : std::unique_lock{conn_->mutex_};
 
     // The client has been aborted as part of shutdown. Refuse to open (or reconnect) a stream so a queued recovery
     // task, heartbeat, or commit can't revive the connection after Abort() already tore it down.
@@ -575,7 +552,8 @@ class Client {
 
     std::optional<int> timeout_ms{std::nullopt};
 
-    auto const maybe_timeout = rpc_timeouts_ms_.find(req_type_name);
+    auto const maybe_timeout =
+        std::ranges::find(rpc_timeouts_ms_, req_type_name, &std::pair<std::string_view, int>::first);
     if (maybe_timeout != rpc_timeouts_ms_.end()) {
       timeout_ms.emplace(maybe_timeout->second);
     }
@@ -636,7 +614,7 @@ class Client {
   // it is never swapped -- that is what makes a plain shared_ptr here sufficient. Reconnecting replaces
   // the socket inside the Connection, not the Connection, so mutex_ stays a fixed serialization point.
   std::shared_ptr<Connection> const conn_;
-  std::unordered_map<std::string_view, int> rpc_timeouts_ms_;
+  RpcTimeoutTable rpc_timeouts_ms_;
 };
 
 }  // namespace memgraph::rpc

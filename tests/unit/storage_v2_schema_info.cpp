@@ -17,7 +17,6 @@
 #include <filesystem>
 
 #include "dbms/constants.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "storage/v2/property_value.hpp"
@@ -65,10 +64,8 @@ class SchemaInfoTest : public testing::Test {
 
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> storage;
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage>
-                       ? StorageMode::ON_DISK_TRANSACTIONAL
-                       : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
-                                                                          : StorageMode::IN_MEMORY_ANALYTICAL)};
+  StorageMode mode{std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
+                                                                   : StorageMode::IN_MEMORY_ANALYTICAL};
 };
 
 template <typename StorageType>
@@ -95,10 +92,8 @@ class SchemaInfoTestWEdgeProp : public testing::Test {
 
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> storage;
-  StorageMode mode{std::is_same_v<StorageType, DiskStorage>
-                       ? StorageMode::ON_DISK_TRANSACTIONAL
-                       : (std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
-                                                                          : StorageMode::IN_MEMORY_ANALYTICAL)};
+  StorageMode mode{std::is_same_v<StorageType, InMemTransactional> ? StorageMode::IN_MEMORY_TRANSACTIONAL
+                                                                   : StorageMode::IN_MEMORY_ANALYTICAL};
 };
 
 using StorageTypes = ::testing::Types<InMemTransactional, InMemAnalytical>;
@@ -3213,7 +3208,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgeDeletedAndRecreatedAfterLabelChange) {
     auto out_edges = v1->OutEdges(View::NEW);
     ASSERT_TRUE(out_edges.has_value());
     ASSERT_FALSE(out_edges->edges.empty());
-    auto edge_accessor = out_edges->edges.front();
+    auto edge_accessor = out_edges->edges[0];
     ASSERT_TRUE(tx2->DeleteEdge(&edge_accessor).has_value());
 
     // Recreate the edge

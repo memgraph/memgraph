@@ -13,6 +13,7 @@
 #include <range/v3/all.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <exception>
@@ -25,17 +26,22 @@
 #include <unordered_set>
 #include <utility>
 
+#include <boost/unordered/unordered_flat_set.hpp>
+#include "absl/hash/hash.h"
 #include "ctre.hpp"
 #include "dbms/constants.hpp"
 #include "flags/experimental.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "memory/db_arena_fwd.hpp"
 #include "memory/global_memory_control.hpp"
+#include "metrics/metric_handles.hpp"
+#include "metrics/scoped_histogram_timer.hpp"
 #include "replication_coordination_glue/mode.hpp"
 #include "replication_coordination_glue/role.hpp"
 #include "requests/requests.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/common_function_signatures.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
@@ -85,6 +91,44 @@ namespace {
 // Sub-directory holding durability files superseded by a new base state. Kept in sync with the name
 // utils::GetFilesFromDir filters out, so archived files are invisible to every directory scan.
 constexpr std::string_view kOldDurabilityDir = ".old";
+
+void MarkSnapshotCurrent(metrics::DatabaseMetricHandles const &handles) {
+  handles.last_snapshot_timestamp_seconds.Set(
+      std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+// kAborted covers both a requested abort and a failed write; only the latter is a failure.
+void RecordSnapshotFailure(metrics::DatabaseMetricHandles const &handles, durability::SnapshotCreationError const error,
+                           std::atomic_bool const &abort_requested) {
+  if (error == durability::SnapshotCreationError::kNoSpaceLeft) {
+    handles.snapshot_failures_no_space.Increment();
+  } else if (!abort_requested.load(std::memory_order_acquire)) {
+    handles.snapshot_failures_write_error.Increment();
+  }
+}
+
+constexpr auto ToMetricReason(ReplicaFailureReason const reason) -> metrics::ReplicationFailureReason {
+  switch (reason) {
+    case ReplicaFailureReason::NOT_IN_SYNC:
+      return metrics::ReplicationFailureReason::NOT_IN_SYNC;
+    case ReplicaFailureReason::RPC_ERROR:
+      return metrics::ReplicationFailureReason::RPC_ERROR;
+    case ReplicaFailureReason::DIVERGED:
+      return metrics::ReplicationFailureReason::DIVERGED;
+    case ReplicaFailureReason::TIMEOUT:
+      return metrics::ReplicationFailureReason::TIMEOUT;
+  }
+  std::unreachable();
+}
+
+// Counts each replica that did not confirm the commit, and returns the error.
+auto CountReplicationFailures(metrics::ReplicationFailureCounters const &counters, ReplicationError error)
+    -> ReplicationError {
+  auto const outcome = error.transaction_committed ? metrics::ReplicationFailureOutcome::COMMITTED
+                                                   : metrics::ReplicationFailureOutcome::ABORTED;
+  for (auto const &failure : error.failures) counters.Increment(failure.name, outcome, ToMetricReason(failure.reason));
+  return error;
+}
 
 constexpr auto ActionToStorageOperation(MetadataDelta::Action const action) -> durability::StorageMetadataOperation {
   // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
@@ -330,8 +374,6 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
       global_locker_(file_retainer_.AddLocker()) {
-  MG_ASSERT(config.salient.storage_mode != StorageMode::ON_DISK_TRANSACTIONAL,
-            "Invalid storage mode sent to InMemoryStorage constructor!");
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
@@ -368,7 +410,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     // LOAD-BEARING for hot/cold RESUME: a resumed tenant is rebuilt through this ctor
     // (recover_on_startup=true), so this deny-default (false) is what prevents TTL from
     // running under the permissive struct-default in the window between the TTL scheduler
-    // starting (inside RecoverData) and on_resume_ rewiring the MAIN-only user check.
+    // starting (inside RecoverData) and the DbmsHandler applying the user check.
     // Do not move or remove this call.
     ttl_.SetUserCheck([]() -> bool { return false; });
     // Recover data
@@ -439,7 +481,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     if (info) {
       vertex_id_.store(info->next_vertex_id, std::memory_order_release);
       edge_id_.store(info->next_edge_id, std::memory_order_release);
-      timestamp_ = std::max(timestamp_, info->next_timestamp);
+      SetTimestampQuiescent(std::max(timestamp_, info->next_timestamp));
       CommitTsInfo const new_info{.ldt_ = info->last_durable_timestamp,
                                   .num_committed_txns_ = info->num_committed_txns};
       repl_storage_state_.commit_ts_info_.store(new_info, std::memory_order_release);
@@ -515,6 +557,7 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
       vertices_.run_gc();
       edges_.run_gc();
+      name_id_mapper_->RunGc();
       DrainLightEdgeGraveyard();
 
       // Auto-indexer also has a skiplist
@@ -612,10 +655,21 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
                                                     utils::ResourceLockGuard guard)
     : Accessor(storage, override_isolation_level, std::move(guard)), config_(storage->config_.salient.items) {}
 
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
+                                                    std::optional<IsolationLevel> override_isolation_level,
+                                                    LentHold hold)
+    : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
+
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)), config_(other.config_) {}
 
-InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() {
+// What may throw here is what aborting a transaction could always throw from this destructor.
+// NOLINTNEXTLINE(bugprone-exception-escape)
+InMemoryStorage::InMemoryAccessor::~InMemoryAccessor() { InMemoryAccessor::EndTransaction(); }
+
+void InMemoryStorage::InMemoryAccessor::EndTransaction() {
   if (is_transaction_active_) {
     // Sampled before Abort(), which moves commit_info into the graveyard. One CommitInfo is shared
     // by every delta a transaction writes, so publishing restamps all of them at once.
@@ -805,9 +859,11 @@ std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::CreateEdgeInterna
                             from_state,
                             to_state]() {
     CreateAndLinkDelta(&transaction_, from_vertex, Delta::RemoveOutEdgeTag(), edge_type, to_vertex, edge, from_state);
+    if (from_state == DeltaChainState::NON_SEQUENTIAL) from_vertex->set_has_uncommitted_non_sequential_deltas(true);
     from_vertex->out_edges.emplace_back(edge_type, to_vertex, edge);
 
     CreateAndLinkDelta(&transaction_, to_vertex, Delta::RemoveInEdgeTag(), edge_type, from_vertex, edge, to_state);
+    if (to_state == DeltaChainState::NON_SEQUENTIAL) to_vertex->set_has_uncommitted_non_sequential_deltas(true);
     to_vertex->in_edges.emplace_back(edge_type, from_vertex, edge);
 
     transaction_.manyDeltasCache.Invalidate(from_vertex, edge_type, EdgeDirection::OUT);
@@ -1019,6 +1075,9 @@ void InMemoryStorage::InMemoryAccessor::CheckForFastDiscardOfDeltas() {
   // while still holding engine lock and after durability + replication,
   // check if we can fast discard deltas (i.e. do not hand over to GC)
   auto *mem_storage = static_cast<InMemoryStorage *>(storage_);
+
+  // Caller MUST hold engine_lock_ (unchecked: SpinLock has no owner API). The transaction_id_ check below
+  // is what excludes a reader that began in this commit's mint-to-publish window.
   bool const no_older_transactions = mem_storage->commit_log_->OldestActive() == *commit_timestamp_;
   bool const no_newer_transactions = mem_storage->transaction_id_ == transaction_.transaction_id + 1;
   if (no_older_transactions && no_newer_transactions) [[unlikely]] {
@@ -1058,6 +1117,7 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   MG_ASSERT(!transaction_.has_serialization_error, "Unable to commit due to serialization error.");
 
   auto *mem_storage = static_cast<InMemoryStorage *>(storage_);
+  const bool narrowing = mem_storage->config_.experimental_commit_lock_narrowing;
 
   PublishIndexArming();
 
@@ -1068,6 +1128,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
     return {};
   }
+
+  metrics::ScopedHistogramTimer const commit_timer{mem_storage->metric_handles_.commit_seconds.histogram};
 
   // This is usually done by the MVCC, but it does not handle the metadata deltas
   transaction_.EnsureCommitInfoExists();
@@ -1087,7 +1149,16 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     return std::unexpected{validation_result.error()};
   }
 
+  // Serialize committers across mint->publish: (1) mint order must equal watermark publish order;
+  // (2) UniqueConstraintsViolation() must not run while another committer sits between its mint and
+  // publish, since its unpublished writes are invisible to MVCC.
+  utils::Timer const commit_lock_timer;
+  double commit_lock_wait{};
+  utils::OnScopeExit const record_commit_lock_wait{
+      [&] { mem_storage->metric_handles_.commit_lock_wait_seconds.Observe(commit_lock_wait); }};
+  auto commit_serializer = mem_storage->LockCommitMutexIfNarrowing();
   auto engine_guard = std::unique_lock{storage_->engine_lock_};
+  commit_lock_wait = commit_lock_timer.Elapsed().count();
   commit_timestamp_.emplace(mem_storage->GetCommitTimestamp());
 
   // Unique constraints violated
@@ -1102,7 +1173,7 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   // There are probably others. We not to check all of them and figure out if they are allowed and what are
   // they even doing here...
 
-  // Write transaction to WAL while holding the engine lock to make sure
+  // Write transaction to WAL under whichever lock is serialising committers here, so
   // that committed transactions are sorted by the commit timestamp in the
   // WAL files. We supply the new commit timestamp to the function so that
   // it knows what will be the final commit timestamp. The WAL must be
@@ -1117,9 +1188,26 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   DMG_ASSERT(!commit_args.replication_allowed() || durability_commit_timestamp == *commit_timestamp_,
              "on a main the durable commit timestamp must be the local one");
 
+  // Copied while engine_lock_ is still held, because a replica switches epoch under that lock alone
+  // and ReplicationEpoch::id() is a view into a string SetEpoch replaces. Reading it after the
+  // release below would race that switch and could hand the WAL a view of a freed buffer.
+  auto const epoch_id = std::string{mem_storage->repl_storage_state_.epoch_.id()};
+
+  // Release engine_lock so BEGIN need not wait on WAL + replication (commit_mutex_ still held).
+  if (narrowing) {
+    engine_guard.unlock();
+  }
+
+  // Publishing needs engine_lock_; narrowing released it above, so take it back (commit_mutex_ is still held).
+  auto const with_engine_lock = [&](auto &&publish) {
+    if (!engine_guard.owns_lock()) engine_guard.lock();
+    publish();
+    if (narrowing) engine_guard.unlock();
+  };
+
   // Specific case in which durability mode is != PERIODIC_SNAPSHOT_WITH_WAL
-  if (!mem_storage->InitializeWalFile(mem_storage->repl_storage_state_.epoch_.id())) {
-    FinalizeCommitPhase(durability_commit_timestamp, engine_guard);
+  if (!mem_storage->InitializeWalFile(epoch_id)) {
+    with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
     // No WAL file, hence no need to finalize it
     return {};
   }
@@ -1140,7 +1228,7 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
         // If SYNC and ASYNC replica executes this, commit immediately while holding the engine lock
         if (!two_phase_commit) {
           // WAL file is already finalized
-          FinalizeCommitPhase(durability_commit_timestamp, engine_guard);
+          with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
         }
       });
   if (replica_write_was_applied) {
@@ -1150,19 +1238,37 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   }
 
   auto res = commit_args.apply_if_main(
-      [&](DatabaseProtector const &protector) -> std::expected<void, StorageManipulationError> {
+      [&](DatabaseProtector const & /*protector*/) -> std::expected<void, StorageManipulationError> {
         // From this point on, only main executes this
+        // Once the commit is published, ASYNC replicas are marked behind even if the bookkeeping below throws;
+        // otherwise they would stay READY and stale until the next commit. Declared first so it runs after
+        // publish_on_unwind. committed says the WAL commit flag is durable; publish_done only says
+        // publish_on_unwind has nothing left to do, which a rolled-back transaction also claims.
+        bool committed = false;
+        bool publish_done = false;
+        utils::OnScopeExit const mark_async_on_exit{[&] {
+          if (committed) replicating_txn.MarkAsyncReplicasForRecovery();
+        }};
         // If there are no STRICT_SYNC replicas for the current txn
         if (!replicating_txn.ShouldRunTwoPC()) {
-          // WAL file is already finalized
-          FinalizeCommitPhase(durability_commit_timestamp, engine_guard);
+          // WAL file is already finalized. The steps run separately, in the order FinalizeCommitPhase gives, so
+          // committed is set before the publish: a throw inside PublishCommit after its visibility store must
+          // still mark the ASYNC replicas.
+          with_engine_lock([&] {
+            QueueSchemaUpdate(durability_commit_timestamp);
+            FinalizeWalCommitStatus();
+            committed = true;
+            PublishCommit(durability_commit_timestamp, engine_guard);
+          });
 
           auto failures = replicating_txn.CollectAllFailures();
           // update replicas' cached commit info to this txn's absolute committed-txn count
           replicating_txn.UpdateCommitTsInfo();
 
           if (!failures.empty()) {
-            return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = true}};
+            return std::unexpected{CountReplicationFailures(
+                mem_storage->metric_handles_.replication_failures,
+                ReplicationError{.failures = std::move(failures), .transaction_committed = true})};
           }
           return {};
         }
@@ -1170,30 +1276,58 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
         // If we are here, it means we are the main executing the commit and there are some STRICT_SYNC replicas in the
         // cluster.
 
+        // Skip on failed prepare: the flag must stay false so WAL recovery rolls this transaction back.
+        // Queueing runs ahead of the flag for the reason FinalizeCommitPhase gives, and this arm calls
+        // the steps separately because its publish waits on the replicas.
         if (repl_prepare_phase_ok) {
-          // All replicas voted yes, hence they want to commit the current transaction
-          FinalizeCommitPhase(durability_commit_timestamp, engine_guard);
+          QueueSchemaUpdate(durability_commit_timestamp);
+          FinalizeWalCommitStatus();
+          committed = true;
         }
-        // We need to finalize WAL file after running FinalizeCommitPhase because we update there commit value in WAL
-
+        // The WAL commit flag is durable and replicas may have committed: an exception below must still publish,
+        // otherwise ~InMemoryAccessor aborts a transaction the WAL considers committed.
+        utils::OnScopeExit const publish_on_unwind{[&] {
+          if (!committed || publish_done) return;
+          publish_done = true;
+          try {
+            with_engine_lock([&] { PublishCommit(durability_commit_timestamp, engine_guard); });
+          } catch (...) {
+            spdlog::error("Failed to publish a transaction whose WAL commit flag was already written.");
+          }
+        }};
         if (mem_storage->wal_file_) {
           mem_storage->FinalizeWalFile();
         }
-        // Send to all replicas they can finalize a transaction
-        replicating_txn.FinalizeTransaction(
-            repl_prepare_phase_ok, mem_storage->uuid(), protector, durability_commit_timestamp);
+        // MVCC publish is deferred until after this call: before STRICT_SYNC replicas ack, failover
+        // could still roll the commit back, so publishing earlier would expose a value that can vanish.
+        replicating_txn.FinalizeTransaction(repl_prepare_phase_ok, mem_storage->uuid(), durability_commit_timestamp);
 
         auto failures = replicating_txn.CollectAllFailures();
-        // update replicas' cached commit info only if the txn was actually committed
-        if (repl_prepare_phase_ok) {
-          replicating_txn.UpdateCommitTsInfo();
-        }
 
         if (!failures.empty()) {
-          // Release engine lock because we don't have to hold it anymore for abort
-          engine_guard.unlock();
+          // Reachable only with repl_prepare_phase_ok == false, since FinalizeTransaction's failures are
+          // deliberately not collected here. Claim the publish regardless: the abort below drops the commit
+          // timestamp, so a scope exit that published after it would dereference an empty optional and make
+          // visible a transaction that was just rolled back.
+          publish_done = true;
+          if (engine_guard.owns_lock()) engine_guard.unlock();
           AbortAndResetCommitTs();
-          return std::unexpected{ReplicationError{.failures = std::move(failures), .transaction_committed = false}};
+          return std::unexpected{CountReplicationFailures(
+              mem_storage->metric_handles_.replication_failures,
+              ReplicationError{.failures = std::move(failures), .transaction_committed = false})};
+        }
+
+        if (repl_prepare_phase_ok) {
+          // Publish only after replicas finalize: with engine_lock_ released a BEGIN could otherwise see a commit
+          // a failover may roll back (safe pre-narrowing only because engine_lock_ was held throughout).
+          publish_done = true;
+          with_engine_lock([&] { PublishCommit(durability_commit_timestamp, engine_guard); });
+          // After publish: main's commit_ts_info_ is bumped in PublishCommit; replica caches must not lead it.
+          replicating_txn.UpdateCommitTsInfo();
+          for (auto const &failure : replicating_txn.FinalizeFailures()) {
+            mem_storage->metric_handles_.replication_failures.Increment(
+                failure.name, metrics::ReplicationFailureOutcome::COMMITTED, ToMetricReason(failure.reason));
+          }
         }
 
         return {};
@@ -1212,7 +1346,7 @@ void InMemoryStorage::InMemoryAccessor::QueueSchemaUpdate(uint64_t const durabil
       durability_commit_timestamp,
       SchemaUpdateData(std::move(transaction_.schema_diff_),
                        std::move(transaction_.post_process_),
-                       transaction_.start_timestamp,
+                       transaction_.SchemaReconstructionBound(),
                        *commit_timestamp_,
                        mem_storage->config_.salient.items.properties_on_edges));
 }
@@ -1232,8 +1366,28 @@ void InMemoryStorage::InMemoryAccessor::PublishCommit(uint64_t const durability_
   DMG_ASSERT(engine_guard.owns_lock() && engine_guard.mutex() == &mem_storage->engine_lock_,
              "PublishCommit requires engine_lock_ held");
 
+  // The WAL and the replicas are already done, so this must not be the thing that fails.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+
+  if (mem_storage->config_.experimental_commit_lock_narrowing) {
+    auto &windows = mem_storage->commit_windows_;
+    if (mem_storage->timestamp_ > *commit_timestamp_ + 1) {
+      windows.push_back({.commit_ts = *commit_timestamp_, .end_ts = mem_storage->timestamp_});
+    }
+    if (!windows.empty()) {
+      auto const oldest_active = mem_storage->commit_log_->OldestActive();
+      while (!windows.empty() && windows.front().end_ts <= oldest_active) windows.pop_front();
+    }
+  }
+
   MG_ASSERT(transaction_.commit_info != nullptr, "Invalid database state!");
   transaction_.commit_info->timestamp.store(*commit_timestamp_, std::memory_order_release);
+  if (mem_storage->config_.experimental_commit_lock_narrowing) {
+    // Same engine_lock_ hold as the visibility store, so a later throw cannot leave the watermark behind.
+    MG_ASSERT(*commit_timestamp_ > mem_storage->last_committed_mvcc_ts_.load(std::memory_order_relaxed),
+              "watermark must strictly increase: commit mint order and publish order have diverged");
+    mem_storage->last_committed_mvcc_ts_.store(*commit_timestamp_, std::memory_order_release);
+  }
 
   // If the transaction had non-sequential deltas (or another transaction propagated
   // the flag to us), we should re-establish the `has_uncommitted_non_sequential_deltas`
@@ -1318,6 +1472,7 @@ void InMemoryStorage::InMemoryAccessor::PublishCommit(uint64_t const durability_
   if (!transaction_.text_edge_index_change_collector_.empty()) {
     transaction_.active_indices_->text_edge_->ApplyTrackedChanges(transaction_, mem_storage->name_id_mapper_.get());
   }
+
   is_transaction_active_ = false;
 }
 
@@ -1333,7 +1488,7 @@ void InMemoryStorage::InMemoryAccessor::FinalizeCommitPhase(uint64_t const durab
 
 // NOLINTNEXTLINE(google-default-arguments)
 std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor::PeriodicCommit(
-    CommitArgs commit_args) {
+    CommitArgs commit_args, std::function<void()> const &after_commit) {
   auto result = PrepareForCommitPhase(std::move(commit_args));
 
   const auto fatal_error = !result && std::visit(
@@ -1353,6 +1508,11 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     return result;
   }
 
+  if (after_commit) after_commit();
+
+  // The batch is committed and is_transaction_active_ is false until the next batch starts. A throw
+  // in between would reach Abort() with no active transaction, so nothing here may refuse memory.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
   FinalizeTransaction();
 
   auto *mem_storage = static_cast<InMemoryStorage *>(storage_);
@@ -1360,6 +1520,9 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   auto new_transaction = mem_storage->CreateTransaction(transaction_.isolation_level, transaction_.storage_mode);
   transaction_.start_timestamp = new_transaction.start_timestamp;
   transaction_.transaction_id = new_transaction.transaction_id;
+  // So the next batch sees what this one committed. With the experiment OFF snapshot_ts equals
+  // start_timestamp, so this is inert to the read path.
+  transaction_.snapshot_ts = new_transaction.snapshot_ts;
   transaction_.commit_info.reset();
   // What the batch just committed wrote has been checked and is no longer owed. Carrying it into
   // the next batch would have every later commit re-enter its vertices into constraints none of
@@ -1560,8 +1723,8 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
     // Applies each undo delta in the chain, and optionally unlinks the deltas
     // from the vertex head.
     auto process_vertex_deltas = [&](Vertex *vertex, Delta *start, bool delta_chunk_attached_to_vertex) {
-      auto remove_in_edges = absl::flat_hash_set<EdgeRef>{};
-      auto remove_out_edges = absl::flat_hash_set<EdgeRef>{};
+      auto remove_in_edges = boost::unordered_flat_set<EdgeRef, absl::Hash<EdgeRef>>{};
+      auto remove_out_edges = boost::unordered_flat_set<EdgeRef, absl::Hash<EdgeRef>>{};
 
       Delta *current = start;
       while (current != nullptr &&
@@ -1863,8 +2026,11 @@ void InMemoryStorage::ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts) {
   }
 
   for (auto &update : to_process) {
-    schema_info_.ProcessTransaction(
-        update.schema_diff, update.post_process, update.start_ts, update.local_commit_ts, update.property_on_edges);
+    schema_info_.ProcessTransaction(update.schema_diff,
+                                    update.post_process,
+                                    update.snapshot_bound,
+                                    update.local_commit_ts,
+                                    update.property_on_edges);
   }
 }
 
@@ -1911,7 +2077,7 @@ auto InMemoryStorage::InMemoryAccessor::CreateIndex(LabelId label, PropertiesPat
   auto *mem_label_property_index =
       static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
   auto updater = storage_->indices_.MakeUpdater();
-  if (!mem_label_property_index->RegisterIndex(label, properties, updater, order)) {
+  if (!mem_label_property_index->RegisterIndex(label, properties, updater, storage_->name_id_mapper_.get(), order)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
   }
   DowngradeToReadIfValid();
@@ -2914,6 +3080,7 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
   // `timestamp`) below.
   uint64_t transaction_id = 0;
   uint64_t start_timestamp = 0;
+  uint64_t snapshot_ts = 0;
   CommitTsInfo commit_ts_info;
   std::optional<PointIndexContext> point_index_context;
   ActiveIndicesPtr active_indices;
@@ -2922,6 +3089,10 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
     auto guard = std::lock_guard{engine_lock_};
     transaction_id = transaction_id_++;
     start_timestamp = timestamp_++;
+    // Capture the SI snapshot boundary under the same engine_lock hold as the mint (consistent with
+    // start_timestamp). ON: frozen to last_committed_mvcc_ts_ (< start_timestamp). OFF: == start_timestamp.
+    snapshot_ts = config_.experimental_commit_lock_narrowing ? last_committed_mvcc_ts_.load(std::memory_order_acquire)
+                                                             : start_timestamp;
     // IMPORTANT: this is retrieved while under the lock so that the index is consistant with the timestamp
     point_index_context = indices_.point_index_.CreatePointIndexContext();
     // Needed by snapshot to sync the durable and logical ts. Load ldt and num_committed_txns from the same atomic
@@ -2935,18 +3106,21 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
   auto async_index_helper = AsyncIndexHelper{config_, *active_indices, start_timestamp};
 
   DMG_ASSERT(point_index_context.has_value(), "Expected a value, even if got 0 point indexes");
-  return {transaction_id,
-          start_timestamp,
-          isolation_level,
-          storage_mode,
-          false,
-          *std::move(point_index_context),
-          std::move(active_indices),
-          std::move(active_constraints),
-          std::move(async_index_helper),
-          commit_ts_info.ldt_,
-          commit_ts_info.num_committed_txns_,
-          metric_handles_.unreleased_delta_objects};
+  auto transaction = Transaction{transaction_id,
+                                 start_timestamp,
+                                 isolation_level,
+                                 storage_mode,
+                                 *std::move(point_index_context),
+                                 std::move(active_indices),
+                                 std::move(active_constraints),
+                                 std::move(async_index_helper),
+                                 commit_ts_info.ldt_,
+                                 commit_ts_info.num_committed_txns_,
+                                 metric_handles_.unreleased_delta_objects};
+  transaction.snapshot_ts = snapshot_ts;
+  transaction.commit_lock_narrowing =
+      config_.experimental_commit_lock_narrowing && isolation_level == IsolationLevel::SNAPSHOT_ISOLATION;
+  return transaction;
 }
 
 void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
@@ -2975,7 +3149,7 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
       }
       // Anything enqueued in the gap between drain and UNIQUE can't be drained here without deadlock.
       if (!async_indexer_.IsIdle()) {
-        throw utils::BasicException(
+        throw utils::RetryableException(
             "Cannot switch to IN_MEMORY_ANALYTICAL: an async index creation task (from CREATE INDEX "
             "or ENABLE TTL) was enqueued concurrently with the storage mode change. Wait for pending "
             "index creation to finish and retry.");
@@ -3000,6 +3174,7 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
       // rejected switch has no side effect, and under engine_lock_ because GetRecoverySteps holds that
       // lock specifically to read wal_file_. Lock order main_lock_ -> engine_lock_ is respected, since
       // the UNIQUE hold above is on main_lock_.
+      // Serialized against in-flight committers by main_lock_ UNIQUE (they hold it SHARED), not commit_mutex_.
       {
         std::unique_lock const engine_guard(engine_lock_);
         if (wal_file_) {
@@ -3036,15 +3211,22 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
                                                             &snapshot_progress_,
                                                             "storage_mode_change");
       if (!snapshot_path) {
+        RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
         // Analytical writes never reached a WAL, so this snapshot is the only durable record the episode
         // will ever have. Completing the switch without it would leave the data live in memory but absent
         // from durability, and the next recovery would silently drop it. Stay analytical instead: the
         // mode, the cached ldt and every durability file are still untouched at this point, so the user
         // can fix the cause and retry. CreateSnapshot has already removed whatever partial file it wrote.
-        throw utils::BasicException(
+        constexpr std::string_view kMsg =
             "Failed to create the snapshot required to leave IN_MEMORY_ANALYTICAL. The database is still in "
-            "analytical mode and its data is unchanged; check the logs for the cause and retry.");
+            "analytical mode and its data is unchanged; check the logs for the cause and retry.";
+        // A full disk or a failed rename persists until the cause is fixed, so only the abort/IO case is retryable.
+        if (snapshot_path.error() != durability::SnapshotCreationError::kAborted) {
+          throw utils::BasicException(kMsg);
+        }
+        throw utils::RetryableException(kMsg);
       }
+      MarkSnapshotCurrent(metric_handles_);
 
       // Publish the snapshot's timestamp as the cached ldt. Analytical writes never reach
       // FinalizeCommitPhase, so without this main keeps advertising the pre-analytical ldt and a replica
@@ -3085,6 +3267,14 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
     // lock would give the one hold two owners and release it twice.
     FreeMemory(unique_accessor->ReleaseGuard(), false);
   }
+}
+
+void InMemoryStorage::SetTimestampQuiescent(uint64_t const next_timestamp) {
+  timestamp_ = next_timestamp;
+  // 0 is never a live commit ts (the first BEGIN consumes it) and is recovery's always-visible stamp,
+  // so the clamp is exact.
+  last_committed_mvcc_ts_.store(next_timestamp > kTimestampInitialId ? next_timestamp - 1 : kTimestampInitialId,
+                                std::memory_order_release);
 }
 
 void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool periodic) {
@@ -3158,7 +3348,9 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // in the second GC phase in this GC iteration or some of the following
   // ones.
 
+  // Read before commit_windows_ so a commit that publishes and finalizes in between cannot make us over-reclaim.
   uint64_t oldest_active_start_timestamp = commit_log_->OldestActive();
+  uint64_t const raw_oldest_active = oldest_active_start_timestamp;
 
   // Also consider unprocessed schema updates as a safety horizon.
   // `pending_schema_updates_` contains raw pointers to vertices (in SchemaInfoEdge.from/.to
@@ -3167,12 +3359,26 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   if (config_.salient.items.enable_schema_info) {
     std::lock_guard<std::mutex> const lock{schema_queue_mutex_};
     if (!pending_schema_updates_.empty()) {
-      // Establish earliest start time
-      uint64_t min_queued_start_ts = std::numeric_limits<uint64_t>::max();
+      // snapshot_bound is the earliest reconstruction boundary still queued: each update walks
+      // version chains down to ts < snapshot_bound, so no delta at or above that point may be unlinked.
+      uint64_t min_queued_bound = std::numeric_limits<uint64_t>::max();
       for (const auto &[commit_ts, update_data] : pending_schema_updates_) {
-        min_queued_start_ts = std::min(min_queued_start_ts, update_data.start_ts);
+        min_queued_bound = std::min(min_queued_bound, update_data.snapshot_bound);
       }
-      oldest_active_start_timestamp = std::min(min_queued_start_ts, oldest_active_start_timestamp);
+      oldest_active_start_timestamp = std::min(min_queued_bound, oldest_active_start_timestamp);
+    }
+  }
+
+  // Horizon for the unlink gate, chain trim and index/constraint sweeps. A txn that began inside the front
+  // commit window reads at that commit's ts, so the horizon must not pass it. OFF: identical to master.
+  uint64_t visibility_horizon = oldest_active_start_timestamp;
+  if (config_.experimental_commit_lock_narrowing) {
+    auto const engine_guard = std::scoped_lock{engine_lock_};
+    while (!commit_windows_.empty() && commit_windows_.front().end_ts <= raw_oldest_active) {
+      commit_windows_.pop_front();
+    }
+    if (!commit_windows_.empty() && commit_windows_.front().commit_ts < raw_oldest_active) {
+      visibility_horizon = std::min(visibility_horizon, commit_windows_.front().commit_ts);
     }
   }
 
@@ -3217,7 +3423,7 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
 
           // Track highest commit timestamp among all contributors. We can only
           // unlink when ALL contributors are inactive, so we must wait until
-          // highest_commit_ts < oldest_active_start_timestamp.
+          // highest_commit_ts < visibility_horizon.
           if (ts > highest_commit_ts) {
             highest_commit_ts = ts;
           }
@@ -3278,7 +3484,7 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
     auto const unlinkable_timestamp = linked_entry->unlinkable_timestamp_;
 
     // only process those that are no longer active
-    if (unlinkable_timestamp >= oldest_active_start_timestamp) {
+    if (unlinkable_timestamp >= visibility_horizon) {
       ++linked_entry;  // can not process, skip
       continue;        // must continue to next transaction, because committed_transactions_ was not ordered
     }
@@ -3365,6 +3571,8 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
             //            ▲
             //            │
             //  oldest_active_start_timestamp
+            // Under commit-lock narrowing the boundary used below is visibility_horizon, which may sit
+            // below oldest_active_start_timestamp (see CollectGarbage).
 
             if (prev.delta->commit_info == commit_info_ptr) {
               // The delta that is newer than this one is also a delta from this
@@ -3373,7 +3581,7 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
               break;
             }
 
-            if (prev.delta->commit_info->timestamp.load() < oldest_active_start_timestamp) {
+            if (prev.delta->commit_info->timestamp.load() < visibility_horizon) {
               if (IsDeltaNonSequential(*prev.delta)) {
                 // Non-sequential predecessor: readers follow next, so we must
                 // null it to stop traversal into freed memory. We can skip the
@@ -3534,12 +3742,12 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   if (auto token = stop_source.get_token(); !token.stop_requested()) {
     uint64_t swept = 0;
     if (index_cleanup_vertex_needed || index_cleanup_vertex_performance) {
-      swept += indices_.RemoveObsoleteVertexEntries(this, oldest_active_start_timestamp, token, sweep_arming);
+      swept += indices_.RemoveObsoleteVertexEntries(this, visibility_horizon, token, sweep_arming);
       auto *mem_unique_constraints = static_cast<InMemoryUniqueConstraints *>(constraints_.unique_constraints_.get());
-      swept += mem_unique_constraints->RemoveObsoleteEntries(this, oldest_active_start_timestamp, token, sweep_arming);
+      swept += mem_unique_constraints->RemoveObsoleteEntries(this, visibility_horizon, token, sweep_arming);
     }
     if (index_cleanup_edge_needed || index_cleanup_edge_performance) {
-      swept += indices_.RemoveObsoleteEdgeEntries(this, oldest_active_start_timestamp, token, sweep_arming);
+      swept += indices_.RemoveObsoleteEdgeEntries(this, visibility_horizon, token, sweep_arming);
     }
     metric_handles_.gc_index_sweeps.Increment(static_cast<double>(swept));
   }
@@ -3737,7 +3945,10 @@ StorageInfo InMemoryStorage::GetBaseInfo() {
 #endif
     return dir;
   };
-  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory));
+  // What this storage occupies, which the archive a migration left behind is no part of: it holds
+  // a graph nothing serves, kept only so the operator still has it.
+  static constexpr std::array kNotThisStorages{disk_migration::kArchiveDirectory};
+  info.disk_usage = utils::GetDirDiskUsage<false>(update_path(config_.durability.storage_directory), kNotThisStorages);
   if (config_.salient.items.enable_schema_info) {
     const auto &[n_vertex, n_edge] = schema_info_.Size();
     info.schema_vertex_count = n_vertex;
@@ -3803,10 +4014,8 @@ void InMemoryStorage::FinalizeWalFile() {
     wal_file_.reset();
     wal_unsynced_transactions_ = 0;
   } else {
-    // Try writing the internal buffer if possible, if not
-    // the data should be written as soon as it's possible
-    // (triggered by the new transaction commit, or some
-    // reading thread EnabledFlushing)
+    // Try writing the internal buffer if possible; if a reader has flushing disabled, the next
+    // transaction commit writes it.
     wal_file_->TryFlushing();
   }
 }
@@ -4398,7 +4607,7 @@ auto InMemoryStorage::InMemoryAccessor::HandleDurabilityAndReplicate(uint64_t du
   }
 
   // Every fused task borrows this frame (commands, streams), so if anything below throws before
-  // ShipDeltas collected them, collect them here; on the normal path this is a no-op. Declared before
+  // CollectShipResults collected them, collect them here; on the normal path this is a no-op. Declared before
   // wal_promise on purpose: during unwind the promise must be destroyed first, so tasks blocked on
   // the gate observe the broken promise and finish before this guard joins them.
   auto const collect_workers = utils::OnScopeExit{[&]() noexcept { replicating_txn.DrainShipFutures(); }};
@@ -4437,7 +4646,8 @@ auto InMemoryStorage::InMemoryAccessor::HandleDurabilityAndReplicate(uint64_t du
       commit_args.replication_allowed() ? &commit_args.database_protector() : nullptr);
 
   // The WAL write runs inline: the commit thread would otherwise only sleep on the fused futures, and
-  // it still has the just-traversed deltas hot in cache. WAL commit order follows from engine_lock_.
+  // it still has the just-traversed deltas hot in cache. WAL commit order follows from whichever lock
+  // the caller serialised on, engine_lock_ or commit_mutex_ when narrowing.
   {
     durability::WalTxnDataPos positions;
     // Append txn start delta and remember the position in the WAL file in which this delta is saved.
@@ -4476,7 +4686,7 @@ auto InMemoryStorage::InMemoryAccessor::HandleDurabilityAndReplicate(uint64_t du
   // state, which other transactions may overwrite in place the moment this transaction becomes
   // visible. A replica-side failure is contained inside its task (the replica drops to recovery):
   // main and the healthy replicas still commit, consistent with the WAL.
-  bool const replicas_ok = replicating_txn.ShipDeltas(durability_commit_timestamp, commit_args);
+  bool const replicas_ok = replicating_txn.CollectShipResults(commit_args);
 
   // Returns only the status of SYNC and STRICT_SYNC replicas.
   return replicas_ok;
@@ -4559,11 +4769,12 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                     .storage_uuid_ = storage_uuid,
                                     .last_durable_ts_ = *transaction->last_durable_ts_};
 
-    if (!force && last_snapshot_digest_ == current_digest)
+    if (!force && last_snapshot_digest_ == current_digest) {
+      MarkSnapshotCurrent(metric_handles_);
       return std::unexpected{CreateSnapshotError::NothingNewToWrite};
+    }
   }
 
-  // At the moment, the only way in which create snapshot can fail is if it got aborted
   const auto snapshot_path = durability::CreateSnapshot(this,
                                                         transaction,
                                                         recovery_.snapshot_directory_,
@@ -4578,7 +4789,16 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
                                                         &snapshot_progress_,
                                                         trigger);
   if (!snapshot_path) {
-    return std::unexpected{CreateSnapshotError::AbortSnapshot};
+    RecordSnapshotFailure(metric_handles_, snapshot_path.error(), abort_snapshot_);
+    switch (snapshot_path.error()) {
+      case durability::SnapshotCreationError::kAborted:
+        return std::unexpected{CreateSnapshotError::AbortSnapshot};
+      case durability::SnapshotCreationError::kNoSpaceLeft:
+        return std::unexpected{CreateSnapshotError::NoSpaceLeft};
+      case durability::SnapshotCreationError::kRenameFailed:
+        return std::unexpected{CreateSnapshotError::RenameFailed};
+    }
+    std::unreachable();
   }
 
   // Update digest only after the file has been created. Only in transaction because digests are used only in
@@ -4591,6 +4811,7 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
     auto snapshot_elapsed = std::chrono::duration<double>(timer.Elapsed());
     metric_handles_.snapshot_creation_latency_seconds.Observe(snapshot_elapsed.count());
   }
+  MarkSnapshotCurrent(metric_handles_);
 
   return *snapshot_path;
 }
@@ -4684,6 +4905,9 @@ std::expected<void, InMemoryStorage::RecoverSnapshotError> InMemoryStorage::Reco
   // When creating a snapshot, we first lock the snapshot, then create the accessor, so no need for the snapshot lock
   // GC could be running without the main lock, so lock it
   // Engine lock is needed because of PrepareForNewEpoch
+  // Runs straight off a query with no exclusive hold on main_lock_, so a commit can be appending to
+  // wal_file_ and the reset below would free the file under it.
+  auto commit_serializer = LockCommitMutexIfNarrowing();
   auto gc_lock = std::unique_lock{gc_lock_};
   auto engine_lock = std::unique_lock{engine_lock_};
 
@@ -4713,7 +4937,7 @@ std::expected<void, InMemoryStorage::RecoverSnapshotError> InMemoryStorage::Reco
     const auto &recovery_info = recovered_snapshot.recovery_info;
     vertex_id_.store(recovery_info.next_vertex_id, std::memory_order_release);
     edge_id_.store(recovery_info.next_edge_id, std::memory_order_release);
-    timestamp_ = std::max(timestamp_, recovery_info.next_timestamp);
+    SetTimestampQuiescent(std::max(timestamp_, recovery_info.next_timestamp));
     loaded_snapshot_uuid = recovered_snapshot.snapshot_info.uuid;
 
     auto const update_func = [new_ldt = recovered_snapshot.snapshot_info.durable_timestamp,
@@ -4909,6 +5133,8 @@ void InMemoryStorage::FreeMemory(utils::ResourceLockGuard main_guard, bool perio
 uint64_t InMemoryStorage::GetCommitTimestamp() { return timestamp_++; }
 
 void InMemoryStorage::PrepareForNewEpoch() {
+  // Committer lock order: keeps this WAL reset from racing a committer's WAL append.
+  auto commit_serializer = LockCommitMutexIfNarrowing();
   std::unique_lock engine_guard{engine_lock_};
   if (wal_file_) {
     wal_file_->FinalizeWal();
@@ -4962,6 +5188,11 @@ std::unique_ptr<Storage::Accessor> InMemoryStorage::ReadOnlyAccess(
       this, override_isolation_level, AcquireGuardOrThrow(this, StorageAccessType::READ_ONLY, timeout)});
 }
 
+std::unique_ptr<Storage::Accessor> InMemoryStorage::AccessOnHold(
+    LentHold hold, std::optional<IsolationLevel> override_isolation_level) {
+  return std::unique_ptr<InMemoryAccessor>(new InMemoryAccessor{this, override_isolation_level, hold});
+}
+
 std::unique_ptr<Storage::Accessor> InMemoryStorage::TryAccess(StorageAccessType rw_type,
                                                               std::optional<IsolationLevel> override_isolation_level) {
   utils::ResourceLockGuard guard{main_lock_, ToGuardType(rw_type), std::try_to_lock};
@@ -4980,6 +5211,10 @@ void InMemoryStorage::CreateSnapshotHandler(
           break;
         case CreateSnapshotError::AbortSnapshot:
           spdlog::warn("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
+          break;
+        case CreateSnapshotError::NoSpaceLeft:
+        case CreateSnapshotError::RenameFailed:
+          spdlog::error("snapshot failed: {}", CreateSnapshotErrorToString(maybe_error.error()));
           break;
         case CreateSnapshotError::AlreadyRunning:
         case CreateSnapshotError::NothingNewToWrite:
@@ -5003,6 +5238,10 @@ void InMemoryStorage::CreateSnapshotHandler(
       this->create_snapshot_handler("periodic");
     }
   });
+}
+
+void InMemoryStorage::RefreshSnapshotSchedule() {
+  flags::run_time::SnapshotPeriodicRefresh(snapshot_periodic_observer_);
 }
 
 EdgeInfo ExtractEdgeInfo(Vertex *from_vertex, const Edge *edge_ptr) {
@@ -5402,7 +5641,11 @@ void InMemoryStorage::Clear(std::function<void()> const &on_progress) {
   edge_id_.store(0, std::memory_order_release);
   edge_count_.store(0, std::memory_order_release);
 
-  timestamp_ = kTimestampInitialId;
+  SetTimestampQuiescent(kTimestampInitialId);
+  if (config_.experimental_commit_lock_narrowing) {
+    // Windows hold pre-rewind ids; recovery is single-threaded, so no concurrent GC or committer.
+    commit_windows_.clear();
+  }
   transaction_id_ = kTransactionInitialId;
 
   // Reset WALs

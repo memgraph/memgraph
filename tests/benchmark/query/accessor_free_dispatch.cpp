@@ -63,7 +63,6 @@ class InterpreterHarness {
   memgraph::storage::Config config_{[&] {
     memgraph::storage::Config config{};
     config.durability.storage_directory = data_directory_;
-    config.disk.main_storage_directory = config.durability.storage_directory / "disk";
     return config;
   }()};
 

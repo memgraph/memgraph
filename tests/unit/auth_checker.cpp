@@ -13,10 +13,12 @@
 #include <gtest/gtest.h>
 
 #include <span>
+#include <vector>
 
 #include "auth/exceptions.hpp"
 #include "auth/models.hpp"
-#include "disk_test_utils.hpp"
+#include "auth_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "glue/auth_checker.hpp"
 
 #include "license/license.hpp"
@@ -24,7 +26,6 @@
 #include "query/query_user.hpp"
 #include "query_plan_common.hpp"
 #include "storage/v2/config.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/view.hpp"
 
@@ -32,9 +33,7 @@
 template <typename StorageType>
 class FineGrainedAuthCheckerFixture : public testing::Test {
  protected:
-  const std::string testSuite = "auth_checker";
-
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
@@ -59,14 +58,10 @@ class FineGrainedAuthCheckerFixture : public testing::Test {
     dba.AdvanceCommand();
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(FineGrainedAuthCheckerFixture, StorageTypes);
 
 TYPED_TEST(FineGrainedAuthCheckerFixture, GrantedAllLabels) {
@@ -260,6 +255,23 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelGrantOnlyR
       this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE));
 }
 
+TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantOverridingWeakDenyNeedsNoAuthChecker) {
+  memgraph::auth::Role role{"granter"};
+  role.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
+  role.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().DenyGlobal(memgraph::auth::FineGrainedPermission::READ,
+                                                                    memgraph::auth::DenyStrength::WEAK);
+  user.fine_grained_access_handler().edge_type_permissions().DenyGlobal(memgraph::auth::FineGrainedPermission::READ,
+                                                                        memgraph::auth::DenyStrength::WEAK);
+  user.AddRole(role);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+
+  ASSERT_TRUE(auth_checker.HasUnrestrictedAccessToVertices());
+  ASSERT_TRUE(auth_checker.HasUnrestrictedAccessToEdges());
+}
+
 TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeDenyRequiresAuthChecker) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
@@ -312,7 +324,7 @@ TEST(AuthChecker, Generate) {
       empty_user->IsAuthorized({TRIGGER, DURABILITY, STORAGE_MODE}, "some_db", &memgraph::query::session_long_policy));
 
   // Add user
-  auto user = auth->AddUser("new_user");
+  auto user = AddUser(*auth.Lock(), "new_user");
   ASSERT_TRUE(user);
 
   // ~Empty user should now fail~
@@ -325,7 +337,7 @@ TEST(AuthChecker, Generate) {
 
   // Add role and new user
   auto new_role = *auth->AddRole("new_role");
-  auto new_user2 = *auth->AddUser("new_user2");
+  auto new_user2 = *AddUser(*auth.Lock(), "new_user2");
   auto role = auth_checker.GenQueryUser("anyuser", {"new_role"});
   auto user2 = auth_checker.GenQueryUser("new_user2", {});
 
@@ -633,6 +645,42 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) 
       label_ids2, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
+// A label list may name a label twice (SET n:A:A): MATCHING EXACTLY must judge the list as its label set.
+TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
+  using memgraph::auth::FineGrainedPermission;
+  using memgraph::auth::MatchingMode;
+  using memgraph::auth::PropertyPermissionType;
+  using memgraph::storage::LabelId;
+  auto const create = memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE;
+  auto const write = memgraph::query::AuthQuery::PropertyPermissionType::WRITE;
+  auto const a = this->dba.NameToLabel("A");
+  auto const b = this->dba.NameToLabel("B");
+  auto const c = this->dba.NameToLabel("C");
+  auto const p = this->dba.NameToProperty("p");
+
+  // Deny on exactly {A}: [A, A] is {A}, so the deny holds; [A, B] is another set, so the grant holds.
+  memgraph::auth::User deny_user{"deny"};
+  auto &labels = deny_user.fine_grained_access_handler().label_permissions();
+  labels.Grant({"A"}, FineGrainedPermission::CREATE);
+  labels.Deny({"A"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  auto &props = deny_user.property_access_handler().label_properties();
+  props.Grant({"A"}, "p", PropertyPermissionType::WRITE);
+  props.Deny({"A"}, "p", PropertyPermissionType::WRITE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker deny_checker{deny_user, &this->dba};
+  EXPECT_FALSE(deny_checker.Has(std::vector<LabelId>{a, a}, create));
+  EXPECT_TRUE(deny_checker.Has(std::vector<LabelId>{a, b}, create));
+  EXPECT_FALSE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, a}, p, write));
+  EXPECT_TRUE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, b}, p, write));
+
+  // Grant on exactly {B, C}: [B, B] is {B}, so the grant does not hold.
+  memgraph::auth::User grant_user{"grant"};
+  grant_user.fine_grained_access_handler().label_permissions().Grant(
+      {"B", "C"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
+  memgraph::glue::FineGrainedAuthChecker grant_checker{grant_user, &this->dba};
+  EXPECT_FALSE(grant_checker.Has(std::vector<LabelId>{b, b}, create));
+  EXPECT_TRUE(grant_checker.Has(std::vector<LabelId>{b, c}, create));
+}
+
 TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabeledVertex) {
   memgraph::auth::User user{"test"};
   user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
@@ -669,7 +717,7 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivati
   auth::SynchedAuth synched_auth(auth_dir, auth::Auth::Config{});
   memgraph::glue::AuthChecker auth_checker(&synched_auth);
 
-  auto user = *synched_auth->AddUser("test_user");
+  auto user = *AddUser(*synched_auth.Lock(), "test_user");
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Deny({"l3"}, auth::kAllLabelPermissions);
   synched_auth->SaveUser(user);
@@ -693,4 +741,161 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivati
   EXPECT_FALSE(cache.get()->Has(this->v3, memgraph::storage::View::NEW, query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
+#endif
+
+TEST(AuthChecker, DroppedPrincipalSessionIsDenied) {
+  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped"};
+  memgraph::utils::OnScopeExit clean([&]() {
+    if (std::filesystem::exists(auth_dir)) {
+      std::filesystem::remove_all(auth_dir);
+    }
+  });
+  memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
+  memgraph::glue::AuthChecker auth_checker(&auth);
+  using enum memgraph::query::AuthQuery::Privilege;
+  auto *const session_long = &memgraph::query::session_long_policy;
+  auto *const up_to_date = &memgraph::query::up_to_date_policy;
+
+  // Another user keeps access control on after the drop.
+  ASSERT_TRUE(AddUser(*auth.Lock(), "admin"));
+  auto limited = *AddUser(*auth.Lock(), "limited");
+  limited.permissions().Grant(memgraph::auth::Permission::MATCH);
+  auth->SaveUser(limited);
+  auto role = *auth->AddRole("reader");
+  role.permissions().Grant(memgraph::auth::Permission::MATCH);
+  auth->SaveRole(role);
+
+  auto keep = *auth->AddRole("keep");
+  keep.permissions().Grant(memgraph::auth::Permission::MATCH);
+  auth->SaveRole(keep);
+  auto lose = *auth->AddRole("lose");
+  lose.permissions().Grant(memgraph::auth::Permission::CREATE);
+  auth->SaveRole(lose);
+
+#ifdef MG_ENTERPRISE
+  limited.permissions().Grant(memgraph::auth::Permission::IMPERSONATE_USER);
+  limited.GrantUserImp();
+  auth->SaveUser(limited);
+  role.permissions().Grant(memgraph::auth::Permission::IMPERSONATE_USER);
+  role.GrantUserImp();
+  auth->SaveRole(role);
+#endif
+
+  auto user_session = auth_checker.GenQueryUser("limited", {});
+  auto role_session = auth_checker.GenQueryUser("sso_user", {"reader"});
+  auto partial_session = auth_checker.GenQueryUser("sso_partial", {"keep", "lose"});
+  EXPECT_TRUE(partial_session->IsAuthorized({MATCH}, "memgraph", session_long));
+  EXPECT_TRUE(partial_session->IsAuthorized({CREATE}, "memgraph", session_long));
+  EXPECT_TRUE(user_session->IsAuthorized({MATCH}, "memgraph", session_long));
+  EXPECT_FALSE(user_session->IsAuthorized({CREATE}, "memgraph", session_long));
+  EXPECT_TRUE(role_session->IsAuthorized({MATCH}, "memgraph", session_long));
+  EXPECT_FALSE(role_session->IsAuthorized({CREATE}, "memgraph", session_long));
+#ifdef MG_ENTERPRISE
+  EXPECT_TRUE(user_session->CanImpersonate("admin", session_long));
+  EXPECT_TRUE(role_session->CanImpersonate("admin", session_long));
+#endif
+
+  ASSERT_TRUE(auth->RemoveUser("limited"));
+  ASSERT_TRUE(auth->RemoveRole("reader"));
+  ASSERT_TRUE(auth->RemoveRole("lose"));
+
+  // Partial role loss: the surviving role's privilege stays, the dropped role's is gone.
+  EXPECT_TRUE(partial_session->IsAuthorized({MATCH}, "memgraph", up_to_date));
+  EXPECT_TRUE(partial_session->IsAuthorized({MATCH}, "memgraph", session_long));
+  EXPECT_FALSE(partial_session->IsAuthorized({CREATE}, "memgraph", session_long));
+
+  // Up-to-date checks see the drop and refresh the cached principal.
+  EXPECT_FALSE(user_session->IsAuthorized({TRANSACTION_MANAGEMENT}, "memgraph", up_to_date));
+  EXPECT_FALSE(role_session->IsAuthorized({TRANSACTION_MANAGEMENT}, "memgraph", up_to_date));
+
+  // Once dropped, every later check is denied.
+  for (const auto &session : {user_session, role_session}) {
+    EXPECT_FALSE(session->IsAuthorized({CREATE}, "memgraph", session_long));
+    EXPECT_FALSE(session->IsAuthorized({AUTH, DELETE}, std::nullopt, session_long));
+    EXPECT_FALSE(session->IsAuthorized({MATCH}, "memgraph", session_long));
+    EXPECT_FALSE(session->IsAuthorized({}, "memgraph", session_long));
+    EXPECT_FALSE(session->IsAuthorized({}, std::nullopt, session_long));
+    EXPECT_FALSE(session->clone()->IsAuthorized({CREATE}, "memgraph", session_long));
+#ifdef MG_ENTERPRISE
+    EXPECT_FALSE(session->CanImpersonate("admin", session_long));
+    EXPECT_FALSE(session->CanImpersonate("admin", up_to_date));
+#endif
+  }
+
+  // Re-creating a user with the same name does not revive the dropped session.
+  auto recreated = *AddUser(*auth.Lock(), "limited");
+  recreated.permissions().Grant(memgraph::auth::Permission::CREATE);
+  auth->SaveUser(recreated);
+  EXPECT_FALSE(user_session->IsAuthorized({CREATE}, "memgraph", up_to_date));
+  EXPECT_FALSE(user_session->IsAuthorized({CREATE}, "memgraph", session_long));
+
+  auto empty_session = auth_checker.GenEmptyUser();
+  EXPECT_TRUE(empty_session->IsAuthorized({CREATE}, "memgraph", session_long));
+}
+
+TEST(AuthChecker, DroppedLastUserSessionGetsAuthOffAccess) {
+  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped_last"};
+  memgraph::utils::OnScopeExit clean([&]() {
+    if (std::filesystem::exists(auth_dir)) {
+      std::filesystem::remove_all(auth_dir);
+    }
+  });
+  memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
+  memgraph::glue::AuthChecker auth_checker(&auth);
+  using enum memgraph::query::AuthQuery::Privilege;
+  auto *const session_long = &memgraph::query::session_long_policy;
+  auto *const up_to_date = &memgraph::query::up_to_date_policy;
+
+  auto solo = *AddUser(*auth.Lock(), "solo");
+  solo.permissions().Grant(memgraph::auth::Permission::MATCH);
+  auth->SaveUser(solo);
+
+  auto session = auth_checker.GenQueryUser("solo", {});
+  EXPECT_FALSE(session->IsAuthorized({CREATE}, "memgraph", up_to_date));
+
+  // No users left: access control is off, so the dropped session is no longer restricted.
+  ASSERT_TRUE(auth->RemoveUser("solo"));
+  EXPECT_TRUE(session->IsAuthorized({CREATE}, "memgraph", up_to_date));
+  EXPECT_TRUE(session->IsAuthorized({CREATE}, "memgraph", session_long));
+
+  // Access control back on: the dropped session is not revived.
+  auto recreated = *AddUser(*auth.Lock(), "solo");
+  recreated.permissions().Grant(memgraph::auth::Permission::CREATE);
+  auth->SaveUser(recreated);
+  EXPECT_FALSE(session->IsAuthorized({CREATE}, "memgraph", up_to_date));
+  EXPECT_FALSE(session->IsAuthorized({CREATE}, "memgraph", session_long));
+}
+
+#ifdef MG_ENTERPRISE
+TEST(AuthChecker, DroppedUserStillGetsFineGrainedChecker) {
+  memgraph::license::global_license_checker.EnableTesting();
+  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped_fga"};
+  memgraph::utils::OnScopeExit clean([&]() {
+    if (std::filesystem::exists(auth_dir)) {
+      std::filesystem::remove_all(auth_dir);
+    }
+  });
+  memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
+  memgraph::glue::AuthChecker auth_checker(&auth);
+
+  ASSERT_TRUE(AddUser(*auth.Lock(), "admin"));
+  auto limited = *AddUser(*auth.Lock(), "limited");
+  limited.fine_grained_access_handler().label_permissions().Grant({"visible"},
+                                                                  memgraph::auth::FineGrainedPermission::READ);
+  auth->SaveUser(limited);
+  auto session = auth_checker.GenQueryUser("limited", {});
+
+  memgraph::storage::Config config{};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+
+  ASSERT_TRUE(auth->RemoveUser("limited"));
+  EXPECT_FALSE(session->IsAuthorized(
+      {memgraph::query::AuthQuery::Privilege::MATCH}, "memgraph", &memgraph::query::up_to_date_policy));
+
+  auto checker = auth_checker.GetFineGrainedAuthChecker(*session, &dba);
+  ASSERT_NE(checker, nullptr);
+  EXPECT_TRUE(checker->NeedsFineGrainedAuthChecker());
+}
 #endif

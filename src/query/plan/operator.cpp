@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/plan/operator.hpp"
+#include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
 #include "query/relations/comparability.hpp"
@@ -18,12 +19,15 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <compare>
 #include <cstdint>
 #include <exception>
 #include <execution>
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -39,8 +43,8 @@
 #include <vector>
 
 #include <absl/base/no_destructor.h>
-#include <cppitertools/chain.hpp>
-#include <cppitertools/imap.hpp>
+#include <boost/unordered/unordered_flat_map.hpp>
+#include <boost/unordered/unordered_flat_set.hpp>
 #include "ctre.hpp"
 #include "flags/bolt.hpp"
 #include "memory/query_memory_control.hpp"
@@ -57,14 +61,17 @@
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
+#include "query/interpret/property_as_value.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
+#include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/scoped_profile.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/module.hpp"
 #include "query/trigger_context.hpp"
 #include "query/typed_value.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_iterator.hpp"
 #include "storage/v2/property_value.hpp"
@@ -538,6 +545,14 @@ void HandlePeriodicCommitError(const storage::StorageManipulationError &error) {
       error);
 }
 
+void CommitBatch(ExecutionContext &context) {
+  auto const commit_result = context.commit_batch ? context.commit_batch(context.commit_args())
+                                                  : context.db_accessor->PeriodicCommit(context.commit_args());
+  if (!commit_result) {
+    HandlePeriodicCommitError(commit_result.error());
+  }
+}
+
 // Custom equality function for a vector of typed values.
 // Used in unordered_maps in Aggregate and Distinct operators.
 struct TypedValueVectorEqual {
@@ -627,6 +642,15 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
   return dba->NameToEdgeType(edge_type_name.ValueString());
+}
+
+/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
+storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
+  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
+    return it->second;
+  const auto id = dba.NameToProperty(name);
+  interned.emplace(name, id);
+  return id;
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -2162,48 +2186,103 @@ std::vector<Symbol> ExpandVariable::ModifiedSymbols(const SymbolTable &table) co
 
 namespace {
 
-/**
- * Helper function that returns an iterable over
- * <EdgeAtom::Direction, EdgeAccessor> pairs
- * for the given params.
- *
- * @param vertex - The vertex to expand from.
- * @param direction - Expansion direction. All directions (IN, OUT, BOTH)
- *    are supported.
- * @param memory - Used to allocate the result.
- * @return See above.
- */
-auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction direction,
-                      const std::vector<storage::EdgeTypeId> &edge_types, utils::MemoryResource *memory,
-                      ExecutionContext *context) {
-  // wraps an EdgeAccessor into a pair <accessor, direction>
-  auto wrapper = [](EdgeAtom::Direction direction, auto &&edges) {
-    return iter::imap([direction](const auto &edge) { return std::make_pair(edge, direction); },
-                      std::forward<decltype(edges)>(edges));
+/// The edges one vertex was expanded to, as one range of `<edge, the direction it was found in>`:
+/// the edges coming in, then the edges going out.
+///
+/// An iterator of this refers to the range, so the range has to outlive it and stay where it is.
+class VertexExpansion {
+ public:
+  VertexExpansion() = default;
+
+  /// Both copies of a self-loop, the incoming one and the outgoing one, are the same path: a walk
+  /// over it lands back where it left whichever end it leaves by. `skip_out_self_loops` drops the
+  /// outgoing copy.
+  VertexExpansion(ExpandedEdges in, ExpandedEdges out, bool skip_out_self_loops)
+      : in_(std::move(in)), out_(std::move(out)), skip_out_self_loops_(skip_out_self_loops) {}
+
+  class Iterator {
+   public:
+    using iterator_concept = std::forward_iterator_tag;
+    using iterator_category = std::input_iterator_tag;
+    using value_type = std::pair<EdgeAccessor, EdgeAtom::Direction>;
+    using difference_type = std::ptrdiff_t;
+
+    Iterator() = default;
+
+    Iterator(VertexExpansion const *owner, std::size_t index) : owner_(owner), index_(index) {}
+
+    auto operator*() const -> value_type { return owner_->At(index_); }
+
+    Iterator &operator++() {
+      index_ = owner_->WalkedFrom(index_ + 1);
+      return *this;
+    }
+
+    Iterator operator++(int) {
+      auto copy = *this;
+      ++*this;
+      return copy;
+    }
+
+    friend bool operator==(Iterator const &lhs, Iterator const &rhs) { return lhs.index_ == rhs.index_; }
+
+   private:
+    VertexExpansion const *owner_{nullptr};
+    std::size_t index_{0};
   };
 
-  storage::View view = storage::View::OLD;
-  utils::pmr::vector<decltype(wrapper(direction, vertex.InEdges(view, edge_types).value().edges))> chain_elements(
-      memory);
+  auto begin() const -> Iterator { return Iterator{this, WalkedFrom(0)}; }
 
+  auto end() const -> Iterator { return Iterator{this, in_.size() + out_.size()}; }
+
+ private:
+  /// The direction decides which end of the relationship a walk arrives at, so which of the two
+  /// an offset lands in decides where it goes next.
+  auto At(std::size_t index) const -> std::pair<EdgeAccessor, EdgeAtom::Direction> {
+    if (index < in_.size()) return {in_[index], EdgeAtom::Direction::IN};
+    return {out_[index - in_.size()], EdgeAtom::Direction::OUT};
+  }
+
+  /// The first offset at or after `index` that the walk visits: `index` itself, unless a skipped
+  /// edge sits there. Deciding on arrival keeps every offset an offset into the edges as expanded,
+  /// and costs only the edges the walk reaches rather than a pass over all of them.
+  auto WalkedFrom(std::size_t index) const -> std::size_t {
+    if (!skip_out_self_loops_ || index < in_.size()) return index;
+    while (index - in_.size() < out_.size() && out_.IsCycleAt(index - in_.size())) ++index;
+    return index;
+  }
+
+  ExpandedEdges in_;
+  ExpandedEdges out_;
+  bool skip_out_self_loops_{false};
+};
+
+/// A depth-first walk holds an iterator per depth and reads each across many pulls, so a range
+/// that can only be passed over once would not do.
+static_assert(std::ranges::forward_range<VertexExpansion>);
+
+auto ExpandFromVertex(const VertexAccessor &vertex, EdgeAtom::Direction direction,
+                      const std::vector<storage::EdgeTypeId> &edge_types, ExecutionContext *context) {
+  storage::View view = storage::View::OLD;
+  auto in = ExpandedEdges{};
+  auto out = ExpandedEdges{};
+
+  // The incoming edges have to be read first. Both reads spend one hops budget and truncate to a
+  // prefix when it runs out, which leaves the read after a truncation empty, so reading them this
+  // way round keeps in `in` every self-loop whose outgoing copy is skipped.
   if (direction != EdgeAtom::Direction::OUT) {
     auto edges_result = UnwrapEdgesResult(vertex.InEdges(view, edge_types, &context->hops_limit));
     context->number_of_hops += edges_result.expanded_count;
-    if (!edges_result.edges.empty()) {
-      chain_elements.emplace_back(wrapper(EdgeAtom::Direction::IN, std::move(edges_result.edges)));
-    }
+    in = std::move(edges_result.edges);
   }
 
   if (direction != EdgeAtom::Direction::IN) {
     auto edges_result = UnwrapEdgesResult(vertex.OutEdges(view, edge_types, &context->hops_limit));
     context->number_of_hops += edges_result.expanded_count;
-    if (!edges_result.edges.empty()) {
-      chain_elements.emplace_back(wrapper(EdgeAtom::Direction::OUT, std::move(edges_result.edges)));
-    }
+    out = std::move(edges_result.edges);
   }
 
-  // TODO: Investigate whether itertools perform heap allocation?
-  return iter::chain.from_iterable(std::move(chain_elements));
+  return VertexExpansion{std::move(in), std::move(out), direction == EdgeAtom::Direction::BOTH};
 }
 
 }  // namespace
@@ -2268,15 +2347,11 @@ class ExpandVariableCursor : public Cursor {
   int64_t upper_bound_{-1};
   int64_t lower_bound_{-1};
 
-  // a stack of edge iterables corresponding to the level/depth of
-  // the expansion currently being Pulled
-  using ExpandEdges =
-      decltype(ExpandFromVertex(std::declval<VertexAccessor>(), EdgeAtom::Direction::IN, self_.common_.edge_types,
-                                utils::NewDeleteResource(), std::declval<ExecutionContext *>()));
-
-  utils::pmr::vector<ExpandEdges> edges_;
+  // One expansion per level of the depth being walked. A deque, because the iterators below
+  // refer into what it holds and pushing the next level on must not move that.
+  utils::pmr::deque<VertexExpansion> edges_;
   // an iterator indicating the position in the corresponding edges_ element
-  utils::pmr::vector<decltype(edges_.begin()->begin())> edges_it_;
+  utils::pmr::vector<VertexExpansion::Iterator> edges_it_;
 
   /**
    * Helper function that Pulls from the input vertex and
@@ -2316,9 +2391,7 @@ class ExpandVariableCursor : public Cursor {
       upper_bound_ = self_.upper_bound_ ? calc_bound(self_.upper_bound_) : std::numeric_limits<int64_t>::max();
 
       if (upper_bound_ > 0) {
-        auto *memory = edges_.get_allocator().resource();
-        edges_.emplace_back(
-            ExpandFromVertex(vertex, self_.common_.direction, self_.common_.edge_types, memory, &context));
+        edges_.emplace_back(ExpandFromVertex(vertex, self_.common_.direction, self_.common_.edge_types, &context));
         edges_it_.emplace_back(edges_.back().begin());
       }
 
@@ -2440,9 +2513,8 @@ class ExpandVariableCursor : public Cursor {
       // we are doing depth-first search, so place the current
       // edge's expansions onto the stack, if we should continue to expand
       if (upper_bound_ > static_cast<int64_t>(edges_.size()) && !context.hops_limit.IsLimitReached()) {
-        auto *memory = edges_.get_allocator().resource();
         edges_.emplace_back(
-            ExpandFromVertex(current_vertex, self_.common_.direction, self_.common_.edge_types, memory, &context));
+            ExpandFromVertex(current_vertex, self_.common_.direction, self_.common_.edge_types, &context));
         edges_it_.emplace_back(edges_.back().begin());
       }
 
@@ -2750,7 +2822,8 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
         input_cursor_(self_.input()->MakeCursor(mem, metric_handles)),
         processed_(mem),
         to_visit_next_(mem),
-        to_visit_current_(mem) {
+        to_visit_current_(mem),
+        expansion_(mem) {
     DMG_ASSERT(!self_.common_.existing_node,
                "Single source shortest path algorithm "
                "should not be used when `existing_node` "
@@ -2831,7 +2904,8 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
         auto out_edges_result =
             UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
         context.number_of_hops += out_edges_result.expanded_count;
-        for (const auto &edge : out_edges_result.edges) {
+        out_edges_result.edges.MaterialiseInto(expansion_);
+        for (const auto &edge : expansion_) {
           bool was_expanded = expand_pair(edge, edge.To());
           restore_frame_state_after_expansion(was_expanded);
         }
@@ -2840,7 +2914,8 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
         auto in_edges_result =
             UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
         context.number_of_hops += in_edges_result.expanded_count;
-        for (const auto &edge : in_edges_result.edges) {
+        in_edges_result.edges.MaterialiseInto(expansion_);
+        for (const auto &edge : expansion_) {
           bool was_expanded = expand_pair(edge, edge.From());
           restore_frame_state_after_expansion(was_expanded);
         }
@@ -2863,6 +2938,7 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
         to_visit_current_.clear();
         to_visit_next_.clear();
         processed_.clear();
+        ReleaseExpansion();
 
         const auto &vertex_value = frame[self_.input_symbol_];
         // it is possible that the vertex is Null due to optional matching
@@ -2942,9 +3018,17 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
     processed_.clear();
     to_visit_next_.clear();
     to_visit_current_.clear();
+    ReleaseExpansion();
   }
 
  private:
+  /// Capacity is what makes collecting free of allocation, and is only worth keeping for as long
+  /// as the walk that earned it.
+  void ReleaseExpansion() {
+    expansion_.clear();
+    expansion_.shrink_to_fit();
+  }
+
   const ExpandVariable &self_;
   const UniqueCursorPtr input_cursor_;
 
@@ -2960,6 +3044,7 @@ class SingleSourceShortestPathCursor : public query::plan::Cursor {
   // edge, vertex we have yet to visit, for current and next depth and their accumulated paths
   utils::pmr::vector<std::tuple<EdgeAccessor, VertexAccessor, std::optional<Path>>> to_visit_next_;
   utils::pmr::vector<std::tuple<EdgeAccessor, VertexAccessor, std::optional<Path>>> to_visit_current_;
+  utils::pmr::vector<EdgeAccessor> expansion_;
 };
 
 namespace {
@@ -3248,8 +3333,13 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
 
  private:
   UniqueCursorPtr Choose(Frame &frame, ExecutionContext &context) {
-    if (BoundPermitsPruning(frame, context))
+    if (BoundPermitsPruning(frame, context)) {
+      // Whatever marked this expansion owed it a filter lambda the pruning walk can check.
+      DMG_ASSERT(FilterLambdaPermitsPruning(self_, context.symbol_table),
+                 "An undirected pruning BFS may not carry a filter lambda that reads the inner "
+                 "node.");
       return MakeUniqueCursorPtr<PruningBFSCursor>(mem_, self_, mem_, metric_handles_);
+    }
     return MakeUniqueCursorPtr<ExpandVariableCursor>(mem_, self_, mem_, metric_handles_);
   }
 
@@ -3273,7 +3363,7 @@ class PruningBFSDispatchCursor : public query::plan::Cursor {
   UniqueCursorPtr chosen_;
 };
 
-void ValidateWeight(TypedValue current_weight) {
+void ValidateWeight(const TypedValue &current_weight) {
   if (current_weight.IsNull()) {
     return;
   }
@@ -3298,6 +3388,22 @@ void ValidateWeight(TypedValue current_weight) {
   }
 }
 
+/// One KSHORTEST weight. A boolean is a v3.13 filter read as a weight; a null has no place in the order.
+void ValidateKShortestWeight(const TypedValue &weight) {
+  if (weight.IsBool()) throw QueryRuntimeException("{}", EdgeAtom::kKShortestWeightFirstHint);
+  if (weight.IsNull()) {
+    throw QueryRuntimeException(
+        "The weight lambda of a KSHORTEST path expansion must not evaluate to null. Give every relationship a "
+        "weight, or filter the ones without one out. If the lambda is a filter from Memgraph 3.13 or 3.14: {}",
+        EdgeAtom::kKShortestWeightFirstHint);
+  }
+  // NaN passes the non-negative check and orders nowhere.
+  if (weight.IsDouble() && std::isnan(weight.ValueDouble())) {
+    throw QueryRuntimeException("The weight lambda of a KSHORTEST path expansion must not evaluate to NaN.");
+  }
+  ValidateWeight(weight);
+}
+
 void ValidateWeightTypes(const TypedValue &lhs, const TypedValue &rhs) {
   if ((lhs.IsNumeric() && rhs.IsNumeric()) || (lhs.IsDuration() && rhs.IsDuration())) [[likely]] {
     return;
@@ -3308,12 +3414,9 @@ void ValidateWeightTypes(const TypedValue &lhs, const TypedValue &rhs) {
       "https://memgr.ph/wsp"));
 }
 
-TypedValue CalculateNextWeight(const std::optional<memgraph::query::plan::ExpansionLambda> &weight_lambda,
-                               const TypedValue &total_weight, ExpressionEvaluator &evaluator) {
-  if (!weight_lambda) {
-    return {};
-  }
-  TypedValue current_weight = weight_lambda->expression->Accept(evaluator);
+TypedValue CalculateNextWeight(const ExpansionLambda &weight_lambda, const TypedValue &total_weight,
+                               ExpressionEvaluator &evaluator) {
+  TypedValue current_weight = weight_lambda.expression->Accept(evaluator);
   ValidateWeight(current_weight);
   if (total_weight.IsNull()) {
     return current_weight;
@@ -3321,6 +3424,41 @@ TypedValue CalculateNextWeight(const std::optional<memgraph::query::plan::Expans
   ValidateWeightTypes(current_weight, total_weight);
 
   return current_weight + total_weight;
+}
+
+/// Fine-grained access checks apply only with an enterprise license and a user to check.
+bool FineGrainedChecksActive(const ExecutionContext &context) {
+#ifdef MG_ENTERPRISE
+  return license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker != nullptr;
+#else
+  (void)context;
+  return false;
+#endif
+}
+
+/// True when the user may read `edge` and `head`, the arc's head in path order.
+bool EdgeAndEndpointReadable(const EdgeAccessor &edge, const VertexAccessor &head, const ExecutionContext &context) {
+#ifdef MG_ENTERPRISE
+  return !FineGrainedChecksActive(context) ||
+         (context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
+          context.auth_checker->Has(head, storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+#else
+  (void)edge;
+  (void)head;
+  (void)context;
+  return true;
+#endif
+}
+
+/// Binds the weight lambda's inner symbols to `edge` and `node`, then folds the lambda's value into
+/// `total_weight`. Seeding passes a null edge: nothing has been traversed yet.
+template <typename TEdge>
+TypedValue BindAndCalculateNextWeight(const ExpansionLambda &weight_lambda, TEdge &&edge, const VertexAccessor &node,
+                                      const TypedValue &total_weight, FrameWriter &frame_writer,
+                                      ExpressionEvaluator &evaluator) {
+  frame_writer.Write(weight_lambda.inner_edge_symbol, std::forward<TEdge>(edge));
+  frame_writer.Write(weight_lambda.inner_node_symbol, node);
+  return CalculateNextWeight(weight_lambda, total_weight, evaluator);
 }
 
 }  // namespace
@@ -3356,9 +3494,8 @@ class ExpandWeightedShortestPathCursor : public query::plan::Cursor {
                                                                                 const VertexAccessor &vertex,
                                                                                 const TypedValue &total_weight,
                                                                                 int64_t depth) {
-      frame_writer.Write(self_.weight_lambda_->inner_edge_symbol, edge);
-      frame_writer.Write(self_.weight_lambda_->inner_node_symbol, vertex);
-      TypedValue next_weight = CalculateNextWeight(self_.weight_lambda_, total_weight, evaluator);
+      TypedValue next_weight =
+          BindAndCalculateNextWeight(*self_.weight_lambda_, edge, vertex, total_weight, frame_writer, evaluator);
 
       std::optional<Path> curr_acc_path = std::nullopt;
       if (self_.filter_lambda_.expression) {
@@ -3408,14 +3545,7 @@ class ExpandWeightedShortestPathCursor : public query::plan::Cursor {
       if (self_.common_.direction != EdgeAtom::Direction::IN) {
         auto out_edges = UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types)).edges;
         for (const auto &edge : out_edges) {
-#ifdef MG_ENTERPRISE
-          if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-              !(context.auth_checker->Has(
-                    edge.To(), storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
-                context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ))) {
-            continue;
-          }
-#endif
+          if (!EdgeAndEndpointReadable(edge, edge.To(), context)) continue;
           expand_pair(edge, edge.To(), weight, depth);
           restore_frame_state_after_expansion();
         }
@@ -3423,14 +3553,7 @@ class ExpandWeightedShortestPathCursor : public query::plan::Cursor {
       if (self_.common_.direction != EdgeAtom::Direction::OUT) {
         auto in_edges = UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types)).edges;
         for (const auto &edge : in_edges) {
-#ifdef MG_ENTERPRISE
-          if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-              !(context.auth_checker->Has(
-                    edge.From(), storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
-                context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ))) {
-            continue;
-          }
-#endif
+          if (!EdgeAndEndpointReadable(edge, edge.From(), context)) continue;
           expand_pair(edge, edge.From(), weight, depth);
           restore_frame_state_after_expansion();
         }
@@ -3469,10 +3592,8 @@ class ExpandWeightedShortestPathCursor : public query::plan::Cursor {
               "Maximum depth in weighted shortest path expansion must be at "
               "least 1.");
 
-        frame_writer.Write(self_.weight_lambda_->inner_edge_symbol, TypedValue());
-        frame_writer.Write(self_.weight_lambda_->inner_node_symbol, vertex);
-        TypedValue current_weight =
-            CalculateNextWeight(self_.weight_lambda_, /* total_weight */ TypedValue(), evaluator);
+        TypedValue current_weight = BindAndCalculateNextWeight(
+            *self_.weight_lambda_, TypedValue(), vertex, /* total_weight */ TypedValue(), frame_writer, evaluator);
 
         // Clear existing data structures.
         previous_.clear();
@@ -3671,9 +3792,8 @@ class ExpandAllShortestPathsCursor : public query::plan::Cursor {
       auto const &next_vertex = direction == EdgeAtom::Direction::IN ? edge.From() : edge.To();
 
       // Evaluate current weight
-      frame_writer.Write(self_.weight_lambda_->inner_edge_symbol, edge);
-      frame_writer.Write(self_.weight_lambda_->inner_node_symbol, next_vertex);
-      TypedValue next_weight = CalculateNextWeight(self_.weight_lambda_, total_weight, evaluator);
+      TypedValue next_weight =
+          BindAndCalculateNextWeight(*self_.weight_lambda_, edge, next_vertex, total_weight, frame_writer, evaluator);
 
       // If filter expression exists, evaluate filter
       std::optional<Path> curr_acc_path = std::nullopt;
@@ -3751,14 +3871,7 @@ class ExpandAllShortestPathsCursor : public query::plan::Cursor {
       if (self_.common_.direction != EdgeAtom::Direction::IN) {
         auto out_edges = UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types)).edges;
         for (const auto &edge : out_edges) {
-#ifdef MG_ENTERPRISE
-          if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-              !(context.auth_checker->Has(
-                    edge.To(), storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
-                context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ))) {
-            continue;
-          }
-#endif
+          if (!EdgeAndEndpointReadable(edge, edge.To(), context)) continue;
           expand_vertex(edge, EdgeAtom::Direction::OUT, weight, depth);
           restore_frame_state_after_expansion();
         }
@@ -3766,14 +3879,7 @@ class ExpandAllShortestPathsCursor : public query::plan::Cursor {
       if (self_.common_.direction != EdgeAtom::Direction::OUT) {
         auto in_edges = UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types)).edges;
         for (const auto &edge : in_edges) {
-#ifdef MG_ENTERPRISE
-          if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-              !(context.auth_checker->Has(
-                    edge.From(), storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
-                context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ))) {
-            continue;
-          }
-#endif
+          if (!EdgeAndEndpointReadable(edge, edge.From(), context)) continue;
           expand_vertex(edge, EdgeAtom::Direction::IN, weight, depth);
           restore_frame_state_after_expansion();
         }
@@ -3939,10 +4045,12 @@ class ExpandAllShortestPathsCursor : public query::plan::Cursor {
           frame_writer.Write(self_.filter_lambda_.accumulated_path_symbol.value(), Path(*start_vertex));
         }
 
-        frame_writer.Write(self_.weight_lambda_->inner_edge_symbol, TypedValue());
-        frame_writer.Write(self_.weight_lambda_->inner_node_symbol, *start_vertex);
-        TypedValue current_weight =
-            CalculateNextWeight(self_.weight_lambda_, /* total_weight */ TypedValue(), evaluator);
+        const TypedValue current_weight = BindAndCalculateNextWeight(*self_.weight_lambda_,
+                                                                     TypedValue(),
+                                                                     *start_vertex,
+                                                                     /* total_weight */ TypedValue(),
+                                                                     frame_writer,
+                                                                     evaluator);
 
         expand_from_vertex(*start_vertex, current_weight, 0);
         cheapest_cost_[*start_vertex] = 0;
@@ -4040,7 +4148,108 @@ class ExpandAllShortestPathsCursor : public query::plan::Cursor {
   }
 };
 
+namespace {
+
+/// Exact order; null (the seed) sorts first. Double sums round, so paths within about half an ulp
+/// per hop can come out in either order.
+std::partial_ordering CostCompare(const TypedValue &lhs, const TypedValue &rhs) {
+  if (lhs.IsNull() || rhs.IsNull()) return !lhs.IsNull() <=> !rhs.IsNull();
+  ValidateWeightTypes(lhs, rhs);
+  return *relations::comparability::Compare(lhs, rhs);
+}
+
+/// Sum that only orders the search. Null is the identity (the seed; the target in the reverse tree).
+/// An Int overflow becomes a Double: no path shows this sum. See `AddServedCost`.
+TypedValue AddCost(const TypedValue &lhs, const TypedValue &rhs) {
+  if (lhs.IsNull()) return rhs;
+  if (rhs.IsNull()) return lhs;
+  ValidateWeightTypes(lhs, rhs);
+  if (lhs.IsInt() && rhs.IsInt()) {
+    int64_t sum{};
+    if (__builtin_add_overflow(lhs.ValueInt(), rhs.ValueInt(), &sum)) {
+      return TypedValue(static_cast<double>(lhs.ValueInt()) + static_cast<double>(rhs.ValueInt()));
+    }
+    return TypedValue(sum);
+  }
+  auto sum = lhs + rhs;
+  // Same-type sums of non-negative weights never drop. A Double added to an Int above 2^53 can round
+  // below the Int, and a dropping cost lets a cycle look cheaper than the path that skips it.
+  if (lhs.type() == rhs.type()) return sum;
+  if (std::is_gt(CostCompare(lhs, sum))) return lhs;
+  if (std::is_lt(CostCompare(sum, rhs))) return rhs;
+  return sum;
+}
+
+constexpr std::string_view kKShortestTotalOverflow = "The total weight of a KSHORTEST path overflows a 64-bit integer.";
+
+/// A served path's total, added weight by weight in path order. An Int sum that overflows is an error, and
+/// unlike `AddCost` nothing is promoted or held up: the total is the plain left-to-right sum. So a mixed
+/// Int/Double total above 2^53 can round below one of its own weights (Int 2^53+1 then Double 0.5 serves
+/// 2^53), and paths the search ties can then serve their totals out of order.
+TypedValue AddServedCost(const TypedValue &lhs, const TypedValue &rhs) {
+  if (lhs.IsNull()) return rhs;
+  if (rhs.IsNull()) return lhs;
+  ValidateWeightTypes(lhs, rhs);
+  if (lhs.IsInt() && rhs.IsInt()) {
+    int64_t sum{};
+    if (__builtin_add_overflow(lhs.ValueInt(), rhs.ValueInt(), &sum)) {
+      throw QueryRuntimeException("{}", kKShortestTotalOverflow);
+    }
+    return TypedValue(sum);
+  }
+  return lhs + rhs;
+}
+
+/// The served total of `hops` arcs that all weigh `weight`, as one checked multiply. It raises the
+/// error that adding the weight once per hop would raise. A Double total is `weight * hops`, which can
+/// differ by rounding from the per-arc sum the weighted spelling serves (0.1 over 6 hops: 0.6000000000000001).
+TypedValue ConstantPathCost(const TypedValue &weight, size_t hops, utils::MemoryResource *memory) {
+  const auto count = static_cast<int64_t>(hops);
+  if (weight.IsDouble()) return TypedValue(weight.ValueDouble() * static_cast<double>(count), memory);
+  int64_t product{};
+  if (weight.IsInt()) {
+    if (__builtin_mul_overflow(weight.ValueInt(), count, &product)) {
+      throw QueryRuntimeException("{}", kKShortestTotalOverflow);
+    }
+    return TypedValue(product, memory);
+  }
+  if (__builtin_mul_overflow(weight.ValueDuration().microseconds, count, &product)) {
+    throw utils::BasicException("Duration arithmetic overflows");
+  }
+  return TypedValue(utils::Duration(product), memory);
+}
+
+/// A weight body that is a literal or a parameter is one value for the whole row, so it orders paths
+/// exactly as hop count does. In the server every literal but `null` arrives as a parameter.
+bool IsConstantWeight(const ExpansionLambda &weight_lambda) {
+  return utils::Downcast<PrimitiveLiteral>(weight_lambda.expression) != nullptr ||
+         utils::Downcast<ParameterLookup>(weight_lambda.expression) != nullptr;
+}
+
+/// Hop count is the cost: the bidirectional BFS, with no per-path payload.
+struct KShortestHopCost {
+  static constexpr bool kWeighted = false;
+  /// Whether an expansion may take this arc.
+  using Verdict = bool;
+
+  struct Payload {};
+};
+
+/// A user-supplied weight lambda is the cost, ordered by `(total weight, hop count)`.
+struct KShortestWeightCost {
+  static constexpr bool kWeighted = true;
+  /// `nullopt` = blocked; otherwise the arc's weight. One memo entry covers access check, filter and weight.
+  using Verdict = std::optional<TypedValue>;
+
+  struct Payload {
+    TypedValue total;
+  };
+};
+
+}  // namespace
+
 // K-Shortest Paths Cursor using lazy-evaluated Yen's algorithm
+template <class Cost>
 class KShortestPathsCursor : public Cursor {
  public:
   KShortestPathsCursor(const ExpandVariable &self, utils::MemoryResource *mem,
@@ -4049,23 +4258,27 @@ class KShortestPathsCursor : public Cursor {
         input_cursor_(self.input_->MakeCursor(mem, metric_handles)),
         shortest_paths_(mem),
         candidate_paths_(mem),
-        found_paths_set_(mem),
         current_source_(std::nullopt),
         current_target_(std::nullopt),
         blocked_edges_(mem),
         blocked_vertices_(mem),
         in_edges_(mem),
         out_edges_(mem),
-        trie_first_child_(1, kNoChild, mem),  // node 0 is the empty root, valid from construction
-        trie_children_(mem),
-        path_gids_scratch_(mem),
+        trie_(1, TrieRoot(), mem),  // valid from construction
+        path_nodes_(mem),
         bfs_source_frontier_(mem),
         bfs_target_frontier_(mem),
         bfs_source_next_(mem),
         bfs_target_next_(mem),
         expansion_memo_(mem),
         bfs_in_edge_(mem),
-        bfs_out_edge_(mem) {}
+        bfs_out_edge_(mem),
+        reverse_dist_(mem),
+        weighted_entries_(mem),
+        weighted_pq_(mem),
+        weighted_free_(mem),
+        search_tree_(mem),
+        settled_(mem) {}
 
   bool Pull(Frame &frame, ExecutionContext &context) override {
     OOMExceptionEnabler oom_exception;
@@ -4075,37 +4288,42 @@ class KShortestPathsCursor : public Cursor {
         ExpressionEvaluator{&frame, context, storage::View::OLD, nullptr, &context.number_of_hops};
 
     // A cost switch only, not a semantic one: `ShouldExpand` agrees either way.
-    fine_grained_access_check_enabled_ = FineGrainedAccessCheckEnabled(context);
-    memoize_expansion_ = self_.filter_lambda_.expression != nullptr || fine_grained_access_check_enabled_;
+    memoize_expansion_ = self_.filter_lambda_.expression != nullptr || FineGrainedChecksActive(context);
 
-    auto push_next_path = [&](Frame &frame, ExpressionEvaluator &evaluator) {
-      PushPathToFrame(shortest_paths_[current_path_index_++], &frame, evaluator.GetMemoryResource(), context);
-      n_returned_paths_++;
+    // Advances to the next path at least `lower_bound_` long, generating more as needed. Under weights a
+    // short path can turn up late, so the bound filters at serving time.
+    auto advance_to_servable = [&] {
+      if (!current_source_.has_value()) return false;  // the target is set and reset with it
+      while (true) {
+        while (current_path_index_ < shortest_paths_.size()) {
+          if (std::cmp_greater_equal(shortest_paths_[current_path_index_].length, lower_bound_)) return true;
+          ++current_path_index_;
+        }
+        if (!ComputeNextShortestPath(current_source_.value(), current_target_.value(), frame, evaluator, context)) {
+          // Spent: a later Pull goes to the input rather than searching this row again.
+          current_source_.reset();
+          current_target_.reset();
+          return false;
+        }
+      }
     };
 
-    auto unsent_paths_count = [&]() { return shortest_paths_.size() - current_path_index_; };
+    // Guarded rather than returning early: a saturated row must still reach the input loop, where
+    // `ResetState` zeroes the count.
+    auto serve_next_path = [&] {
+      if (n_returned_paths_ >= limit_ || !advance_to_servable()) return false;
+      PushPathToFrame(shortest_paths_[current_path_index_++], frame, evaluator, context);
+      ++n_returned_paths_;
+      return true;
+    };
 
-    // Guard each serving site rather than returning early: a saturated row must still reach the
-    // input loop, where `ResetState` zeroes the count.
-    if (n_returned_paths_ < limit_) {
-      // If we have cached shortest paths, return the next one
-      if (unsent_paths_count() > 0) {
-        push_next_path(frame, evaluator);
-        return true;
-      }
-
-      // Try to compute the next shortest path for current input
-      if (current_input_initialized_ && current_source_.has_value() && current_target_.has_value() &&
-          ComputeNextShortestPath(current_source_.value(), current_target_.value(), frame, evaluator, context)) {
-        push_next_path(frame, evaluator);
-        return true;
-      }
-    }
+    if (serve_next_path()) return true;
 
     // Need to pull new input
     while (input_cursor_->Pull(frame, context)) {
       AbortCheck(context);
-      if (context.hops_limit.IsLimitReached()) return false;
+      // The limit is query-wide, so no later row can search. Operators above may still run, so release below.
+      if (context.hops_limit.IsLimitReached()) break;
 
       auto &source_tv = frame[self_.input_symbol_];
       auto &target_tv = frame[self_.common_.node_symbol];
@@ -4142,38 +4360,26 @@ class KShortestPathsCursor : public Cursor {
       if (lower_bound_ < 0) {
         throw QueryRuntimeException("Minimum depth in KSHORTEST path expansion must not be negative.");
       }
-      // Legally empty, as in BFS. Not just a shortcut: the top-up loop would otherwise enumerate
+      // Legally empty, as in BFS. Not just a shortcut: `advance_to_servable` would otherwise enumerate
       // every simple path and still serve nothing.
       if (lower_bound_ > upper_bound_) continue;
+      if constexpr (!Cost::kWeighted) EvaluateConstantWeight(evaluator);
 
       // Initialize for this new source-target pair
       current_source_ = source_vertex;
       current_target_ = target_vertex;
-      current_input_initialized_ = true;
 
       if (!InitializeKShortestPaths(source_vertex, target_vertex, frame, evaluator, context)) {
         // If no path found, continue to next input
         continue;
       }
 
-      // Handle lower bound
-      auto *last_path = &shortest_paths_.back();
-      while (last_path->edges.size() < lower_bound_) {
-        current_path_index_ = shortest_paths_.size();
-        if (!ComputeNextShortestPath(current_source_.value(), current_target_.value(), frame, evaluator, context)) {
-          break;
-        }
-        last_path = &shortest_paths_.back();
-      }
-
-      // The count was reset above and the top-up loop serves nothing, so this row is unspent.
+      // The count was reset above and nothing has been served yet, so this row is unspent.
       DMG_ASSERT(n_returned_paths_ == 0, "KSHORTEST path count must be reset before a new input row is served");
-      if (n_returned_paths_ < limit_ && unsent_paths_count() > 0) {
-        push_next_path(frame, evaluator);
-        return true;
-      }
+      if (serve_next_path()) return true;
     }
 
+    ReleasePathStorage();
     return false;
   }
 
@@ -4182,20 +4388,43 @@ class KShortestPathsCursor : public Cursor {
   void Reset() override {
     input_cursor_->Reset();
     ResetState();
-    current_input_initialized_ = false;
+    current_source_.reset();
+    current_target_.reset();
   }
 
  private:
-  struct PathInfo {
-    utils::pmr::vector<EdgeAccessor> edges;
-    size_t deviation_vertex_index;  // Index where this path deviates from parent
-
-    explicit PathInfo(utils::MemoryResource *mem) : edges(mem), deviation_vertex_index(0) {}
+  /// A found path, stored as its leaf in `trie_`.
+  struct FoundPath {
+    uint64_t leaf;
+    size_t length;
+    size_t root_length;  // of the candidate it was accepted as
   };
 
-  struct PathComparator {
-    bool operator()(const PathInfo &a, const PathInfo &b) const {
-      return a.edges.size() > b.edges.size();  // Reversed: the heap serves the shortest path first
+  /// A found path's first `root_length` edges - the trie node `root` - followed by a spur search's result.
+  struct Candidate {
+    uint64_t root;
+    size_t root_length;
+    utils::pmr::vector<EdgeAccessor> spur;
+    [[no_unique_address]] Cost::Payload cost;
+
+    size_t length() const { return root_length + spur.size(); }
+  };
+
+  /// One inner search's result.
+  struct SpurPath {
+    utils::pmr::vector<EdgeAccessor> edges;
+    [[no_unique_address]] Cost::Payload cost;
+
+    explicit SpurPath(utils::MemoryResource *mem) : edges(mem) {}
+  };
+
+  struct CandidateComparator {
+    bool operator()(const Candidate &a, const Candidate &b) const {
+      if constexpr (Cost::kWeighted) {
+        // Reversed, as below: the heap serves the cheapest path, and the shortest of those.
+        if (const auto order = CostCompare(a.cost.total, b.cost.total); std::is_neq(order)) return std::is_gt(order);
+      }
+      return a.length() > b.length();  // Reversed: the heap serves the shortest path first
     }
   };
 
@@ -4203,29 +4432,17 @@ class KShortestPathsCursor : public Cursor {
     size_t operator()(const VertexAccessor &vertex) const { return std::hash<storage::Gid>{}(vertex.Gid()); }
   };
 
-  struct PathGidsHash {
-    size_t operator()(const utils::pmr::vector<storage::Gid> &path_gids) const {
-      size_t hash = 0;
-      for (const auto &gid : path_gids) {
-        hash = utils::HashCombine<size_t, storage::Gid>{}(hash, gid);
-      }
-      return hash;
-    }
-  };
-
-  // The pass is in the key because the two halves of the search check opposite endpoints of an edge.
+  // One verdict per arc, whichever pass reaches it.
   struct ExpansionKey {
     storage::Gid edge;
-    storage::Gid node;
-    bool backward;
+    storage::Gid head;
 
     friend bool operator==(const ExpansionKey &, const ExpansionKey &) = default;
   };
 
   struct ExpansionKeyHash {
     size_t operator()(const ExpansionKey &key) const {
-      return utils::HashCombine<size_t, bool>{}(utils::HashCombine<storage::Gid, storage::Gid>{}(key.edge, key.node),
-                                                key.backward);
+      return utils::HashCombine<storage::Gid, storage::Gid>{}(key.edge, key.head);
     }
   };
 
@@ -4237,46 +4454,58 @@ class KShortestPathsCursor : public Cursor {
   int64_t n_returned_paths_{0};
 
   // State for K-shortest paths algorithm
-  utils::pmr::vector<PathInfo> shortest_paths_;
+  utils::pmr::vector<FoundPath> shortest_paths_;
   // A heap by hand, not a `priority_queue`: its `top()` is const, so serving a candidate copies it.
-  utils::pmr::vector<PathInfo> candidate_paths_;
-  utils::pmr::unordered_set<utils::pmr::vector<storage::Gid>, PathGidsHash> found_paths_set_;
+  utils::pmr::vector<Candidate> candidate_paths_;
   size_t current_path_index_ = 0;
 
   // Re-entrant state
-  bool current_input_initialized_ = false;
   std::optional<VertexAccessor> current_source_;
   std::optional<VertexAccessor> current_target_;
 
   // The inner search skips these. Blocked edges are rebuilt for every deviation; blocked vertices
-  // are the root walked so far, so they only accumulate down the base path. There are no weights:
-  // `PathComparator` orders by hop count.
-  utils::pmr::unordered_set<storage::Gid> blocked_edges_;
-  utils::pmr::unordered_set<storage::Gid> blocked_vertices_;
-  // Raw storage adjacency, kept across input rows (unlike `expansion_memo_`) so Yen's repeated inner
-  // searches don't re-fetch. Must stay unfiltered: a lambda reading an outer-row value would make
-  // post-filter results wrong. Copied into an arena vector because `EdgeVertexAccessorResult` is not
-  // allocator-aware and would escape this query's memory accounting.
-  // Pre-existing gap: a cursor can outlive its command epoch, so the cache can go stale.
+  // are the root walked so far, so they only accumulate down the base path.
+  using GidSet = boost::unordered_flat_set<storage::Gid, std::hash<storage::Gid>, std::equal_to<>,
+                                           std::pmr::polymorphic_allocator<storage::Gid>>;
+  GidSet blocked_edges_;
+  GidSet blocked_vertices_;
+  // Raw storage adjacency, kept across input rows so Yen's repeated inner searches don't re-fetch.
+  // Must stay unfiltered: a lambda reading an outer-row value would make post-filter results wrong.
+  // Copied into an arena vector because what the expansion hands back is not allocator-aware and
+  // would escape this query's memory accounting. A cursor can outlive its command epoch, so the
+  // cache can go stale.
   using CachedEdges = utils::pmr::vector<EdgeAccessor>;
   utils::pmr::unordered_map<VertexAccessor, CachedEdges, VertexAccessorHash> in_edges_;
   utils::pmr::unordered_map<VertexAccessor, CachedEdges, VertexAccessorHash> out_edges_;
 
-  // Trie of the found paths' edges: a root prefix's children are exactly the edges a deviation
-  // there must block. Children form an intrusive sibling list, so a node holds no container.
-  static constexpr uint64_t kNoChild = std::numeric_limits<uint64_t>::max();
+  // Trie of the found paths' edges, the only copy of them: a root prefix's children are exactly
+  // the edges a deviation there must block. Children form an intrusive sibling list, so a node
+  // holds no container.
+  static constexpr uint64_t kNoNode = std::numeric_limits<uint64_t>::max();
 
-  struct TrieChild {
-    storage::Gid edge;
-    uint64_t node;
+  struct TrieNode {
+    std::optional<EdgeAccessor> edge;  // empty at the root
+    // Cached so the sibling scan does not read through the accessor.
+    storage::Gid edge_gid;
+    uint64_t parent;
+    uint64_t first_child;
     uint64_t next_sibling;
   };
 
-  utils::pmr::vector<uint64_t> trie_first_child_;
-  utils::pmr::vector<TrieChild> trie_children_;
+  /// Node 0 of `trie_`: the empty root every path starts from.
+  static TrieNode TrieRoot() {
+    return {.edge = std::nullopt,
+            .edge_gid = storage::kInvalidGid,
+            .parent = kNoNode,
+            .first_child = kNoNode,
+            .next_sibling = kNoNode};
+  }
 
-  // Probe buffer for `found_paths_set_`.
-  utils::pmr::vector<storage::Gid> path_gids_scratch_;
+  utils::pmr::vector<TrieNode> trie_;
+  // Scratch: the base path's trie nodes, root to leaf, filled by `CollectPathNodes`.
+  utils::pmr::vector<uint64_t> path_nodes_;
+  // The leaf `path_nodes_` holds, so serving a path and then deviating from it walks the trie once.
+  uint64_t path_nodes_leaf_ = kNoNode;
 
   // The inner search's scratch, reused across the searches Yen's runs for one input row instead
   // of being rebuilt per call. This saves the allocation and the regrowth; it does not fix a leak,
@@ -4288,120 +4517,184 @@ class KShortestPathsCursor : public Cursor {
   utils::pmr::vector<VertexAccessor> bfs_source_next_;
   utils::pmr::vector<VertexAccessor> bfs_target_next_;
 
-  // Memoised `access check && filter lambda` verdicts. Sound across Yen's inner searches because the
-  // blocked sets - the only per-deviation inputs - are checked outside the memo.
-  utils::pmr::unordered_map<ExpansionKey, bool, ExpansionKeyHash> expansion_memo_;
+  // Memoised access-check and filter verdicts, plus the weight under weights. The blocked sets are
+  // checked outside, so a verdict holds across Yen's inner searches.
+  utils::pmr::unordered_map<ExpansionKey, typename Cost::Verdict, ExpansionKeyHash> expansion_memo_;
   bool memoize_expansion_{false};
-  bool fine_grained_access_check_enabled_{false};
+  // Hop-count mode under a constant weight lambda: the query's constant, once the first searched row read it.
+  std::optional<TypedValue> constant_weight_;
 
   // Bidirectional search state
-  using VertexEdgeMapT = utils::pmr::unordered_map<VertexAccessor, std::optional<EdgeAccessor>>;
+  using VertexEdgeMapT = boost::unordered_flat_map<
+      VertexAccessor, std::optional<EdgeAccessor>, std::hash<VertexAccessor>, std::equal_to<>,
+      std::pmr::polymorphic_allocator<std::pair<const VertexAccessor, std::optional<EdgeAccessor>>>>;
   VertexEdgeMapT bfs_in_edge_;
   VertexEdgeMapT bfs_out_edge_;
+
+  // --- weighted mode only; empty containers under hop count -------------------------------------
+
+  /// One entry of the A* frontier. `priority` is `cost + h(vertex)`; ties break on `depth` so a walk
+  /// that revisits a vertex over zero-weight edges always loses to the walk that does not.
+  struct WeightedQueueEntry {
+    TypedValue priority;
+    TypedValue cost;
+    int64_t depth;
+    VertexAccessor vertex;
+    std::optional<EdgeAccessor> in_edge;
+    int64_t parent;  // index into `search_tree_`, -1 at the search's own root
+  };
+
+  struct WeightedQueueComparator {
+    // Reversed, like `CandidateComparator`: the heap serves its maximum, and the cheapest entry has
+    // to come out first.
+    bool operator()(const WeightedQueueEntry &lhs, const WeightedQueueEntry &rhs) const {
+      if (const auto order = CostCompare(lhs.priority, rhs.priority); std::is_neq(order)) return std::is_gt(order);
+      return lhs.depth > rhs.depth;
+    }
+  };
+
+  /// A settled state's edge in and its parent state, so a found path reads straight back off the
+  /// search's own tree rather than out of a state-keyed predecessor map.
+  struct SearchTreeNode {
+    std::optional<EdgeAccessor> in_edge;
+    int64_t parent;
+  };
+
+  /// `dist(v, target)` on this row's filtered graph, blocked sets ignored: the A* heuristic.
+  /// A vertex missing from it cannot reach the target.
+  utils::pmr::unordered_map<VertexAccessor, TypedValue, VertexAccessorHash> reverse_dist_;
+
+  // The frontier: entries stay put, and the heap orders their indices, so a sift moves an index, not
+  // two `TypedValue`s. A popped entry's slot is reused, so the entries never outnumber the peak
+  // frontier.
+  utils::pmr::vector<WeightedQueueEntry> weighted_entries_;
+  utils::pmr::vector<size_t> weighted_pq_;
+  utils::pmr::vector<size_t> weighted_free_;
+
+  struct WeightedIndexComparator {
+    const utils::pmr::vector<WeightedQueueEntry> *entries;
+
+    bool operator()(size_t l, size_t r) const { return WeightedQueueComparator{}((*entries)[l], (*entries)[r]); }
+  };
+
+  void PushWeighted(WeightedQueueEntry &&entry) {
+    size_t slot = 0;
+    if (weighted_free_.empty()) {
+      slot = weighted_entries_.size();
+      weighted_entries_.push_back(std::move(entry));
+    } else {
+      slot = weighted_free_.back();
+      weighted_free_.pop_back();
+      weighted_entries_[slot] = std::move(entry);
+    }
+    weighted_pq_.push_back(slot);
+    std::push_heap(weighted_pq_.begin(), weighted_pq_.end(), WeightedIndexComparator{&weighted_entries_});
+  }
+
+  WeightedQueueEntry PopWeighted() {
+    std::pop_heap(weighted_pq_.begin(), weighted_pq_.end(), WeightedIndexComparator{&weighted_entries_});
+    const size_t slot = weighted_pq_.back();
+    // NOLINTNEXTLINE(misc-const-correctness)
+    WeightedQueueEntry entry = std::move(weighted_entries_[slot]);
+    weighted_pq_.pop_back();
+    weighted_free_.push_back(slot);
+    return entry;
+  }
+
+  utils::pmr::vector<SearchTreeNode> search_tree_;
+
+  /// Per vertex, the settled `(depth, cost)` pairs no other one dominates: a Pareto front under a hop
+  /// cap, a single pair without one.
+  using DepthCosts = utils::pmr::vector<std::pair<int64_t, TypedValue>>;
+  utils::pmr::unordered_map<VertexAccessor, DepthCosts, VertexAccessorHash> settled_;
 
   bool InitializeKShortestPaths(const VertexAccessor &source, const VertexAccessor &target, Frame &frame,
                                 ExpressionEvaluator &evaluator, ExecutionContext &context) {
     ResetState();
 
+    if constexpr (Cost::kWeighted) BuildReverseTree(target, frame, evaluator, context);
+
     // Seeds Yen's with the shortest path; the rest are deviations from it.
-    auto shortest_path = ComputeShortestPath(source, target, upper_bound_, frame, evaluator, context);
-    if (!shortest_path.edges.empty()) {
-      // Recorded before it is reachable as a base path: `ComputeNextShortestPath` walks
-      // `shortest_paths_.back()` down the trie and asserts the walk cannot miss.
-      AddPathToFoundSet(shortest_path);
-      shortest_paths_.emplace_back(std::move(shortest_path));
-      return true;
-    }
-    return false;
+    auto shortest_path = ComputeShortestPath(source, target, upper_bound_, TypedValue(), frame, evaluator, context);
+    if (shortest_path.edges.empty()) return false;
+    return AcceptCandidate(Candidate{.root = 0, .root_length = 0, .spur = std::move(shortest_path.edges), .cost = {}});
   }
 
   bool ComputeNextShortestPath(const VertexAccessor &source, const VertexAccessor &target, Frame &frame,
                                ExpressionEvaluator &evaluator, ExecutionContext &context) {
     if (shortest_paths_.empty()) return false;
 
-    // Scoped so the reference cannot outlive the loop. Nothing in it appends to
-    // `shortest_paths_`; the scope means that does not have to be re-checked.
-    {
-      const auto &base_path = shortest_paths_.back();
+    CollectPathNodes(shortest_paths_.back().leaf);
+    // Lawler: the deviation range starts at the root this path was generated from.
+    const size_t first_deviation = shortest_paths_.back().root_length;
 
-      // Lawler: start where this path left its parent, not at 0. Its first `first_deviation` edges
-      // are the deviation root it was generated from, and every edge of that root was already a
-      // trie child, so accepting this path can only have added children at `first_deviation` or
-      // deeper - exactly the range below. It has to be the root rather than the parent's prefix,
-      // because one path can be generated at two depths and only the copy popped first sets the
-      // index.
-      const size_t first_deviation = base_path.deviation_vertex_index;
+    blocked_vertices_.clear();
+    VertexAccessor deviation_vertex = source;
+    // The root prefix's cost; a candidate costs this plus its spur. Weighted mode only.
+    // NOLINTNEXTLINE(misc-const-correctness)
+    TypedValue root_weight;
 
-      blocked_vertices_.clear();
-      VertexAccessor deviation_vertex = source;
-      // The base path is itself a found path, so this walk never falls off the trie.
-      uint64_t trie_node = 0;
-
-      for (size_t i = 0UZ; i < base_path.edges.size(); ++i) {
-        if (i >= first_deviation) {
-          blocked_edges_.clear();
-          for (uint64_t c = trie_first_child_[trie_node]; c != kNoChild; c = trie_children_[c].next_sibling) {
-            blocked_edges_.insert(trie_children_[c].edge);
-          }
-          GenerateCandidatesFromDeviation(target, base_path, i, deviation_vertex, frame, evaluator, context);
+    for (size_t i = 0UZ; i + 1 < path_nodes_.size(); ++i) {
+      const uint64_t root = path_nodes_[i];
+      if (i >= first_deviation) {
+        blocked_edges_.clear();
+        for (uint64_t c = trie_[root].first_child; c != kNoNode; c = trie_[c].next_sibling) {
+          blocked_edges_.insert(trie_[c].edge_gid);
         }
-
-        blocked_vertices_.insert(deviation_vertex.Gid());
-        const auto &edge = base_path.edges[i];
-        deviation_vertex = (edge.From() == deviation_vertex) ? edge.To() : edge.From();
-        trie_node = TrieDescend(trie_node, edge.Gid());
-        // Checked in release too: a miss is `kNoChild`, and the next iteration would index the
-        // child array with it.
-        MG_ASSERT(trie_node != kNoChild, "the base path must be in the trie of found paths");
+        GenerateCandidatesFromDeviation(target, root, i, deviation_vertex, root_weight, frame, evaluator, context);
       }
+
+      blocked_vertices_.insert(deviation_vertex.Gid());
+      const auto &edge = *trie_[path_nodes_[i + 1]].edge;
+      const VertexAccessor next_vertex = (edge.From() == deviation_vertex) ? edge.To() : edge.From();
+      if constexpr (Cost::kWeighted) {
+        root_weight = AddCost(root_weight, EdgeWeight(edge, next_vertex, frame, evaluator, context));
+      }
+      deviation_vertex = next_vertex;
     }
+
+    // A spur search the hops limit cut short may have missed a shorter candidate, so the best one left is not
+    // necessarily the next path. The paths already served stay a prefix of the k shortest.
+    if (context.hops_limit.IsLimitReached()) return false;
 
     // Find the best candidate path
     while (!candidate_paths_.empty()) {
-      std::ranges::pop_heap(candidate_paths_, PathComparator{});
-      // `const` here would bind the `std::move` below to the copy constructor rather than the
-      // move, which is the copy this operator exists to avoid. The check cannot see that through
-      // a pmr container's allocator-aware construction.
-      // NOLINTNEXTLINE(misc-const-correctness)
-      PathInfo candidate = std::move(candidate_paths_.back());
+      std::ranges::pop_heap(candidate_paths_, CandidateComparator{});
+      // `AcceptCandidate` writes only the trie and the found paths, so `back()` stays valid through it.
+      const auto &candidate = candidate_paths_.back();
+      // Every search is capped at the hops left over, so no candidate is longer than the bound.
+      DMG_ASSERT(std::cmp_less_equal(candidate.length(), upper_bound_), "a KSHORTEST candidate exceeds the hop bound");
+      const bool accepted = AcceptCandidate(candidate);
       candidate_paths_.pop_back();
-      // Handle upper bound
-      if (candidate.edges.size() > upper_bound_) {
-        // Next path is too long, stop generating candidates
-        return false;
-      }
-      if (!IsPathInFoundSet(candidate)) {
-        AddPathToFoundSet(candidate);
-        shortest_paths_.emplace_back(std::move(candidate));
-        return true;
-      }
+      if (accepted) return true;
     }
     return false;
   }
 
-  void GenerateCandidatesFromDeviation(const VertexAccessor &target, const PathInfo &base_path, size_t deviation_index,
-                                       const VertexAccessor &deviation_vertex, Frame &frame,
-                                       ExpressionEvaluator &evaluator, ExecutionContext &context) {
-    // The candidate's total is `deviation_index + spur_len`, so the spur gets what's left of it.
-    auto spur_path = ComputeShortestPath(
-        deviation_vertex, target, upper_bound_ - static_cast<int64_t>(deviation_index), frame, evaluator, context);
+  void GenerateCandidatesFromDeviation(const VertexAccessor &target, uint64_t root, size_t deviation_index,
+                                       const VertexAccessor &deviation_vertex, const TypedValue &root_weight,
+                                       Frame &frame, ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    // The spur gets the hops the root leaves. Under weights it starts at the root's cost, so the total
+    // is the path's weights summed left to right.
+    auto spur_path = ComputeShortestPath(deviation_vertex,
+                                         target,
+                                         upper_bound_ - static_cast<int64_t>(deviation_index),
+                                         root_weight,
+                                         frame,
+                                         evaluator,
+                                         context);
 
     if (spur_path.edges.empty()) return;
 
-    // Reserved because the final size is known: one allocation instead of a realloc chain.
-    PathInfo candidate_path(evaluator.GetMemoryResource());
-    candidate_path.edges.reserve(deviation_index + spur_path.edges.size());
-    candidate_path.edges.assign(base_path.edges.begin(),
-                                base_path.edges.begin() + static_cast<std::ptrdiff_t>(deviation_index));
-    candidate_path.edges.insert(candidate_path.edges.end(), spur_path.edges.begin(), spur_path.edges.end());
-    candidate_path.deviation_vertex_index = deviation_index;
+    Candidate candidate{.root = root, .root_length = deviation_index, .spur = std::move(spur_path.edges), .cost = {}};
+    if constexpr (Cost::kWeighted) candidate.cost.total = std::move(spur_path.cost.total);
 
-    candidate_paths_.push_back(std::move(candidate_path));
-    std::ranges::push_heap(candidate_paths_, PathComparator{});
+    candidate_paths_.push_back(std::move(candidate));
+    std::ranges::push_heap(candidate_paths_, CandidateComparator{});
   }
 
-  PathInfo ReconstructPath(const VertexAccessor &midpoint, utils::MemoryResource *memory) const {
-    PathInfo out(memory);
+  SpurPath ReconstructPath(const VertexAccessor &midpoint, utils::MemoryResource *memory) const {
+    SpurPath out(memory);
     auto &result = out.edges;
     VertexAccessor current = midpoint;
 
@@ -4436,34 +4729,8 @@ class KShortestPathsCursor : public Cursor {
     return out;
   }
 
-  static constexpr bool kTo = true;
-  static constexpr bool kFrom = !kTo;
   static constexpr bool kBackward = true;
   static constexpr bool kForward = !kBackward;
-
-  static bool FineGrainedAccessCheckEnabled(const ExecutionContext &context) {
-#ifdef MG_ENTERPRISE
-    return license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker != nullptr;
-#else
-    (void)context;
-    return false;
-#endif
-  }
-
-  template <bool To>
-  static bool FineGrainedAccessCheck(const EdgeAccessor &edge, ExecutionContext &context) {
-#ifdef MG_ENTERPRISE
-    return (!license::global_license_checker.IsEnterpriseValidFast() || !context.auth_checker ||
-            (context.auth_checker->Has(edge, memgraph::query::AuthQuery::FineGrainedPrivilege::READ) &&
-             context.auth_checker->Has(To == kTo ? edge.To() : edge.From(),
-                                       storage::View::OLD,
-                                       memgraph::query::AuthQuery::FineGrainedPrivilege::READ)));
-#else
-    (void)edge;
-    (void)context;
-    return true;
-#endif
-  }
 
   bool EvaluateFilterLambda(const EdgeAccessor &edge, const VertexAccessor &vertex, Frame &frame,
                             ExpressionEvaluator &evaluator, ExecutionContext &context) {
@@ -4480,26 +4747,41 @@ class KShortestPathsCursor : public Cursor {
     throw QueryRuntimeException("Expansion condition must evaluate to boolean or null");
   }
 
-  /// `Backward` marks the target-side pass, where the lambda binds the vertex we expand *from*, not
-  /// the one we reach - that asymmetry makes the search test the pairs a forward walk would.
-  template <bool To, bool Backward>
-  bool ShouldExpand(const EdgeAccessor &edge, const VertexAccessor &expand_from, const VertexEdgeMapT &reached,
-                    Frame &frame, ExpressionEvaluator &evaluator, ExecutionContext &context) {
-    const VertexAccessor next = To == kTo ? edge.To() : edge.From();
+  /// Access check first: an edge the user cannot read must never make a lambda run on it.
+  bool ArcAllowed(const EdgeAccessor &edge, const VertexAccessor &head, Frame &frame, ExpressionEvaluator &evaluator,
+                  ExecutionContext &context) {
+    return EdgeAndEndpointReadable(edge, head, context) && EvaluateFilterLambda(edge, head, frame, evaluator, context);
+  }
+
+  /// A constant weight is one value for the whole query, so it is read and checked once, at the first
+  /// row that reaches the search, edge or no edge. The weighted search checks each arc it weighs
+  /// instead, so on a row with no path it can give no row where this raises. Without a declared total
+  /// nothing is summed, so a constant whose sum would overflow is not refused; the order is hop count
+  /// either way.
+  void EvaluateConstantWeight(ExpressionEvaluator &evaluator)
+    requires(!Cost::kWeighted)
+  {
+    if (!self_.weight_lambda_ || constant_weight_) return;
+    auto weight = self_.weight_lambda_->expression->Accept(evaluator);
+    ValidateKShortestWeight(weight);
+    constant_weight_.emplace(std::move(weight));
+  }
+
+  /// The access check and the lambda take the arc's head in path order: the vertex we reach on the source-side
+  /// pass, the vertex we expand *from* on the target-side (`Backward`) pass. So both passes test the pairs a
+  /// forward walk would, and an arc's verdict does not depend on which pass reaches it.
+  template <bool Backward>
+  bool ShouldExpand(const EdgeAccessor &edge, const VertexAccessor &next, const VertexAccessor &expand_from,
+                    const VertexEdgeMapT &reached, Frame &frame, ExpressionEvaluator &evaluator,
+                    ExecutionContext &context) {
     if (blocked_edges_.contains(edge.Gid()) || blocked_vertices_.contains(next.Gid()) || reached.contains(next))
       return false;
 
-    const VertexAccessor &inner_node = Backward ? expand_from : next;
-    // Access check first: an edge the user cannot read must never make the lambda run on it.
-    auto verdict = [&] {
-      return FineGrainedAccessCheck<To>(edge, context) &&
-             EvaluateFilterLambda(edge, inner_node, frame, evaluator, context);
-    };
+    const VertexAccessor &head = Backward ? expand_from : next;
+    auto verdict = [&] { return ArcAllowed(edge, head, frame, evaluator, context); };
     if (!memoize_expansion_) return verdict();
 
-    // With access checks off the verdict depends only on `(edge, inner_node)`, so the two agree.
-    const ExpansionKey key{
-        .edge = edge.Gid(), .node = inner_node.Gid(), .backward = Backward && fine_grained_access_check_enabled_};
+    const ExpansionKey key{.edge = edge.Gid(), .head = head.Gid()};
     if (const auto it = expansion_memo_.find(key); it != expansion_memo_.end()) return it->second;
 
     const bool allowed = verdict();
@@ -4507,9 +4789,41 @@ class KShortestPathsCursor : public Cursor {
     return allowed;
   }
 
-  PathInfo ComputeShortestPath(const VertexAccessor &source, const VertexAccessor &target, int64_t upper_bound,
-                               Frame &frame, ExpressionEvaluator &evaluator, ExecutionContext &context) {
-    if (source == target) return PathInfo(evaluator.GetMemoryResource());
+  /// This vertex's out-edges, fetched and cached on the first ask. Both searches go through here, so
+  /// the hop accounting and the `hops_limit` charge are paid once per vertex for this cursor.
+  const CachedEdges &OutEdgesOf(const VertexAccessor &vertex, ExecutionContext &context) {
+    if (const auto it = out_edges_.find(vertex); it != out_edges_.end()) return it->second;
+    auto fetched =
+        UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
+    context.number_of_hops += fetched.expanded_count;
+    return out_edges_
+        .emplace(vertex, CachedEdges(fetched.edges.begin(), fetched.edges.end(), out_edges_.get_allocator().resource()))
+        .first->second;
+  }
+
+  /// This vertex's in-edges; see `OutEdgesOf`.
+  const CachedEdges &InEdgesOf(const VertexAccessor &vertex, ExecutionContext &context) {
+    if (const auto it = in_edges_.find(vertex); it != in_edges_.end()) return it->second;
+    auto fetched = UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
+    context.number_of_hops += fetched.expanded_count;
+    return in_edges_
+        .emplace(vertex, CachedEdges(fetched.edges.begin(), fetched.edges.end(), in_edges_.get_allocator().resource()))
+        .first->second;
+  }
+
+  SpurPath ComputeShortestPath(const VertexAccessor &source, const VertexAccessor &target, int64_t upper_bound,
+                               [[maybe_unused]] const TypedValue &start_cost, Frame &frame,
+                               ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    if constexpr (Cost::kWeighted) {
+      return ComputeShortestPathWeighted(source, target, upper_bound, start_cost, frame, evaluator, context);
+    } else {
+      return ComputeShortestPathBfs(source, target, upper_bound, frame, evaluator, context);
+    }
+  }
+
+  SpurPath ComputeShortestPathBfs(const VertexAccessor &source, const VertexAccessor &target, int64_t upper_bound,
+                                  Frame &frame, ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    if (source == target) return SpurPath(evaluator.GetMemoryResource());
 
     // We expand from both directions, both from the source and the target.
     // Expansions meet at the middle of the path if it exists. This should
@@ -4534,61 +4848,45 @@ class KShortestPathsCursor : public Cursor {
       AbortCheck(context);
       // Top-down step (expansion from the source).
       ++current_length;
-      if (std::cmp_greater(current_length, upper_bound)) return PathInfo(evaluator.GetMemoryResource());
+      if (std::cmp_greater(current_length, upper_bound)) return SpurPath(evaluator.GetMemoryResource());
 
       for (const auto &vertex : bfs_source_frontier_) {
         if (context.hops_limit.IsLimitReached()) break;
         if (self_.common_.direction != EdgeAtom::Direction::IN) {
-          if (!out_edges_.contains(vertex)) {
-            auto out_edges_result =
-                UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
-            context.number_of_hops += out_edges_result.expanded_count;
-            out_edges_.emplace(vertex,
-                               CachedEdges(out_edges_result.edges.begin(),
-                                           out_edges_result.edges.end(),
-                                           out_edges_.get_allocator().resource()));
-          }
-          for (const auto &edge : out_edges_.at(vertex)) {
-            if (!ShouldExpand<kTo, kForward>(edge, vertex, bfs_in_edge_, frame, evaluator, context)) {
+          for (const auto &edge : OutEdgesOf(vertex, context)) {
+            const VertexAccessor next = edge.To();
+            if (!ShouldExpand<kForward>(edge, next, vertex, bfs_in_edge_, frame, evaluator, context)) {
               continue;
             }
-            bfs_in_edge_.emplace(edge.To(), edge);
-            if (bfs_out_edge_.contains(edge.To())) {
-              return ReconstructPath(edge.To(), evaluator.GetMemoryResource());
+            bfs_in_edge_.emplace(next, edge);
+            if (bfs_out_edge_.contains(next)) {
+              return ReconstructPath(next, evaluator.GetMemoryResource());
             }
-            bfs_source_next_.push_back(edge.To());
+            bfs_source_next_.push_back(next);
           }
         }
         if (self_.common_.direction != EdgeAtom::Direction::OUT) {
-          if (!in_edges_.contains(vertex)) {
-            auto in_edges_result =
-                UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
-            context.number_of_hops += in_edges_result.expanded_count;
-            in_edges_.emplace(
-                vertex,
-                CachedEdges(
-                    in_edges_result.edges.begin(), in_edges_result.edges.end(), in_edges_.get_allocator().resource()));
-          }
-          for (const auto &edge : in_edges_.at(vertex)) {
-            if (!ShouldExpand<kFrom, kForward>(edge, vertex, bfs_in_edge_, frame, evaluator, context)) {
+          for (const auto &edge : InEdgesOf(vertex, context)) {
+            const VertexAccessor next = edge.From();
+            if (!ShouldExpand<kForward>(edge, next, vertex, bfs_in_edge_, frame, evaluator, context)) {
               continue;
             }
-            bfs_in_edge_.emplace(edge.From(), edge);
-            if (bfs_out_edge_.contains(edge.From())) {
-              return ReconstructPath(edge.From(), evaluator.GetMemoryResource());
+            bfs_in_edge_.emplace(next, edge);
+            if (bfs_out_edge_.contains(next)) {
+              return ReconstructPath(next, evaluator.GetMemoryResource());
             }
-            bfs_source_next_.push_back(edge.From());
+            bfs_source_next_.push_back(next);
           }
         }
       }
 
-      if (bfs_source_next_.empty()) return PathInfo(evaluator.GetMemoryResource());
+      if (bfs_source_next_.empty()) return SpurPath(evaluator.GetMemoryResource());
       bfs_source_frontier_.clear();
       std::swap(bfs_source_frontier_, bfs_source_next_);
 
       // Bottom-up step (expansion from the target).
       ++current_length;
-      if (std::cmp_greater(current_length, upper_bound)) return PathInfo(evaluator.GetMemoryResource());
+      if (std::cmp_greater(current_length, upper_bound)) return SpurPath(evaluator.GetMemoryResource());
 
       // When expanding from the target we have to be careful which edge
       // endpoint we pass to `should_expand`, because everything is
@@ -4596,128 +4894,353 @@ class KShortestPathsCursor : public Cursor {
       for (const auto &vertex : bfs_target_frontier_) {
         if (context.hops_limit.IsLimitReached()) break;
         if (self_.common_.direction != EdgeAtom::Direction::OUT) {
-          if (!out_edges_.contains(vertex)) {
-            auto out_edges_result =
-                UnwrapEdgesResult(vertex.OutEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
-            context.number_of_hops += out_edges_result.expanded_count;
-            out_edges_.emplace(vertex,
-                               CachedEdges(out_edges_result.edges.begin(),
-                                           out_edges_result.edges.end(),
-                                           out_edges_.get_allocator().resource()));
-          }
-          for (const auto &edge : out_edges_.at(vertex)) {
-            if (!ShouldExpand<kTo, kBackward>(edge, vertex, bfs_out_edge_, frame, evaluator, context)) {
+          for (const auto &edge : OutEdgesOf(vertex, context)) {
+            const VertexAccessor next = edge.To();
+            if (!ShouldExpand<kBackward>(edge, next, vertex, bfs_out_edge_, frame, evaluator, context)) {
               continue;
             }
-            bfs_out_edge_.emplace(edge.To(), edge);
-            if (bfs_in_edge_.contains(edge.To())) {
-              return ReconstructPath(edge.To(), evaluator.GetMemoryResource());
+            bfs_out_edge_.emplace(next, edge);
+            if (bfs_in_edge_.contains(next)) {
+              return ReconstructPath(next, evaluator.GetMemoryResource());
             }
-            bfs_target_next_.push_back(edge.To());
+            bfs_target_next_.push_back(next);
           }
         }
         if (self_.common_.direction != EdgeAtom::Direction::IN) {
-          if (!in_edges_.contains(vertex)) {
-            auto in_edges_result =
-                UnwrapEdgesResult(vertex.InEdges(storage::View::OLD, self_.common_.edge_types, &context.hops_limit));
-            context.number_of_hops += in_edges_result.expanded_count;
-            in_edges_.emplace(
-                vertex,
-                CachedEdges(
-                    in_edges_result.edges.begin(), in_edges_result.edges.end(), in_edges_.get_allocator().resource()));
-          }
-          for (const auto &edge : in_edges_.at(vertex)) {
-            if (!ShouldExpand<kFrom, kBackward>(edge, vertex, bfs_out_edge_, frame, evaluator, context)) {
+          for (const auto &edge : InEdgesOf(vertex, context)) {
+            const VertexAccessor next = edge.From();
+            if (!ShouldExpand<kBackward>(edge, next, vertex, bfs_out_edge_, frame, evaluator, context)) {
               continue;
             }
-            bfs_out_edge_.emplace(edge.From(), edge);
-            if (bfs_in_edge_.contains(edge.From())) {
-              return ReconstructPath(edge.From(), evaluator.GetMemoryResource());
+            bfs_out_edge_.emplace(next, edge);
+            if (bfs_in_edge_.contains(next)) {
+              return ReconstructPath(next, evaluator.GetMemoryResource());
             }
-            bfs_target_next_.push_back(edge.From());
+            bfs_target_next_.push_back(next);
           }
         }
       }
 
-      if (bfs_target_next_.empty()) return PathInfo(evaluator.GetMemoryResource());
+      if (bfs_target_next_.empty()) return SpurPath(evaluator.GetMemoryResource());
       bfs_target_frontier_.clear();
       std::swap(bfs_target_frontier_, bfs_target_next_);
     }
   }
 
-  void PushPathToFrame(const PathInfo &path, Frame *frame, utils::MemoryResource *memory, ExecutionContext &context) {
+  // --- weighted spur search ---------------------------------------------------------------------
+
+  /// Access check, filter, then weight; one memo entry per `(edge, head)`. `head` is the arc's head in path
+  /// order whichever way the search walks, so the reverse tree and the spurs agree on every arc.
+  const TypedValue *WeightedVerdict(const EdgeAccessor &edge, const VertexAccessor &head, Frame &frame,
+                                    ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    const ExpansionKey key{.edge = edge.Gid(), .head = head.Gid()};
+    auto it = expansion_memo_.find(key);
+    if (it == expansion_memo_.end()) {
+      it = expansion_memo_.emplace(key, ComputeWeightedVerdict(edge, head, frame, evaluator, context)).first;
+    }
+    // Stable: the memo only grows within a row, and an `unordered_map` keeps its elements across a rehash.
+    return it->second ? &*it->second : nullptr;
+  }
+
+  std::optional<TypedValue> ComputeWeightedVerdict(const EdgeAccessor &edge, const VertexAccessor &head, Frame &frame,
+                                                   ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    std::optional<TypedValue> verdict;
+    if (ArcAllowed(edge, head, frame, evaluator, context)) {
+      auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
+      // The lambda is folded into a running total by the caller, so it is asked for this arc alone.
+      frame_writer.Write(self_.weight_lambda_->inner_edge_symbol, edge);
+      frame_writer.Write(self_.weight_lambda_->inner_node_symbol, head);
+      TypedValue weight = self_.weight_lambda_->expression->Accept(evaluator);
+      ValidateKShortestWeight(weight);
+      verdict.emplace(std::move(weight));
+    }
+    return verdict;
+  }
+
+  /// The weight of an edge a found path already walks, read back out of the memo.
+  const TypedValue &EdgeWeight(const EdgeAccessor &edge, const VertexAccessor &head, Frame &frame,
+                               ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    const auto *weight = WeightedVerdict(edge, head, frame, evaluator, context);
+    // A found path's edges were accepted by a search in this row, and verdicts are memoised for the
+    // whole row, so this is a hit that already said yes.
+    if (weight == nullptr) [[unlikely]] {
+      throw QueryRuntimeException("A KSHORTEST path lost the weight of one of its relationships.");
+    }
+    return *weight;
+  }
+
+  /// Whether state `a` rules out state `b` at the same vertex: `a` is no deeper and no dearer, or,
+  /// without a hop cap, strictly cheaper.
+  bool Dominates(int64_t a_depth, const TypedValue &a_cost, int64_t b_depth, const TypedValue &b_cost) const {
+    const auto order = CostCompare(b_cost, a_cost);
+    if (std::is_lt(order)) return false;
+    if (a_depth <= b_depth) return true;
+    return upper_bound_ == std::numeric_limits<int64_t>::max() && std::is_gt(order);
+  }
+
+  /// Dropping dominated states also keeps paths simple: weights are non-negative, so a revisit is never
+  /// cheaper and always deeper.
+  bool IsDominated(const VertexAccessor &vertex, int64_t depth, const TypedValue &cost) const {
+    const auto it = settled_.find(vertex);
+    if (it == settled_.end()) return false;
+    return std::ranges::any_of(it->second,
+                               [&](const auto &entry) { return Dominates(entry.first, entry.second, depth, cost); });
+  }
+
+  void RecordSettled(const VertexAccessor &vertex, int64_t depth, const TypedValue &cost) {
+    // No resource argument: the map's own uses-allocator construction gives the front the arena.
+    auto [it, _] = settled_.try_emplace(vertex);
+    // Whatever this state dominates can go, so the front stays as short as the depths in play.
+    std::erase_if(it->second, [&](const auto &entry) { return Dominates(depth, cost, entry.first, entry.second); });
+    it->second.emplace_back(depth, cost);
+  }
+
+  void ClearWeightedSearchState() {
+    weighted_pq_.clear();
+    weighted_entries_.clear();
+    weighted_free_.clear();
+    search_tree_.clear();
+    settled_.clear();
+  }
+
+  SpurPath ReconstructWeightedPath(int64_t node, const TypedValue &cost, utils::MemoryResource *memory) const {
+    SpurPath out(memory);
+    for (auto i = node; i != -1; i = search_tree_[static_cast<size_t>(i)].parent) {
+      const auto &in_edge = search_tree_[static_cast<size_t>(i)].in_edge;
+      if (in_edge) out.edges.push_back(*in_edge);
+    }
+    std::ranges::reverse(out.edges);
+    out.cost.total = cost;
+    return out;
+  }
+
+  /// Reverse Dijkstra from the target, once per row, on this row's filtered graph; arcs read forward.
+  /// It weighs every arc that can reach the target, so an invalid weight raises unless filtered out.
+  /// Under `USING HOPS LIMIT` it can spend the budget, and the row then serves no path.
+  void BuildReverseTree(const VertexAccessor &target, Frame &frame, ExpressionEvaluator &evaluator,
+                        ExecutionContext &context) {
+    // `ResetState` left the search state and the tree empty for this row.
+    PushWeighted(WeightedQueueEntry{.priority = TypedValue(),
+                                    .cost = TypedValue(),
+                                    .depth = 0,
+                                    .vertex = target,
+                                    .in_edge = std::nullopt,
+                                    .parent = -1});
+
+    while (!weighted_pq_.empty()) {
+      AbortCheck(context);
+      auto entry = PopWeighted();
+      // First pop of a vertex is its cheapest walk to the target; later ones are stale.
+      if (!reverse_dist_.emplace(entry.vertex, entry.cost).second) continue;
+      if (context.hops_limit.IsLimitReached()) break;
+
+      auto relax = [&](const EdgeAccessor &edge, const VertexAccessor &predecessor) {
+        if (reverse_dist_.contains(predecessor)) return;
+        const auto weight = WeightedVerdict(edge, entry.vertex, frame, evaluator, context);
+        if (!weight) return;
+        auto cost = AddCost(entry.cost, *weight);
+        PushWeighted(WeightedQueueEntry{.priority = cost,
+                                        .cost = std::move(cost),
+                                        .depth = 0,
+                                        .vertex = predecessor,
+                                        .in_edge = std::nullopt,
+                                        .parent = -1});
+      };
+
+      // `u -> v` over an out-edge of `u` is an in-edge of `v`, and vice versa.
+      if (self_.common_.direction != EdgeAtom::Direction::IN) {
+        for (const auto &edge : InEdgesOf(entry.vertex, context)) relax(edge, edge.From());
+      }
+      if (self_.common_.direction != EdgeAtom::Direction::OUT) {
+        for (const auto &edge : OutEdgesOf(entry.vertex, context)) relax(edge, edge.To());
+      }
+    }
+
+    ClearWeightedSearchState();
+  }
+
+  void ExpandWeighted(const WeightedQueueEntry &from, int64_t tree_node, Frame &frame, ExpressionEvaluator &evaluator,
+                      ExecutionContext &context) {
+    auto relax = [&](const EdgeAccessor &edge, const VertexAccessor &next) {
+      if (blocked_edges_.contains(edge.Gid()) || blocked_vertices_.contains(next.Gid())) return;
+      const auto heuristic = reverse_dist_.find(next);
+      // The reverse tree holds every vertex that can still reach the target, so a miss is a dead end.
+      if (heuristic == reverse_dist_.end()) return;
+      const auto weight = WeightedVerdict(edge, next, frame, evaluator, context);
+      if (!weight) return;
+
+      const int64_t depth = from.depth + 1;
+      auto cost = AddCost(from.cost, *weight);
+      if (IsDominated(next, depth, cost)) return;
+      auto priority = AddCost(cost, heuristic->second);
+      PushWeighted(WeightedQueueEntry{.priority = std::move(priority),
+                                      .cost = std::move(cost),
+                                      .depth = depth,
+                                      .vertex = next,
+                                      .in_edge = edge,
+                                      .parent = tree_node});
+    };
+
+    if (self_.common_.direction != EdgeAtom::Direction::IN) {
+      for (const auto &edge : OutEdgesOf(from.vertex, context)) relax(edge, edge.To());
+    }
+    if (self_.common_.direction != EdgeAtom::Direction::OUT) {
+      for (const auto &edge : InEdgesOf(from.vertex, context)) relax(edge, edge.From());
+    }
+  }
+
+  /// Yen's spur search: A* from `source` on the unblocked graph with `reverse_dist_` as the heuristic, so
+  /// the first pop of the target is optimal. `upper_bound` is the hops left; `start_cost` the root's cost.
+  SpurPath ComputeShortestPathWeighted(const VertexAccessor &source, const VertexAccessor &target, int64_t upper_bound,
+                                       const TypedValue &start_cost, Frame &frame, ExpressionEvaluator &evaluator,
+                                       ExecutionContext &context) {
+    auto *memory = evaluator.GetMemoryResource();
+    if (source == target) return SpurPath(memory);
+    // Absent from the reverse tree means no walk from here reaches the target at all.
+    const auto source_dist = reverse_dist_.find(source);
+    if (source_dist == reverse_dist_.end()) return SpurPath(memory);
+
+    ClearWeightedSearchState();
+    PushWeighted(WeightedQueueEntry{.priority = AddCost(start_cost, source_dist->second),
+                                    .cost = start_cost,
+                                    .depth = 0,
+                                    .vertex = source,
+                                    .in_edge = std::nullopt,
+                                    .parent = -1});
+
+    while (!weighted_pq_.empty()) {
+      AbortCheck(context);
+      // An expansion the hops limit cut short may have missed a cheaper route, so a later pop of the
+      // target proves nothing.
+      if (context.hops_limit.IsLimitReached()) break;
+      auto entry = PopWeighted();
+
+      if (IsDominated(entry.vertex, entry.depth, entry.cost)) continue;
+      RecordSettled(entry.vertex, entry.depth, entry.cost);
+
+      search_tree_.push_back(SearchTreeNode{.in_edge = entry.in_edge, .parent = entry.parent});
+      const auto tree_node = static_cast<int64_t>(search_tree_.size()) - 1;
+
+      if (entry.vertex == target) return ReconstructWeightedPath(tree_node, entry.cost, memory);
+
+      // No budget left to take another edge.
+      if (std::cmp_greater_equal(entry.depth, upper_bound)) continue;
+      ExpandWeighted(entry, tree_node, frame, evaluator, context);
+    }
+
+    return SpurPath(memory);
+  }
+
+  void PushPathToFrame(const FoundPath &path, Frame &frame, ExpressionEvaluator &evaluator, ExecutionContext &context) {
+    auto *memory = evaluator.GetMemoryResource();
     auto edge_list = TypedValue::TVector(memory);
-    for (const auto &edge : path.edges) {
-      edge_list.emplace_back(edge);
+    edge_list.reserve(path.length);
+    CollectPathNodes(path.leaf);
+    for (const auto node : path_nodes_ | std::views::drop(1)) edge_list.emplace_back(*trie_[node].edge);
+    if constexpr (Cost::kWeighted) {
+      // Added again, in path order: the search's cost only orders, and an overflow is an error only here.
+      TypedValue total;
+      VertexAccessor at = current_source_.value();
+      for (const auto &edge_value : edge_list) {
+        const auto &edge = edge_value.ValueEdge();
+        const VertexAccessor next = (edge.From() == at) ? edge.To() : edge.From();
+        total = AddServedCost(total, EdgeWeight(edge, next, frame, evaluator, context));
+        at = next;
+      }
+      auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, memory);
+      frame_writer.Write(self_.common_.edge_symbol, std::move(edge_list));
+      frame_writer.Write(self_.total_weight_.value(), TypedValue(std::move(total), memory));
+    } else {
+      auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, memory);
+      frame_writer.Write(self_.common_.edge_symbol, std::move(edge_list));
+      // A lambda without a `total` name still gets an anonymous symbol; nothing reads it, so skip it.
+      if (constant_weight_ && self_.total_weight_ && self_.total_weight_->user_declared()) {
+        frame_writer.Write(*self_.total_weight_, ConstantPathCost(*constant_weight_, path.length, memory));
+      }
     }
-    auto frame_writer = frame->GetFrameWriter(context.frame_change_collector, memory);
-    frame_writer.Write(self_.common_.edge_symbol, std::move(edge_list));
   }
 
-  bool IsPathInFoundSet(const PathInfo &path) {
-    path_gids_scratch_.clear();
-    for (const auto &edge : path.edges) {
-      path_gids_scratch_.push_back(edge.Gid());
-    }
-    return found_paths_set_.contains(path_gids_scratch_);
-  }
-
-  void AddPathToFoundSet(const PathInfo &path) {
-    utils::pmr::vector<storage::Gid> path_gids(found_paths_set_.get_allocator());
-    path_gids.reserve(path.edges.size());
-    for (const auto &edge : path.edges) {
-      path_gids.push_back(edge.Gid());
-    }
-    found_paths_set_.insert(std::move(path_gids));
-
-    uint64_t node = 0;
-    for (const auto &edge : path.edges) {
-      node = TrieDescendOrCreate(node, edge.Gid());
-    }
+  /// Adds the candidate to the trie and the found paths. A walk that creates no node is a duplicate:
+  /// the candidate is then a prefix of a found path, which is simple and ends at the target, so it
+  /// is that path.
+  bool AcceptCandidate(const Candidate &candidate) {
+    const auto trie_size = trie_.size();
+    uint64_t node = candidate.root;
+    for (const auto &edge : candidate.spur) node = TrieDescendOrCreate(node, edge);
+    if (trie_.size() == trie_size) return false;
+    shortest_paths_.push_back(
+        FoundPath{.leaf = node, .length = candidate.length(), .root_length = candidate.root_length});
+    return true;
   }
 
   /// The child of `node` reached by `edge`, created if this is the first path to take it.
-  uint64_t TrieDescendOrCreate(uint64_t node, storage::Gid edge) {
-    for (uint64_t c = trie_first_child_[node]; c != kNoChild; c = trie_children_[c].next_sibling) {
-      if (trie_children_[c].edge == edge) return trie_children_[c].node;
+  uint64_t TrieDescendOrCreate(uint64_t node, const EdgeAccessor &edge) {
+    const auto gid = edge.Gid();
+    for (uint64_t c = trie_[node].first_child; c != kNoNode; c = trie_[c].next_sibling) {
+      if (trie_[c].edge_gid == gid) return c;
     }
     // Ids are as wide as the vector's own index, so `fresh` cannot narrow and the only ceiling
     // left is the sentinel - which a vector of these cannot reach before the allocator gives out.
-    const auto fresh = static_cast<uint64_t>(trie_first_child_.size());
-    trie_first_child_.push_back(kNoChild);
-    trie_children_.push_back(TrieChild{.edge = edge, .node = fresh, .next_sibling = trie_first_child_[node]});
-    trie_first_child_[node] = trie_children_.size() - 1;
+    const auto fresh = static_cast<uint64_t>(trie_.size());
+    trie_.push_back(TrieNode{.edge = edge,
+                             .edge_gid = gid,
+                             .parent = node,
+                             .first_child = kNoNode,
+                             .next_sibling = trie_[node].first_child});
+    trie_[node].first_child = fresh;
     return fresh;
   }
 
-  /// The child of `node` reached by `edge`; `kNoChild` when no found path took it.
-  uint64_t TrieDescend(uint64_t node, storage::Gid edge) const {
-    for (uint64_t c = trie_first_child_[node]; c != kNoChild; c = trie_children_[c].next_sibling) {
-      if (trie_children_[c].edge == edge) return trie_children_[c].node;
-    }
-    return kNoChild;
+  /// Fills `path_nodes_` with the trie nodes from the root down to `leaf`.
+  void CollectPathNodes(uint64_t leaf) {
+    if (path_nodes_leaf_ == leaf) return;
+    path_nodes_leaf_ = kNoNode;
+    path_nodes_.clear();
+    for (uint64_t node = leaf; node != kNoNode; node = trie_[node].parent) path_nodes_.push_back(node);
+    std::ranges::reverse(path_nodes_);
+    path_nodes_leaf_ = leaf;
   }
 
   void ResetState() {
-    shortest_paths_.clear();
-    candidate_paths_.clear();
-    found_paths_set_.clear();
-    current_path_index_ = 0;
+    ReleasePathStorage();
     blocked_edges_.clear();
     blocked_vertices_.clear();
-    trie_children_.clear();
-    trie_first_child_.assign(1, kNoChild);  // node 0 is the empty root
     // Cleared per input row: the lambda may read outer variables, so verdicts don't survive a row.
     expansion_memo_.clear();
+    expansion_memo_.rehash(0);
+    // Built from this row's target, under this row's filters.
+    reverse_dist_.clear();
+    reverse_dist_.rehash(0);
     ReleaseInnerSearchState();
-    // Makes `|K` per input row; `Pull` guards each serving site instead of returning early.
+    // Makes `|K` per input row; `Pull` guards its serving site instead of returning early.
     n_returned_paths_ = 0;
   }
 
-  // Releases the inner search's scratch instead of just emptying it. `clear()` keeps a hash
-  // table's bucket array and a vector's capacity, so without this one expensive row would leave
-  // every later search sweeping buckets sized for a search it never runs, and hold that memory for
-  // the life of the cursor. Called per row, so the reuse within a row still stands.
+  // Gives the found paths, the candidates and the trie back: when the next searched row starts, and
+  // once after the last row. `clear()` would keep the capacity, and the last row, or one followed
+  // only by skipped rows, has no next search to reuse it.
+  void ReleasePathStorage() {
+    // The vectors below hold trie indices, so they go together with the trie.
+    trie_.assign(1, TrieRoot());
+    trie_.shrink_to_fit();
+    shortest_paths_.clear();
+    shortest_paths_.shrink_to_fit();
+    candidate_paths_.clear();
+    candidate_paths_.shrink_to_fit();
+    path_nodes_.clear();  // keeps its capacity: one id per node of one path, refilled every row
+    path_nodes_leaf_ = kNoNode;
+    current_path_index_ = 0;
+  }
+
+  // A flat table's first allocation is above the query pool's block size, so a small one is kept:
+  // reallocating it every row cost more than the search on many cheap rows.
+  static constexpr size_t kKeptBfsCapacity = 1024;
+
+  // Releases the inner search's scratch, except a BFS table within `kKeptBfsCapacity`, instead of
+  // just emptying it. `clear()` keeps a hash table's bucket array and a vector's capacity, so
+  // without this one expensive row would leave every later search sweeping buckets sized for a
+  // search it never runs, and hold that memory for the life of the cursor. Called per row, so the
+  // reuse within a row still stands.
   void ReleaseInnerSearchState() {
     for (auto *frontier : {&bfs_source_frontier_, &bfs_target_frontier_, &bfs_source_next_, &bfs_target_next_}) {
       frontier->clear();
@@ -4725,8 +5248,14 @@ class KShortestPathsCursor : public Cursor {
     }
     for (auto *reached : {&bfs_in_edge_, &bfs_out_edge_}) {
       reached->clear();
-      reached->rehash(0);
+      if (reached->bucket_count() > kKeptBfsCapacity) reached->rehash(0);
     }
+    ClearWeightedSearchState();
+    weighted_pq_.shrink_to_fit();
+    weighted_entries_.shrink_to_fit();
+    weighted_free_.shrink_to_fit();
+    search_tree_.shrink_to_fit();
+    settled_.rehash(0);
   }
 };
 
@@ -4750,7 +5279,10 @@ UniqueCursorPtr ExpandVariable::MakeCursor(utils::MemoryResource *mem,
       return MakeUniqueCursorPtr<ExpandAllShortestPathsCursor>(mem, *this, mem, metric_handles);
     }
     case EdgeAtom::Type::KSHORTEST: {
-      return MakeUniqueCursorPtr<KShortestPathsCursor>(mem, *this, mem, metric_handles);
+      if (weight_lambda_ && !IsConstantWeight(*weight_lambda_)) {
+        return MakeUniqueCursorPtr<KShortestPathsCursor<KShortestWeightCost>>(mem, *this, mem, metric_handles);
+      }
+      return MakeUniqueCursorPtr<KShortestPathsCursor<KShortestHopCost>>(mem, *this, mem, metric_handles);
     }
     case EdgeAtom::Type::PRUNING_BFS: {
       return MakeUniqueCursorPtr<PruningBFSDispatchCursor>(mem, *this, mem, metric_handles);
@@ -5362,6 +5894,220 @@ void Produce::ProduceCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void Produce::ProduceCursor::Reset() { input_cursor_->Reset(); }
 
+PrefetchProperties::PrefetchProperties(const std::shared_ptr<LogicalOperator> &input, Symbol input_symbol,
+                                       std::vector<PrefetchedProperty> prefetched_properties, storage::View view)
+    : PrefetchProperties(input,
+                         std::vector<PropertiesOfOneRecord>{
+                             PropertiesOfOneRecord{std::move(input_symbol), std::move(prefetched_properties)}},
+                         view) {}
+
+PrefetchProperties::PrefetchProperties(const std::shared_ptr<LogicalOperator> &input,
+                                       std::vector<PropertiesOfOneRecord> per_record, storage::View view)
+    : input_(input ? input : std::make_shared<Once>()), per_record_(std::move(per_record)), view_(view) {}
+
+ACCEPT_WITH_INPUT(PrefetchProperties)
+
+UniqueCursorPtr PrefetchProperties::MakeCursor(utils::MemoryResource *mem,
+                                               metrics::DatabaseMetricHandles &metric_handles) const {
+  return MakeUniqueCursorPtr<PrefetchPropertiesCursor>(mem, *this, mem, metric_handles);
+}
+
+std::vector<Symbol> PrefetchProperties::OutputSymbols(const SymbolTable &symbol_table) const {
+  return input_->OutputSymbols(symbol_table);
+}
+
+std::vector<Symbol> PrefetchProperties::ModifiedSymbols(const SymbolTable &table) const {
+  auto symbols = input_->ModifiedSymbols(table);
+  for (const auto &of_one_record : per_record_) {
+    symbols.reserve(symbols.size() + of_one_record.properties().size());
+    for (const auto &prefetched : of_one_record.properties()) {
+      symbols.emplace_back(prefetched.output_symbol);
+    }
+  }
+  return symbols;
+}
+
+std::unique_ptr<LogicalOperator> PrefetchProperties::Clone(AstStorage *storage) const {
+  auto object = std::make_unique<PrefetchProperties>();
+  object->input_ = input_ ? input_->Clone(storage) : nullptr;
+  object->per_record_ = per_record_;
+  object->view_ = view_;
+  return object;
+}
+
+std::string PrefetchProperties::ToString(const DbAccessor *dba) const {
+  return fmt::format("PrefetchProperties {{{}}}",
+                     utils::IterableToString(per_record_, ", ", [&](const auto &of_one_record) {
+                       return utils::IterableToString(of_one_record.properties(), ", ", [&](const auto &prefetched) {
+                         return fmt::format("{}.{} -> {}",
+                                            of_one_record.input_symbol().name(),
+                                            dba->PropertyToName(prefetched.property_id),
+                                            prefetched.output_symbol.name());
+                       });
+                     }));
+}
+
+PrefetchProperties::PrefetchPropertiesCursor::PrefetchPropertiesCursor(const PrefetchProperties &self,
+                                                                       utils::MemoryResource *mem,
+                                                                       metrics::DatabaseMetricHandles &metric_handles)
+    : self_(self), input_cursor_(self_.input_->MakeCursor(mem, metric_handles)) {
+  auto total = std::size_t{0};
+  for (auto const &of_one_record : self_.per_record_) total += of_one_record.properties().size();
+  values_.resize(total);
+}
+
+#ifdef MG_ENTERPRISE
+auto PrefetchProperties::PrefetchPropertiesCursor::AnyPropertyReadable(PropertiesOfOneRecord const &of_one_record,
+                                                                       TypedValue const &input,
+                                                                       FineGrainedAuthChecker const *checker) -> bool {
+  DMG_ASSERT(input.type() == TypedValue::Type::Vertex || input.type() == TypedValue::Type::Edge,
+             "Only a node or a relationship has a record to read a set of properties from");
+
+  allowed_by_slot_.assign(of_one_record.properties().size(), true);
+  if (!checker || !checker->HasPropertyRestrictions()) return true;
+
+  auto const mark = [&](auto const &allows) {
+    for (std::size_t slot = 0; slot != allowed_by_slot_.size(); ++slot) {
+      allowed_by_slot_[slot] = allows(of_one_record.property_at_slot(slot).property_id);
+    }
+    return std::ranges::any_of(allowed_by_slot_, std::identity{});
+  };
+
+  if (input.type() == TypedValue::Type::Edge) {
+    return mark(
+        [&](storage::PropertyId property) { return PropertyReadAllowed(checker, input.ValueEdge(), property); });
+  }
+
+  // A vertex's permissions are decided from its labels, and reading those takes the record's lock,
+  // so the whole set is decided from one read of them. Read at the view the values are, because a
+  // command that writes labels leaves the two views naming different permissions and the lookups
+  // this answers for would have used this one.
+  auto const labels = input.ValueVertex().Labels(self_.view_);
+  if (!labels) return false;
+  return mark([&](storage::PropertyId property) { return PropertyReadAllowed(checker, *labels, property); });
+}
+#endif
+
+bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionContext &context) {
+  OOMExceptionEnabler const oom_exception;
+  SCOPED_PROFILE_OP_BY_REF(self_);
+
+  AbortCheck(context);
+
+  if (!input_cursor_->Pull(frame, context)) return false;
+
+  auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
+
+  auto *name_id_mapper = context.db_accessor->GetStorageAccessor()->GetNameIdMapper();
+
+  // Every property of one record answers Null together, whether because the symbol holds no record
+  // or because the caller may read none of them.
+  auto answer_with_null = [&](PropertiesOfOneRecord const &of_one_record) {
+    for (auto const &prefetched : of_one_record.properties()) {
+      frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
+    }
+  };
+
+  auto values_begin = std::size_t{0};
+  for (auto const &of_one_record : self_.per_record_) {
+    auto const slots = std::span{values_}.subspan(values_begin, of_one_record.properties().size());
+    values_begin += of_one_record.properties().size();
+
+    auto const &input_value = frame[of_one_record.input_symbol()];
+    auto const reads_a_vertex = input_value.type() == TypedValue::Type::Vertex;
+    auto const reads_a_record = reads_a_vertex || input_value.type() == TypedValue::Type::Edge;
+
+    if (!reads_a_record && !input_value.IsNull()) {
+      // Only a symbol typed as a node or a relationship is read here, so holding neither means the
+      // type and the value disagree. A lookup refuses such a value rather than answering, so reading
+      // a set of them refuses too, in the same words: whether the set is read in one pass must not
+      // decide whether the query is valid.
+      throw QueryRuntimeException(
+          "Only nodes, edges, maps, temporal types and graphs have properties to be looked up.");
+    }
+
+    if (!reads_a_record) {
+      // Null, from an OPTIONAL MATCH that found nothing. Only this record: a row where one symbol
+      // is Null says nothing about the others.
+      answer_with_null(of_one_record);
+      continue;
+    }
+
+#ifdef MG_ENTERPRISE
+    // A lookup answers Null for a property the caller may not read without ever reaching the record,
+    // so a record whose properties are all denied must not read one either: doing so would report a
+    // deleted or missing record for a read the query was never allowed to make.
+    if (!AnyPropertyReadable(of_one_record, input_value, context.auth_checker)) {
+      answer_with_null(of_one_record);
+      continue;
+    }
+#endif
+
+    // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
+    // leave it the same reference. A slot is read where that lookup's value would have been, and a
+    // row may hold it to the end of the query, so reading coordinates here holds every row's at once
+    // where a reference holds none.
+    //
+    // One answer governs both the read and what the slots are then written as. A slot read as a
+    // reference has to be written as one, and no slot can be asked which read produced it, so the
+    // two cannot be decided separately.
+    auto const of_the_record = [&](auto &&with) {
+      return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
+    };
+
+    auto const value_context =
+        PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
+
+    auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
+      auto const read_at = [&](storage::View view) {
+        return of_the_record([&](auto const &record) {
+          return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
+        });
+      };
+
+      auto read = read_at(self_.view_);
+      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+        // A record this command created is absent at the older view, and the lookups this stands in
+        // for answer such a record by reading it again at the newer one. Answering the same way
+        // keeps the pass from refusing a query that would otherwise return a row. A reference is
+        // still made at the view the lookup would have made it at, below.
+        read = read_at(storage::View::NEW);
+      }
+      if (!read) ThrowPropertyReadError(read.error());
+
+      for (std::size_t slot = 0; slot != slots.size(); ++slot) {
+        auto const &prefetched = of_one_record.property_at_slot(slot);
+        auto &value = slots[slot];
+#ifdef MG_ENTERPRISE
+        // Decided above, before the record was read.
+        if (!value.IsNull() && !allowed_by_slot_[slot]) {
+          value = storage::PropertyValue{};
+        }
+#endif
+        if (value.IsNull()) {
+          frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
+        } else {
+          frame_writer.Write(prefetched.output_symbol, of_the_record([&](auto const &record) {
+                               return PropertyAsValue<kEmbeddings>(
+                                   std::move(value), record, prefetched.property_id, value_context);
+                             }));
+        }
+      }
+    };
+
+    if (context.evaluation_context.compact_property_values) {
+      fill_the_row.operator()<storage::EmbeddingRead::Reference>();
+    } else {
+      fill_the_row.operator()<storage::EmbeddingRead::Value>();
+    }
+  }
+  return true;
+}
+
+void PrefetchProperties::PrefetchPropertiesCursor::Shutdown() { input_cursor_->Shutdown(); }
+
+void PrefetchProperties::PrefetchPropertiesCursor::Reset() { input_cursor_->Reset(); }
+
 Delete::Delete(const std::shared_ptr<LogicalOperator> &input, const std::vector<Expression *> &expressions, bool detach)
     : input_(input ? input : std::make_shared<Once>()), expressions_(expressions), detach_(detach) {}
 
@@ -5548,9 +6294,45 @@ void Delete::DeleteCursor::Reset() {
   pulled_ = 0;
 }
 
+SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property, Expression *subject,
+                         Expression *rhs)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject), rhs_(rhs) {}
+
 SetProperty::SetProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                          PropertyLookup *lhs, Expression *rhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs), rhs_(rhs) {}
+    : SetProperty(input, StorageProperty{property}, lhs->expression_, rhs) {
+  property_ix_ = lhs->property_;
+}
+
+namespace {
+/// Clones the key expression of `n[key]`; a property id is copied.
+StorageProperty CloneProperty(const StorageProperty &property, AstStorage *storage) {
+  if (const auto *key = std::get_if<Expression *>(&property)) return *key ? (*key)->Clone(storage) : *key;
+  return property;
+}
+
+/// Interns the name again in the destination storage, because an index only names a property there.
+std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &property_ix, AstStorage *storage) {
+  if (!property_ix) return std::nullopt;
+  return storage->GetPropertyIx(property_ix->name);
+}
+
+/// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
+/// (type checked before the null skip, emptiness after). Empty only for a null subject.
+std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
+                                                 PropertyKeyIds &key_ids) {
+  if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
+    return *id;
+  }
+  const auto key = std::get<Expression *>(property)->Accept(evaluator);
+  if (!key.IsString()) throw QueryRuntimeException(DynamicPropertyKeyTypeError(key.type()));
+  if (subject.IsNull()) return std::nullopt;
+  const std::string_view name = key.ValueString();
+  if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
+  return InternProperty(name, dba, key_ids);
+}
+}  // namespace
 
 ACCEPT_WITH_INPUT(SetProperty)
 
@@ -5568,8 +6350,9 @@ std::vector<Symbol> SetProperty::ModifiedSymbols(const SymbolTable &table) const
 std::unique_ptr<LogicalOperator> SetProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<SetProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   object->rhs_ = rhs_ ? rhs_->Clone(storage) : nullptr;
   return object;
 }
@@ -5610,13 +6393,16 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
-  TypedValue rhs = self_.rhs_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
   switch (lhs.type()) {
     case TypedValue::Type::Vertex: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -5625,13 +6411,13 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueVertex(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -5640,7 +6426,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // rhs cannot be moved because it was created with the allocator that is only valid during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueVertex(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -5648,20 +6434,20 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
     }
     case TypedValue::Type::Edge: {
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Setting edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Setting edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
       auto old_value = PropsSetChecked(&lhs.ValueEdge(),
-                                       self_.property_,
+                                       property_id,
                                        rhs,
                                        context.db_accessor->GetStorageAccessor()->GetNameIdMapper(),
                                        *context.metric_handles);
@@ -5671,7 +6457,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
         // during current pull
         context.trigger_context_collector->RegisterSetObjectProperty(
             lhs.ValueEdge(),
-            self_.property_,
+            property_id,
             TypedValue{std::move(old_value), context.db_accessor->GetStorageAccessor()->GetNameIdMapper()},
             TypedValue{rhs});
       }
@@ -5927,19 +6713,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              std::unordered_map<std::string, storage::PropertyId> &cached_name_id,
-                                              CheckFn const &check_prop) {
+                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      auto const key_str = std::string(key);
-      storage::PropertyId prop_id;
-      if (auto it = cached_name_id.find(key_str); it != cached_name_id.end()) {
-        prop_id = it->second;
-      } else {
-        prop_id = context.db_accessor->NameToProperty(key_str);
-        cached_name_id.emplace(key_str, prop_id);
-      }
-      check_prop(prop_id);
+      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
     }
   };
 
@@ -5949,18 +6726,19 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
     }
   };
 
+  // Every read in this function wants property ids alone, so the values it gets back go unread.
   switch (rhs.type()) {
     case TypedValue::Type::Map:
       check_map_keys(rhs.ValueMap());
       break;
     case TypedValue::Type::Vertex: {
-      auto maybe_props = rhs.ValueVertex().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueVertex().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
     }
     case TypedValue::Type::Edge: {
-      auto maybe_props = rhs.ValueEdge().Properties(storage::View::NEW);
+      auto maybe_props = rhs.ValueEdge().PropertiesCompact(storage::View::NEW);
       if (!maybe_props) throw QueryRuntimeException("Unexpected error when checking property permissions.");
       check_property_id_keys(*maybe_props);
       break;
@@ -5970,7 +6748,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
   }
 
   if (op == SetProperties::Op::REPLACE) {
-    auto maybe_existing = record.Properties(storage::View::NEW);
+    auto maybe_existing = record.PropertiesCompact(storage::View::NEW);
     if (!maybe_existing) throw QueryRuntimeException("Unexpected error when checking property permissions.");
     for (auto const &[prop_id, _] : *maybe_existing) {
       check_prop(prop_id);
@@ -5985,8 +6763,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context,
-                           std::unordered_map<std::string, storage::PropertyId> &cached_name_id) {
+                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6104,14 +6881,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        storage::PropertyId property_id;
-        if (auto it = cached_name_id.find(std::string(string_key)); it != cached_name_id.end()) [[likely]] {
-          property_id = it->second;
-        } else {
-          property_id = context->db_accessor->NameToProperty(string_key);
-          cached_name_id.emplace(string_key, property_id);
-        }
-        new_properties.emplace(property_id,
+        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -6319,9 +7089,15 @@ void SetLabels::SetLabelsCursor::Shutdown() { input_cursor_->Shutdown(); }
 
 void SetLabels::SetLabelsCursor::Reset() { input_cursor_->Reset(); }
 
+RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, StorageProperty property,
+                               Expression *subject)
+    : input_(input ? input : std::make_shared<Once>()), property_(property), subject_(subject) {}
+
 RemoveProperty::RemoveProperty(const std::shared_ptr<LogicalOperator> &input, storage::PropertyId property,
                                PropertyLookup *lhs)
-    : input_(input ? input : std::make_shared<Once>()), property_(property), lhs_(lhs) {}
+    : RemoveProperty(input, StorageProperty{property}, lhs->expression_) {
+  property_ix_ = lhs->property_;
+}
 
 ACCEPT_WITH_INPUT(RemoveProperty)
 
@@ -6339,8 +7115,9 @@ std::vector<Symbol> RemoveProperty::ModifiedSymbols(const SymbolTable &table) co
 std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) const {
   auto object = std::make_unique<RemoveProperty>();
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
-  object->property_ = property_;
-  object->lhs_ = lhs_ ? lhs_->Clone(storage) : nullptr;
+  object->property_ = CloneProperty(property_, storage);
+  object->subject_ = subject_ ? subject_->Clone(storage) : nullptr;
+  object->property_ix_ = ClonePropertyIx(property_ix_, storage);
   return object;
 }
 
@@ -6360,26 +7137,30 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  TypedValue lhs = self_.lhs_->expression_->Accept(evaluator);
+  TypedValue lhs = self_.subject_->Accept(evaluator);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  if (!maybe_property_id) return true;
+  const auto property_id = *maybe_property_id;
 
-  auto remove_prop = [property = self_.property_, &context](auto *record) {
-    auto maybe_old_value = record->RemoveProperty(property);
-    if (!maybe_old_value) {
-      switch (maybe_old_value.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
-        case storage::Error::SERIALIZATION_ERROR:
-          context.metric_handles->write_write_conflicts.Increment();
-          throw TransactionSerializationException();
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException(
-              "Can't remove property because properties on edges are "
-              "disabled.");
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw QueryRuntimeException("Unexpected error when removing property.");
-      }
+  auto throw_remove_error = [&context](storage::Error error) {
+    switch (error) {
+      case storage::Error::DELETED_OBJECT:
+        throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
+      case storage::Error::SERIALIZATION_ERROR:
+        context.metric_handles->write_write_conflicts.Increment();
+        throw TransactionSerializationException();
+      case storage::Error::PROPERTIES_DISABLED:
+        throw QueryRuntimeException(
+            "Can't remove property because properties on edges are "
+            "disabled.");
+      case storage::Error::VERTEX_HAS_EDGES:
+      case storage::Error::NONEXISTENT_OBJECT:
+        throw QueryRuntimeException("Unexpected error when removing property.");
     }
+  };
+  auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
+    auto maybe_old_value = record->RemoveProperty(property);
+    if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
 
     if (context.trigger_context_collector) {
       context.trigger_context_collector->RegisterRemovedObjectProperty(
@@ -6392,7 +7173,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(
                 lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
@@ -6401,29 +7182,29 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
         }
         auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
         if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueVertex());
+      remove_prop(&lhs.ValueVertex(), property_id);
 
       break;
     case TypedValue::Type::Edge:
 #ifdef MG_ENTERPRISE
-      if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+      if (FineGrainedChecksActive(context)) {
         if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
             [[unlikely]] {
           throw QueryRuntimeException(
               "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
         }
         if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), self_.property_, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
           throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
         }
       }
 #endif
-      remove_prop(&lhs.ValueEdge());
+      remove_prop(&lhs.ValueEdge(), property_id);
       break;
     case TypedValue::Type::Null:
       // Skip removing properties on Null (can occur in optional match).
@@ -7277,7 +8058,6 @@ class AggregateCursor : public Cursor {
   void ProcessOne(const Frame &frame, ExpressionEvaluator *evaluator) {
     // Preallocated group_by, since most of the time the aggregation key won't be unique
     reused_group_by_.clear();
-    evaluator->ResetPropertyLookupCache();
 
     // An aggregation with no grouping key has exactly one group, so holding it spares every row
     // after the first a hash and a probe that can have only one answer. The held group keeps its
@@ -8099,7 +8879,7 @@ class UnwindCursor : public Cursor {
         ExpressionEvaluator evaluator = ExpressionEvaluator{&frame, context, storage::View::OLD};
 
         TypedValue input_value = self_.input_expression_->Accept(evaluator);
-        if (input_value.type() != TypedValue::Type::List)
+        if (!input_value.IsList())
           throw QueryRuntimeException("Argument of UNWIND must be a list, but '{}' was provided.", input_value.type());
         // Move the evaluted input_value_list to our vector.
         input_value_ = std::move(input_value.ValueList());
@@ -8142,6 +8922,82 @@ std::unique_ptr<LogicalOperator> Unwind::Clone(AstStorage *storage) const {
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->input_expression_ = input_expression_ ? input_expression_->Clone(storage) : nullptr;
   object->output_symbol_ = output_symbol_;
+  return object;
+}
+
+CardinalityScale::CardinalityScale(const std::shared_ptr<LogicalOperator> &input, size_t scale_factor)
+    : input_(input ? input : std::make_shared<Once>()), scale_factor_(scale_factor) {
+  // The planner elides the degenerate factors in the builder (0 -> EmptyResult,
+  // 1 -> identity), so a constructed CardinalityScale always scales by >= 2.
+  DMG_ASSERT(scale_factor >= 2, "CardinalityScale scale factor must be >= 2 (0 and 1 are elided at build time)");
+}
+
+ACCEPT_WITH_INPUT(CardinalityScale)
+
+std::vector<Symbol> CardinalityScale::ModifiedSymbols(const SymbolTable &table) const {
+  return input_->ModifiedSymbols(table);
+}
+
+std::string CardinalityScale::ToString(const DbAccessor * /*dba*/) const {
+  return fmt::format("CardinalityScale {{n={}}}", scale_factor_);
+}
+
+namespace {
+
+class CardinalityScaleCursor : public Cursor {
+ public:
+  CardinalityScaleCursor(const CardinalityScale &self, utils::MemoryResource *mem,
+                         metrics::DatabaseMetricHandles &metric_handles)
+      : self_(self), input_cursor_(self.input_->MakeCursor(mem, metric_handles)) {}
+
+  bool Pull(Frame &frame, ExecutionContext &context) override {
+    const OOMExceptionEnabler oom_exception;
+    SCOPED_PROFILE_OP("CardinalityScale");
+
+    while (true) {
+      AbortCheck(context);
+      // The count is known at plan time, so each input row owes a fixed number
+      // of rows; the list is never evaluated. (Sound because the planner only
+      // selects this when the list is a pure, known-length expression.)
+      if (remaining_ == 0) {
+        if (!input_cursor_->Pull(frame, context)) return false;
+        remaining_ = self_.scale_factor_;
+      }
+
+      if (remaining_ == 0) continue;
+
+      --remaining_;
+      return true;
+    }
+  }
+
+  void Shutdown() override { input_cursor_->Shutdown(); }
+
+  void Reset() override {
+    input_cursor_->Reset();
+    remaining_ = 0;
+  }
+
+ private:
+  const CardinalityScale &self_;
+  const UniqueCursorPtr input_cursor_;
+  // rows still owed for the current input row; 0 means "pull the next input row"
+  size_t remaining_ = 0;
+};
+
+}  // namespace
+
+UniqueCursorPtr CardinalityScale::MakeCursor(utils::MemoryResource *mem,
+                                             metrics::DatabaseMetricHandles &metric_handles) const {
+  metric_handles.cardinality_scale_operator.Increment();
+
+  return MakeUniqueCursorPtr<CardinalityScaleCursor>(mem, *this, mem, metric_handles);
+}
+
+std::unique_ptr<LogicalOperator> CardinalityScale::Clone(AstStorage *storage) const {
+  auto object = std::make_unique<CardinalityScale>();
+  object->input_ = input_ ? input_->Clone(storage) : nullptr;
+  object->scale_factor_ = scale_factor_;
   return object;
 }
 
@@ -8990,6 +9846,7 @@ class CallProcedureCursor : public Cursor {
 
       if (result_.error_msg) {
         memgraph::utils::MemoryTracker::OutOfMemoryExceptionBlocker blocker;
+        ThrowIfAborting(context.stopping_context);
         throw QueryRuntimeException("{}: {}", self_->procedure_name_, *result_.error_msg);
       }
 
@@ -9250,7 +10107,10 @@ class LoadCsvCursor : public Cursor {
     ctx.evaluation_context = *eval_context;
     auto evaluator = ExpressionEvaluator{&frame, ctx, storage::View::OLD};
 
-    auto maybe_file = ToOptionalString(&evaluator, self_->file_);
+    // The path is required, so a wrong type has to fail rather than read as absent.
+    // ToOptionalString, which the optional settings below use, reports both the same way.
+    auto evaluated_file = self_->file_->Accept(evaluator);
+    auto const file = std::string{evaluated_file.ValueString()};
     auto maybe_delim = ToOptionalString(&evaluator, self_->delimiter_);
     auto maybe_quote = ToOptionalString(&evaluator, self_->quote_);
 
@@ -9271,14 +10131,12 @@ class LoadCsvCursor : public Cursor {
     constexpr auto s3_matcher = ctre::starts_with<"s3://">;
 
     std::optional<utils::S3Config> s3_config;
-    if (s3_matcher(*maybe_file)) {
+    if (s3_matcher(file)) {
       s3_config.emplace(utils::S3Config::Build(std::move(*maybe_config_map), BuildRunTimeS3Config()));
     }
 
-    // No need to check if maybe_file is std::nullopt, as the parser makes sure
-    // we can't get a nullptr for the 'file_' member in the LoadCsv clause.
     return csv::Reader(
-        csv::CsvSource::Create(std::string{*maybe_file}, std::move(s3_config)),
+        csv::CsvSource::Create(file, std::move(s3_config)),
         csv::Reader::Config(self_->with_header_, self_->ignore_bad_, std::move(maybe_delim), std::move(maybe_quote)),
         eval_context->memory);
   }
@@ -10307,18 +11165,13 @@ class PeriodicCommitCursor : public Cursor {
     bool const pull_value = input_cursor_->Pull(frame, context);
 
     pulled_++;
-    std::expected<void, storage::StorageManipulationError> commit_result;
     if (pulled_ >= commit_frequency_) {
       // do periodic commit since we pulled that many times
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
+      CommitBatch(context);
       pulled_ = 0;
     } else if (!pull_value && pulled_ > 0) {
       // do periodic commit for the rest of pulled items
-      commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-    }
-
-    if (!commit_result) {
-      HandlePeriodicCommitError(commit_result.error());
+      CommitBatch(context);
     }
 
     return pull_value;
@@ -10417,10 +11270,7 @@ class PeriodicSubqueryCursor : public Cursor {
         } else {
           if (pulled_ > 0) {
             // do periodic commit for the rest of pulled items
-            const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-            if (!commit_result) {
-              HandlePeriodicCommitError(commit_result.error());
-            }
+            CommitBatch(context);
           }
           return false;
         }
@@ -10433,10 +11283,7 @@ class PeriodicSubqueryCursor : public Cursor {
 
       if (pulled_ >= commit_frequency_) {
         // do periodic commit since we pulled that many times
-        const auto commit_result = context.db_accessor->PeriodicCommit(context.commit_args());
-        if (!commit_result) {
-          HandlePeriodicCommitError(commit_result.error());
-        }
+        CommitBatch(context);
         pulled_ = 0;
       }
 

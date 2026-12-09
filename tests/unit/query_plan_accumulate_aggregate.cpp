@@ -15,15 +15,18 @@
 #include <memory>
 #include <vector>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "helpers/stub_property_fga_checker.hpp"
 
+#include "license/license.hpp"
 #include "query/context.hpp"
 #include "query/exceptions.hpp"
 #include "query/plan/operator.hpp"
+#include "query/plan_v2/egraph/egraph.hpp"
+#include "query/plan_v2/frontend/egraph_converter.hpp"
 #include "query_plan_common.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 using namespace memgraph::query;
@@ -35,18 +38,13 @@ using testing::UnorderedElementsAre;
 template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
-  const std::string testSuite = "query_plan_accumulate_aggregate";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
   AstStorage storage;
 
   void TearDown() override { CleanStorageDirs(); }
 
-  void CleanStorageDirs() {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void CleanStorageDirs() {}
 
   std::shared_ptr<Produce> MakeAggregationProduce(std::shared_ptr<LogicalOperator> input, SymbolTable &symbol_table,
                                                   const std::vector<Expression *> aggr_inputs,
@@ -81,7 +79,7 @@ class QueryPlanTest : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 
 TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
 
@@ -782,6 +780,152 @@ TYPED_TEST(QueryPlanTest, AggregateTypes) {
   EXPECT_THROW(aggregate(n_p2, Aggregation::Op::SUM), QueryRuntimeException);
 }
 
+#ifdef MG_ENTERPRISE
+/// Reading one restricted property by the two routes a query can take to it.
+template <typename StorageType>
+class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
+ protected:
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  memgraph::query::DbAccessor dba{storage_dba.get()};
+  memgraph::storage::LabelId label = this->db->NameToLabel("Item");
+  memgraph::storage::PropertyId prop = this->db->NameToProperty("value");
+
+  // A property restriction is only consulted under an enterprise licence; without one every read
+  // is allowed, and these tests would pass while asserting nothing.
+  void SetUp() override { memgraph::license::global_license_checker.EnableTesting(); }
+
+  void TearDown() override {
+    memgraph::license::global_license_checker.DisableTesting();
+    QueryPlanTest<StorageType>::TearDown();
+  }
+
+  /// Every vertex carries the label the restriction is keyed on, which is what lets the queries
+  /// below scan without one and still expect the restriction to apply to everything they read.
+  void AddData() {
+    for (int64_t value : {1, 2, 3}) {
+      auto vertex = dba.InsertVertex();
+      ASSERT_TRUE(vertex.AddLabel(label).has_value());
+      ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(value)).has_value());
+    }
+    dba.AdvanceCommand();
+  }
+
+  /// A user who may read everything. Two things have to be said explicitly: property permissions
+  /// are resolved per database, so the one under test is granted, and unrestricted access means a
+  /// global grant over every property rather than the absence of any rule.
+  memgraph::auth::User Unrestricted() const {
+    auto user = memgraph::auth::User{"unrestricted"};
+    user.db_access().Grant(dba.DatabaseName());
+    user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
+    user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+    user.property_access_handler().edge_type_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+    return user;
+  }
+
+  /// The same user, with the one property denied on the label carrying it.
+  memgraph::auth::User Restricted() const {
+    auto user = Unrestricted();
+    user.property_access_handler().label_properties().Deny(
+        {"Item"}, "value", memgraph::auth::kAllPropertyPermissionTypes);
+    return user;
+  }
+
+  /// `MATCH (n) RETURN count(n.value), sum(n.value), max(n.value)`, which reads the property
+  /// inside an aggregation. The three answer differently over no values, so together they say
+  /// whether the aggregation saw any.
+  std::vector<TypedValue> AggregatesThroughAggregation(memgraph::auth::User user) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
+    auto produce = this->MakeAggregationProduce(n.op_,
+                                                symbol_table,
+                                                {n_p, n_p, n_p},
+                                                {Aggregation::Op::COUNT, Aggregation::Op::SUM, Aggregation::Op::MAX},
+                                                {},
+                                                {},
+                                                false);
+
+    memgraph::glue::FineGrainedAuthChecker auth_checker{std::move(user), &dba};
+    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto results = CollectProduce(*produce, &context);
+    EXPECT_EQ(results.size(), 1);
+    return results[0];
+  }
+
+  /// `MATCH (n) RETURN n.value`, which reads the same property through a projection.
+  std::vector<TypedValue> ValuesThroughProjection(memgraph::auth::User user) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
+    auto output = NEXPR("value", n_p)->MapTo(symbol_table.CreateSymbol("value", true));
+    auto produce = std::make_shared<Produce>(n.op_, std::vector<NamedExpression *>{output});
+
+    memgraph::glue::FineGrainedAuthChecker auth_checker{std::move(user), &dba};
+    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto results = CollectProduce(*produce, &context);
+    auto values = std::vector<TypedValue>{};
+    for (auto const &row : results) values.emplace_back(row[0]);
+    return values;
+  }
+};
+
+TYPED_TEST_SUITE(QueryPlanPropertyPermission, StorageTypes);
+
+TYPED_TEST(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAnAggregation) {
+  // A denied property reads as Null, so an aggregation over it sees no values at all and answers
+  // as it would for a property no vertex carries: counting none of them, summing to zero, and
+  // having no maximum. An aggregation reaches the property by a different path from a projection,
+  // which is why the same restriction is asserted through both.
+  this->AddData();
+
+  auto allowed = this->AggregatesThroughAggregation(this->Unrestricted());
+  ASSERT_EQ(allowed.size(), 3);
+  EXPECT_EQ(allowed[0].ValueInt(), 3);
+  EXPECT_EQ(allowed[1].ValueInt(), 6);
+  EXPECT_EQ(allowed[2].ValueInt(), 3);
+
+  auto denied = this->AggregatesThroughAggregation(this->Restricted());
+  ASSERT_EQ(denied.size(), 3);
+  EXPECT_EQ(denied[0].ValueInt(), 0);
+  EXPECT_EQ(denied[1].ValueInt(), 0);
+  EXPECT_TRUE(denied[2].IsNull());
+}
+
+TYPED_TEST(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAProjection) {
+  // The same property by the route the aggregation is being compared against, so that a failure
+  // says which of the two paths lost the restriction.
+  this->AddData();
+
+  auto allowed = this->ValuesThroughProjection(this->Unrestricted());
+  ASSERT_EQ(allowed.size(), 3);
+  EXPECT_THAT((std::vector{allowed[0].ValueInt(), allowed[1].ValueInt(), allowed[2].ValueInt()}),
+              UnorderedElementsAre(1, 2, 3));
+
+  auto denied = this->ValuesThroughProjection(this->Restricted());
+  ASSERT_EQ(denied.size(), 3);
+  EXPECT_TRUE(denied[0].IsNull());
+  EXPECT_TRUE(denied[1].IsNull());
+  EXPECT_TRUE(denied[2].IsNull());
+}
+
+TYPED_TEST(QueryPlanPropertyPermission, CountsTheRowsItRefusesToShowTheValuesOf) {
+  // Masking a property hides the value, not the row. `count(*)` is answered without reading the
+  // property at all, so it reports every row whether or not the reader may see what is in it.
+  this->AddData();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {nullptr}, {Aggregation::Op::COUNT}, {}, {}, false);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{this->Restricted(), &this->dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &this->dba, &auth_checker);
+  auto results = CollectProduce(*produce, &context);
+
+  ASSERT_EQ(results.size(), 1);
+  EXPECT_EQ(results[0][0].ValueInt(), 3);
+}
+#endif
+
 TYPED_TEST(QueryPlanTest, Unwind) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
@@ -822,6 +966,81 @@ TYPED_TEST(QueryPlanTest, Unwind) {
     EXPECT_EQ(row[1].type(), expected_y_it->type());
     expected_x_card_it++;
     expected_y_it++;
+  }
+}
+
+TYPED_TEST(QueryPlanTest, CardinalityScale) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  SymbolTable symbol_table;
+
+  // CardinalityScale emits its plan-time scale factor of rows per input row,
+  // binding nothing and evaluating no list.
+  auto card_scale = std::make_shared<plan::CardinalityScale>(nullptr, 3);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(PullAll(*card_scale, &context), 3);
+}
+
+TYPED_TEST(QueryPlanTest, CardinalityScaleRescalesPerInputRow) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  SymbolTable symbol_table;
+
+  // Two stacked CardinalityScales: an outer that emits 2 rows feeding an inner
+  // that emits 3 rows per input row, so the product is 6.
+  auto outer = std::make_shared<plan::CardinalityScale>(nullptr, 2);
+  auto inner = std::make_shared<plan::CardinalityScale>(outer, 3);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(PullAll(*inner, &context), 6);
+}
+
+TYPED_TEST(QueryPlanTest, CardinalityScaleLargeScale) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  SymbolTable symbol_table;
+
+  // A large scale factor costs a single counter and no list materialisation.
+  constexpr int kSize = 1000000;
+  auto card_scale = std::make_shared<plan::CardinalityScale>(nullptr, static_cast<size_t>(kSize));
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(PullAll(*card_scale, &context), kSize);
+}
+
+TYPED_TEST(QueryPlanTest, DeadUnwindPlanExecutesToScaledRows) {
+  // Full vertical slice: a plan_v2 e-graph for `UNWIND [1, 2, 3] AS x RETURN 2`
+  // (x unused, list length known) extracts to a CardinalityScale plan that
+  // executes to three rows, each yielding 2.
+  namespace v2 = memgraph::query::plan::v2;
+  v2::egraph eg;
+  auto once = eg.MakeOnce();
+  auto x_sym = eg.MakeSymbol(0, "x");
+  auto list = eg.MakeLiteral(memgraph::storage::ExternalPropertyValue(
+      std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue(1),
+                                                            memgraph::storage::ExternalPropertyValue(2),
+                                                            memgraph::storage::ExternalPropertyValue(3)}));
+  auto unwind = eg.MakeUnwind(once, x_sym, list);
+  auto r_sym = eg.MakeSymbol(1, "r");
+  auto two = eg.MakeLiteral(memgraph::storage::ExternalPropertyValue(int64_t{2}));
+  auto named_output = eg.MakeNamedOutput("r", r_sym, two);
+  auto root = eg.MakeOutput(unwind, {named_output});
+
+  v2::QueryPlannerContext planner_context;
+  auto result = v2::ConvertToLogicalOperator(eg, root, planner_context);
+  ASSERT_NE(result.plan, nullptr);
+  auto const &produce = dynamic_cast<plan::Produce const &>(*result.plan);
+  ASSERT_NE(dynamic_cast<plan::CardinalityScale const *>(produce.input().get()), nullptr);
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto context = MakeContext(result.ast_storage, result.symbol_table, &dba);
+  auto rows = CollectProduce(produce, &context);
+  ASSERT_EQ(rows.size(), 3);
+  for (auto const &row : rows) {
+    ASSERT_EQ(row.size(), 1);
+    EXPECT_EQ(row[0].ValueInt(), 2);
   }
 }
 
@@ -1196,4 +1415,645 @@ TYPED_TEST(QueryPlanTest, AggregateTypesWithDistinct) {
   aggregate(n_p2, Aggregation::Op::MAX);
   EXPECT_THROW(aggregate(n_p2, Aggregation::Op::AVG), QueryRuntimeException);
   EXPECT_THROW(aggregate(n_p2, Aggregation::Op::SUM), QueryRuntimeException);
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_b = dba.NameToProperty("b");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_a, memgraph::storage::PropertyValue(42)).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_b, memgraph::storage::PropertyValue("hello")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
+  auto prefetched_b_sym = symbol_table.CreateSymbol("cached_b", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_a, prefetched_a_sym}, {prop_b, prefetched_b_sym}},
+      memgraph::storage::View::NEW);
+
+  auto a_ne = NEXPR("a", IDENT("cached_a")->MapTo(prefetched_a_sym))->MapTo(symbol_table.CreateSymbol("a_ne", true));
+  auto b_ne = NEXPR("b", IDENT("cached_b")->MapTo(prefetched_b_sym))->MapTo(symbol_table.CreateSymbol("b_ne", true));
+  auto produce = MakeProduce(prefetch, a_ne, b_ne);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueInt(), 42);
+  EXPECT_EQ(results[0][1].ValueString(), "hello");
+}
+
+// The single pass reads a record in the order the record holds its properties, which is the order
+// their names were first interned. A caller groups its properties by name, and the two orders
+// disagree whenever a name interned earlier sorts later, so the operator cannot assume it is handed
+// them in the order the read wants.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  // Interned first, so it holds the lower id while sorting after the other.
+  auto prop_zebra = dba.NameToProperty("zebra");
+  auto prop_apple = dba.NameToProperty("apple");
+  ASSERT_LT(prop_zebra.AsUint(), prop_apple.AsUint());
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_zebra, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_apple, memgraph::storage::PropertyValue(2)).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto apple_sym = symbol_table.CreateSymbol("cached_apple", true);
+  auto zebra_sym = symbol_table.CreateSymbol("cached_zebra", true);
+  // Handed over in the order their names sort, which here is the reverse of the order the record
+  // holds them in.
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_apple, apple_sym}, {prop_zebra, zebra_sym}},
+      memgraph::storage::View::NEW);
+
+  auto apple_ne =
+      NEXPR("apple", IDENT("cached_apple")->MapTo(apple_sym))->MapTo(symbol_table.CreateSymbol("apple_ne", true));
+  auto zebra_ne =
+      NEXPR("zebra", IDENT("cached_zebra")->MapTo(zebra_sym))->MapTo(symbol_table.CreateSymbol("zebra_ne", true));
+  auto produce = MakeProduce(prefetch, apple_ne, zebra_ne);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueInt(), 2);
+  EXPECT_EQ(results[0][1].ValueInt(), 1);
+}
+
+#ifdef MG_ENTERPRISE
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_name = dba.NameToProperty("name");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_name, memgraph::storage::PropertyValue("Alice")).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_name_sym = symbol_table.CreateSymbol("cached_name", true);
+  auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_name, prefetched_name_sym}, {prop_ssn, prefetched_ssn_sym}},
+      memgraph::storage::View::NEW);
+
+  auto name_ne = NEXPR("name", IDENT("cached_name")->MapTo(prefetched_name_sym))
+                     ->MapTo(symbol_table.CreateSymbol("name_ne", true));
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(prefetched_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(prefetch, name_ne, ssn_ne);
+
+  // A property lookup the caller may not read evaluates to Null, so caching it must not hand the
+  // real value back instead.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueString(), "Alice");
+  EXPECT_TRUE(results[0][1].IsNull());
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_name = dba.NameToProperty("name");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_name, memgraph::storage::PropertyValue("Alice")).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_name_sym = symbol_table.CreateSymbol("cached_name", true);
+  auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_name, prefetched_name_sym}, {prop_ssn, prefetched_ssn_sym}},
+      memgraph::storage::View::NEW);
+
+  auto name_ne = NEXPR("name", IDENT("cached_name")->MapTo(prefetched_name_sym))
+                     ->MapTo(symbol_table.CreateSymbol("name_ne", true));
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(prefetched_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(prefetch, name_ne, ssn_ne);
+
+  // Every property of the group denied answers Null for each of them, and the row still arrives.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba,
+                                                                               {{"Person", "name"}, {"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_TRUE(results[0][0].IsNull());
+  EXPECT_TRUE(results[0][1].IsNull());
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the scan's own view still finds it while reading it
+  // refuses.
+  ASSERT_TRUE(dba.RemoveVertex(&v).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::NEW);
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(prefetched_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(prefetch, ssn_ne);
+
+  // The row's record is already deleted. A read the caller was never allowed to make must not be
+  // what reports that, so a wholly denied group answers Null without reaching the record.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
+// Which labels a node has decides which of its properties the caller may read, and a command that
+// writes them leaves the two views disagreeing. A pass answers for the lookups of one operator, so
+// it owes that operator's own answer: the labels it reads have to come from the view it reads
+// values at. Reading them at any other view either masks a property the lookup would have returned
+// or returns one the lookup would have masked.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAllow) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Added without advancing the command, so only the new view carries the label the restriction
+  // names.
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::OLD);
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(prefetched_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(prefetch, ssn_ne);
+
+  // The old view holds no label the restriction names, so a lookup here was going to read the
+  // property.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_EQ(results[0][0].ValueString(), "secret");
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDeny) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so only the old view carries the label the restriction
+  // names.
+  ASSERT_TRUE(v.RemoveLabel(label).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::OLD);
+  auto ssn_ne =
+      NEXPR("ssn", IDENT("cached_ssn")->MapTo(prefetched_ssn_sym))->MapTo(symbol_table.CreateSymbol("ssn_ne", true));
+  auto produce = MakeProduce(prefetch, ssn_ne);
+
+  // The old view holds the label the restriction names, so a lookup here was going to answer Null
+  // and the value the pass reads must not reach the row instead.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
+// A relationship's permissions come from its type, which a deleted relationship still answers, so
+// here nothing fails before the group is read. Answering Null for the whole group is the only
+// thing keeping a read the caller was never allowed to make from reporting the deletion.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
+  // An expansion on disk storage does not reach a relationship removed in this transaction, so the
+  // row this needs cannot be produced there.
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto edge_type = dba.NameToEdgeType("Pays");
+  auto prop_account = dba.NameToProperty("account");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, edge_type).value();
+  ASSERT_TRUE(edge.SetProperty(prop_account, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the expansion's own view still finds it while
+  // reading it refuses.
+  ASSERT_TRUE(dba.RemoveEdge(&edge).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto prefetched_account_sym = symbol_table.CreateSymbol("cached_account", true);
+  auto prefetch =
+      std::make_shared<PrefetchProperties>(r_m.op_,
+                                           r_m.edge_sym_,
+                                           std::vector<PrefetchedProperty>{{prop_account, prefetched_account_sym}},
+                                           memgraph::storage::View::NEW);
+  auto account_ne = NEXPR("account", IDENT("cached_account")->MapTo(prefetched_account_sym))
+                        ->MapTo(symbol_table.CreateSymbol("account_ne", true));
+  auto produce = MakeProduce(prefetch, account_ne);
+
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto edge_type = dba.NameToEdgeType("Pays");
+  auto prop_amount = dba.NameToProperty("amount");
+  auto prop_account = dba.NameToProperty("account");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, edge_type).value();
+  ASSERT_TRUE(edge.SetProperty(prop_amount, memgraph::storage::PropertyValue(5)).has_value());
+  ASSERT_TRUE(edge.SetProperty(prop_account, memgraph::storage::PropertyValue("secret")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto prefetched_amount_sym = symbol_table.CreateSymbol("cached_amount", true);
+  auto prefetched_account_sym = symbol_table.CreateSymbol("cached_account", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      r_m.op_,
+      r_m.edge_sym_,
+      std::vector<PrefetchedProperty>{{prop_amount, prefetched_amount_sym}, {prop_account, prefetched_account_sym}},
+      memgraph::storage::View::NEW);
+
+  auto amount_ne = NEXPR("amount", IDENT("cached_amount")->MapTo(prefetched_amount_sym))
+                       ->MapTo(symbol_table.CreateSymbol("amount_ne", true));
+  auto account_ne = NEXPR("account", IDENT("cached_account")->MapTo(prefetched_account_sym))
+                        ->MapTo(symbol_table.CreateSymbol("account_ne", true));
+  auto produce = MakeProduce(prefetch, amount_ne, account_ne);
+
+  // The same rule for a relationship's property: denied reads as Null, cached or not.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  context.auth_checker = &checker;
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueInt(), 5);
+  EXPECT_TRUE(results[0][1].IsNull());
+}
+#endif
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesAbsentPropertyIsNull) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_missing = dba.NameToProperty("missing");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_a, memgraph::storage::PropertyValue(1)).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_missing_sym = symbol_table.CreateSymbol("cached_missing", true);
+  auto prefetch =
+      std::make_shared<PrefetchProperties>(n.op_,
+                                           n.sym_,
+                                           std::vector<PrefetchedProperty>{{prop_missing, prefetched_missing_sym}},
+                                           memgraph::storage::View::NEW);
+
+  auto ne = NEXPR("missing", IDENT("cached_missing")->MapTo(prefetched_missing_sym))
+                ->MapTo(symbol_table.CreateSymbol("missing_ne", true));
+  auto produce = MakeProduce(prefetch, ne);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesNullInputSymbolYieldsNullSlots) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+
+  SymbolTable symbol_table;
+  // Stands in for an OPTIONAL MATCH that found nothing: the symbol is bound to Null.
+  auto unwind = MakeUnwind(symbol_table, "n", nullptr, LIST(LITERAL(TypedValue())));
+  auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(unwind.op_,
+                                                       unwind.sym_,
+                                                       std::vector<PrefetchedProperty>{{prop_a, prefetched_a_sym}},
+                                                       memgraph::storage::View::NEW);
+
+  auto ne = NEXPR("a", IDENT("cached_a")->MapTo(prefetched_a_sym))->MapTo(symbol_table.CreateSymbol("a_ne", true));
+  auto produce = MakeProduce(prefetch, ne);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 1);
+  EXPECT_TRUE(results[0][0].IsNull());
+}
+
+// An edge keeps its properties in the same store a vertex does, so the operator reads a set of them
+// the same way and the symbol it is given may be bound to either.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_b = dba.NameToProperty("b");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, dba.NameToEdgeType("et")).value();
+  ASSERT_TRUE(edge.SetProperty(prop_a, memgraph::storage::PropertyValue(11)).has_value());
+  ASSERT_TRUE(edge.SetProperty(prop_b, memgraph::storage::PropertyValue("eleven")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
+  auto prefetched_b_sym = symbol_table.CreateSymbol("cached_b", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      r_m.op_,
+      r_m.edge_sym_,
+      std::vector<PrefetchedProperty>{{prop_a, prefetched_a_sym}, {prop_b, prefetched_b_sym}},
+      memgraph::storage::View::NEW);
+
+  auto a_ne = NEXPR("a", IDENT("cached_a")->MapTo(prefetched_a_sym))->MapTo(symbol_table.CreateSymbol("a_ne", true));
+  auto b_ne = NEXPR("b", IDENT("cached_b")->MapTo(prefetched_b_sym))->MapTo(symbol_table.CreateSymbol("b_ne", true));
+  auto produce = MakeProduce(prefetch, a_ne, b_ne);
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueInt(), 11);
+  EXPECT_EQ(results[0][1].ValueString(), "eleven");
+}
+
+// Lookups spread over two symbols are two records, so they are two reads whatever the plan looks
+// like. One operator holding both keeps that to one pull and one buffer for the row.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_b = dba.NameToProperty("b");
+
+  auto from = dba.InsertVertex();
+  ASSERT_TRUE(from.SetProperty(prop_a, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(from.SetProperty(prop_b, memgraph::storage::PropertyValue(2)).has_value());
+  auto to = dba.InsertVertex();
+  ASSERT_TRUE(to.SetProperty(prop_a, memgraph::storage::PropertyValue(3)).has_value());
+  ASSERT_TRUE(to.SetProperty(prop_b, memgraph::storage::PropertyValue(4)).has_value());
+  ASSERT_TRUE(dba.InsertEdge(&from, &to, dba.NameToEdgeType("et")).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto n_a = symbol_table.CreateSymbol("n_a", true);
+  auto n_b = symbol_table.CreateSymbol("n_b", true);
+  auto m_a = symbol_table.CreateSymbol("m_a", true);
+  auto m_b = symbol_table.CreateSymbol("m_b", true);
+
+  auto prefetch = std::make_shared<PrefetchProperties>(r_m.op_,
+                                                       std::vector<PropertiesOfOneRecord>{
+                                                           {n.sym_, {{prop_a, n_a}, {prop_b, n_b}}},
+                                                           {r_m.node_sym_, {{prop_a, m_a}, {prop_b, m_b}}},
+                                                       },
+                                                       memgraph::storage::View::NEW);
+
+  auto produce = MakeProduce(prefetch,
+                             NEXPR("na", IDENT("n_a")->MapTo(n_a))->MapTo(symbol_table.CreateSymbol("na", true)),
+                             NEXPR("nb", IDENT("n_b")->MapTo(n_b))->MapTo(symbol_table.CreateSymbol("nb", true)),
+                             NEXPR("ma", IDENT("m_a")->MapTo(m_a))->MapTo(symbol_table.CreateSymbol("ma", true)),
+                             NEXPR("mb", IDENT("m_b")->MapTo(m_b))->MapTo(symbol_table.CreateSymbol("mb", true)));
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 4);
+  EXPECT_EQ(results[0][0].ValueInt(), 1);
+  EXPECT_EQ(results[0][1].ValueInt(), 2);
+  EXPECT_EQ(results[0][2].ValueInt(), 3);
+  EXPECT_EQ(results[0][3].ValueInt(), 4);
+}
+
+// A row where one symbol found nothing says nothing about the others, so a group that cannot be
+// read nulls its own slots and the rest of the row is read as it would have been.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOthers) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_b = dba.NameToProperty("b");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_a, memgraph::storage::PropertyValue(8)).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_b, memgraph::storage::PropertyValue(9)).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  // Stands in for an OPTIONAL MATCH that found nothing: the symbol is bound to Null.
+  auto missing = MakeUnwind(symbol_table, "x", n.op_, LIST(LITERAL(TypedValue())));
+
+  auto x_a = symbol_table.CreateSymbol("x_a", true);
+  auto n_a = symbol_table.CreateSymbol("n_a", true);
+  auto n_b = symbol_table.CreateSymbol("n_b", true);
+
+  auto prefetch = std::make_shared<PrefetchProperties>(missing.op_,
+                                                       std::vector<PropertiesOfOneRecord>{
+                                                           {missing.sym_, {{prop_a, x_a}}},
+                                                           {n.sym_, {{prop_a, n_a}, {prop_b, n_b}}},
+                                                       },
+                                                       memgraph::storage::View::NEW);
+
+  auto produce = MakeProduce(prefetch,
+                             NEXPR("xa", IDENT("x_a")->MapTo(x_a))->MapTo(symbol_table.CreateSymbol("xa", true)),
+                             NEXPR("na", IDENT("n_a")->MapTo(n_a))->MapTo(symbol_table.CreateSymbol("na", true)),
+                             NEXPR("nb", IDENT("n_b")->MapTo(n_b))->MapTo(symbol_table.CreateSymbol("nb", true)));
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 3);
+  EXPECT_TRUE(results[0][0].IsNull());
+  EXPECT_EQ(results[0][1].ValueInt(), 8);
+  EXPECT_EQ(results[0][2].ValueInt(), 9);
+}
+
+// A plan is cloned before it is run, so whatever establishes the order a record must be read in has
+// to survive being copied. The group here names its properties against the order their ids sort, so
+// a clone that lost the order would read Null for the one it had already passed.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  // Interned in this order, so "zebra" holds the lower id while being named second below.
+  auto prop_zebra = dba.NameToProperty("zebra");
+  auto prop_apple = dba.NameToProperty("apple");
+  ASSERT_LT(prop_zebra.AsUint(), prop_apple.AsUint());
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.SetProperty(prop_zebra, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_apple, memgraph::storage::PropertyValue(2)).has_value());
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n_apple = symbol_table.CreateSymbol("n_apple", true);
+  auto n_zebra = symbol_table.CreateSymbol("n_zebra", true);
+
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      std::vector<PropertiesOfOneRecord>{{n.sym_, {{prop_apple, n_apple}, {prop_zebra, n_zebra}}}},
+      memgraph::storage::View::NEW);
+
+  auto cloned = std::shared_ptr<LogicalOperator>{prefetch->Clone(&this->storage)};
+  auto produce =
+      MakeProduce(cloned,
+                  NEXPR("apple", IDENT("n_apple")->MapTo(n_apple))->MapTo(symbol_table.CreateSymbol("apple", true)),
+                  NEXPR("zebra", IDENT("n_zebra")->MapTo(n_zebra))->MapTo(symbol_table.CreateSymbol("zebra", true)));
+
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto results = CollectProduce(*produce, &context);
+  ASSERT_EQ(results.size(), 1);
+  ASSERT_EQ(results[0].size(), 2);
+  EXPECT_EQ(results[0][0].ValueInt(), 2);
+  EXPECT_EQ(results[0][1].ValueInt(), 1);
+}
+
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesModifiedSymbols) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto prop_a = dba.NameToProperty("a");
+  auto prop_b = dba.NameToProperty("b");
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
+  auto prefetched_b_sym = symbol_table.CreateSymbol("cached_b", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_a, prefetched_a_sym}, {prop_b, prefetched_b_sym}},
+      memgraph::storage::View::NEW);
+
+  EXPECT_THAT(prefetch->ModifiedSymbols(symbol_table),
+              UnorderedElementsAre(n.sym_, prefetched_a_sym, prefetched_b_sym));
+  // Not a column-defining operator, so it just forwards its input's output symbols.
+  EXPECT_EQ(prefetch->OutputSymbols(symbol_table), n.op_->OutputSymbols(symbol_table));
 }

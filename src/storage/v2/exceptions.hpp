@@ -44,13 +44,4 @@ class TypeConstraintViolationException : public InvalidOperationException {
   SPECIALIZE_GET_EXCEPTION_NAME(TypeConstraintViolationException)
 };
 
-class WriteVertexOperationInEdgeImportModeException : public InvalidOperationException {
- public:
-  WriteVertexOperationInEdgeImportModeException()
-      : InvalidOperationException(
-            "Write operations on nodes are forbidden while the edge import mode is active. To disable the edge import "
-            "mode, run the EDGE IMPORT MODE INACTIVE; query.") {}
-  SPECIALIZE_GET_EXCEPTION_NAME(WriteVertexOperationInEdgeImportModeException)
-};
-
 }  // namespace memgraph::storage

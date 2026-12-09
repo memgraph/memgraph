@@ -20,10 +20,12 @@
 #include <optional>
 #include <utility>
 
+#include "auth/auth_layer.hpp"
 #include "dbms/database.hpp"
 #include "dbms/database_protector.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "memory/db_arena_fwd.hpp"
+#include "metrics/metric_handles.hpp"
 #include "query/context.hpp"
 #include "query/cypher_query_interpreter.hpp"
 #include "query/db_accessor.hpp"
@@ -37,6 +39,8 @@
 #include "utils/session_context.hpp"
 #include "utils/spin_lock.hpp"
 #include "utils/synchronized.hpp"
+#include "utils/timer.hpp"
+#include "utils/uuid.hpp"
 
 #ifdef MG_ENTERPRISE
 #include "coordination/instance_status.hpp"
@@ -307,8 +311,6 @@ struct CurrentDB {
   // Releases db_acc_ only if held, marked for deletion, and no storage-side accessor is live.
   // Those accessors hold raw Storage references without a pin of their own, so dropping the last
   // gatekeeper pin under them would let a deferred teardown free the Storage (same ordering as ResetDB).
-  // E.g. a nested BEGIN inside an open explicit transaction reaches here before it throws; the pin is
-  // then released by the next ResetInterpreter after the transaction ends, or by ResetDB.
   // is_marked_for_deletion() reads an atomic_bool (no GKInternals::mutex_), so it is safe to call
   // under db_acc_mutex_; the swapped-out Accessor is destructed after the lock is released.
   // Returns true iff a marked-for-deletion database was released.
@@ -338,6 +340,7 @@ struct CurrentDB {
   struct ForeignDbView {
     std::string name;                 // "" when the session holds no database
     bool marked_for_deletion{false};  // false when there is no database
+    utils::UUID uuid{utils::UUID::Nil()};
   };
 
   [[nodiscard]] ForeignDbView foreign_db_view() const {
@@ -348,7 +351,7 @@ struct CurrentDB {
     // db_acc_ is optional<DatabaseAccess = Gatekeeper<Database>::Accessor>, so db_acc_-> yields an Accessor
     // and this resolves to the lockless overload. Taking the gatekeeper mutex here would add a
     // db_acc_mutex_ -> gatekeeper-mutex edge and break db_acc_mutex_'s leaf-lock property.
-    return {db_acc_->get()->name(), db_acc_->is_marked_for_deletion()};
+    return {db_acc_->get()->name(), db_acc_->is_marked_for_deletion(), db_acc_->get()->uuid()};
   }
 
   // TODO: don't provide explicitly via constructor, instead have a lazy way of getting the current/default
@@ -440,6 +443,10 @@ class Interpreter final {
   std::atomic<std::shared_ptr<QueryUserOrRole>> foreign_user_view_{};
   std::atomic<std::shared_ptr<const SessionInfo>> foreign_session_view_{};
   bool in_explicit_transaction_{false};
+  // Fixed by the first statement of an explicit transaction. An auth transaction releases the storage accessor that
+  // BEGIN opened, so the two modes cannot be mixed: a data query afterwards would have no accessor to run against.
+  enum class TxMode : uint8_t { Data, Auth };
+  std::optional<TxMode> tx_mode_{};
   CurrentDB current_db_;
 
   bool expect_rollback_{false};
@@ -448,6 +455,7 @@ class Interpreter final {
 
 #ifdef MG_ENTERPRISE
   void SetCurrentDB(std::string_view db_name, bool explicit_db);
+  void SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db);
 
   void ResetDB() { current_db_.ResetDB(); }
 
@@ -656,6 +664,17 @@ class Interpreter final {
 
   std::optional<memgraph::system::Transaction> system_transaction_{};
 
+  // An explicit auth transaction's buffered state, live from the first auth statement until COMMIT or ROLLBACK.
+  // Created on the first auth statement, not at BEGIN, because a transaction is only known to be an auth one once
+  // its first statement has been classified.
+  std::optional<memgraph::auth::AuthTransaction> auth_transaction_{};
+
+  memgraph::auth::AuthTransaction *auth_transaction_ptr() { return auth_transaction_ ? &*auth_transaction_ : nullptr; }
+
+  void EnsureAuthTransaction() {
+    if (!auth_transaction_) auth_transaction_.emplace();
+  }
+
   memgraph::system::Transaction *system_transaction_ptr() {
     return system_transaction_ ? &*system_transaction_ : nullptr;
   }
@@ -668,6 +687,10 @@ class Interpreter final {
   plan::v2::QueryPlannerContext &query_planner_context() { return query_planner_context_; }
 
  private:
+  // Returns whether `e` aborted the query, as opposed to failing it.
+  bool CountAbortedQuery(utils::BasicException const &e);
+  void ObserveQueryDuration(double seconds, metrics::QueryOutcome outcome);
+
   void MaybeEmitFailedQueryLog(std::string_view query, std::string_view error) const {
     // TLS guard absent => no bolt message is in flight (worker/GC/NuRaft thread); never emit.
     if (memgraph::logging::ScopedSessionLog::Current() == nullptr) return;
@@ -681,6 +704,10 @@ class Interpreter final {
     auto name = current_db_.name();
     return name.empty() ? std::string{"<none>"} : name;
   }
+
+  // The log user is the effective principal's name, or the name the session logged in with when the principal has
+  // none (the internal system user).
+  void RefreshLogUser();
 
   memgraph::logging::SessionLogContext session_log_ctx_{};
 
@@ -725,6 +752,9 @@ class Interpreter final {
     // from parsed_query (after its EXPLAIN/PROFILE uses) or skipped when slow+failed logging
     // are both off — but then the save-gate must stay a superset of the emit-gate.
     std::string query_string;
+    // Server time spent on this query so far: parsing, preparing, and every pull. Excludes the client's pauses
+    // between pulls.
+    double server_seconds{0};
 
     static auto Create(utils::MemoryTracker *db_query_tracker = nullptr) -> std::unique_ptr<QueryExecution> {
       return std::make_unique<QueryExecution>(db_query_tracker);
@@ -788,6 +818,7 @@ class Interpreter final {
 
   PreparedQuery PrepareTransactionQuery(Interpreter::TransactionQuery tx_query_enum, QueryExtras const &extras = {});
   void Commit();
+  void CommitAuthTransaction();
   // Resets tx-tracking left ACTIVE by SetupInterpreterTransaction when NOTHING skips Commit()/Abort()'s cleanup.
   void FinishAutocommitNothing();
   void AdvanceCommand();
@@ -828,6 +859,10 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
   auto &query_execution = query_executions_[qid_value];
 
   MG_ASSERT(query_execution && query_execution->prepared_query, "Query already finished executing!");
+  utils::Timer const pull_timer;
+  auto const query_seconds = [&, prior_seconds = query_execution->server_seconds] {
+    return prior_seconds + pull_timer.Elapsed().count();
+  };
 
   // Each prepared query has its own summary so we need to somehow preserve
   // it after it finishes executing because it gets destroyed alongside
@@ -930,6 +965,7 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
   } catch (const ExplicitTransactionUsageException &e) {
     memgraph::logging::EmitSessionTraceEvent(e.what());
     MaybeEmitFailedQueryLog(FailedQueryText(captured_query_string, query_execution), e.what());
+    ObserveQueryDuration(query_seconds(), metrics::QueryOutcome::FAILURE);
     query_execution.reset(nullptr);
     throw;
   } catch (const utils::BasicException &e) {
@@ -943,6 +979,8 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
       metrics::Metrics().global.failed_query->Increment();
       metrics::Metrics().global.failed_pull->Increment();
     }
+    ObserveQueryDuration(query_seconds(),
+                         CountAbortedQuery(e) ? metrics::QueryOutcome::ABORTED : metrics::QueryOutcome::FAILURE);
     // PeriodicCommitException means the storage layer already aborted the transaction internally.
     // Null the accessor first so AbortCommand does not call Abort() a second time.
     if (dynamic_cast<const PeriodicCommitException *>(&e)) {
@@ -960,6 +998,7 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
     } else {
       metrics::Metrics().global.successful_query->Increment();
     }
+    ObserveQueryDuration(query_seconds(), metrics::QueryOutcome::SUCCESS);
 
     // Emit the slow-query line now that the commit succeeded (gate evaluated pre-commit).
     if (emit_slow_query) {
@@ -975,6 +1014,7 @@ std::map<std::string, TypedValue> Interpreter::Pull(TStream *result_stream, std:
     return std::move(*maybe_summary);
   }
 
+  query_execution->server_seconds = query_seconds();
   // don't return the execution summary as it's not finished
   return {{"has_more", TypedValue(true)}};
 }

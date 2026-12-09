@@ -34,8 +34,8 @@ for ((i=1; i<=LOOP_COUNT; i++)); do
         --toolchain $TOOLCHAIN \
         --os $OS \
         --arch $ARCH \
-        --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-        --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+        --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+        --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
         test-memgraph $BENCHMARK_COMMAND --export-results-file $RESULTS_FILE \
         ${HA_RESULTS_FILE:+--export-results-ha-file $HA_RESULTS_FILE}; then
         FAIL_COUNT=$((FAIL_COUNT + 1))
@@ -46,8 +46,8 @@ for ((i=1; i<=LOOP_COUNT; i++)); do
         --toolchain $TOOLCHAIN \
         --os $OS \
         --arch $ARCH \
-        --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-        --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+        --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+        --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
         test-memgraph upload-to-bench-graph \
         --benchmark-name $BENCHMARK_NAME \
         --benchmark-results "../../tests/${TEST_PATH}/${RESULTS_FILE}" \

@@ -429,12 +429,15 @@ if [[ -f "$VENV_DIR/bin/activate" ]]; then
     source "$VENV_DIR/bin/activate"
     trap 'deactivate 2>/dev/null' EXIT ERR
 else
-    echo "Creating virtual environment and installing conan"
+    echo "Creating virtual environment"
     "$PYTHON" -m venv "$VENV_DIR"
     source "$VENV_DIR/bin/activate"
     trap 'deactivate 2>/dev/null' EXIT ERR
-    pip install "conan>=2.26.0"
 fi
+
+# Also for a reused virtualenv, which otherwise keeps whichever conan it was
+# created with. A pin the venv already satisfies costs no index lookup.
+retry_install install_conan requirements.txt --only-binary :all:
 
 # check if a conan profile exists
 if [[ ! -f "$HOME/.conan2/profiles/default" ]]; then

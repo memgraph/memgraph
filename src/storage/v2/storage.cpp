@@ -21,7 +21,6 @@
 #include "flags/experimental.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/async_indexer.hpp"
-#include "storage/v2/disk/name_id_mapper.hpp"
 #include "storage/v2/edge_ref.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/text_index_utils.hpp"
@@ -34,6 +33,7 @@
 #include "storage/v2/view.hpp"
 #include "utils/atomic_memory_block.hpp"
 #include "utils/logging.hpp"
+#include "utils/memory_tracker.hpp"
 #include "utils/resource_lock.hpp"
 #include "utils/small_vector.hpp"
 #include "utils/variant_helpers.hpp"
@@ -78,28 +78,23 @@ Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr inv
                  metrics::DatabaseMetricHandles metric_handles, memory::ArenaPool *db_arena_pool,
                  utils::MemoryTracker *db_embedding_memory_tracker,
                  std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory)
-    : name_id_mapper_(std::invoke([config, storage_mode]() -> std::unique_ptr<NameIdMapper> {
-        if (storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-          return std::make_unique<DiskNameIdMapper>(config.disk.name_id_mapper_directory,
-                                                    config.disk.id_name_mapper_directory);
-        }
-        return std::make_unique<NameIdMapper>();
-      })),
+    : name_id_mapper_(std::make_unique<NameIdMapper>()),
       config_(config),
       isolation_level_(config.transaction.isolation_level),
       storage_mode_(storage_mode),
       db_arena_pool_(db_arena_pool),
       metric_handles_{metric_handles},
-      indices_(config, storage_mode, db_embedding_memory_tracker, metric_handles_.active_label_indices,
+      indices_(config, db_embedding_memory_tracker, metric_handles_.active_label_indices,
                metric_handles_.active_label_property_indices, metric_handles_.active_edge_type_indices,
                metric_handles_.active_edge_type_property_indices, metric_handles_.active_edge_property_indices,
                metric_handles_.active_vertex_property_indices),
-      constraints_(config, storage_mode, metric_handles_),
+      constraints_(metric_handles_),
       invalidator_{std::move(invalidator)},
       database_protector_factory_{database_protector_factory ? std::move(database_protector_factory)
                                                              : []() -> std::unique_ptr<DatabaseProtector> {
-        // Default safe factory - returns a dummy protector used for test usage
-        // This ensures async operations never get nullptr in test environments
+        // Default safe factory for a storage built without one (storage-level tests): a dummy protector
+        // that is never null and never sealed. A dbms::Database never reaches this default: it always passes
+        // its own factory, which returns nullptr until the Database is bound to a Gatekeeper.
         struct DefaultDatabaseProtector : DatabaseProtector {
           auto clone() const -> DatabaseProtectorPtr override { return std::make_unique<DefaultDatabaseProtector>(); }
           bool sealed() const override { return false; }
@@ -140,6 +135,19 @@ Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> over
              "an accessor's guard must be a held guard on its own storage's main_lock_");
 }
 
+Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold)
+    : storage_(storage),
+      // The lender still owns the hold these reads happen under; guard_ stays empty until TakeHold().
+      transaction_(storage->CreateTransaction(override_isolation_level.value_or(storage->isolation_level_),
+                                              storage->storage_mode_)),
+      is_transaction_active_(true),
+      original_access_type_(ToAccessType(hold.guard.type())) {
+  DMG_ASSERT(hold.guard.owns_lock() && hold.guard.mutex() == std::addressof(storage_->main_lock_),
+             "a borrower must be built on a held guard on its own storage's main_lock_");
+}
+
+void Storage::Accessor::TakeHold(LentHold hold) noexcept { guard_ = std::move(hold.guard); }
+
 Storage::Accessor::Accessor(Accessor &&other) noexcept
     : storage_(other.storage_),
       guard_(std::move(other.guard_)),
@@ -152,7 +160,24 @@ Storage::Accessor::Accessor(Accessor &&other) noexcept
   other.commit_timestamp_.reset();
 }
 
-StorageMode Storage::GetStorageMode() const noexcept { return storage_mode_; }
+auto Accessor::BorrowHold(std::optional<IsolationLevel> override_isolation_level) -> BorrowedAccessor {
+  DMG_ASSERT(guard_.owns_lock(), "only a held guard can be borrowed");
+  auto borrower = [&] {
+    // Creating the transaction takes a start timestamp before it allocates, and a throw after that leaves the
+    // timestamp unfinished, which keeps garbage collection from passing it.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    return storage_->AccessOnHold(LentHold{guard_}, override_isolation_level);
+  }();
+  return BorrowedAccessor{borrower.release(), ReturnHold{this}};
+}
+
+void Accessor::ReturnHold::operator()(Accessor *borrower) const {
+  // Runs from a destructor, where a throw terminates, and ending the transaction allocates.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  borrower->EndTransaction();
+  lender->guard_ = borrower->ReleaseGuard();
+  delete borrower;
+}
 
 IsolationLevel Storage::GetIsolationLevel() const noexcept { return isolation_level_; }
 
@@ -167,6 +192,10 @@ std::vector<EdgeTypeId> Storage::ListAllPossiblyPresentEdgeTypes() const { retur
 std::vector<LabelId> Storage::ListAllPossiblyPresentVertexLabels() const { return stored_node_labels_.vectorize(); }
 
 StorageMode Storage::Accessor::GetPinnedStorageMode() const noexcept { return transaction_.storage_mode; }
+
+bool Storage::Accessor::HasVectorIndices() const {
+  return !storage_->indices_.vector_index_.Empty() || !storage_->indices_.vector_edge_index_.Empty();
+}
 
 std::optional<uint64_t> Storage::Accessor::GetStartTimestamp() const {
   if (is_transaction_active_) {
@@ -186,24 +215,6 @@ void Storage::Accessor::AdvanceCommand() {
 }
 
 Result<std::optional<VertexAccessor>> Storage::Accessor::DeleteVertex(VertexAccessor *vertex) {
-  /// NOTE: Checking whether the vertex can be deleted must be done by loading edges from disk.
-  /// Loading edges is done through VertexAccessor so we do it here.
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    auto out_edges_res = vertex->OutEdges(View::OLD);
-    auto in_edges_res = vertex->InEdges(View::OLD);
-    if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{out_edges_res.error()};
-    }
-    if (out_edges_res.has_value() && !out_edges_res->edges.empty()) {
-      return std::unexpected{Error::VERTEX_HAS_EDGES};
-    }
-    if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{in_edges_res.error()};
-    }
-    if (in_edges_res.has_value() && !in_edges_res->edges.empty()) {
-      return std::unexpected{Error::VERTEX_HAS_EDGES};
-    }
-  }
   auto res = DetachDelete({vertex}, {}, false);
 
   if (!res) {
@@ -230,17 +241,6 @@ Result<std::optional<VertexAccessor>> Storage::Accessor::DeleteVertex(VertexAcce
 Result<std::optional<std::pair<VertexAccessor, std::vector<EdgeAccessor>>>> Storage::Accessor::DetachDeleteVertex(
     VertexAccessor *vertex) {
   using ReturnType = std::pair<VertexAccessor, std::vector<EdgeAccessor>>;
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    auto out_edges_res = vertex->OutEdges(View::OLD);
-    auto in_edges_res = vertex->InEdges(View::OLD);
-    if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{out_edges_res.error()};
-    }
-    if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-      return std::unexpected{in_edges_res.error()};
-    }
-  }
-
   auto res = DetachDelete({vertex}, {}, true);
 
   if (!res) {
@@ -286,20 +286,6 @@ Result<std::optional<EdgeAccessor>> Storage::Accessor::DeleteEdge(EdgeAccessor *
 Result<std::optional<std::pair<std::vector<VertexAccessor>, std::vector<EdgeAccessor>>>>
 Storage::Accessor::DetachDelete(std::vector<VertexAccessor *> nodes, std::vector<EdgeAccessor *> edges, bool detach) {
   using ReturnType = std::pair<std::vector<VertexAccessor>, std::vector<EdgeAccessor>>;
-  if (transaction_.storage_mode == StorageMode::ON_DISK_TRANSACTIONAL) {
-    for (const auto *vertex : nodes) {
-      /// TODO: (andi) Extract into a separate function.
-      auto out_edges_res = vertex->OutEdges(View::OLD);
-      auto in_edges_res = vertex->InEdges(View::OLD);
-      if (!out_edges_res && out_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-        return std::unexpected{out_edges_res.error()};
-      }
-      if (!in_edges_res && in_edges_res.error() != Error::NONEXISTENT_OBJECT) {
-        return std::unexpected{in_edges_res.error()};
-      }
-    }
-  }
-
   // Getting the schema accessor here, so we are protected from any label changes during deletion
   auto schema_acc = SchemaInfoAccessor(storage_, &transaction_);
 
@@ -382,21 +368,25 @@ Result<std::optional<std::unordered_set<Vertex *>>> Storage::Accessor::PrepareDe
 EdgeInfoForDeletion Storage::Accessor::PrepareDeletableEdges(const std::unordered_set<Vertex *> &vertices,
                                                              const std::vector<EdgeAccessor *> &edges,
                                                              bool detach) noexcept {
-  std::unordered_set<Vertex *> partial_src_vertices;
-  std::unordered_set<Vertex *> partial_dest_vertices;
-  std::unordered_set<Gid> src_edge_ids;
-  std::unordered_set<Gid> dest_edge_ids;
+  std::unordered_map<Vertex *, size_t> partial_src_vertices;
+  std::unordered_map<Vertex *, size_t> partial_dest_vertices;
+  boost::unordered_flat_set<EdgeRef> src_edges;
+  boost::unordered_flat_set<EdgeRef> dest_edges;
 
-  auto try_adding_partial_delete_vertices = [this, &vertices](
-                                                auto &partial_delete_vertices, auto &edge_ids, auto &item) {
+  // Counting only edges seen for the first time keeps each vertex's count exact: an edge has one vertex per
+  // direction, so it is counted once for each end even when it reaches here twice.
+  auto add_partial_delete = [](auto &partial_delete_vertices, auto &edges, Vertex *vertex, EdgeRef edge) {
+    if (edges.insert(edge).second) ++partial_delete_vertices[vertex];
+  };
+
+  auto try_adding_partial_delete_vertices = [&vertices, &add_partial_delete](
+                                                auto &partial_delete_vertices, auto &edges, auto &item) {
     // For the nodes on the other end of the edge, they might not get deleted in the system but only cut out
     // of the edge. Therefore, information is gathered in this step to account for every vertices' in and out
     // edges and what must be deleted
     const auto &[edge_type, opposing_vertex, edge] = item;
     if (!vertices.contains(opposing_vertex)) {
-      partial_delete_vertices.insert(opposing_vertex);
-      auto const edge_gid = storage_->config_.salient.items.properties_on_edges ? edge.ptr->gid : edge.gid;
-      edge_ids.insert(edge_gid);
+      add_partial_delete(partial_delete_vertices, edges, opposing_vertex, edge);
     }
   };
 
@@ -416,10 +406,10 @@ EdgeInfoForDeletion Storage::Accessor::PrepareDeletableEdges(const std::unordere
       }
 
       for (auto const &item : in_edges) {
-        try_adding_partial_delete_vertices(partial_src_vertices, src_edge_ids, item);
+        try_adding_partial_delete_vertices(partial_src_vertices, src_edges, item);
       }
       for (auto const &item : out_edges) {
-        try_adding_partial_delete_vertices(partial_dest_vertices, dest_edge_ids, item);
+        try_adding_partial_delete_vertices(partial_dest_vertices, dest_edges, item);
       }
     }
   }
@@ -439,16 +429,12 @@ EdgeInfoForDeletion Storage::Accessor::PrepareDeletableEdges(const std::unordere
     if (is_deleted(edge_accessor->from_vertex_) || is_deleted(edge_accessor->to_vertex_)) {
       continue;
     }
-    partial_src_vertices.insert(edge_accessor->from_vertex_);
-    partial_dest_vertices.insert(edge_accessor->to_vertex_);
-
-    auto const edge_gid = edge_accessor->Gid();
-    src_edge_ids.insert(edge_gid);
-    dest_edge_ids.insert(edge_gid);
+    add_partial_delete(partial_src_vertices, src_edges, edge_accessor->from_vertex_, edge_accessor->edge_);
+    add_partial_delete(partial_dest_vertices, dest_edges, edge_accessor->to_vertex_, edge_accessor->edge_);
   }
 
-  return EdgeInfoForDeletion{.partial_src_edge_ids = std::move(src_edge_ids),
-                             .partial_dest_edge_ids = std::move(dest_edge_ids),
+  return EdgeInfoForDeletion{.partial_src_edges = std::move(src_edges),
+                             .partial_dest_edges = std::move(dest_edges),
                              .partial_src_vertices = std::move(partial_src_vertices),
                              .partial_dest_vertices = std::move(partial_dest_vertices)};
 }
@@ -553,8 +539,9 @@ Result<std::optional<std::vector<EdgeAccessor>>> Storage::Accessor::DetachRemain
 
   auto clear_edges_on_other_direction = [this, &deleted_edges, &partially_detached_edge_ids, &schema_acc](
                                             auto *vertex_ptr,
+                                            size_t const edges_to_erase,
                                             auto *edges_attached_to_vertex,
-                                            auto &set_for_erasure,
+                                            auto const &set_for_erasure,
                                             auto deletion_delta,
                                             auto reverse_vertex_order) -> Result<std::optional<ReturnType>> {
     auto vertex_lock = std::unique_lock{vertex_ptr->lock};
@@ -562,19 +549,25 @@ Result<std::optional<std::vector<EdgeAccessor>>> Storage::Accessor::DetachRemain
     if (!PrepareForWrite(&transaction_, vertex_ptr)) return std::unexpected{Error::SERIALIZATION_ERROR};
     MG_ASSERT(!vertex_ptr->deleted(), "Invalid database state!");
 
-    auto mid = std::partition(
-        edges_attached_to_vertex->begin(), edges_attached_to_vertex->end(), [this, &set_for_erasure](auto &edge) {
-          auto const &[edge_type, opposing_vertex, edge_ref] = edge;
-          auto const edge_gid = storage_->config_.salient.items.properties_on_edges ? edge_ref.ptr->gid : edge_ref.gid;
-          return !set_for_erasure.contains(edge_gid);
-        });
+    // Move the edges to erase to the back. The scan runs from the back, where new edges are appended, and stops as
+    // soon as every edge this vertex is known to lose has been found, so a recently created edge on a dense
+    // vertex is found without walking the rest of its adjacency. Entries between the scan position and the erase
+    // block are kept, so swapping a match into the block keeps that invariant.
+    auto erase_begin = edges_attached_to_vertex->size();
+    auto remaining = edges_to_erase;
+    for (auto i = edges_attached_to_vertex->size(); remaining > 0 && i-- > 0;) {
+      auto const &[edge_type, opposing_vertex, edge_ref] = (*edges_attached_to_vertex)[i];
+      if (!set_for_erasure.contains(edge_ref)) continue;
+      --erase_begin;
+      std::swap((*edges_attached_to_vertex)[i], (*edges_attached_to_vertex)[erase_begin]);
+      --remaining;
+    }
 
-    // Process edges one-by-one to ensure MVCC checks happen with locks held.
-    // Deltas are created per edge, but erasing edges from the vector happens at
-    // the end. If OOM occurs, some edges may have deltas created but remain in
-    // the vector.
-    for (auto it = mid; it != edges_attached_to_vertex->end(); it++) {
-      auto const &[edge_type, opposing_vertex, edge_ref] = *it;
+    // Process edges one-by-one to ensure MVCC checks happen with locks held. Each edge leaves the vector in the
+    // same step that creates its delta, so failing part-way (e.g. on a serialization error) leaves the vector and
+    // the delta chain consistent: abort restores exactly the edges that were removed.
+    while (edges_attached_to_vertex->size() > erase_begin) {
+      auto const &[edge_type, opposing_vertex, edge_ref] = edges_attached_to_vertex->back();
 
       std::unique_lock<utils::RWSpinLock> guard;
       if (storage_->config_.salient.items.properties_on_edges) {
@@ -584,6 +577,7 @@ Result<std::optional<std::vector<EdgeAccessor>>> Storage::Accessor::DetachRemain
       }
 
       utils::AtomicMemoryBlock([&, edge_type = edge_type, opposing_vertex = opposing_vertex, edge_ref = edge_ref]() {
+        edges_attached_to_vertex->pop_back();
         if (storage_->config_.salient.items.properties_on_edges) {
           auto edge_ptr = edge_ref.ptr;
           // this can happen only if we marked edges for deletion with no nodes,
@@ -615,22 +609,20 @@ Result<std::optional<std::vector<EdgeAccessor>>> Storage::Accessor::DetachRemain
       });
     }
 
-    edges_attached_to_vertex->erase(mid, edges_attached_to_vertex->end());
-
     return std::make_optional<ReturnType>();
   };
 
   // remove edges from vertex collections which we aggregated for just detaching
-  for (auto *vertex_ptr : info.partial_src_vertices) {
+  for (auto const &[vertex_ptr, edges_to_erase] : info.partial_src_vertices) {
     auto maybe_error = clear_edges_on_other_direction(
-        vertex_ptr, &vertex_ptr->out_edges, info.partial_src_edge_ids, Delta::AddOutEdgeTag(), false);
+        vertex_ptr, edges_to_erase, &vertex_ptr->out_edges, info.partial_src_edges, Delta::AddOutEdgeTag(), false);
     if (!maybe_error) {
       return maybe_error;
     }
   }
-  for (auto *vertex_ptr : info.partial_dest_vertices) {
+  for (auto const &[vertex_ptr, edges_to_erase] : info.partial_dest_vertices) {
     auto maybe_error = clear_edges_on_other_direction(
-        vertex_ptr, &vertex_ptr->in_edges, info.partial_dest_edge_ids, Delta::AddInEdgeTag(), true);
+        vertex_ptr, edges_to_erase, &vertex_ptr->in_edges, info.partial_dest_edges, Delta::AddInEdgeTag(), true);
     if (!maybe_error) {
       return maybe_error;
     }

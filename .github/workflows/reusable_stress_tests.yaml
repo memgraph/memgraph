@@ -34,8 +34,6 @@ on:
         default: ''
 
 env:
-  MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-  MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
   INPUT_IMAGE: ${{ inputs.memgraph_image }}
   WORKLOAD_PATH: ${{ inputs.workload }}
   REPLICATION_MODE: ${{ inputs.replication_mode }}
@@ -63,6 +61,12 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
@@ -101,8 +105,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -171,6 +175,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -211,8 +221,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -276,6 +286,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Clean up Docker
         if: always()
         continue-on-error: true
@@ -312,7 +328,7 @@ jobs:
       - name: Load Image (URL)
         if: ${{ env.IMAGE_TYPE == 'url' }}
         run: |
-          curl -L ${{ env.IMAGE_VALUE }} > memgraph.tar.gz
+          curl --proto "=https" --tlsv1.2 -L "${{ env.IMAGE_VALUE }}" > memgraph.tar.gz
           load_output=$(docker load -i memgraph.tar.gz)
 
           # grab each repo:tag, drop the ":latest" one, pick the first real tag
@@ -336,8 +352,8 @@ jobs:
           --cluster-id $CLUSTER_ID \
           --cluster-env $CLUSTER_ENV \
           --service-name stress-docker-ha \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph stress-docker-ha
         env:
           MEMGRAPH_IMAGE: ${{ env.MEMGRAPH_IMAGE }}
@@ -394,6 +410,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Clean up Docker
         if: always()
         continue-on-error: true
@@ -429,7 +451,7 @@ jobs:
       - name: Load Image (URL) and push to ECR
         if: ${{ env.IMAGE_TYPE == 'url' }}
         run: |
-          curl -L "${{ env.IMAGE_VALUE }}" > memgraph.tar.gz
+          curl --proto "=https" --tlsv1.2 -L "${{ env.IMAGE_VALUE }}" > memgraph.tar.gz
           load_output=$(docker load -i memgraph.tar.gz)
 
           repo_tag=$(echo "$load_output" \
@@ -473,12 +495,21 @@ jobs:
           K8S_ARCH="${{ inputs.arch == 'arm' && 'arm64' || 'amd64' }}"
           EKSCTL_ARCH="${{ inputs.arch == 'arm' && 'arm64' || 'amd64' }}"
 
-          curl -Lo "$EKS_TOOLS/kubectl" "https://dl.k8s.io/release/$(curl -Ls https://dl.k8s.io/release/stable.txt)/bin/linux/${K8S_ARCH}/kubectl"
+          curl --proto "=https" --tlsv1.2 -Lo "$EKS_TOOLS/kubectl" "https://dl.k8s.io/release/$(curl --proto "=https" --tlsv1.2 -Ls https://dl.k8s.io/release/stable.txt)/bin/linux/${K8S_ARCH}/kubectl"
           chmod +x "$EKS_TOOLS/kubectl"
 
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | HELM_INSTALL_DIR="$EKS_TOOLS" USE_SUDO=false bash
+          # Pinned Helm release, checked against the SHA256s published on get.helm.sh.
+          # Bump the version together with both hashes.
+          HELM_VERSION="v3.22.1"
+          HELM_SHA256="${{ inputs.arch == 'arm' && '4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d' || '896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea' }}"
+          HELM_TARBALL="${{ runner.temp }}/helm.tar.gz"
+          curl -fsSL --proto "=https" --proto-redir "=https" --tlsv1.2 -o "$HELM_TARBALL" \
+            "https://get.helm.sh/helm-${HELM_VERSION}-linux-${K8S_ARCH}.tar.gz"
+          echo "$HELM_SHA256  $HELM_TARBALL" | sha256sum -c -
+          tar -xzf "$HELM_TARBALL" -C "$EKS_TOOLS" --strip-components=1 "linux-${K8S_ARCH}/helm"
+          rm -f "$HELM_TARBALL"
 
-          curl -sL "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_${EKSCTL_ARCH}.tar.gz" | tar -xz -C "$EKS_TOOLS"
+          curl --proto "=https" --tlsv1.2 -sL "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_${EKSCTL_ARCH}.tar.gz" | tar -xz -C "$EKS_TOOLS"
 
           echo "$EKS_TOOLS" >> $GITHUB_PATH
 
@@ -490,8 +521,8 @@ jobs:
           --cluster-id $CLUSTER_ID \
           --cluster-env $CLUSTER_ENV \
           --service-name stress-eks-ha \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph stress-eks-ha
         env:
           MEMGRAPH_IMAGE: ${{ env.MEMGRAPH_IMAGE }}

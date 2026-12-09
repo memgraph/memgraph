@@ -12,7 +12,6 @@
 #include <gflags/gflags.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
-#include <openssl/opensslv.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <openssl/types.h>
@@ -27,7 +26,6 @@
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
-#include <random>
 #include <span>
 #include <sstream>
 #include <string>
@@ -90,8 +88,8 @@ namespace {
 constexpr auto kSha256DigestName = "SHA2-256";
 
 /// Salt from OpenSSL's DRBG, which SP 800-132 requires for an approved KDF.
-/// The legacy SHA algorithms still salt from `std::mt19937`; they are not
-/// FIPS-approvable regardless, so that path is deliberately left alone.
+/// The legacy SHA algorithms use it too, so their 128-bit salt carries 128
+/// bits of entropy rather than the 32 bits of a single `std::random_device` seed.
 template <std::size_t N>
 auto GenerateSalt() -> std::array<char, N> {
   auto salt = std::array<char, N>{};
@@ -159,9 +157,7 @@ constexpr auto SHA_LENGTH = 64U;
 constexpr auto SALT_SIZE = 16U;
 constexpr auto SALT_SIZE_DURABLE = SALT_SIZE * 2;
 
-#if OPENSSL_VERSION_MAJOR >= 3
-std::string HashPasswordOpenSSL3(std::string_view password, const uint64_t number_of_iterations,
-                                 std::string_view salt) {
+std::string HashPassword(std::string_view password, const uint64_t number_of_iterations, std::string_view salt) {
   unsigned char hash[SHA256_DIGEST_LENGTH];
 
   EVP_MD_CTX *ctx = EVP_MD_CTX_new();
@@ -193,43 +189,6 @@ std::string HashPasswordOpenSSL3(std::string_view password, const uint64_t numbe
   }
 
   return result_stream.str();
-}
-#else
-std::string HashPasswordOpenSSL1_1(std::string_view password, const uint64_t number_of_iterations,
-                                   std::string_view salt) {
-  unsigned char hash[SHA256_DIGEST_LENGTH];
-
-  SHA256_CTX sha256;
-  SHA256_Init(&sha256);
-
-  if (!salt.empty()) {
-    DMG_ASSERT(salt.size() == SALT_SIZE);
-    SHA256_Update(&sha256, salt.data(), salt.size());
-  }
-
-  for (auto i = 0; i < number_of_iterations; i++) {
-    SHA256_Update(&sha256, password.data(), password.size());
-  }
-  SHA256_Final(hash, &sha256);
-
-  std::stringstream ss;
-  for (unsigned char salt_char : salt) {
-    ss << std::hex << std::setw(2) << std::setfill('0') << (((unsigned int)salt_char) & 0xFFU);
-  }
-  for (auto hash_char : hash) {
-    ss << std::hex << std::setw(2) << std::setfill('0') << (int)hash_char;
-  }
-
-  return ss.str();
-}
-#endif
-
-std::string HashPassword(std::string_view password, const uint64_t number_of_iterations, std::string_view salt) {
-#if OPENSSL_VERSION_MAJOR >= 3
-  return HashPasswordOpenSSL3(password, number_of_iterations, salt);
-#else
-  return HashPasswordOpenSSL1_1(password, number_of_iterations, salt);
-#endif
 }
 
 auto ExtractSalt(std::string_view salt_durable) -> std::optional<std::array<char, SALT_SIZE>> {
@@ -374,10 +333,7 @@ HashedPassword HashPassword(const std::string &password, std::optional<PasswordH
       }
       case PasswordHashAlgorithm::SHA256:
       case PasswordHashAlgorithm::SHA256_MULTIPLE: {
-        auto gen = std::mt19937(std::random_device{}());
-        auto salt = std::array<char, SHA::SALT_SIZE>{};
-        auto dis = std::uniform_int_distribution<unsigned char>(0, 255);
-        std::generate(salt.begin(), salt.end(), [&]() { return dis(gen); });
+        auto const salt = GenerateSalt<SHA::SALT_SIZE>();
         auto iterations = (hash_algo == PasswordHashAlgorithm::SHA256) ? ONE_SHA_ITERATION : MULTIPLE_SHA_ITERATIONS;
         return SHA::HashPassword(password, iterations, {salt.data(), salt.size()});
       }
@@ -400,31 +356,78 @@ auto InternalParseHashAlgorithm(std::string_view algo) -> PasswordHashAlgorithm 
   return *maybe_parsed;
 }
 
-std::optional<std::string_view> UsesAlgo(std::string_view str, PasswordHashAlgorithm algo) {
+// The stored pbkdf2-sha256 hash carries no iteration count, so a pre-hashed one
+// has to spell it out: "pbkdf2-sha256:600000:<salt>:<derived key>", salt and
+// key in lowercase hex. Only ITERATIONS is accepted -- a hash derived with the
+// SP 800-132 floor of 1000 must never verify as though it were as strong.
+// Returns the hash in its stored form, hex(salt) || hex(derived key).
+std::optional<std::string> UsesPbkdf2(std::string_view str) {
+  auto const header = fmt::format("{}:{}:", AsString(PasswordHashAlgorithm::PBKDF2_SHA256), PBKDF2::ITERATIONS);
+  if (!str.starts_with(header)) {
+    return {};
+  }
+  auto const salt_and_key = str.substr(header.size());
+  if (salt_and_key.size() != PBKDF2::SALT_SIZE_DURABLE + 1 + PBKDF2::HASH_LENGTH ||
+      salt_and_key[PBKDF2::SALT_SIZE_DURABLE] != ':') {
+    return {};
+  }
+  auto const salt = salt_and_key.substr(0, PBKDF2::SALT_SIZE_DURABLE);
+  auto const key = salt_and_key.substr(PBKDF2::SALT_SIZE_DURABLE + 1);
+  auto const is_hex = [](std::string_view hex) {
+    return std::ranges::all_of(hex, [](char ch) { return ('0' <= ch && ch <= '9') || ('a' <= ch && ch <= 'f'); });
+  };
+  if (!is_hex(salt) || !is_hex(key)) {
+    return {};
+  }
+  return fmt::format("{}{}", salt, key);
+}
+
+// Returns the hash a pre-hashed literal of `algo` holds, in its stored form.
+std::optional<std::string> UsesAlgo(std::string_view str, PasswordHashAlgorithm algo) {
+  if (algo == PasswordHashAlgorithm::PBKDF2_SHA256) {
+    return UsesPbkdf2(str);
+  }
   // header = algo name + :
   const auto header = std::string{AsString(algo)} + ":";
   const auto hash_size = HashSize(algo).unsalted;  // Support only unsalted hashes
   if (str.size() == header.size() + hash_size) {
     int i = 0;
     if (std::ranges::all_of(header, [&](const auto ch) { return tolower(ch) == str[i++]; })) {
-      return str.substr(header.size());
+      return std::string{str.substr(header.size())};
     }
   }
   return {};
 }
+
+constexpr std::array kUserDefinedHashAlgos{PasswordHashAlgorithm::BCRYPT,
+                                           PasswordHashAlgorithm::SHA256,
+                                           PasswordHashAlgorithm::SHA256_MULTIPLE,
+                                           PasswordHashAlgorithm::PBKDF2_SHA256};
 }  // namespace
 
-// NOTE: Deliberately no pbkdf2-sha256 branch. A user-supplied hash carries no
-// iteration count, so accepting one would mean assuming it was derived with
-// ITERATIONS when it may have used the SP 800-132 floor of 1000 -- we would
-// verify a far weaker hash as though it were strong. Set a pbkdf2 password
-// through the plaintext path instead.
 std::optional<HashedPassword> UserDefinedHash(std::string_view password) {
-  for (auto const algo :
-       {PasswordHashAlgorithm::BCRYPT, PasswordHashAlgorithm::SHA256, PasswordHashAlgorithm::SHA256_MULTIPLE}) {
-    if (const auto hash = UsesAlgo(password, algo)) {
+  for (auto const algo : kUserDefinedHashAlgos) {
+    if (auto hash = UsesAlgo(password, algo)) {
       EnsureFipsApproved(algo);
-      return HashedPassword{algo, std::string{*hash}};
+      return HashedPassword{algo, std::move(*hash)};
+    }
+  }
+  return {};
+}
+
+bool IsUserDefinedHashFormat(std::string_view password) {
+  return std::ranges::any_of(kUserDefinedHashAlgos,
+                             [password](auto const algo) { return UsesAlgo(password, algo).has_value(); });
+}
+
+std::optional<PasswordHashAlgorithm> UserDefinedHashPrefix(std::string_view password) {
+  for (auto const algo : kUserDefinedHashAlgos) {
+    auto const name = AsString(algo);
+    if (password.size() > name.size() && password[name.size()] == ':' &&
+        std::ranges::equal(password.substr(0, name.size()), name, [](unsigned char supplied, char expected) {
+          return std::tolower(supplied) == expected;
+        })) {
+      return algo;
     }
   }
   return {};

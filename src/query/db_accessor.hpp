@@ -50,6 +50,7 @@ using WithinBBoxCondition = memgraph::storage::WithinBBoxCondition;
 enum class text_search_mode;
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -392,7 +393,9 @@ class DbAccessor final {
  public:
   explicit DbAccessor(storage::Storage::Accessor *accessor) : accessor_(accessor) {}
 
-  void SetParallelExecution() { accessor_->GetTransaction()->SetParallelExecution(); }
+  void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
+
+  void DisableDeltaChainCache() { accessor_->GetTransaction()->DisableDeltaChainCache(); }
 
   bool CheckIndicesAreReady(storage::IndicesCollection const &required_indices) const {
     return accessor_->CheckIndicesAreReady(required_indices);
@@ -693,13 +696,24 @@ class DbAccessor final {
     return accessor_->PrepareForCommitPhase(std::move(commit_args));
   }
 
-  std::expected<void, storage::StorageManipulationError> PeriodicCommit(storage::CommitArgs commit_args) {
-    return accessor_->PeriodicCommit(std::move(commit_args));
+  std::expected<void, storage::StorageManipulationError> PeriodicCommit(
+      storage::CommitArgs commit_args, std::function<void()> const &after_commit = {}) {
+    return accessor_->PeriodicCommit(std::move(commit_args), after_commit);
   }
 
   void Abort() { accessor_->Abort(); }
 
   storage::StorageMode GetStorageMode() const noexcept { return accessor_->GetPinnedStorageMode(); }
+
+  /// A deferred re-read of a property resolves to what it resolved to when the reference was made only
+  /// when nothing can change underneath it: snapshot reads over in-memory MVCC deltas.
+  bool IsSnapshotStable() const noexcept {
+    return GetStorageMode() == storage::StorageMode::IN_MEMORY_TRANSACTIONAL &&
+           accessor_->GetTransaction()->isolation_level == storage::IsolationLevel::SNAPSHOT_ISOLATION;
+  }
+
+  /// An embedding is stored as a VectorIndexId only while a vector index covers it.
+  bool CanHoldLazyVectorRefs() const noexcept { return IsSnapshotStable() && accessor_->HasVectorIndices(); }
 
   bool LabelIndexReady(storage::LabelId label) const { return accessor_->LabelIndexReady(label); }
 
@@ -1212,11 +1226,11 @@ class SubgraphDbAccessor final {
 
   std::optional<EdgeAccessor> FindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view);
 
-  Graph *getGraph();
+  Graph *getGraph() { return graph_; }
 
-  storage::StorageMode GetStorageMode() const noexcept;
+  storage::StorageMode GetStorageMode() const noexcept { return db_accessor_.GetStorageMode(); }
 
-  DbAccessor *GetAccessor();
+  DbAccessor *GetAccessor() { return &db_accessor_; }
 };
 
 class VirtualGraphDbAccessor final {
@@ -1244,11 +1258,11 @@ class VirtualGraphDbAccessor final {
 
   [[nodiscard]] std::shared_ptr<const VirtualNode> FindNode(storage::Gid synthetic_gid) const;
 
-  [[nodiscard]] VirtualGraph *getGraph() const;
+  [[nodiscard]] VirtualGraph *getGraph() const { return graph_; }
 
-  storage::StorageMode GetStorageMode() const noexcept;
+  storage::StorageMode GetStorageMode() const noexcept { return db_accessor_.GetStorageMode(); }
 
-  DbAccessor *GetAccessor();
+  DbAccessor *GetAccessor() { return &db_accessor_; }
 };
 
 }  // namespace memgraph::query

@@ -21,11 +21,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include "disk_test_utils.hpp"
 #include "query/context.hpp"
 #include "query/db_accessor.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query/frontend/opencypher/parser.hpp"
+#include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/graph.hpp"
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "query/interpret/eval.hpp"
@@ -36,10 +36,10 @@
 #include "query/virtual_edge.hpp"
 #include "query/virtual_graph.hpp"
 #include "query/virtual_node.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/enum.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
+#include "storage/v2/value_field.hpp"
 #include "tests/unit/timezone_handler.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/memory.hpp"
@@ -58,8 +58,6 @@ namespace {
 template <typename StorageType>
 class ExpressionEvaluatorTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "expression_evaluator";
-
   memgraph::storage::Config config;
   std::unique_ptr<memgraph::storage::Storage> db;
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba;
@@ -75,18 +73,11 @@ class ExpressionEvaluatorTest : public ::testing::Test {
   ExpressionEvaluator eval{&frame, execution_context, memgraph::storage::View::OLD};
 
   ExpressionEvaluatorTest()
-      : config(disk_test_utils::GenerateOnDiskConfig(testSuite)),
-        db(new StorageType(config)),
+      : db(new StorageType(config)),
         storage_dba(db->Access(memgraph::storage::WRITE)),
         dba(storage_dba.get()),
         execution_context{.db_accessor = &dba,
                           .evaluation_context = {.memory = &mem, .timestamp = memgraph::query::QueryTimestamp()}} {}
-
-  ~ExpressionEvaluatorTest() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
 
   Identifier *CreateIdentifierWithValue(std::string name, const TypedValue &value) {
     auto id = storage.template Create<Identifier>(name, true);
@@ -118,8 +109,7 @@ class ExpressionEvaluatorTest : public ::testing::Test {
   }
 };
 
-// using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
-using StorageTypes = ::testing::Types<memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ExpressionEvaluatorTest, StorageTypes);
 
 TYPED_TEST(ExpressionEvaluatorTest, OrOperator) {
@@ -474,6 +464,71 @@ TYPED_TEST(ExpressionEvaluatorTest, GreaterOperatorIncompatibleOperands) {
   }
 }
 
+TYPED_TEST(ExpressionEvaluatorTest, InListOperatorAnswersEachSpecifiedPairing) {
+  // The membership operator has a specified answer for every pairing of a sought value and a list
+  // that involves a Null, and the rule behind them is that a value known to be present is present
+  // whatever else the list holds, a value not present is undecided if the list holds a Null, and
+  // the empty list holds nothing and so decides against everything.
+  //
+  // The operator reaches these two ways, filling the cached set on the first row and reading an
+  // already-filled one on every row after, and the answers have to agree. Both are taken here,
+  // which is why the pairings are listed in one place rather than left spread over the tests that
+  // reach them incidentally.
+  auto const literal = [this](int64_t value) { return this->storage.template Create<PrimitiveLiteral>(value); };
+  auto const null_literal = [this] {
+    return this->storage.template Create<PrimitiveLiteral>(memgraph::storage::ExternalPropertyValue());
+  };
+  auto const list_of = [this](std::vector<Expression *> elements) {
+    return this->storage.template Create<ListLiteral>(std::move(elements));
+  };
+  auto const in = [this](Expression *probe, Expression *list) {
+    return this->storage.template Create<InListOperator>(probe, list);
+  };
+
+  enum class Answer { kTrue, kFalse, kNull };
+
+  auto const check = [this](InListOperator *op, Answer expected, std::string_view what) {
+    auto const matches = [expected, what](TypedValue const &value) {
+      switch (expected) {
+        case Answer::kTrue:
+          ASSERT_TRUE(value.IsBool()) << what;
+          EXPECT_TRUE(value.ValueBool()) << what;
+          break;
+        case Answer::kFalse:
+          ASSERT_TRUE(value.IsBool()) << what;
+          EXPECT_FALSE(value.ValueBool()) << what;
+          break;
+        case Answer::kNull:
+          EXPECT_TRUE(value.IsNull()) << what;
+          break;
+      }
+    };
+    // Without a tracked key the list is read element by element on every row.
+    matches(this->Eval(op));
+
+    // With one, the first row fills the set and the second reads it.
+    FrameChangeCollector collector;
+    collector.AddInListKey(memgraph::utils::GetFrameChangeId(*op));
+    ExpressionEvaluator caching{&this->frame, this->execution_context, memgraph::storage::View::OLD, &collector};
+    matches(op->Accept(caching));
+    matches(op->Accept(caching));
+  };
+
+  check(in(literal(2), list_of({literal(1), literal(2), literal(3)})), Answer::kTrue, "2 IN [1, 2, 3]");
+  check(in(literal(2), list_of({literal(1), null_literal(), literal(3)})), Answer::kNull, "2 IN [1, null, 3]");
+  check(in(literal(2), list_of({literal(1), literal(2), null_literal()})), Answer::kTrue, "2 IN [1, 2, null]");
+  // A value sitting past the Null is still found, so the Null does not end the part of the list
+  // that has to be searched.
+  check(in(literal(5), list_of({literal(1), literal(2), null_literal(), literal(5)})),
+        Answer::kTrue,
+        "5 IN [1, 2, null, 5]");
+  check(in(literal(2), list_of({literal(1)})), Answer::kFalse, "2 IN [1]");
+  check(in(literal(2), list_of({})), Answer::kFalse, "2 IN []");
+  check(in(null_literal(), list_of({literal(1), literal(2), literal(3)})), Answer::kNull, "null IN [1, 2, 3]");
+  check(in(null_literal(), list_of({literal(1), null_literal(), literal(3)})), Answer::kNull, "null IN [1, null, 3]");
+  check(in(null_literal(), list_of({})), Answer::kFalse, "null IN []");
+}
+
 TYPED_TEST(ExpressionEvaluatorTest, InListOperatorOverContainersHoldingNull) {
   // A membership test asks equality of each element, so it inherits equality's
   // answer: undecided against anything holding a Null that it does not
@@ -572,8 +627,9 @@ TYPED_TEST(ExpressionEvaluatorTest, InListOperatorOverContainersHoldingNull) {
   auto const literal = [this](int value) { return this->storage.template Create<PrimitiveLiteral>(value); };
 
   {
-    // A top-level Null element keeps the set exact: the explicit lookup for a Null answers it, so
-    // the sought value the list does hold is still found by one lookup.
+    // A top-level Null element keeps the set exact: whether the list holds one is answered from
+    // what was recorded when it was cached, so the sought value the list does hold is still found
+    // by the one lookup.
     auto *op = in(literal(1), list_of({literal(1), null_literal()}));
     EXPECT_EQ(this->Eval(op).ValueBool(), true);
     EXPECT_EQ(eval_twice_through_one_collector(op).ValueBool(), true);
@@ -1926,6 +1982,28 @@ class ExpressionEvaluatorPropertyLookup : public ExpressionEvaluatorTest<Storage
     auto *op = this->storage.template Create<PropertyLookup>(identifier, this->storage.GetPropertyIx(property.first));
     return this->Eval(op);
   }
+
+  /// `{age: element.age, height: element.height}`: two lookups on one identifier, so the answers
+  /// have to follow the identifier wherever it is rebound.
+  auto MapOfAgeAndHeight() -> MapLiteral * {
+    auto *map = this->storage.template Create<MapLiteral>(std::unordered_map<PropertyIx, Expression *>{
+        {this->storage.GetPropertyIx(prop_age.first),
+         this->storage.template Create<PropertyLookup>(identifier, this->storage.GetPropertyIx(prop_age.first))},
+        {this->storage.GetPropertyIx(prop_height.first),
+         this->storage.template Create<PropertyLookup>(identifier, this->storage.GetPropertyIx(prop_height.first))}});
+    return map;
+  }
+
+  template <typename TRecord>
+  void SetAgeAndHeight(TRecord &record, int64_t age, int64_t height) {
+    ASSERT_TRUE(record.SetProperty(prop_age.second, memgraph::storage::PropertyValue(age)).has_value());
+    ASSERT_TRUE(record.SetProperty(prop_height.second, memgraph::storage::PropertyValue(height)).has_value());
+  }
+
+  void ExpectAgeAndHeight(const TypedValue &map, int64_t age, int64_t height) {
+    EXPECT_EQ(map.ValueMap().at("age").ValueInt(), age);
+    EXPECT_EQ(map.ValueMap().at("height").ValueInt(), height);
+  }
 };
 
 TYPED_TEST_SUITE(ExpressionEvaluatorPropertyLookup, StorageTypes);
@@ -1938,6 +2016,23 @@ TYPED_TEST(ExpressionEvaluatorPropertyLookup, Vertex) {
   frame_writer.Write(this->symbol, TypedValue(v1));
   EXPECT_EQ(this->Value(this->prop_age).ValueInt(), 10);
   EXPECT_TRUE(this->Value(this->prop_height).IsNull());
+}
+
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, MapLiteralOverVertexFollowsRebinding) {
+  auto v1 = this->dba.InsertVertex();
+  this->SetAgeAndHeight(v1, 10, 100);
+  auto v2 = this->dba.InsertVertex();
+  this->SetAgeAndHeight(v2, 20, 200);
+  this->dba.AdvanceCommand();
+
+  auto *map = this->MapOfAgeAndHeight();
+  auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+
+  frame_writer.Write(this->symbol, TypedValue(v1));
+  this->ExpectAgeAndHeight(this->Eval(map), 10, 100);
+
+  frame_writer.Write(this->symbol, TypedValue(v2));
+  this->ExpectAgeAndHeight(this->Eval(map), 20, 200);
 }
 
 TYPED_TEST(ExpressionEvaluatorPropertyLookup, Duration) {
@@ -1984,6 +2079,102 @@ TYPED_TEST(ExpressionEvaluatorPropertyLookup, Duration) {
   EXPECT_TRUE(total_nano.IsInt());
   const auto expected_nano = expected_micros * 1000;
   EXPECT_EQ(total_nano.ValueInt(), expected_nano);
+}
+
+// A field is named two ways over one set of tables: by a reader that has the value in hand and
+// walks only that kind's names, and by an index that names the field once from the whole set
+// and keeps it. This holds the two to each other, for every value that carries fields against
+// every name that denotes one, so an index and a lookup cannot come to disagree about what a
+// path answers. A lookup raises exactly where naming the field finds nothing.
+// Naming the coordinate to use instead of the geographic one asked for is only help if the
+// point has that coordinate. A point in two dimensions has no third one, so it cannot be told
+// to use it: following that advice would only earn another refusal.
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, APointIsOnlyToldToUseACoordinateItHas) {
+  auto const message_for = [this](TypedValue const &point, std::string const &name) {
+    auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+    frame_writer.Write(this->symbol, TypedValue(point));
+    try {
+      this->Value(std::make_pair(name, this->dba.NameToProperty(name)));
+      return std::string{"no error at all"};
+    } catch (const QueryRuntimeException &e) {
+      return std::string{e.what()};
+    }
+  };
+
+  using memgraph::storage::CoordinateReferenceSystem;
+  auto const flat = TypedValue(memgraph::storage::Point2d{CoordinateReferenceSystem::Cartesian_2d, 1.5, 2.5});
+  auto const solid = TypedValue(memgraph::storage::Point3d{CoordinateReferenceSystem::Cartesian_3d, 1.5, 2.5, 3.5});
+
+  // Both carry an x and a y, so both can be sent to them.
+  EXPECT_NE(message_for(flat, "longitude").find("Use x instead"), std::string::npos) << message_for(flat, "longitude");
+  EXPECT_NE(message_for(flat, "latitude").find("Use y instead"), std::string::npos) << message_for(flat, "latitude");
+  EXPECT_NE(message_for(solid, "height").find("Use z instead"), std::string::npos) << message_for(solid, "height");
+
+  // The flat one carries no z, so it is told the name means nothing to it rather than being
+  // sent to a coordinate it does not have.
+  auto const flat_height = message_for(flat, "height");
+  EXPECT_EQ(flat_height.find("Use z instead"), std::string::npos) << flat_height;
+  EXPECT_NE(flat_height.find("height"), std::string::npos) << flat_height;
+}
+
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, ReadingAFieldAgreesWithLookingItUp) {
+  auto const values = std::vector<TypedValue>{
+      TypedValue(memgraph::utils::Date({1996, 11, 22})),
+      TypedValue(memgraph::utils::LocalTime({2, 3, 4, 55, 40})),
+      TypedValue(memgraph::utils::LocalDateTime({1993, 8, 6}, {2, 3, 4, 55, 40})),
+      TypedValue(memgraph::utils::Duration({10, 1, 30, 2, 22, 45})),
+      TypedValue(
+          memgraph::utils::ZonedDateTime({{2024, 3, 5}, {11, 12, 13, 0, 0}, memgraph::utils::Timezone("Etc/UTC")})),
+      TypedValue(memgraph::storage::Point2d{memgraph::storage::CoordinateReferenceSystem::WGS84_2d, 1.5, 2.5}),
+      TypedValue(memgraph::storage::Point2d{memgraph::storage::CoordinateReferenceSystem::Cartesian_2d, 1.5, 2.5}),
+      TypedValue(memgraph::storage::Point3d{memgraph::storage::CoordinateReferenceSystem::WGS84_3d, 1.5, 2.5, 3.5}),
+      TypedValue(memgraph::storage::Point3d{memgraph::storage::CoordinateReferenceSystem::Cartesian_3d, 1.5, 2.5, 3.5}),
+  };
+  auto const names = std::vector<std::string>{
+      "year",
+      "month",
+      "day",
+      "hour",
+      "minute",
+      "second",
+      "millisecond",
+      "microsecond",
+      "nanosecond",
+      "timezone",
+      "x",
+      "y",
+      "z",
+      "longitude",
+      "latitude",
+      "height",
+      "crs",
+      "srid",
+  };
+
+  auto *mapper = this->storage_dba->GetNameIdMapper();
+  for (auto const &value : values) {
+    auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+    frame_writer.Write(this->symbol, TypedValue(value));
+    auto const stored = value.ToPropertyValue(mapper);
+
+    for (auto const &name : names) {
+      auto const field = memgraph::storage::FieldNamed(name);
+      ASSERT_TRUE(field.has_value()) << "every name here denotes some field: " << name;
+      auto const read = memgraph::storage::ReadField(stored, *field);
+
+      auto looked_up = std::optional<TypedValue>{};
+      try {
+        looked_up = this->Value(std::make_pair(name, this->dba.NameToProperty(name)));
+      } catch (memgraph::query::QueryRuntimeException const &) {
+        // A lookup raises for a name the value carries no field of.
+      }
+
+      ASSERT_EQ(read.has_value(), looked_up.has_value()) << "value " << value.type() << " asked for " << name;
+      if (read) {
+        EXPECT_EQ(*read, looked_up->ToPropertyValue(mapper)) << "value " << value.type() << " field " << name;
+      }
+    }
+  }
 }
 
 TYPED_TEST(ExpressionEvaluatorPropertyLookup, Date) {
@@ -2151,6 +2342,72 @@ TYPED_TEST(ExpressionEvaluatorPropertyLookup, Edge) {
   frame_writer.Write(this->symbol, TypedValue(*e12));
   EXPECT_EQ(this->Value(this->prop_age).ValueInt(), 10);
   EXPECT_TRUE(this->Value(this->prop_height).IsNull());
+}
+
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, MapLiteralOverEdgeFollowsRebinding) {
+  auto v1 = this->dba.InsertVertex();
+  auto v2 = this->dba.InsertVertex();
+  auto edge_type = this->dba.NameToEdgeType("edge_type");
+
+  auto e1 = this->dba.InsertEdge(&v1, &v2, edge_type);
+  ASSERT_TRUE(e1.has_value());
+  this->SetAgeAndHeight(*e1, 10, 100);
+
+  auto e2 = this->dba.InsertEdge(&v2, &v1, edge_type);
+  ASSERT_TRUE(e2.has_value());
+  this->SetAgeAndHeight(*e2, 20, 200);
+  this->dba.AdvanceCommand();
+
+  auto *map = this->MapOfAgeAndHeight();
+  auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+
+  frame_writer.Write(this->symbol, TypedValue(*e1));
+  this->ExpectAgeAndHeight(this->Eval(map), 10, 100);
+
+  frame_writer.Write(this->symbol, TypedValue(*e2));
+  this->ExpectAgeAndHeight(this->Eval(map), 20, 200);
+}
+
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, MapLiteralInsideListComprehension) {
+  auto v1 = this->dba.InsertVertex();
+  this->SetAgeAndHeight(v1, 10, 100);
+  auto v2 = this->dba.InsertVertex();
+  this->SetAgeAndHeight(v2, 20, 200);
+  this->dba.AdvanceCommand();
+
+  // `[element IN [v1, v2] | {age: element.age, height: element.height}]`, where one evaluation binds
+  // `element` to each vertex in turn.
+  auto *list = this->storage.template Create<ListLiteral>(std::vector<Expression *>{
+      this->CreateIdentifierWithValue("v1", TypedValue(v1)), this->CreateIdentifierWithValue("v2", TypedValue(v2))});
+  auto *comprehension =
+      this->storage.template Create<ListComprehension>(this->identifier, list, nullptr, this->MapOfAgeAndHeight());
+
+  auto result = this->Eval(comprehension);
+  ASSERT_EQ(result.ValueList().size(), 2);
+  this->ExpectAgeAndHeight(result.ValueList()[0], 10, 100);
+  this->ExpectAgeAndHeight(result.ValueList()[1], 20, 200);
+}
+
+TYPED_TEST(ExpressionEvaluatorPropertyLookup, MapLiteralDistinguishesVertexFromEdge) {
+  // One symbol holds a vertex and then an edge, where `UNWIND [n, e] AS x` binds both to it.
+  auto v1 = this->dba.InsertVertex();
+  this->SetAgeAndHeight(v1, 10, 100);
+
+  auto v2 = this->dba.InsertVertex();
+  auto e1 = this->dba.InsertEdge(&v1, &v2, this->dba.NameToEdgeType("edge_type"));
+  ASSERT_TRUE(e1.has_value());
+  this->SetAgeAndHeight(*e1, 20, 200);
+  this->dba.AdvanceCommand();
+  ASSERT_TRUE(v1.Gid() == e1->Gid()) << "the test only says anything while the two ids collide";
+
+  auto *map = this->MapOfAgeAndHeight();
+  auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+
+  frame_writer.Write(this->symbol, TypedValue(v1));
+  this->ExpectAgeAndHeight(this->Eval(map), 10, 100);
+
+  frame_writer.Write(this->symbol, TypedValue(*e1));
+  this->ExpectAgeAndHeight(this->Eval(map), 20, 200);
 }
 
 TYPED_TEST(ExpressionEvaluatorPropertyLookup, Null) {
@@ -3555,6 +3812,14 @@ TYPED_TEST(FunctionTest, Reverse) {
   EXPECT_TRUE(this->EvaluateFunction("REVERSE", TypedValue()).IsNull());
   EXPECT_EQ(this->EvaluateFunction("REVERSE", "abc").ValueString(), "cba");
   EXPECT_THROW(this->EvaluateFunction("REVERSE", "x", "y"), QueryRuntimeException);
+
+  EXPECT_THROW(this->EvaluateFunction("REVERSE", 132), QueryRuntimeException);
+  CompareList(this->EvaluateFunction("REVERSE", MakeTypedValueList(3, 4, 5)), MakeTypedValueList(5, 4, 3));
+  CompareList(this->EvaluateFunction("REVERSE", MakeTypedValueList()), MakeTypedValueList());
+  const auto nested = this->EvaluateFunction("REVERSE", MakeTypedValueList(MakeTypedValueList(1, 2), 3)).ValueList();
+  ASSERT_EQ(nested.size(), 2U);
+  EXPECT_EQ(nested[0].ValueInt(), 3);
+  CompareList(nested[1], MakeTypedValueList(1, 2));
 }
 
 TYPED_TEST(FunctionTest, ReverseNonAscii) {

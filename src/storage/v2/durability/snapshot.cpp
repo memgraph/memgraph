@@ -26,6 +26,7 @@
 #include <ranges>
 #include <string>
 #include <thread>
+#include <tuple>
 
 #include <absl/container/flat_hash_map.h>
 #include "memory/db_arena_fwd.hpp"
@@ -52,6 +53,7 @@
 #include "storage/v2/storage.hpp"
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
+#include "utils/atomic_memory_block.hpp"
 #include "utils/atomic_utils.hpp"
 #include "utils/file.hpp"
 #include "utils/file_locker.hpp"
@@ -241,9 +243,69 @@ class RecoveryRollbackGuard {
   bool committed_ = false;
 };
 
+// Part files carry the temporary suffix, so parts left behind by a crash are deleted at startup with the snapshot.
+std::filesystem::path MakeSnapshotPartPath(std::filesystem::path const &snapshot_tmp_path, std::string_view section,
+                                           int const id) {
+  auto base = snapshot_tmp_path.string();
+  if (base.ends_with(kSnapshotTmpSuffix)) base.resize(base.size() - kSnapshotTmpSuffix.size());
+  return MakeSnapshotTmpPath(fmt::format("{}_{}_part_{}", base, section, id));
+}
+
+// Writes one part of a parallel snapshot with `fill` and reports through `done` whether it can be combined. No
+// failure escapes the worker thread: running out of space is also recorded in `out_of_space`, any other exception
+// just fails the part, and a failed part is removed. Once some part has run out of space, the snapshot can't
+// succeed, so the remaining parts are skipped or dropped without being finished.
+template <typename TResult>
+void WriteSnapshotPart(std::filesystem::path const &part_path, size_t const writeback_window, TResult &result,
+                       std::promise<bool> &done, std::atomic<bool> &out_of_space, auto &&fill) {
+  auto const fail = [&](std::string_view const reason, bool const no_space) {
+    spdlog::error(
+        "Snapshot part {} {}. Snapshot creation will be retried on the next scheduled interval.", part_path, reason);
+    if (no_space) out_of_space.store(true, std::memory_order_relaxed);
+    std::error_code ec;
+    std::filesystem::remove(part_path, ec);
+    done.set_value(false);
+  };
+  if (out_of_space.load(std::memory_order_relaxed)) {
+    done.set_value(false);
+    return;
+  }
+  try {
+    SnapshotEncoder part{utils::OnNoSpace::kReportError};
+    // This part is copied into the snapshot and deleted moments later, so its pages stay.
+    part.EnableWritebackPacing(writeback_window, utils::PageCachePolicy::kKeep);
+    if (auto const opened = part.Initialize(part_path); !opened) {
+      fail("couldn't be opened", opened.error() == utils::FileWriteError::kNoSpace);
+      return;
+    }
+    result = fill(part);
+    if (out_of_space.load(std::memory_order_relaxed)) {
+      part.Close();
+      std::error_code ec;
+      std::filesystem::remove(part_path, ec);
+      done.set_value(false);
+      return;
+    }
+    if (!part.Finalize(utils::PageCachePolicy::kKeep)) {
+      part.Close();
+      fail("ran out of disk space", true);
+      return;
+    }
+  } catch (std::exception const &e) {
+    fail(fmt::format("failed: {}", e.what()), false);
+    return;
+  } catch (...) {
+    fail("failed", false);
+    return;
+  }
+  done.set_value(true);
+}
+
+// Running out of space, whether in a worker or while appending a part here, is recorded in
+// `out_of_space` rather than ending the loop, so every remaining part is still waited for and removed.
 bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_encoder, uint64_t &element_count,
                     std::vector<BatchInfo> &batch_infos, std::unordered_set<uint64_t> &used_ids,
-                    auto &&snapshot_aborted) {
+                    auto &&snapshot_aborted, std::atomic<bool> &out_of_space) {
   bool all_ok = true;
   // NOTE: They have to be combined in order
   for (auto &[res, promise] : partial_results) {
@@ -257,7 +319,7 @@ bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_e
       if (ec) spdlog::warn("Couldn't remove temporary snapshot part {}: {}", path, ec.message());
     }};
 
-    if (!task_ok || snapshot_aborted()) {
+    if (!task_ok || snapshot_aborted() || out_of_space.load(std::memory_order_relaxed)) {
       continue;  // Run through and clean up
     }
 
@@ -283,6 +345,10 @@ bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_e
       // Copied inside the kernel, and through the encoder so that writeback pacing still bounds
       // the dirty pages of the snapshot these parts are being folded into.
       auto const copied = snapshot_encoder.AppendFrom(part_fd, res.snapshot_size);
+      if (!copied && copied.error() == utils::FileWriteError::kNoSpace) {
+        out_of_space.store(true, std::memory_order_relaxed);
+        continue;
+      }
       if (!copied) {
         throw RecoveryFailure("Couldn't copy {} part to snapshot! Error: {}", res.snapshot_path, strerror(errno));
       }
@@ -323,14 +389,16 @@ auto Batch(auto &&acc, const uint64_t items_per_batch) {
   return batches;
 }
 
-bool MultiThreadedWorkflow(utils::SkipListDb<Edge> *edges, utils::SkipListDb<Vertex> *vertices,
-                           auto &&partial_edge_handler, auto &&partial_vertex_handler, const uint64_t items_per_batch,
-                           uint64_t &offset_edges, uint64_t &offset_vertices, SnapshotEncoder &snapshot_encoder,
-                           uint64_t &edges_count, uint64_t &vertices_count, std::vector<BatchInfo> &edge_batch_infos,
-                           std::vector<BatchInfo> &vertex_batch_infos, std::unordered_set<uint64_t> &used_ids,
-                           uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted,
-                           SnapshotProgress *progress = nullptr) {
+std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
+    utils::SkipListDb<Edge> *edges, utils::SkipListDb<Vertex> *vertices, auto &&partial_edge_handler,
+    auto &&partial_vertex_handler, const uint64_t items_per_batch, uint64_t &offset_edges, uint64_t &offset_vertices,
+    SnapshotEncoder &snapshot_encoder, uint64_t &edges_count, uint64_t &vertices_count,
+    std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos,
+    std::unordered_set<uint64_t> &used_ids, uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted,
+    SnapshotProgress *progress = nullptr) {
   SafeTaskQueue tasks;
+  // Set by a worker whose part ran out of disk space; reported once every part has been cleaned up.
+  std::atomic<bool> out_of_space{false};
 
   // Generate edge tasks
   std::vector<int64_t> edge_batch_gid{};
@@ -341,31 +409,22 @@ bool MultiThreadedWorkflow(utils::SkipListDb<Edge> *edges, utils::SkipListDb<Ver
     for (int id = 0; id < edge_res.size(); ++id) {
       tasks.AddTask([&edge_res,
                      &partial_edge_handler,
+                     &out_of_space,
                      id,
                      writeback_window,
                      start_gid = edge_batch_gid[id],
                      end_gid = edge_batch_gid[id + 1],
                      path = snapshot_encoder.GetPath()] {
-        // Create workers temporary file
-        {
-          SnapshotEncoder edges_snapshot;
-          // This part is copied into the snapshot and deleted moments later, so its pages stay.
-          edges_snapshot.EnableWritebackPacing(writeback_window, utils::PageCachePolicy::kKeep);
-          const auto snapshot_path = fmt::format("{}_edge_part_{}", path, id);
-          if (!edges_snapshot.Initialize(snapshot_path)) {
-            spdlog::warn(
-                "Failed to open snapshot file {} in MultiThreadedWorkflow. Snapshot creation will be retried on the "
-                "next scheduled interval",
-                snapshot_path);
-            edge_res[id].second.set_value(false);
-            return;
-          }
-          // Fill snapshot with edges
-          edge_res[id].first = partial_edge_handler(start_gid, end_gid, edges_snapshot);
-          edges_snapshot.Finalize(utils::PageCachePolicy::kKeep);
-        }
-        // Signal that the snapshot is done
-        edge_res[id].second.set_value(true);
+        WriteSnapshotPart(MakeSnapshotPartPath(path, "edge", id),
+                          writeback_window,
+                          edge_res[id].first,
+                          edge_res[id].second,
+                          out_of_space,
+                          [&](SnapshotEncoder &part) {
+                            return partial_edge_handler(start_gid, end_gid, part, [&out_of_space] {
+                              return out_of_space.load(std::memory_order_relaxed);
+                            });
+                          });
       });
     }
   }
@@ -376,30 +435,22 @@ bool MultiThreadedWorkflow(utils::SkipListDb<Edge> *edges, utils::SkipListDb<Ver
   for (int id = 0; id < vertex_res.size(); ++id) {
     tasks.AddTask([&vertex_res,
                    &partial_vertex_handler,
+                   &out_of_space,
                    id,
                    writeback_window,
                    start_gid = vertex_batch_gid[id],
                    end_gid = vertex_batch_gid[id + 1],
                    path = snapshot_encoder.GetPath()] {
-      // Create workers temporary file
-      {
-        SnapshotEncoder vertex_snapshot;
-        vertex_snapshot.EnableWritebackPacing(writeback_window, utils::PageCachePolicy::kKeep);
-        const auto snapshot_path = fmt::format("{}_vertex_part_{}", path, id);
-        if (!vertex_snapshot.Initialize(snapshot_path)) {
-          spdlog::warn(
-              "Failed to open snapshot file {} in MultiThreadedWorkflow. Snapshot creation will be retried on the "
-              "next scheduled interval",
-              snapshot_path);
-          vertex_res[id].second.set_value(false);
-          return;
-        }
-        // Fill snapshot with vertices
-        vertex_res[id].first = partial_vertex_handler(start_gid, end_gid, vertex_snapshot);
-        vertex_snapshot.Finalize(utils::PageCachePolicy::kKeep);
-      }
-      // Signal that the snapshot is done
-      vertex_res[id].second.set_value(true);
+      WriteSnapshotPart(MakeSnapshotPartPath(path, "vertex", id),
+                        writeback_window,
+                        vertex_res[id].first,
+                        vertex_res[id].second,
+                        out_of_space,
+                        [&](SnapshotEncoder &part) {
+                          return partial_vertex_handler(start_gid, end_gid, part, [&out_of_space] {
+                            return out_of_space.load(std::memory_order_relaxed);
+                          });
+                        });
     });
   }
 
@@ -422,16 +473,20 @@ bool MultiThreadedWorkflow(utils::SkipListDb<Edge> *edges, utils::SkipListDb<Ver
   if (!edge_res.empty()) {
     if (progress) progress->SetPhase(SnapshotProgress::Phase::EDGES, edges->size());
     offset_edges = snapshot_encoder.GetPosition();  // 0 -> edges without properties
-    if (!WaitAndCombine(edge_res, snapshot_encoder, edges_count, edge_batch_infos, used_ids, snapshot_aborted)) {
+    if (!WaitAndCombine(
+            edge_res, snapshot_encoder, edges_count, edge_batch_infos, used_ids, snapshot_aborted, out_of_space)) {
       all_ok = false;
     }
   }
   if (progress) progress->SetPhase(SnapshotProgress::Phase::VERTICES, vertices->size());
   offset_vertices = snapshot_encoder.GetPosition();
-  if (!WaitAndCombine(vertex_res, snapshot_encoder, vertices_count, vertex_batch_infos, used_ids, snapshot_aborted)) {
+  if (!WaitAndCombine(
+          vertex_res, snapshot_encoder, vertices_count, vertex_batch_infos, used_ids, snapshot_aborted, out_of_space)) {
     all_ok = false;
   }
-  return all_ok;
+  if (out_of_space.load(std::memory_order_relaxed)) return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
+  if (!all_ok) return std::unexpected{SnapshotCreationError::kAborted};
+  return {};
 };
 
 // Drops a fully-read snapshot from the page cache, off the caller's thread where the process has a
@@ -747,7 +802,8 @@ bool OverwriteSnapshotUUID(std::filesystem::path const &path, utils::UUID const 
   // Write the new UUID.
   snapshot.WriteMarker(Marker::SECTION_METADATA);
   snapshot.WriteString(std::string{uuid});
-  snapshot.Sync();
+  // Crashes on a failed write rather than leave a half-rewritten UUID section.
+  std::ignore = snapshot.Sync();
   return true;
 }
 
@@ -1390,7 +1446,9 @@ struct LightEdgeLoader {
     EdgeVectorsCapture capture{.map = edge_vectors, .mutex = &edge_capture_mutex};
     EdgeVectorsCapture *capture_ptr = edge_vectors ? &capture : nullptr;
     if (use_light_edges) {
-      all_edges.reserve(total_edges);
+      // absl maps are left inconsistent if an allocation is refused mid-growth, and FreeAll()
+      // iterates them on failure. Grow without refusal; the limit is checked afterwards.
+      utils::AtomicMemoryBlock([this, total_edges] { all_edges.reserve(total_edges); });
       per_batch.resize(edge_batches.size());
       RecoverOnMultipleThreads(
           thread_count,
@@ -1410,12 +1468,14 @@ struct LightEdgeLoader {
           edge_batches);
       // Merge per-batch maps into all_edges (already reserved). After this loop
       // every per_batch[i] is empty, so FreeAll() won't double-free.
-      for (auto &m : per_batch) {
-        all_edges.merge(m);
-        // If m is non-empty after merge, a GID appeared in two batches — corrupt snapshot.
-        MG_ASSERT(m.empty(), "Duplicate light-edge GID in snapshot — corrupt file");
-      }
-      per_batch.clear();
+      utils::AtomicMemoryBlock([this] {
+        for (auto &m : per_batch) {
+          all_edges.merge(m);
+          // If m is non-empty after merge, a GID appeared in two batches — corrupt snapshot.
+          MG_ASSERT(m.empty(), "Duplicate light-edge GID in snapshot — corrupt file");
+        }
+        per_batch.clear();
+      });
     } else {
       RecoverOnMultipleThreads(
           thread_count,
@@ -1494,12 +1554,16 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
             if (!edge_ptr) throw RecoveryFailure("Failed to allocate a light edge!");
             // Guard the emplace: if it throws (e.g. rehash bad_alloc) the edge is not yet tracked
             // in light_edge_map, so light_cleanup would miss it. Free it here rather than leak it.
-            try {
-              light_edge_map.emplace(*gid, edge_ptr);
-            } catch (...) {
-              InMemoryStorage::LightEdgePool::Destroy(edge_ptr);
-              throw;
-            }
+            // The emplace runs without OOM refusal (a refused rehash leaves the map inconsistent
+            // for light_cleanup); the memory limit is checked once the edge is tracked.
+            utils::AtomicMemoryBlock([&light_edge_map, &gid, edge_ptr] {
+              try {
+                light_edge_map.emplace(*gid, edge_ptr);
+              } catch (...) {
+                InMemoryStorage::LightEdgePool::Destroy(edge_ptr);
+                throw;
+              }
+            });
           } else {
             auto [it, inserted] = edge_acc.insert(Edge{Gid::FromUint(*gid), nullptr});
             if (!inserted) throw RecoveryFailure("The edge must be inserted here!");
@@ -8019,7 +8083,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -8768,7 +8832,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -9527,7 +9591,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -10459,7 +10523,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -11278,7 +11342,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -12079,7 +12143,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -12897,7 +12961,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
 
       // Create TtlInfo and store it in recovery_info;
       ttl->Enable();
-      ttl->Configure(*should_run_edge_ttl);
+      if (!ttl->Running()) ttl->Configure(*should_run_edge_ttl);
       ttl->SetInterval(period, start_time);
       if (ttl_running.value()) {
         ttl->Resume();
@@ -13312,7 +13376,7 @@ auto EnsureRetentionCountSnapshotsExist(const std::filesystem::path &snapshot_di
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
     if (!item.is_regular_file()) continue;
-    if (item.path() == current_snapshot_path) continue;
+    if (item.path() == current_snapshot_path || IsSnapshotTmpFile(item.path())) continue;
     try {
       auto info = ReadSnapshotInfo(item.path());
       if (info.uuid != uuid) {
@@ -13387,7 +13451,7 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
       if (!va) continue;
       auto maybe_out = va->OutEdges(View::OLD);
       if (!maybe_out.has_value()) continue;
-      for (auto &ea : maybe_out->edges) {
+      for (auto const &ea : maybe_out->edges) {
         auto gid = ea.Gid().AsUint();
         auto maybe_props = ea.Properties(View::OLD);
         MG_ASSERT(maybe_props.has_value(), "Invalid database state!");
@@ -13402,7 +13466,7 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
     auto batch_start_offset = snapshot.GetPosition();
 
     for (auto &entry : collected) {
-      if (snapshot_aborted()) return;
+      if (snapshot_aborted() || snapshot.WriteFailed()) return;
       write_edge_record(snapshot, entry.gid, entry.props, write_mapping);
       ++edges_count;
       progress_counter.Increment();
@@ -13461,7 +13525,7 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
           if (!va) continue;
           auto maybe_out = va->OutEdges(View::OLD);
           if (!maybe_out.has_value()) continue;
-          for (auto &ea : maybe_out->edges) {
+          for (auto const &ea : maybe_out->edges) {
             auto gid = ea.Gid().AsUint();
             auto maybe_props = ea.Properties(View::OLD);
             MG_ASSERT(maybe_props.has_value(), "Invalid database state!");
@@ -13514,7 +13578,7 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
     if (!wr.edges.empty()) heap.push({wr.edges.front().gid, wr.edges.begin(), wr.edges.end()});
   }
   while (!heap.empty()) {
-    if (snapshot_aborted()) return;
+    if (snapshot_aborted() || snapshot.WriteFailed()) return;
     auto entry = heap.top();
     heap.pop();
     write_edge_record(snapshot, entry.current->gid, entry.current->props, write_mapping);
@@ -13537,7 +13601,7 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
 
 }  // namespace
 
-std::optional<std::filesystem::path> CreateSnapshot(
+std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     Storage *storage, Transaction *transaction, const std::filesystem::path &snapshot_directory,
     const std::filesystem::path &wal_directory, utils::SkipListDb<Vertex> *vertices, utils::SkipListDb<Edge> *edges,
     utils::UUID const &uuid, std::string const epoch_id,
@@ -13552,6 +13616,9 @@ std::optional<std::filesystem::path> CreateSnapshot(
   // For InMemoryStorage, we always have a value for last_durable_ts_
   auto path = snapshot_directory / MakeSnapshotName(transaction->last_durable_ts_ ? *transaction->last_durable_ts_
                                                                                   : transaction->start_timestamp);
+  // Written under a temporary name and renamed once complete, so a crash never leaves a partial file under a snapshot
+  // name.
+  auto const tmp_path = MakeSnapshotTmpPath(path);
 
   // Tracks whether snapshot file cleanup has already been handled (by snapshot_aborted or by the
   // MultiThreadedWorkflow failure path). The OnScopeExit guard below uses this to avoid double-
@@ -13562,20 +13629,21 @@ std::optional<std::filesystem::path> CreateSnapshot(
   // memory_order_relaxed suffices for both store and load sites.
   std::atomic<bool> snapshot_file_cleanup_done{false};
 
-  auto const snapshot_aborted = [abort_snapshot, &timer, &path, file_retainer, &snapshot_file_cleanup_done]() -> bool {
+  auto const snapshot_aborted =
+      [abort_snapshot, &timer, &tmp_path, file_retainer, &snapshot_file_cleanup_done]() -> bool {
     if (!abort_snapshot || timer.Elapsed() < kCheckIfSnapshotAborted) return false;
     if (!abort_snapshot->load(std::memory_order_acquire)) {
       timer.ResetStartTime();
       return false;
     }
     // file_retainer->DeleteFile unlinks (or queues unlinking of) the path. The fd is still open
-    // here; it will be released by ~SnapshotEncoder after we return std::nullopt. Mark cleanup
+    // here; it will be released by ~SnapshotEncoder after we return. Mark cleanup
     // as done so the OnScopeExit guard below is a no-op and does not double-close the encoder.
     // Note: snapshot_aborted() may race with itself across worker threads; DeleteFile is
     // idempotent (exists-guarded), so a double call is safe. store is relaxed — the worker
     // join below provides the necessary happens-before for the OnScopeExit load.
     snapshot_file_cleanup_done.store(true, std::memory_order_relaxed);
-    file_retainer->DeleteFile(path);
+    file_retainer->DeleteFile(tmp_path);
     spdlog::info("snapshot aborted");
     return true;
   };
@@ -13588,33 +13656,45 @@ std::optional<std::filesystem::path> CreateSnapshot(
   // below gets the same window, so the footprint scales with the thread count. 0 disables it.
   auto const writeback_window = storage->config_.durability.snapshot_writeback_window_mib * 1024UL * 1024UL;
 
-  spdlog::info("snapshot starting: {} (trigger={})", path, trigger);
-  SnapshotEncoder snapshot;
+  spdlog::info("snapshot starting: {} (trigger={})", tmp_path, trigger);
+  SnapshotEncoder snapshot{utils::OnNoSpace::kReportError};
   snapshot.EnableWritebackPacing(writeback_window);
-  if (!snapshot.Initialize(path, kSnapshotMagic, kVersion)) {
+  if (auto const opened = snapshot.Initialize(tmp_path, kSnapshotMagic, kVersion); !opened) {
     spdlog::warn(
         "Failed to open snapshot file {}. Not a fatal failure, snapshot creation will be retried on the next scheduled "
         "interval.",
-        path);
-    return std::nullopt;
+        tmp_path);
+    return std::unexpected{opened.error() == utils::FileWriteError::kNoSpace ? SnapshotCreationError::kNoSpaceLeft
+                                                                             : SnapshotCreationError::kAborted};
   }
 
-  // Guard: if an exception escapes CreateSnapshot after the file is opened, remove the partial
+  // Guard: if CreateSnapshot exits after the file is opened without finalizing it, remove the partial
   // snapshot so stale files do not accumulate.
-  // Invariant: no partial snapshot file survives an exception escaping CreateSnapshot.
-  // Normal early returns (snapshot_aborted() → true, MultiThreadedWorkflow failure) set
+  // Invariant: no partial snapshot file survives CreateSnapshot failing.
+  // Early returns that clean up themselves (snapshot_aborted() → true, MultiThreadedWorkflow failure) set
   // snapshot_file_cleanup_done = true before returning, so the guard is a no-op for those paths.
-  // This guard fires only on unexpected exception propagation (e.g. OOM).
-  const utils::OnScopeExit partial_file_cleanup{[&snapshot, &path, &snapshot_file_cleanup_done] {
+  // It fires on running out of disk space at Finalize and on unexpected exceptions (e.g. OOM).
+  const utils::OnScopeExit partial_file_cleanup{[&snapshot, &tmp_path, &snapshot_file_cleanup_done] {
     // Relaxed load: all workers are joined before CreateSnapshot returns (or throws),
     // so the join provides the necessary happens-before for visibility of stores.
     if (!snapshot_file_cleanup_done.load(std::memory_order_relaxed)) {
       snapshot.Close();
       std::error_code ec;
-      std::filesystem::remove(path, ec);
-      if (ec) spdlog::warn("Couldn't remove partial snapshot file {}: {}", path, ec.message());
+      std::filesystem::remove(tmp_path, ec);
+      if (ec) spdlog::warn("Couldn't remove partial snapshot file {}: {}", tmp_path, ec.message());
     }
   }};
+
+  // Writes don't report running out of space, so the long sections check for it to stop early rather than
+  // only finding out at Finalize. The guard above removes the partial file.
+  auto const ran_out_of_space = [&snapshot, &tmp_path] {
+    if (!snapshot.WriteFailed()) return false;
+    spdlog::error(
+        "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
+        "interval",
+        tmp_path);
+    return true;
+  };
 
   // Write placeholder offsets.
   uint64_t offset_offsets = 0;
@@ -13686,8 +13766,10 @@ std::optional<std::filesystem::path> CreateSnapshot(
   };
 
   // Store edges.
-  auto partial_edge_handler = [&edges, storage, transaction, &snapshot_aborted, &write_mapping_to, progress](
-                                  int64_t start_gid, int64_t end_gid, auto &edges_snapshot) -> SnapshotPartialRes {
+  // Both handlers stop early once their file has run out of space or `stop` says another part has.
+  auto partial_edge_handler =
+      [&edges, storage, transaction, &snapshot_aborted, &write_mapping_to, progress](
+          int64_t start_gid, int64_t end_gid, auto &edges_snapshot, auto &&stop) -> SnapshotPartialRes {
     if (start_gid >= end_gid) return {};
 
     auto counter = utils::ResettableCounter{50};  // Counter used to reduce the frequency of checking abort
@@ -13705,7 +13787,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
     auto it = acc.find_equal_or_greater(Gid::FromInt(start_gid));
     for (; it != acc.end() && it->gid.AsInt() < end_gid; ++it) {
       // This is a hot loop, use counter to reduce the frequency that we check for abort
-      if (counter() && snapshot_aborted()) [[unlikely]] {
+      if (counter() && (snapshot_aborted() || edges_snapshot.WriteFailed() || stop())) [[unlikely]] {
         break;
       }
 
@@ -13793,8 +13875,9 @@ std::optional<std::filesystem::path> CreateSnapshot(
   };
 
   // Store vertices.
-  auto partial_vertex_handler = [&vertices, storage, transaction, &snapshot_aborted, &write_mapping_to, progress](
-                                    int64_t start_gid, int64_t end_gid, auto &vertex_snapshot) -> SnapshotPartialRes {
+  auto partial_vertex_handler =
+      [&vertices, storage, transaction, &snapshot_aborted, &write_mapping_to, progress](
+          int64_t start_gid, int64_t end_gid, auto &vertex_snapshot, auto &&stop) -> SnapshotPartialRes {
     if (start_gid >= end_gid) return {};
 
     auto counter = utils::ResettableCounter{50};  // Counter used to reduce the frequency of checking abort
@@ -13813,7 +13896,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
     auto it = acc.find_equal_or_greater(Gid::FromInt(start_gid));
     for (; it != acc.end() && it->gid.AsInt() < end_gid; ++it) {
       // This is a hot loop, use counter to reduce the frequency that we check for abort
-      if (counter() && snapshot_aborted()) [[unlikely]] {
+      if (counter() && (snapshot_aborted() || vertex_snapshot.WriteFailed() || stop())) [[unlikely]] {
         break;
       }
 
@@ -13930,41 +14013,50 @@ std::optional<std::filesystem::path> CreateSnapshot(
                              progress);
       // Mirror the serial-branch guard at ~:12712: if the abort flag fired during the
       // light-edge section, bail now rather than burning through the full multi-threaded
-      // vertex pass. snapshot_aborted() calls file_retainer->DeleteFile(path) internally;
+      // vertex pass. snapshot_aborted() calls file_retainer->DeleteFile(tmp_path) internally;
       // if it raced with another worker's call the delete runs twice, which is safe
       // (file_retainer guards against double-unlink). No extra cleanup is needed here
       // because snapshot_file_cleanup_done was already stored to true by that call.
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
+      if (ran_out_of_space()) return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
     }
     auto *edge_ptr = (!light_edges && storage->config_.salient.items.properties_on_edges) ? edges : nullptr;
-    if (!MultiThreadedWorkflow(edge_ptr,
-                               vertices,
-                               partial_edge_handler,
-                               partial_vertex_handler,
-                               storage->config_.durability.items_per_batch,
-                               offset_edges,
-                               offset_vertices,
-                               snapshot,
-                               edges_count,
-                               vertices_count,
-                               edge_batch_infos,
-                               vertex_batch_infos,
-                               used_ids,
-                               storage->config_.durability.snapshot_thread_count,
-                               writeback_window,
-                               snapshot_aborted,
-                               progress)) {
-      spdlog::warn(
-          "Failed to execute some tasks when doing a multi-threaded snapshot, snapshot will be aborted and snapshot "
-          "creation will be retried on the next scheduled interval");
+    if (auto const workflow = MultiThreadedWorkflow(edge_ptr,
+                                                    vertices,
+                                                    partial_edge_handler,
+                                                    partial_vertex_handler,
+                                                    storage->config_.durability.items_per_batch,
+                                                    offset_edges,
+                                                    offset_vertices,
+                                                    snapshot,
+                                                    edges_count,
+                                                    vertices_count,
+                                                    edge_batch_infos,
+                                                    vertex_batch_infos,
+                                                    used_ids,
+                                                    storage->config_.durability.snapshot_thread_count,
+                                                    writeback_window,
+                                                    snapshot_aborted,
+                                                    progress);
+        !workflow) {
+      if (workflow.error() == SnapshotCreationError::kNoSpaceLeft) {
+        spdlog::error(
+            "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
+            "interval",
+            tmp_path);
+      } else {
+        spdlog::warn(
+            "Failed to execute some tasks when doing a multi-threaded snapshot, snapshot will be aborted and snapshot "
+            "creation will be retried on the next scheduled interval");
+      }
       snapshot_file_cleanup_done.store(true, std::memory_order_relaxed);  // Prevent OnScopeExit double-close.
       snapshot.Close();
       // Clean up the partial main snapshot file
       std::error_code ec;
-      std::filesystem::remove(path, ec);
-      return std::nullopt;
+      std::filesystem::remove(tmp_path, ec);
+      return std::unexpected{workflow.error()};
     }
   } else {
     if (light_edges) {
@@ -13986,27 +14078,29 @@ std::optional<std::filesystem::path> CreateSnapshot(
       if (progress) progress->SetPhase(SnapshotProgress::Phase::EDGES, edges->size());
       offset_edges = snapshot.GetPosition();  // Global edge offset
       // Handle edges
-      const auto res = partial_edge_handler(0, kEnd, snapshot);
+      const auto res = partial_edge_handler(0, kEnd, snapshot, [] { return false; });
       edges_count = res.count;
       edge_batch_infos = res.batch_info;
       used_ids.insert(res.used_ids.begin(), res.used_ids.end());
     }
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
+    if (ran_out_of_space()) return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
     spdlog::trace("snapshot writing vertices");
     if (progress) progress->SetPhase(SnapshotProgress::Phase::VERTICES, vertices->size());
     {
       offset_vertices = snapshot.GetPosition();  // Global vertex offset
       // Handle vertices
-      const auto res = partial_vertex_handler(0, kEnd, snapshot);
+      const auto res = partial_vertex_handler(0, kEnd, snapshot, [] { return false; });
       vertices_count = res.count;
       vertex_batch_infos = res.batch_info;
       used_ids.insert(res.used_ids.begin(), res.used_ids.end());
     }
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
+    if (ran_out_of_space()) return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
   }
 
   // Write indices.
@@ -14024,7 +14118,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         write_mapping(item);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14052,7 +14146,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         snapshot.SetPosition(last_pos);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14123,19 +14217,19 @@ std::optional<std::filesystem::path> CreateSnapshot(
     // Write ASC label+properties indices.
     {
       write_label_property_indices(asc_indices);
-      if (snapshot_aborted()) return std::nullopt;
+      if (snapshot_aborted()) return std::unexpected{SnapshotCreationError::kAborted};
     }
 
     // Write DESC label+properties indices.
     {
       write_label_property_indices(desc_indices);
-      if (snapshot_aborted()) return std::nullopt;
+      if (snapshot_aborted()) return std::unexpected{SnapshotCreationError::kAborted};
     }
 
     // Write label+property index statistics — covers both ASC and DESC indices, deduplicated.
     {
       write_label_property_stats(asc_indices, desc_indices);
-      if (snapshot_aborted()) return std::nullopt;
+      if (snapshot_aborted()) return std::unexpected{SnapshotCreationError::kAborted};
     }
 
     // Write edge-type indices.
@@ -14149,7 +14243,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         write_mapping(item);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14164,7 +14258,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         write_mapping(item.second);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14199,7 +14293,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         write_mapping(property);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14208,7 +14302,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
       spdlog::trace("snapshot writing vector indices");
       storage->indices_.vector_index_.SerializeAllVectorIndices(&snapshot, used_ids);
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14217,7 +14311,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
       spdlog::trace("snapshot writing vector edge indices");
       storage->indices_.vector_edge_index_.SerializeAllVectorEdgeIndices(&snapshot, used_ids);
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14237,7 +14331,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
           }
         }
         if (snapshot_aborted()) {
-          return std::nullopt;
+          return std::unexpected{SnapshotCreationError::kAborted};
         }
       }
       // Text indices on edges
@@ -14254,7 +14348,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
           }
         }
         if (snapshot_aborted()) {
-          return std::nullopt;
+          return std::unexpected{SnapshotCreationError::kAborted};
         }
       }
     }
@@ -14277,7 +14371,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         write_mapping(item.second);
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
 
@@ -14293,7 +14387,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         }
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
     // Write type constraints
@@ -14307,7 +14401,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
         snapshot.WriteUint(static_cast<uint64_t>(type));
       }
       if (snapshot_aborted()) {
-        return std::nullopt;
+        return std::unexpected{SnapshotCreationError::kAborted};
       }
     }
   }
@@ -14327,7 +14421,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
       snapshot.WriteString(storage->name_id_mapper_->IdToName(item));
     }
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14347,7 +14441,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
       }
     }
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14361,7 +14455,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
       snapshot.WriteUint(last_durable_timestamp);
     }
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14383,7 +14477,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
     // durable_timestamp/contents, inflating the count and causing a negative replication lag on recovering replicas.
     snapshot.WriteUint(transaction->last_durable_num_committed_txns_);
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14403,7 +14497,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
   {
     offset_edge_batches = snapshot.GetPosition();
     if (!write_batch_infos(edge_batch_infos)) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14411,7 +14505,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
   {
     offset_vertex_batches = snapshot.GetPosition();
     if (!write_batch_infos(vertex_batch_infos)) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14426,7 +14520,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
 
     // Write TTL info if configured
     if (storage->ttl_.Enabled() && storage->ttl_.Config()) {
-      snapshot.WriteBool(storage->ttl_.Running() && !storage->ttl_.Paused());
+      snapshot.WriteBool(storage->ttl_.Wanted());
       const auto &info = storage->ttl_.Config();
 
       // Write period
@@ -14450,7 +14544,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
 #endif
 
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14519,7 +14613,7 @@ std::optional<std::filesystem::path> CreateSnapshot(
     }
 
     if (snapshot_aborted()) {
-      return std::nullopt;
+      return std::unexpected{SnapshotCreationError::kAborted};
     }
   }
 
@@ -14530,14 +14624,29 @@ std::optional<std::filesystem::path> CreateSnapshot(
   }
 
   if (snapshot_aborted()) {
-    return std::nullopt;
+    return std::unexpected{SnapshotCreationError::kAborted};
   }
 
-  snapshot.Finalize(utils::PageCachePolicy::kDrop);
+  // Running out of space in any earlier write surfaces here; partial_file_cleanup then removes the file.
+  if (!snapshot.Finalize(utils::PageCachePolicy::kDrop)) {
+    spdlog::error(
+        "Ran out of disk space while writing snapshot {}, snapshot creation will be retried on the next scheduled "
+        "interval",
+        tmp_path);
+    return std::unexpected{SnapshotCreationError::kNoSpaceLeft};
+  }
   // The snapshot file is now complete and valid on disk. Mark cleanup as done BEFORE any
-  // post-finalize housekeeping (file_size / retention / WAL-ensure below) so that a throw from
+  // post-finalize housekeeping (rename / file_size / retention / WAL-ensure below) so that a throw from
   // those steps cannot trip partial_file_cleanup into deleting a finalized, valid snapshot.
   snapshot_file_cleanup_done.store(true, std::memory_order_relaxed);
+  if (!utils::RenamePath(tmp_path, path)) {
+    spdlog::error("Couldn't rename snapshot {} to {}, snapshot creation will be retried on the next scheduled interval",
+                  tmp_path,
+                  path);
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+    return std::unexpected{SnapshotCreationError::kRenameFailed};
+  }
   auto const snapshot_size = std::filesystem::file_size(path);
   spdlog::info("snapshot complete: {} ({} vertices, {} edges, {:.1f} MiB, {:.2f}s)",
                path,

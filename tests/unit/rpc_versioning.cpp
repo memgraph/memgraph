@@ -9,7 +9,16 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <numeric>
 #include "gtest/gtest.h"
+
+#include <array>
+#include <filesystem>
+#include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -19,13 +28,16 @@
 
 #include "rpc_messages.hpp"
 
+#include "auth/auth.hpp"
 #include "auth/rpc.hpp"
+#include "replication_handler/auth_replication_handlers.hpp"
 #include "replication_handler/system_rpc.hpp"
 #include "rpc/client.hpp"
 #include "rpc/file_replication_handler.hpp"
 #include "rpc/server.hpp"
 #include "rpc/utils.hpp"  // Needs to be included last so that SLK definitions are seen
 #include "slk/streams.hpp"
+#include "system/state.hpp"
 
 using memgraph::communication::ClientContext;
 using memgraph::communication::ServerContext;
@@ -69,7 +81,7 @@ TEST(RpcVersioning, SumUpgrade) {
   ASSERT_TRUE(rpc_server.Start());
   std::this_thread::sleep_for(100ms);
 
-  auto const rpc_timeouts = std::unordered_map{std::make_pair("EchoMessage"sv, 2000)};
+  auto const rpc_timeouts = std::array{std::pair{"EchoMessage"sv, 2000}};
   ClientContext client_context;
   Client client{endpoint, &client_context, rpc_timeouts};
   {
@@ -383,18 +395,19 @@ TEST(RpcVersioning, RequestTwoVersionsSingleVersionResponse_ThrowsWhenSendingV1)
 }
 
 namespace memgraph::replication {
-// Old-version typed RPCs so the test can send a genuine V1/V2 SystemRecoveryReq on the wire (the
-// SystemRecoveryRpc alias always serializes at the latest version, V3). Same pattern as
+// Old-version typed RPCs so the test can send a genuine V1/V2/V3 SystemRecoveryReq on the wire (the
+// SystemRecoveryRpc alias always serializes at the latest version, V4). Same pattern as
 // GetDatabaseHistoriesRpcV1 above.
 using SystemRecoveryRpcV1 = rpc::RequestResponse<SystemRecoveryReqV1, SystemRecoveryResV1>;
 using SystemRecoveryRpcV2 = rpc::RequestResponse<SystemRecoveryReqV2, SystemRecoveryResV2>;
+using SystemRecoveryRpcV3 = rpc::RequestResponse<SystemRecoveryReqV3, SystemRecoveryResV3>;
 }  // namespace memgraph::replication
 
 // SystemRecoveryRpc backward-compat: a pre-V3 MAIN (no hot/cold) sends a V1 or V2 SystemRecoveryReq. A
-// V3 replica must accept it through the server-side LoadWithUpgrade chain (V1->V2->V3 / V2->V3),
+// V4 replica must accept it through the server-side LoadWithUpgrade chain (V1->V2->V3->V4 / V2->V3->V4),
 // defaulting the fields the old wire lacks (parameters for V1; cold_databases for both), and reply with
-// a response the old client can read via the Res Downgrade chain (V3->V2->V1). This exercises the actual
-// upgrade/downgrade path end to end — the companion V3 test only covers the same-version round-trip.
+// a response the old client can read via the Res Downgrade chain (V4->V3->V2->V1). This exercises the actual
+// upgrade/downgrade path end to end.
 TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
   Endpoint const endpoint{"localhost", port};
 
@@ -410,6 +423,7 @@ TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
   uint64_t seen_version = 0;
   bool cold_defaulted_empty = false;
   bool params_defaulted_empty = false;
+  bool includes_auth_and_databases = false;
   rpc_server.Register<memgraph::replication::SystemRecoveryRpc>(
       [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
           uint64_t const request_version,
@@ -418,8 +432,9 @@ TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
         memgraph::replication::SystemRecoveryReq req;
         memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
         seen_version = request_version;
-        cold_defaulted_empty = req.cold_databases.empty();  // V3-only field, absent on the old wire
-        params_defaulted_empty = req.parameters.empty();    // V2+ field
+        cold_defaulted_empty = req.cold_databases.empty();              // V3-only field, absent on the old wire
+        params_defaulted_empty = req.parameters.empty();                // V2+ field
+        includes_auth_and_databases = req.includes_auth_and_databases;  // V4 field
         memgraph::replication::SystemRecoveryRes const res(memgraph::replication::SystemRecoveryRes::Result::SUCCESS);
         memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
       });
@@ -430,7 +445,7 @@ TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
   ClientContext client_context;
   Client client{endpoint, &client_context};
   {
-    // V1 request (pre-parameters, pre-hot/cold): 7-arg ctor -> wire version 1 -> upgraded V1->V2->V3.
+    // V1 request (pre-parameters, pre-hot/cold): 7-arg ctor -> wire version 1 -> upgraded V1->V2->V3->V4.
     auto stream =
         client.Stream<memgraph::replication::SystemRecoveryRpcV1>(memgraph::utils::UUID{},
                                                                   0,
@@ -444,9 +459,10 @@ TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
     EXPECT_EQ(seen_version, 1U) << "the server must observe the V1 wire version and run the upgrade chain";
     EXPECT_TRUE(cold_defaulted_empty) << "V3 cold_databases must default empty when upgrading a V1 request";
     EXPECT_TRUE(params_defaulted_empty) << "V2 parameters must default empty when upgrading a V1 request";
+    EXPECT_TRUE(includes_auth_and_databases) << "an older MAIN's lists must be read as its full state";
   }
   {
-    // V2 request (has parameters, pre-hot/cold): 8-arg ctor -> wire version 2 -> upgraded V2->V3.
+    // V2 request (has parameters, pre-hot/cold): 8-arg ctor -> wire version 2 -> upgraded V2->V3->V4.
     auto stream =
         client.Stream<memgraph::replication::SystemRecoveryRpcV2>(memgraph::utils::UUID{},
                                                                   0,
@@ -460,6 +476,7 @@ TEST(RpcVersioning, SystemRecoveryRpc_V1AndV2Request_UpgradeOnServer) {
     EXPECT_EQ(reply.result, memgraph::replication::SystemRecoveryResV2::Result::SUCCESS);
     EXPECT_EQ(seen_version, 2U) << "the server must observe the V2 wire version and run the upgrade chain";
     EXPECT_TRUE(cold_defaulted_empty) << "V3 cold_databases must default empty when upgrading a V2 request";
+    EXPECT_TRUE(includes_auth_and_databases) << "an older MAIN's lists must be read as its full state";
   }
 }
 
@@ -476,6 +493,7 @@ TEST(RpcVersioning, SystemRecoveryRpc_V3Request_CarriesColdSet) {
   }};
 
   std::vector<memgraph::storage::ColdTenantRecovery> seen_cold;
+  bool seen_includes_auth_and_databases = false;
   rpc_server.Register<memgraph::replication::SystemRecoveryRpc>(
       [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
           uint64_t const request_version,
@@ -484,6 +502,7 @@ TEST(RpcVersioning, SystemRecoveryRpc_V3Request_CarriesColdSet) {
         memgraph::replication::SystemRecoveryReq req;
         memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
         seen_cold = req.cold_databases;
+        seen_includes_auth_and_databases = req.includes_auth_and_databases;
         memgraph::replication::SystemRecoveryRes const res(memgraph::replication::SystemRecoveryRes::Result::SUCCESS);
         memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
       });
@@ -508,17 +527,18 @@ TEST(RpcVersioning, SystemRecoveryRpc_V3Request_CarriesColdSet) {
   cold.stats.schema_vertex_count = 9;
 
   auto stream =
-      client.Stream<memgraph::replication::SystemRecoveryRpc>(memgraph::utils::UUID{},
-                                                              0,
-                                                              std::vector<memgraph::storage::SalientConfig>{},
-                                                              memgraph::auth::Auth::Config{},
-                                                              std::vector<memgraph::auth::User>{},
-                                                              std::vector<memgraph::auth::Role>{},
-                                                              std::vector<memgraph::auth::UserProfiles::Profile>{},
-                                                              std::vector<memgraph::parameters::ParameterInfo>{},
-                                                              std::vector{cold});
+      client.Stream<memgraph::replication::SystemRecoveryRpcV3>(memgraph::utils::UUID{},
+                                                                0,
+                                                                std::vector<memgraph::storage::SalientConfig>{},
+                                                                memgraph::auth::Auth::Config{},
+                                                                std::vector<memgraph::auth::User>{},
+                                                                std::vector<memgraph::auth::Role>{},
+                                                                std::vector<memgraph::auth::UserProfiles::Profile>{},
+                                                                std::vector<memgraph::parameters::ParameterInfo>{},
+                                                                std::vector{cold});
   auto reply = stream.SendAndWait();
-  EXPECT_EQ(reply.result, memgraph::replication::SystemRecoveryRes::Result::SUCCESS);
+  EXPECT_EQ(reply.result, memgraph::replication::SystemRecoveryResV3::Result::SUCCESS);
+  EXPECT_TRUE(seen_includes_auth_and_databases) << "an older MAIN's lists must be read as its full state";
 
   ASSERT_EQ(seen_cold.size(), 1U);
   EXPECT_EQ(*seen_cold[0].salient.name.str_view(), "cold_tenant");
@@ -531,6 +551,58 @@ TEST(RpcVersioning, SystemRecoveryRpc_V3Request_CarriesColdSet) {
   EXPECT_EQ(seen_cold[0].stats.isolation_level, memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
   EXPECT_TRUE(seen_cold[0].stats.durability_wal_enabled);
   EXPECT_EQ(seen_cold[0].stats.schema_vertex_count, 9U);
+}
+
+// An unlicensed MAIN leaves auth and the database list out; the V4 request must carry that to the replica.
+TEST(RpcVersioning, SystemRecoveryRpc_V4Request_CarriesAuthAndDatabasesLeftOut) {
+  Endpoint const endpoint{"localhost", port};
+
+  ServerContext server_context;
+  Server rpc_server{endpoint, &server_context, /* workers */ 1};
+  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
+    ASSERT_TRUE(rpc_server.Shutdown());
+    rpc_server.AwaitShutdown();
+  }};
+
+  bool seen_includes_auth_and_databases = true;
+  std::vector<memgraph::storage::ColdTenantRecovery> seen_cold;
+  rpc_server.Register<memgraph::replication::SystemRecoveryRpc>(
+      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
+          uint64_t const request_version,
+          auto *req_reader,
+          auto *res_builder) {
+        memgraph::replication::SystemRecoveryReq req;
+        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+        seen_includes_auth_and_databases = req.includes_auth_and_databases;
+        seen_cold = req.cold_databases;
+        memgraph::replication::SystemRecoveryRes const res(memgraph::replication::SystemRecoveryRes::Result::SUCCESS);
+        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+      });
+
+  ASSERT_TRUE(rpc_server.Start());
+  std::this_thread::sleep_for(100ms);
+
+  ClientContext client_context;
+  Client client{endpoint, &client_context};
+  memgraph::storage::ColdTenantRecovery cold;
+  cold.salient.name = "cold_tenant";
+  cold.stats.vertex_count = 123;
+  auto stream =
+      client.Stream<memgraph::replication::SystemRecoveryRpc>(memgraph::utils::UUID{},
+                                                              0,
+                                                              std::vector<memgraph::storage::SalientConfig>{},
+                                                              memgraph::auth::Auth::Config{},
+                                                              std::vector<memgraph::auth::User>{},
+                                                              std::vector<memgraph::auth::Role>{},
+                                                              std::vector<memgraph::auth::UserProfiles::Profile>{},
+                                                              std::vector<memgraph::parameters::ParameterInfo>{},
+                                                              std::vector{cold},
+                                                              /*includes_auth_and_databases=*/false);
+  EXPECT_EQ(stream.SendAndWait().result, memgraph::replication::SystemRecoveryRes::Result::SUCCESS);
+  EXPECT_FALSE(seen_includes_auth_and_databases);
+  ASSERT_EQ(seen_cold.size(), 1U);
+  EXPECT_EQ(*seen_cold[0].salient.name.str_view(), "cold_tenant");
+  EXPECT_EQ(seen_cold[0].stats.vertex_count, 123U);
 }
 
 #ifdef MG_ENTERPRISE
@@ -590,12 +662,12 @@ TEST(RpcVersioning, SlkLoadRole_MigratesV3FGA) {
   auto const &label_perms = loaded.fine_grained_access_handler().label_permissions();
   ASSERT_TRUE(label_perms.GetGlobalGrants().has_value());
   EXPECT_EQ(label_perms.GetGlobalGrants().value(), static_cast<uint64_t>(memgraph::auth::FineGrainedPermission::READ));
-  EXPECT_FALSE(label_perms.GetGlobalDenies().has_value());
+  EXPECT_FALSE(label_perms.GetGlobalStrongDenies().has_value());
 
   auto const &edge_perms = loaded.fine_grained_access_handler().edge_type_permissions();
   ASSERT_TRUE(edge_perms.GetGlobalGrants().has_value());
   EXPECT_EQ(edge_perms.GetGlobalGrants().value(), static_cast<uint64_t>(memgraph::auth::FineGrainedPermission::READ));
-  EXPECT_FALSE(edge_perms.GetGlobalDenies().has_value());
+  EXPECT_FALSE(edge_perms.GetGlobalStrongDenies().has_value());
 }
 
 // slk::Load<User> migrates V3 FGA and attached roles.
@@ -626,7 +698,7 @@ TEST(RpcVersioning, SlkLoadUser_MigratesV3FGA) {
   auto const &label_perms = loaded.fine_grained_access_handler().label_permissions();
   ASSERT_TRUE(label_perms.GetGlobalGrants().has_value());
   EXPECT_EQ(label_perms.GetGlobalGrants().value(), static_cast<uint64_t>(memgraph::auth::FineGrainedPermission::READ));
-  EXPECT_FALSE(label_perms.GetGlobalDenies().has_value());
+  EXPECT_FALSE(label_perms.GetGlobalStrongDenies().has_value());
 
   // Attached role should also be migrated
   ASSERT_EQ(loaded.roles().size(), 1);
@@ -636,6 +708,201 @@ TEST(RpcVersioning, SlkLoadUser_MigratesV3FGA) {
   ASSERT_TRUE(role_label_perms.GetGlobalGrants().has_value());
   EXPECT_EQ(role_label_perms.GetGlobalGrants().value(),
             static_cast<uint64_t>(memgraph::auth::FineGrainedPermission::READ));
+}
+
+namespace {
+template <typename TEntity>
+void ExpectLoadRejectsLaterVersion(TEntity const &entity) {
+  auto json = entity.Serialize();
+  json["version"] = memgraph::auth::kCurrentEntityVersion + 1;
+
+  std::vector<uint8_t> buf;
+  memgraph::slk::Builder builder(
+      [&buf](const uint8_t *data, size_t size, bool) { buf.insert(buf.end(), data, data + size); });
+  memgraph::slk::Save(json.dump(), &builder);
+  if constexpr (std::is_same_v<TEntity, memgraph::auth::User>) {
+    memgraph::slk::Save(std::vector<memgraph::auth::Role>{}, &builder);
+    memgraph::slk::Save(std::unordered_map<std::string, std::unordered_set<std::string>>{}, &builder);
+  }
+  builder.Finalize();
+
+  memgraph::slk::Reader reader(buf.data(), buf.size());
+  TEntity loaded;
+  EXPECT_THROW(memgraph::slk::Load(&loaded, &reader), memgraph::auth::AuthException);
+}
+}  // namespace
+
+TEST(RpcVersioning, SlkLoadRole_RejectsLaterVersion) { ExpectLoadRejectsLaterVersion(memgraph::auth::Role{"myrole"}); }
+
+TEST(RpcVersioning, SlkLoadUser_RejectsLaterVersion) { ExpectLoadRejectsLaterVersion(memgraph::auth::User{"alice"}); }
+
+// UpdateAuthDataRpc V2 carries a whole auth transaction as one ordered batch, so a replica cannot apply a prefix
+// of it. V1 carried at most one user, role or profile per request; the upgrade wraps that single item into a
+// one-element batch, which is what an old main's per-statement traffic looks like to a new replica.
+TEST(RpcVersioning, UpdateAuthDataRpc_V1RequestIsAppliedByTheReplica) {
+  Endpoint const endpoint{"localhost", port};
+  auto const auth_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_rpc_versioning_auth_v1";
+  std::filesystem::remove_all(auth_dir);
+  auto const cleanup = memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(auth_dir); }};
+
+  memgraph::auth::SynchedAuth auth{auth_dir, memgraph::auth::Auth::Config{}};
+  memgraph::system::State system_state{std::nullopt, false};
+  memgraph::system::ReplicaHandlerAccessToState system_state_access{system_state};
+  memgraph::utils::UUID const main_uuid;
+
+  ServerContext server_context;
+  Server rpc_server{endpoint, &server_context, /* workers */ 1};
+  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
+    ASSERT_TRUE(rpc_server.Shutdown());
+    rpc_server.AwaitShutdown();
+  }};
+
+  rpc_server.Register<memgraph::replication::UpdateAuthDataRpc>(
+      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
+          uint64_t const request_version,
+          auto *req_reader,
+          auto *res_builder) {
+        memgraph::auth::UpdateAuthDataHandler(
+            system_state_access, main_uuid, auth, request_version, req_reader, res_builder);
+      });
+
+  ASSERT_TRUE(rpc_server.Start());
+  std::this_thread::sleep_for(100ms);
+
+  ClientContext client_context;
+  Client client{endpoint, &client_context};
+
+  auto stream =
+      client.Stream<memgraph::replication::UpdateAuthDataRpcV1>(main_uuid, 0, 1, memgraph::auth::User{"alice"});
+  auto const reply = stream.SendAndWait();
+
+  EXPECT_TRUE(reply.success);
+  EXPECT_TRUE(auth.Lock()->HasUser("alice")) << "the upgraded batch must carry the user the V1 request held";
+}
+
+// A V2 request is answered at V2, so the response must exist at V2 as well. A replica that cannot encode its reply
+// drops the connection after applying the batch, and the main then snapshots it even though nothing was lost.
+TEST(RpcVersioning, UpdateAuthDataRpc_V2RequestGetsAV2Response) {
+  Endpoint const endpoint{"localhost", port};
+  auto const auth_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_rpc_versioning_auth";
+  std::filesystem::remove_all(auth_dir);
+  auto const cleanup = memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(auth_dir); }};
+
+  memgraph::auth::SynchedAuth auth{auth_dir, memgraph::auth::Auth::Config{}};
+  memgraph::system::State system_state{std::nullopt, false};
+  memgraph::system::ReplicaHandlerAccessToState system_state_access{system_state};
+  memgraph::utils::UUID const main_uuid;
+
+  ServerContext server_context;
+  Server rpc_server{endpoint, &server_context, /* workers */ 1};
+  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
+    ASSERT_TRUE(rpc_server.Shutdown());
+    rpc_server.AwaitShutdown();
+  }};
+
+  rpc_server.Register<memgraph::replication::UpdateAuthDataRpc>(
+      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
+          uint64_t const request_version,
+          auto *req_reader,
+          auto *res_builder) {
+        memgraph::auth::UpdateAuthDataHandler(
+            system_state_access, main_uuid, auth, request_version, req_reader, res_builder);
+      });
+
+  ASSERT_TRUE(rpc_server.Start());
+  std::this_thread::sleep_for(100ms);
+
+  ClientContext client_context;
+  Client client{endpoint, &client_context};
+
+  auto stream = client.Stream<memgraph::replication::UpdateAuthDataRpc>(
+      main_uuid,
+      0,
+      1,
+      std::vector<memgraph::replication::AuthOp>{memgraph::replication::AuthUpdateOp{memgraph::auth::User{"alice"}}});
+  auto const reply = stream.SendAndWait();
+
+  EXPECT_TRUE(reply.success);
+  EXPECT_TRUE(auth.Lock()->HasUser("alice"));
+}
+
+// The batch is an ordered sequence, not per-kind lists: DROP ROLE admin then CREATE ROLE admin must survive the
+// round trip in that order, because applying them the other way round loses the role. ROLE is not the drop kind's
+// zero value, so the round trip also shows the kind was read rather than left at its default.
+TEST(RpcVersioning, UpdateAuthDataRpc_V2BatchKeepsOperationOrder) {
+  std::vector<uint8_t> buf;
+  memgraph::slk::Builder builder_obj(
+      [&buf](const uint8_t *data, size_t size, bool) { buf.insert(buf.end(), data, data + size); });
+  auto *builder = &builder_obj;
+
+  memgraph::replication::UpdateAuthDataReq req{
+      memgraph::utils::UUID{},
+      0,
+      1,
+      {memgraph::replication::AuthDropOp{memgraph::replication::AuthDataType::ROLE, "admin"},
+       memgraph::replication::AuthUpdateOp{memgraph::auth::Role{"admin"}}}};
+  memgraph::replication::UpdateAuthDataReq::Save(req, builder);
+  builder_obj.Finalize();
+
+  memgraph::slk::Reader reader(buf.data(), buf.size());
+  memgraph::replication::UpdateAuthDataReq loaded;
+  memgraph::replication::UpdateAuthDataReq::Load(&loaded, &reader);
+
+  ASSERT_EQ(loaded.ops.size(), 2U);
+  auto const *first = std::get_if<memgraph::replication::AuthDropOp>(&loaded.ops[0]);
+  ASSERT_NE(first, nullptr) << "the drop must still come first";
+  EXPECT_EQ(first->type, memgraph::replication::AuthDataType::ROLE);
+  EXPECT_EQ(first->name, "admin");
+  auto const *second = std::get_if<memgraph::replication::AuthUpdateOp>(&loaded.ops[1]);
+  ASSERT_NE(second, nullptr) << "the create must still come second";
+  ASSERT_TRUE(second->role.has_value());
+  EXPECT_EQ(second->role->rolename(), "admin");
+}
+
+// An operation kind this build does not know must be refused by the discriminator, not decoded as the nearest
+// alternative. A drop is a kind byte and a name, so a longer payload from a future kind would read as a
+// plausible one and have a replica delete a record nobody asked it to.
+TEST(RpcVersioning, UpdateAuthDataRpc_UnknownOperationKindIsRefused) {
+  std::vector<uint8_t> buf;
+  memgraph::slk::Builder builder(
+      [&buf](const uint8_t *data, size_t size, bool) { buf.insert(buf.end(), data, data + size); });
+
+  memgraph::slk::Save(memgraph::utils::UUID{}, &builder);
+  memgraph::slk::Save(uint64_t{0}, &builder);
+  memgraph::slk::Save(uint64_t{1}, &builder);
+  memgraph::slk::Save(uint64_t{1}, &builder);     // one operation
+  memgraph::slk::Save(std::size_t{7}, &builder);  // of a kind that does not exist
+  // Enough trailing bytes to decode as a drop, so the test fails on the discriminator rather than on the
+  // reader running out part-way.
+  memgraph::slk::Save(uint8_t{0}, &builder);
+  memgraph::slk::Save(std::string{"victim"}, &builder);
+  builder.Finalize();
+
+  memgraph::slk::Reader reader(buf.data(), buf.size());
+  memgraph::replication::UpdateAuthDataReq loaded;
+  EXPECT_THROW(memgraph::replication::UpdateAuthDataReq::Load(&loaded, &reader), memgraph::slk::SlkDecodeException);
+}
+
+// The kind byte inside a drop names what to remove. A value this build has no enumerator for must be refused
+// rather than cast through: the drop switch matches no case for it, so it would skip the removal and still
+// report the batch applied, leaving the replica holding a record the main dropped.
+TEST(RpcVersioning, UpdateAuthDataRpc_UnknownDropTypeIsRefused) {
+  std::vector<uint8_t> buf;
+  memgraph::slk::Builder builder(
+      [&buf](const uint8_t *data, size_t size, bool) { buf.insert(buf.end(), data, data + size); });
+
+  memgraph::slk::Save(memgraph::utils::UUID{}, &builder);
+  memgraph::slk::Save(uint64_t{0}, &builder);
+  memgraph::slk::Save(uint64_t{1}, &builder);
+  memgraph::slk::Save(uint64_t{1}, &builder);     // one operation
+  memgraph::slk::Save(std::size_t{1}, &builder);  // a drop, which this build does know
+  memgraph::slk::Save(uint8_t{4}, &builder);      // naming a kind it does not
+  memgraph::slk::Save(std::string{"victim"}, &builder);
+  builder.Finalize();
+
+  memgraph::slk::Reader reader(buf.data(), buf.size());
+  memgraph::replication::UpdateAuthDataReq loaded;
+  EXPECT_THROW(memgraph::replication::UpdateAuthDataReq::Load(&loaded, &reader), memgraph::slk::SlkReaderException);
 }
 
 #endif  // MG_ENTERPRISE

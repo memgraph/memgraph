@@ -206,6 +206,16 @@ std::string PermissionToString(Permission permission);
 // Class that indicates what permission level the user/role has.
 enum class PermissionLevel : uint8_t { GRANT, NEUTRAL, DENY };
 
+enum class DenyStrength : uint8_t { STRONG, WEAK };
+
+// A strong deny beats a grant, and a grant beats a weak deny of the same bit.
+template <typename Mask>
+PermissionLevel Resolve(Mask const grants, Mask const strong_denies, Mask const weak_denies, Mask const bits) {
+  if (((strong_denies | (weak_denies & ~grants)) & bits) != Mask{}) return PermissionLevel::DENY;
+  if ((grants & bits) != Mask{}) return PermissionLevel::GRANT;
+  return PermissionLevel::NEUTRAL;
+}
+
 // Function that converts a permission level to its string representation.
 std::string PermissionLevelToString(PermissionLevel level);
 
@@ -217,7 +227,7 @@ std::string FineGrainedPermissionToString(uint64_t permission, bool is_label);
 
 class Permissions final {
  public:
-  explicit Permissions(uint64_t grants = 0, uint64_t denies = 0);
+  explicit Permissions(uint64_t grants = 0, uint64_t strong_denies = 0, uint64_t weak_denies = 0);
 
   Permissions(const Permissions &) = default;
   Permissions &operator=(const Permissions &) = default;
@@ -231,7 +241,7 @@ class Permissions final {
 
   void Revoke(Permission permission);
 
-  void Deny(Permission permission);
+  void Deny(Permission permission, DenyStrength strength = DenyStrength::STRONG);
 
   std::vector<Permission> GetGrants() const;
 
@@ -242,13 +252,19 @@ class Permissions final {
   /// @throw AuthException if unable to deserialize.
   static Permissions Deserialize(const nlohmann::json &data);
 
-  uint64_t grants() const;
-  uint64_t denies() const;
+  uint64_t grants() const { return grants_; }
+
+  uint64_t strong_denies() const { return strong_denies_; }
+
+  uint64_t weak_denies() const { return weak_denies_; }
 
  private:
   uint64_t grants_{0};
-  uint64_t denies_{0};
+  uint64_t strong_denies_{0};
+  uint64_t weak_denies_{0};
 };
+
+Permissions Merge(Permissions const &first, Permissions const &second);
 
 bool operator==(const Permissions &first, const Permissions &second);
 
@@ -346,23 +362,28 @@ enum class PropertyEntityKind : uint8_t { NODE, EDGE };
 struct FineGrainedAccessRule {
   std::unordered_set<std::string> symbols;
   FineGrainedPermission grants{FineGrainedPermission::NONE};
-  FineGrainedPermission denies{FineGrainedPermission::NONE};
+  FineGrainedPermission strong_denies{FineGrainedPermission::NONE};
   MatchingMode matching_mode{MatchingMode::ANY};
+  FineGrainedPermission weak_denies{FineGrainedPermission::NONE};
 
   bool operator==(const FineGrainedAccessRule &other) const = default;
 };
 
 class FineGrainedAccessPermissions final {
+  friend FineGrainedAccessPermissions Merge(FineGrainedAccessPermissions const &, FineGrainedAccessPermissions const &);
+  friend bool operator==(FineGrainedAccessPermissions const &, FineGrainedAccessPermissions const &);
+
  public:
   explicit FineGrainedAccessPermissions(std::optional<uint64_t> global_grants = std::nullopt,
-                                        std::optional<uint64_t> global_denies = std::nullopt,
-                                        std::vector<FineGrainedAccessRule> rules = {});
+                                        std::optional<uint64_t> global_strong_denies = std::nullopt,
+                                        std::vector<FineGrainedAccessRule> rules = {}, uint64_t global_weak_denies = 0);
   FineGrainedAccessPermissions(const FineGrainedAccessPermissions &) = default;
   FineGrainedAccessPermissions &operator=(const FineGrainedAccessPermissions &) = default;
   FineGrainedAccessPermissions(FineGrainedAccessPermissions &&) = default;
   FineGrainedAccessPermissions &operator=(FineGrainedAccessPermissions &&) = default;
   ~FineGrainedAccessPermissions() = default;
 
+  /// `symbols` names each symbol once: an EXACTLY rule compares sizes. `glue::FineGrainedAuthChecker` ensures it.
   PermissionLevel Has(std::span<const std::string> symbols, FineGrainedPermission fine_grained_permission) const;
 
   PermissionLevel HasGlobal(FineGrainedPermission fine_grained_permission) const;
@@ -373,9 +394,9 @@ class FineGrainedAccessPermissions final {
   void GrantGlobal(FineGrainedPermission fine_grained_permission);
 
   void Deny(std::unordered_set<std::string> const &symbols, FineGrainedPermission fine_grained_permission,
-            MatchingMode matching_mode = MatchingMode::ANY);
+            MatchingMode matching_mode = MatchingMode::ANY, DenyStrength strength = DenyStrength::STRONG);
 
-  void DenyGlobal(FineGrainedPermission fine_grained_permission);
+  void DenyGlobal(FineGrainedPermission fine_grained_permission, DenyStrength strength = DenyStrength::STRONG);
 
   void Revoke(std::unordered_set<std::string> const &symbols, FineGrainedPermission fine_grained_permission,
               MatchingMode matching_mode = MatchingMode::ANY);
@@ -391,14 +412,27 @@ class FineGrainedAccessPermissions final {
   /// @throw AuthException if unable to deserialize.
   static FineGrainedAccessPermissions Deserialize(const nlohmann::json &data);
 
-  std::optional<uint64_t> const &GetGlobalGrants() const;
-  std::optional<uint64_t> const &GetGlobalDenies() const;
-  std::vector<FineGrainedAccessRule> const &GetRules() const;
+  std::optional<uint64_t> const &GetGlobalGrants() const { return global_grants_; }
+
+  std::optional<uint64_t> const &GetGlobalStrongDenies() const { return global_strong_denies_; }
+
+  uint64_t GetGlobalWeakDenies() const { return global_weak_denies_; }
+
+  std::vector<FineGrainedAccessRule> const &GetRules() const { return rules_; }
 
  private:
+  bool WeakDenyOverridden(FineGrainedAccessRule const &rule, std::span<std::string const> symbols,
+                          FineGrainedPermission fine_grained_permission) const;
+
   std::optional<uint64_t> global_grants_;
-  std::optional<uint64_t> global_denies_;
+  std::optional<uint64_t> global_strong_denies_;
   std::vector<FineGrainedAccessRule> rules_;
+  uint64_t global_weak_denies_{0};
+  // The unmerged permissions a merge with weak denies was built from, the rule grants per symbol across them, and the
+  // subset of those grants made by a source that cannot deny the permission on any node.
+  std::vector<FineGrainedAccessPermissions> sources_;
+  std::unordered_map<std::string, FineGrainedPermission> rule_grants_;
+  std::unordered_map<std::string, FineGrainedPermission> vouched_;
 };
 
 bool operator==(const FineGrainedAccessPermissions &first, const FineGrainedAccessPermissions &second);
@@ -416,11 +450,13 @@ class FineGrainedAccessHandler final {
   FineGrainedAccessHandler &operator=(FineGrainedAccessHandler &&) noexcept = default;
   ~FineGrainedAccessHandler() = default;
 
-  const FineGrainedAccessPermissions &label_permissions() const;
-  FineGrainedAccessPermissions &label_permissions();
+  const FineGrainedAccessPermissions &label_permissions() const { return label_permissions_; }
 
-  const FineGrainedAccessPermissions &edge_type_permissions() const;
-  FineGrainedAccessPermissions &edge_type_permissions();
+  FineGrainedAccessPermissions &label_permissions() { return label_permissions_; }
+
+  const FineGrainedAccessPermissions &edge_type_permissions() const { return edge_type_permissions_; }
+
+  FineGrainedAccessPermissions &edge_type_permissions() { return edge_type_permissions_; }
 
   nlohmann::json Serialize() const;
 
@@ -460,7 +496,8 @@ constexpr auto kAllPropertyPermissionTypes = PropertyPermissionType::READ | Prop
 
 struct PropertyPermission {
   PropertyPermissionType grants{PropertyPermissionType::NONE};
-  PropertyPermissionType denies{PropertyPermissionType::NONE};
+  PropertyPermissionType strong_denies{PropertyPermissionType::NONE};
+  PropertyPermissionType weak_denies{PropertyPermissionType::NONE};
 
   bool operator==(PropertyPermission const &) const = default;
 };
@@ -481,14 +518,16 @@ class PropertyAccessPermissions final {
   void Grant(std::unordered_set<std::string> const &entities, std::string const &property, PropertyPermissionType type,
              MatchingMode matching_mode = MatchingMode::ANY);
   void Deny(std::unordered_set<std::string> const &entities, std::string const &property, PropertyPermissionType type,
-            MatchingMode matching_mode = MatchingMode::ANY);
+            MatchingMode matching_mode = MatchingMode::ANY, DenyStrength strength = DenyStrength::STRONG);
   void Revoke(std::unordered_set<std::string> const &entities, std::string const &property, PropertyPermissionType type,
               MatchingMode matching_mode = MatchingMode::ANY);
 
   void GrantGlobal(std::string const &property, PropertyPermissionType type);
-  void DenyGlobal(std::string const &property, PropertyPermissionType type);
+  void DenyGlobal(std::string const &property, PropertyPermissionType type,
+                  DenyStrength strength = DenyStrength::STRONG);
   void RevokeGlobal(std::string const &property, PropertyPermissionType type);
 
+  /// `entities` names each entity once: an EXACTLY rule compares sizes. `glue::FineGrainedAuthChecker` ensures it.
   PermissionLevel Has(std::span<std::string const> entities, std::string const &property,
                       PropertyPermissionType type) const;
   PermissionLevel HasGlobal(std::string const &property, PropertyPermissionType type) const;
@@ -511,8 +550,16 @@ class PropertyAccessPermissions final {
 
   PropertyAccessRule &FindOrCreateRule(std::unordered_set<std::string> const &entities, MatchingMode matching_mode);
 
+  bool WeakDenyOverridden(PropertyAccessRule const &rule, std::span<std::string const> entities,
+                          std::string const &property, bool wildcard, PropertyPermissionType type) const;
+
   std::vector<PropertyAccessRule> rules_;
   std::unordered_map<std::string, PropertyPermission> global_;
+  // The unmerged permissions a merge with weak denies was built from, the rule grants per entity and property across
+  // them, and the subset of those grants made by a source that cannot deny the permission on any node.
+  std::vector<PropertyAccessPermissions> sources_;
+  std::unordered_map<std::string, std::unordered_map<std::string, PropertyPermissionType>> rule_grants_;
+  std::unordered_map<std::string, std::unordered_map<std::string, PropertyPermissionType>> vouched_;
 };
 
 class PropertyAccessHandler final {
@@ -569,8 +616,9 @@ class Databases final {
    * @note allow_all_ is not changed
    *
    * @param db name of the database to grant access to
+   * @return true iff any field changed
    */
-  void Revoke(const std::string &db);
+  bool Revoke(const std::string &db);
 
   /**
    * @brief Set allow_all_ to true and clears grants and denied sets.
@@ -648,9 +696,11 @@ class Role {
   Role &operator=(Role &&) noexcept = default;
   ~Role() = default;
 
-  const std::string &rolename() const;
-  const Permissions &permissions() const;
-  Permissions &permissions();
+  const std::string &rolename() const { return rolename_; }
+
+  const Permissions &permissions() const { return permissions_; }
+
+  Permissions &permissions() { return permissions_; }
 
   Permissions GetPermissions(std::optional<std::string_view> db_name = std::nullopt) const {
 #ifdef MG_ENTERPRISE
@@ -663,14 +713,18 @@ class Role {
 #endif
   }
 #ifdef MG_ENTERPRISE
-  const FineGrainedAccessHandler &fine_grained_access_handler() const;
-  FineGrainedAccessHandler &fine_grained_access_handler();
+  const FineGrainedAccessHandler &fine_grained_access_handler() const { return fine_grained_access_handler_; }
+
+  FineGrainedAccessHandler &fine_grained_access_handler() { return fine_grained_access_handler_; }
+
   const FineGrainedAccessPermissions &GetFineGrainedAccessLabelPermissions(
       std::optional<std::string_view> db_name = std::nullopt) const;
   const FineGrainedAccessPermissions &GetFineGrainedAccessEdgeTypePermissions(
       std::optional<std::string_view> db_name = std::nullopt) const;
-  PropertyAccessHandler const &property_access_handler() const;
-  PropertyAccessHandler &property_access_handler();
+
+  PropertyAccessHandler const &property_access_handler() const { return property_access_handler_; }
+
+  PropertyAccessHandler &property_access_handler() { return property_access_handler_; }
 #endif
 
 #ifdef MG_ENTERPRISE
@@ -688,15 +742,6 @@ class Role {
 #endif
 
 #ifdef MG_ENTERPRISE
-  bool CanImpersonate(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
-    // Check if we have access to the database if specified
-    if (db_name && !HasAccess(*db_name)) {
-      return false;
-    }
-    return user_impersonation_ && permissions_.Has(Permission::IMPERSONATE_USER) == PermissionLevel::GRANT &&
-           user_impersonation_->CanImpersonate(user);
-  }
-
   bool UserImpIsGranted(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
     if (db_name && !HasAccess(*db_name)) {
       return false;
@@ -842,12 +887,10 @@ class Roles {
     for (const auto &role : roles_) {
 #ifdef MG_ENTERPRISE
       if (!db_name || role.HasAccess(*db_name)) {
-        permissions = Permissions{permissions.grants() | role.permissions().grants(),
-                                  permissions.denies() | role.permissions().denies()};
+        permissions = Merge(permissions, role.permissions());
       }
 #else
-      permissions = Permissions{permissions.grants() | role.permissions().grants(),
-                                permissions.denies() | role.permissions().denies()};
+      permissions = Merge(permissions, role.permissions());
 #endif
     }
     return permissions;
@@ -891,6 +934,8 @@ class Roles {
   }
 
   bool CanImpersonate(const User &user, std::optional<std::string_view> db_name = std::nullopt) const {
+    if (GetPermissions(db_name).Has(Permission::IMPERSONATE_USER) != PermissionLevel::GRANT) return false;
+    if (db_name && !HasAccess(*db_name)) return false;
     return !UserImpIsDenied(user, db_name) && UserImpIsGranted(user, db_name);
   }
 
@@ -961,10 +1006,16 @@ class User final {
     return password_hash_->HashAlgo();
   }
 
+  /// Returns the stored password hash; nullopt if no password is set.
+  const std::optional<HashedPassword> &password_hash() const { return password_hash_; }
+
   /// @throw AuthException if unable to set the password.
   void UpdatePassword(const std::optional<std::string> &password = {},
                       std::optional<PasswordHashAlgorithm> algo_override = std::nullopt);
   void UpdateHash(HashedPassword hashed_password);
+
+  /// Directly replaces the stored hash; nullopt clears the password.
+  void SetPasswordHash(std::optional<HashedPassword> hash) { password_hash_ = std::move(hash); }
 
   void ClearAllRoles();
 
@@ -997,19 +1048,32 @@ class User final {
       std::optional<std::string_view> db_name = std::nullopt) const;
   FineGrainedAccessPermissions GetRoleFineGrainedAccessEdgeTypePermissions(
       std::optional<std::string_view> db_name = std::nullopt) const;
-  const FineGrainedAccessHandler &fine_grained_access_handler() const;
-  FineGrainedAccessHandler &fine_grained_access_handler();
-  PropertyAccessHandler const &property_access_handler() const;
-  PropertyAccessHandler &property_access_handler();
+
+  const FineGrainedAccessHandler &fine_grained_access_handler() const { return fine_grained_access_handler_; }
+
+  FineGrainedAccessHandler &fine_grained_access_handler() { return fine_grained_access_handler_; }
+
+  PropertyAccessHandler const &property_access_handler() const { return property_access_handler_; }
+
+  PropertyAccessHandler &property_access_handler() { return property_access_handler_; }
 
   PropertyAccessPermissions GetPropertyLabelPermissions(std::optional<std::string_view> db_name = std::nullopt) const;
   PropertyAccessPermissions GetPropertyEdgeTypePermissions(
       std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetUserPropertyLabelPermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetUserPropertyEdgeTypePermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetRolePropertyLabelPermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
+  PropertyAccessPermissions GetRolePropertyEdgeTypePermissions(
+      std::optional<std::string_view> db_name = std::nullopt) const;
 #endif
-  const std::string &username() const;
+  const std::string &username() const { return username_; }
 
-  const Permissions &permissions() const;
-  Permissions &permissions();
+  const Permissions &permissions() const { return permissions_; }
+
+  Permissions &permissions() { return permissions_; }
 
   // Multi-tenant access
 #ifdef MG_ENTERPRISE
@@ -1073,14 +1137,12 @@ class User final {
     // filter roles based on the database name and combine with user permissions
     const auto &roles_permissions = roles_.GetPermissions(db_name);
     if (!db_name || has_access(*db_name)) {  // User only level access check
-      return Permissions{permissions_.grants() | roles_permissions.grants(),
-                         permissions_.denies() | roles_permissions.denies()};
+      return Merge(permissions_, roles_permissions);
     }
     return roles_permissions;
 #else
     const auto roles_permissions = roles_.GetPermissions();
-    return Permissions{permissions_.grants() | roles_permissions.grants(),
-                       permissions_.denies() | roles_permissions.denies()};
+    return Merge(permissions_, roles_permissions);
 #endif
   }
 
@@ -1149,7 +1211,7 @@ FineGrainedAccessPermissions Merge(const FineGrainedAccessPermissions &first,
                                    const FineGrainedAccessPermissions &second);
 #endif
 
-constexpr int kCurrentEntityVersion = 4;
+constexpr int kCurrentEntityVersion = 5;
 
 /// Migrate a single user or role JSON object to the latest format in-place.
 void MigrateAuthJson(nlohmann::json &data);

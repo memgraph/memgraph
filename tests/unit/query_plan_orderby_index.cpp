@@ -1632,6 +1632,43 @@ TYPED_TEST(OrderByIndexTest, RemovePropertySamePropNotEliminated) {
       << "OrderBy must NOT be eliminated -- REMOVE targets the same property as ORDER BY";
 }
 
+// SET n['x'] = 1 / REMOVE n['x'] ORDER BY n.id -- a key evaluated per row may name the ordered property.
+TYPED_TEST(OrderByIndexTest, DynamicPropertyKeyNotEliminated) {
+  // MATCH (n:X) WHERE n.id > 0 SET n['x'] = 1 RETURN n ORDER BY n.id, then the same with REMOVE n['x']
+  for (const bool remove : {false, true}) {
+    SCOPED_TRACE(remove ? "REMOVE" : "SET");
+    FakeDbAccessor dba;
+    const auto *const label_name = "X";
+    const auto label = dba.Label(label_name);
+    const auto id_prop = PROPERTY_PAIR(dba, "id");
+    dba.SetIndexCount(label, 1);
+    dba.SetIndexCount(label, id_prop.second, 1);
+
+    auto *match = MATCH(PATTERN(NODE("n", label_name)));
+    match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
+    auto *key = this->storage.template Create<memgraph::query::SubscriptOperator>(IDENT("n"), LITERAL("x"));
+    memgraph::query::Clause *write = nullptr;
+    if (remove) {
+      auto *remove_property = this->storage.template Create<memgraph::query::RemoveProperty>();
+      remove_property->target_ = key;
+      write = remove_property;
+    } else {
+      auto *set_property = this->storage.template Create<memgraph::query::SetProperty>();
+      set_property->target_ = key;
+      set_property->expression_ = LITERAL(1);
+      write = set_property;
+    }
+    auto *ret = RETURN("n", ORDER_BY(PROPERTY_LOOKUP(dba, "n", id_prop.second)));
+
+    auto *query = QUERY(SINGLE_QUERY(match, write, ret));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+
+    EXPECT_TRUE(PlanContainsOp(planner.plan(), OrderBy::kType))
+        << "OrderBy must NOT be eliminated -- a dynamic key may write the ORDER BY property";
+  }
+}
+
 // SET n :Label ORDER BY n.id -- SetLabels doesn't affect property order.
 TYPED_TEST(OrderByIndexTest, SetLabelsEliminated) {
   // MATCH (n:X) WHERE n.id > 0 SET n :NewLabel RETURN n ORDER BY n.id

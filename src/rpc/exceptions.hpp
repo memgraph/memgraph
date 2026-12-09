@@ -18,13 +18,11 @@
 namespace memgraph::rpc {
 
 /// Exception that is thrown whenever a RPC call fails.
-/// This exception inherits `std::exception` directly because
-/// `utils::BasicException` is used for transient errors that should be reported
-/// to the user and `utils::StacktraceException` is used for fatal errors.
+/// Retryable because most RPC failures (connect, timeout) are transient.
 /// This exception always requires explicit handling.
-class RpcFailedException : public utils::BasicException {
+class RpcFailedException : public utils::RetryableException {
  public:
-  explicit RpcFailedException(std::string_view const msg) : utils::BasicException(msg) {}
+  explicit RpcFailedException(std::string_view const msg) : utils::RetryableException(msg) {}
 
   SPECIALIZE_GET_EXCEPTION_NAME(RpcFailedException);
 };
@@ -70,13 +68,6 @@ class SlkRpcFailedException final : public RpcFailedException {
             "Received malformed message from cluster. Please raise an issue on Memgraph GitHub issues.") {}
 
   SPECIALIZE_GET_EXCEPTION_NAME(SlkRpcFailedException);
-};
-
-class FailedToGetRpcStreamException final : public RpcFailedException {
- public:
-  FailedToGetRpcStreamException() : RpcFailedException("Failed to get RPC stream by try-locking.") {}
-
-  SPECIALIZE_GET_EXCEPTION_NAME(FailedToGetRpcStreamException);
 };
 
 }  // namespace memgraph::rpc

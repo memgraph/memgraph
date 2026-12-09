@@ -1,3 +1,6 @@
+# Fetches from an external host; retry transient network failures.
+retries: 3
+
 query: >
     WITH "https://www.w3schools.com/xml/simple.xml" AS xmlUrl
     CALL xml_module.load(xmlUrl, true, "", '', {`User-Agent`: "Memgraph-XML-Module-Test/1.0"}) YIELD output_map as value

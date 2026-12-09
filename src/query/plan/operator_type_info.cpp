@@ -84,6 +84,10 @@ constexpr utils::TypeInfo query::plan::Filter::kType{
 constexpr utils::TypeInfo query::plan::Produce::kType{
     .id = utils::TypeId::PRODUCE, .name = "Produce", .superclass = &query::plan::LogicalOperator::kType};
 
+constexpr utils::TypeInfo query::plan::PrefetchProperties::kType{.id = utils::TypeId::PREFETCH_PROPERTIES,
+                                                                 .name = "PrefetchProperties",
+                                                                 .superclass = &query::plan::LogicalOperator::kType};
+
 constexpr utils::TypeInfo query::plan::Delete::kType{
     .id = utils::TypeId::DELETE, .name = "Delete", .superclass = &query::plan::LogicalOperator::kType};
 

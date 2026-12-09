@@ -13,12 +13,14 @@
 
 #include <optional>
 
+#include "storage/v2/expanded_edges.hpp"
 #include "storage/v2/result.hpp"
 #include "storage/v2/schema_info_types.hpp"
 #include "storage/v2/vertex.hpp"
 
 #include "storage/v2/config.hpp"
 #include "storage/v2/edge_direction.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/hops_limit.hpp"
 #include "storage/v2/view.hpp"
 #include "utils/small_vector.hpp"
@@ -26,6 +28,7 @@
 namespace memgraph::storage {
 
 class EdgeAccessor;
+class OrderedPropertyPaths;
 class Storage;
 struct Constraints;
 struct Indices;
@@ -37,12 +40,12 @@ class VertexAccessor final {
  private:
   friend class Storage;
 
-  int64_t HandleExpansionsWithoutEdgeTypes(edge_store &result_edges, HopsLimit *hops_limit,
-                                           EdgeDirection direction) const;
+  static int64_t HandleExpansionsWithoutEdgeTypes(edge_store &result_edges, const edge_store &edges,
+                                                  HopsLimit *hops_limit);
 
-  int64_t HandleExpansionsWithEdgeTypes(edge_store &result_edges, const std::vector<EdgeTypeId> &edge_types,
-                                        const VertexAccessor *destination, HopsLimit *hops_limit,
-                                        EdgeDirection direction) const;
+  static int64_t HandleExpansionsWithEdgeTypes(edge_store &result_edges, const edge_store &edges,
+                                               const std::vector<EdgeTypeId> &edge_types,
+                                               const VertexAccessor *destination, HopsLimit *hops_limit);
 
  public:
   VertexAccessor(Vertex *vertex, Storage *storage, Transaction *transaction, bool for_deleted = false)
@@ -95,15 +98,41 @@ class VertexAccessor final {
   /// @throw std::bad_alloc
   Result<PropertyValue> GetProperty(PropertyId property, View view) const;
 
+  /// Like GetProperty, with `EmbeddingRead::Reference` for one property.
+  /// @throw std::bad_alloc
+  Result<PropertyValue> GetPropertyCompact(PropertyId property, View view) const;
+
+  /// Fill `out` with the numeric list visible at `view` (index-backed or plain); false if it is not a numeric list.
+  bool GetVectorInto(PropertyId property, View view, std::vector<float> &out) const;
+
+ private:
+  /// For kCompact, a non-null `on_locked(const PropertyValue &)` sees the raw value under the vertex lock.
+  template <bool kCompact, typename OnLocked>
+  Result<PropertyValue> GetPropertyImpl(PropertyId property, View view, OnLocked &&on_locked) const;
+
+  template <bool kCompact>
+  Result<std::map<PropertyId, PropertyValue>> PropertiesImpl(View view) const;
+
+ public:
   /// Returns the size of the encoded vertex property in bytes.
   Result<uint64_t> GetPropertySize(PropertyId property, View view) const;
 
   /// @throw std::bad_alloc
   Result<std::map<PropertyId, PropertyValue>> Properties(View view) const;
 
+  /// Like Properties, with `EmbeddingRead::Reference` for every property at once.
   /// @throw std::bad_alloc
-  Result<std::map<PropertyId, PropertyValue>> PropertiesByPropertyIds(std::span<PropertyId const> properties,
-                                                                      View view) const;
+  Result<std::map<PropertyId, PropertyValue>> PropertiesCompact(View view) const;
+
+  /// Reads `ordered_properties` into `out`, one slot each, in one pass over the record. A property
+  /// the vertex does not carry reads as Null, so the slots line up whatever it holds, and a buffer
+  /// kept between rows reads a row without allocating.
+  ///
+  /// `kEmbeddings` says what to do with a property held in a vector index, and whoever turns the
+  /// slots into values has to be given the same answer: see `EmbeddingRead`.
+  template <EmbeddingRead kEmbeddings>
+  Result<void> ReadPropertyValues(OrderedPropertyPaths const &ordered_properties, std::span<PropertyValue> out,
+                                  View view) const;
 
   /// Properties of this vertex that are backed by a vector index, given its (view-consistent) labels.
   std::vector<PropertyId> VectorIndexedProperties(std::span<LabelId const> labels) const;
@@ -111,9 +140,6 @@ class VertexAccessor final {
   auto BuildResultOutEdges(edge_store const &out_edges) const;
 
   auto BuildResultInEdges(edge_store const &out_edges) const;
-
-  auto BuildResultWithDisk(edge_store const &in_memory_edges, std::vector<EdgeAccessor> const &disk_edges, View view,
-                           const std::string &mode) const;
 
   /// @throw std::bad_alloc
   /// @throw std::length_error if the resulting vector exceeds
@@ -159,7 +185,11 @@ static_assert(std::is_trivially_copyable_v<memgraph::storage::VertexAccessor>,
               "storage::VertexAccessor must be trivially copyable!");
 
 struct EdgesVertexAccessorResult {
-  std::vector<EdgeAccessor> edges;
+  ExpandedEdges edges;
+
+  /// How many edges a hops limit was charged for. Reading from memory, an expansion naming an edge
+  /// type or a destination looks at every edge the vertex has, so this counts more than came back.
+  /// The disk engine filters as it reads, so on its read-only path it is the number returned.
   int64_t expanded_count;
 };
 

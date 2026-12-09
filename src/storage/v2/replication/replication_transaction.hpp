@@ -35,8 +35,8 @@ using ReplicationStorageClientList =
 
 class TransactionReplication {
  public:
-  // This will block until we retrieve RPC streams for all STRICT_SYNC and SYNC replicas. It is OK to not be able to
-  // obtain the RPC lock for the ASYNC replica.
+  // This blocks until it retrieves RPC streams for all STRICT_SYNC and SYNC replicas. ASYNC replicas don't open a
+  // transaction stream; commits mark them for durability-file recovery.
   TransactionReplication(uint64_t durability_commit_timestamp, Storage *storage, CommitArgs const &commit_args,
                          ReplicationStorageClientList &clients);
 
@@ -50,7 +50,7 @@ class TransactionReplication {
   // stream is dropped and the replica falls back to recovery via MAYBE_BEHIND) and surfaces as that
   // replica's ShipResult; it never aborts main by itself. `db_acc` may be null only when no client
   // has a stream (a replica applying a transaction). The caller must keep everything `encode` and
-  // `db_acc` reference alive until ShipDeltas returns.
+  // `db_acc` reference alive until CollectShipResults returns.
   template <InvocableWithStream F>
   void ScheduleEncodeAndShip(F encode, std::shared_future<void> wal_result, uint64_t durability_commit_timestamp,
                              DatabaseProtector const *db_acc) {
@@ -58,10 +58,9 @@ class TransactionReplication {
     // task with no future to collect.
     ship_futures_.reserve(locked_clients->size());
     for (auto &&[client, replica_stream] : ranges::views::zip(*locked_clients, streams)) {
-      // A streamless replica already failed to start this transaction; ShipDeltas runs its quick,
-      // RPC-free bookkeeping inline. Queueing a no-op would make the commit thread await this
-      // replica's worker, whose queue may hold a task that blocks on the engine_lock_ this thread
-      // holds.
+      // A streamless replica already failed to start this transaction, which the constructor recorded.
+      // Queueing a no-op would make the commit thread await this replica's worker, whose queue may hold
+      // a task that blocks on the engine_lock_ this thread holds.
       if (!replica_stream) {
         continue;
       }
@@ -91,27 +90,34 @@ class TransactionReplication {
   // worker is left referencing the caller's frame.
   void DrainShipFutures() noexcept;
 
-  // Collects every fused task scheduled by ScheduleEncodeAndShip and runs the inline bookkeeping for
-  // streamless replicas. RPC streams won't be destroyed at the end of this function.
+  // Collects every fused task scheduled by ScheduleEncodeAndShip. STRICT_SYNC streams stay open for
+  // FinalizeTransaction.
   // Returns true if all SYNC/STRICT_SYNC replicas succeeded, false otherwise.
   // Failures are cached internally in replication_failures_ for CollectAllFailures.
-  auto ShipDeltas(uint64_t durability_commit_timestamp, CommitArgs const &commit_args) -> bool;
+  auto CollectShipResults(CommitArgs const &commit_args) -> bool;
 
-  auto FinalizeTransaction(bool decision, utils::UUID const &storage_uuid, DatabaseProtector const &protector,
-                           uint64_t durability_commit_timestamp) -> bool;
+  auto FinalizeTransaction(bool decision, utils::UUID const &storage_uuid, uint64_t durability_commit_timestamp)
+      -> bool;
 
   auto ShouldRunTwoPC() const -> bool { return run_two_phase_commit; }
 
   // Returns all replication failures (start-txn + ship/finalize) and additionally
   // marks 2nd-phase finalize failures in failed_replicas_ so UpdateCommitTsInfo skips them.
   // Finalize failures are NOT included in the returned vector (no ReplicationException for them).
-  // Must be called after ShipDeltas and FinalizeTransaction (if applicable), and before UpdateCommitTsInfo.
+  // Must be called after CollectShipResults and FinalizeTransaction (if applicable), and before UpdateCommitTsInfo.
   auto CollectAllFailures() -> std::vector<ReplicaFailure>;
+
+  // Replicas that confirmed the prepare phase but not the finalize phase of a committed transaction.
+  auto FinalizeFailures() const -> std::vector<ReplicaFailure> const & { return finalize_failures_; }
 
   // Advance-only merges each successfully-committed (non-ASYNC) replica's cached progress to this transaction's
   // absolute (last_durable_ts, num_committed_txns) via CommitTsInfo::Max, skipping replicas in failed_replicas_.
-  // ASYNC replicas instead update their own cache in the async finalize task. Must be called after CollectAllFailures.
+  // ASYNC replicas instead update their cache during durability-file recovery. Must be called after CollectAllFailures.
   void UpdateCommitTsInfo();
+
+  // Marks every ASYNC replica MAYBE_BEHIND so the frequent check schedules its durability-file recovery. Must run
+  // after the commit is published, including when the commit path unwinds after publishing.
+  void MarkAsyncReplicasForRecovery() noexcept;
 
  private:
   // Ships the transaction end for one replica: the 1st 2PC phase for STRICT_SYNC, the full finalize
@@ -127,7 +133,7 @@ class TransactionReplication {
   memory::ArenaPool *arena_pool_{nullptr};
   bool run_two_phase_commit{false};
   // Replicas that failed start-txn or ship/finalize (excludes ASYNC — fire-and-forget).
-  // Populated by the constructor and ShipDeltas. Returned by CollectAllFailures.
+  // Populated by the constructor and CollectShipResults. Returned by CollectAllFailures.
   std::vector<ReplicaFailure> replication_failures_;
   // Replicas that failed the 2nd phase of 2PC (SendFinalizeCommitRpc failed).
   // Populated by FinalizeTransaction. NOT returned by CollectAllFailures (no ReplicationException),

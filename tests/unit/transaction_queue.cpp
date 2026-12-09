@@ -20,13 +20,12 @@
 #include <gtest/gtest.h>
 #include "gmock/gmock.h"
 
+#include "auth_query_handler_fixture.hpp"
 #include "dbms/constants.hpp"
-#include "disk_test_utils.hpp"
 #include "interpreter_faker.hpp"
 #include "query/context.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 /*
@@ -36,18 +35,13 @@ corresponding interpreter/.
 template <typename StorageType>
 class TransactionQueueSimpleTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "transactin_queue";
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_transaction_queue_intr"};
 
   memgraph::storage::Config config{
       [&]() {
         memgraph::storage::Config config{};
+        config.salient.name = memgraph::dbms::kDefaultDB;
         config.durability.storage_directory = data_directory;
-        config.disk.main_storage_directory = config.durability.storage_directory / "disk";
-        if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-          config.disk = disk_test_utils::GenerateOnDiskConfig(testSuite).disk;
-          config.force_on_disk = true;
-        }
         return config;
       }()  // iile
   };
@@ -60,9 +54,7 @@ class TransactionQueueSimpleTest : public ::testing::Test {
         auto db_acc_opt = db_gk.access();
         MG_ASSERT(db_acc_opt, "Failed to access db");
         auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == (std::is_same_v<StorageType, memgraph::storage::DiskStorage>
-                                                   ? memgraph::storage::StorageMode::ON_DISK_TRANSACTIONAL
-                                                   : memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL),
+        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
                   "Wrong storage mode!");
         return db_acc;
       }()  // iile
@@ -83,13 +75,10 @@ class TransactionQueueSimpleTest : public ::testing::Test {
   };
   InterpreterFaker running_interpreter{&interpreter_context, db}, main_interpreter{&interpreter_context, db};
 
-  void TearDown() override {
-    disk_test_utils::RemoveRocksDbDirs(testSuite);
-    std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { std::filesystem::remove_all(data_directory); }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(TransactionQueueSimpleTest, StorageTypes);
 
 TYPED_TEST(TransactionQueueSimpleTest, TwoInterpretersInterleaving) {
@@ -187,6 +176,26 @@ TYPED_TEST(TransactionQueueSimpleTest, ShowTransactionStatusCommitting) {
                                                                   std::memory_order_release);
 }
 
+// An auth committer claims the status before flushing, so a terminate that landed first stops the flush, and
+// nothing the transaction buffered reaches the store.
+TYPED_TEST(TransactionQueueSimpleTest, ATerminatedAuthTransactionDoesNotCommit) {
+  AuthQueryHandlerFixture auth{this->data_directory / "auth"};
+  this->interpreter_context.auth = &auth.handler;
+
+  this->running_interpreter.Interpret("BEGIN");
+  this->running_interpreter.Interpret("CREATE USER alice");
+  std::string const tx_id = std::to_string(this->running_interpreter.interpreter.GetTransactionId().value());
+
+  auto stream = this->main_interpreter.Interpret("TERMINATE TRANSACTIONS \"" + tx_id + "\"");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_TRUE(stream.GetResults()[0][1].ValueBool());
+
+  EXPECT_THAT([&] { this->running_interpreter.Interpret("COMMIT"); },
+              testing::ThrowsMessage<memgraph::utils::BasicException>(
+                  testing::HasSubstr("requested to stop from other session")));
+  EXPECT_FALSE(auth.auth.ReadLock()->GetUser("alice").has_value());
+}
+
 TYPED_TEST(TransactionQueueSimpleTest, ShowTransactionStatusAborting) {
   // Start a transaction on the running interpreter
   this->running_interpreter.Interpret("BEGIN");
@@ -245,6 +254,9 @@ TYPED_TEST(TransactionQueueSimpleTest, TerminateCommittingTransactionNotFound) {
   EXPECT_EQ(terminate_stream.GetResults()[0][0].ValueString(), tx_id);
   // The transaction should NOT be killed — it's already committing
   EXPECT_FALSE(terminate_stream.GetResults()[0][1].ValueBool());
+  EXPECT_EQ(this->running_interpreter.interpreter.transaction_status_.load(std::memory_order_acquire),
+            memgraph::query::TransactionStatus::STARTED_COMMITTING)
+      << "terminate changed the status out from under the committer";
 
   // Restore to IDLE
   this->running_interpreter.interpreter.transaction_status_.store(memgraph::query::TransactionStatus::IDLE,
@@ -449,10 +461,9 @@ TYPED_TEST(TransactionQueueSimpleTest, StatusColumnInHeader) {
 
 TYPED_TEST(TransactionQueueSimpleTest, DatabaseColumnPresentWithCorrectArity) {
   // Pins the "database" column: it must exist at index 7, and the row must stay 8 wide --
-  // that's what actually breaks on a revert. This fixture never sets config.salient.name, so
-  // this->db->name() is the empty string; the EXPECT_EQ below therefore only proves the column
-  // carries the fixture's (empty) name, not that ShowTransactions reports a real, non-empty
-  // per-session database name. That value-level check lives in
+  // that's what actually breaks on a revert. This fixture has a single database, so the
+  // EXPECT_EQ below only proves the column carries that database's name, not that
+  // ShowTransactions reports each session's own database. That value-level check lives in
   // tests/e2e/transaction_queue/test_transaction_queue.py::test_show_transactions_database_column.
   //
   // The column is the last one appended by ShowTransactions, sourced from CurrentDB::name().
@@ -593,9 +604,8 @@ TYPED_TEST(TransactionQueueSimpleTest, CurrentDBChurnVsForeignDbViewNoTornReads)
 // auth's own logic, which has its own coverage.
 
 TYPED_TEST(TransactionQueueSimpleTest, PassesTheTargetSessionsDatabaseToThePrivilegeChecker) {
-  // The fixture's Config leaves salient.name empty, which a real tenant never is; without a name the target would
-  // short-circuit into the "holds no database" refusal and never reach the checker. Named the way
-  // DbmsHandler::Rename does it.
+  // Renamed from the fixture's default database, so the name the checker receives can only come from the target
+  // session and not from the default-database fallback. Named the way DbmsHandler::Rename does it.
   this->db->storage()->config_.salient.name = "tenant_a";
 
   auto &target = this->running_interpreter.interpreter;

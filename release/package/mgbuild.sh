@@ -65,7 +65,7 @@ SUPPORTED_TESTS=(
     clang-tidy cppcheck-and-clang-format code-analysis
     code-coverage drivers drivers-high-availability durability e2e e2e-parallel gql-behave
     integration integration-parallel leftover-CTest macro-benchmark
-    mgbench stress-plain stress-ssl
+    mgbench stress-plain stress-plain-parallel stress-ssl stress-ssl-parallel
     query_modules_e2e query_modules_unit
     unit unit-coverage upload-to-bench-graph
 )
@@ -111,6 +111,7 @@ print_help () {
   echo -e "  test-memgraph TEST                 Run a selected test TEST (see supported tests below) inside mgbuild container"
   echo -e "                                     'smoke' accepts --image IMAGE and --fips (FIPS image: the feature subset"
   echo -e "                                     available without embedded Python, plus the FIPS compliance checks)"
+  echo -e "                                     and --skip-mgagent (image doesn't ship mgagent, e.g. package smoke images)"
   echo -e "  check-core-dumps                   Check the runner is configured to produce Memgraph core dumps (warn-only)"
   echo -e "  test-mage TEST                     Run a selected test TEST (see supported tests below) inside MAGE docker image"
   echo -e "  generate-memgraph-build-sbom       Generate Memgraph build SBOM"
@@ -160,6 +161,7 @@ print_help () {
   echo -e "                                Use this option with caution, be sure that memgraph source code is in correct location inside mgbuild container"
   echo -e "  --ubsan                       Build with UBSAN"
   echo -e "  --disable-jemalloc            Build without jemalloc"
+  echo -e "  --memory-profile              Build for heap profiling (maps to -DMG_MEMORY_PROFILE=ON: glibc malloc instead of jemalloc, no query allocator pooling)"
   echo -e "  --disable-testing             Build without tests (faster build for packaging)"
   echo -e "  --link-threads int            Pin the number of concurrent link steps (default 0: derived from the memory available to the container). Compile parallelism is unaffected."
   echo -e "  --memory-per-compile-job-mb int  Memory budgeted per compile step when deriving parallelism (maps to -DMG_MEMORY_PER_COMPILE_JOB_MB)."
@@ -190,7 +192,6 @@ print_help () {
   echo -e "  --build-logs                  Copy build logs from mgbuild container to host"
   echo -e "  --dest-dir string             Specify a custom path for destination directory on host"
   echo -e "  --package                     Copy memgraph package from mgbuild container to host"
-  echo -e "  --mgconsole                   Copy the toolchain's mgconsole from mgbuild container to tests/smoke/bin (for smoke tests)"
   echo -e "  --use-make-install            Use 'ninja install' with DESTDIR instead of copying individual files"
 
   echo -e "\npackage-docker options:"
@@ -261,7 +262,7 @@ print_help () {
   echo -e "  --wheels-dir PATH             Directory of pre-built host wheels to bundle (default: \"\$PROJECT_ROOT/release/package/mage/wheels\")"
   echo -e "  --malloc                      Variant flag — affects the output filename only"
   echo -e "  --cuda                        Bundle CUDA-flavoured Python wheels (requires --arch amd)"
-  echo -e "  --cuda-version X.Y            CUDA version for the S3 wheel path (default \"13.0\")"
+  echo -e "  --cuda-version X.Y            CUDA version for the S3 wheel path (default \"13.2\")"
   echo -e "                                Build-type and cugraph come from the global --build-type / --cugraph flags."
 
   echo -e "\nToolchain v4 supported OSs:"
@@ -710,6 +711,7 @@ build_memgraph () {
   local asan_flag=""
   local ubsan_flag=""
   local disable_jemalloc_flag=""
+  local memory_profile_flag=""
   local disable_testing_flag=""
   local init_only=false
   local cmake_only=false
@@ -769,6 +771,10 @@ build_memgraph () {
       ;;
       --disable-jemalloc)
         disable_jemalloc_flag="-DENABLE_JEMALLOC=OFF"
+        shift 1
+      ;;
+      --memory-profile)
+        memory_profile_flag="-DMG_MEMORY_PROFILE=ON"
         shift 1
       ;;
       --disable-testing)
@@ -978,7 +984,7 @@ build_memgraph () {
   echo "Setting up Conan environment..."
   docker exec -u mg "$build_container" bash -c "$CMD_START && python3 -m venv env"
   CMD_START="$CMD_START && source ./env/bin/activate"
-  docker exec -u mg "$build_container" bash -c "$CMD_START && pip install 'conan>=2.26.0'"
+  docker exec -u mg "$build_container" bash -c "$CMD_START && source $MGBUILD_ROOT_DIR/environment/util.sh && retry_install install_conan requirements.txt --only-binary :all:"
 
   # Check if a conan profile exists and create one if needed
   docker exec -u mg "$build_container" bash -c "$CMD_START && conan profile detect --force"
@@ -1057,7 +1063,7 @@ build_memgraph () {
 
   # Add additional CMake options if any are specified
   local additional_options=""
-  local flags=("$arm_flag" "$community_flag" "$coverage_flag" "$asan_flag" "$ubsan_flag" "$disable_jemalloc_flag" "$disable_testing_flag" "$python_build_version_flag" "$python_support_flag" "$fips_flag" "$abi3_rewrite_flag")
+  local flags=("$arm_flag" "$community_flag" "$coverage_flag" "$asan_flag" "$ubsan_flag" "$disable_jemalloc_flag" "$memory_profile_flag" "$disable_testing_flag" "$python_build_version_flag" "$python_support_flag" "$fips_flag" "$abi3_rewrite_flag")
 
   for flag in "${flags[@]}"; do
     if [[ -n "$flag" ]]; then
@@ -1681,18 +1687,6 @@ copy_memgraph() {
         host_dir="$PROJECT_BUILD_DIR/src/query"
         shift 1
       ;;
-      --mgconsole)
-        # TODO(matt): remove when mgconsole 1.7.1 is released
-        # The toolchain's mgconsole is built against the sysroot (GLIBC floor
-        # 2.25), so it runs on every smoke target distro — unlike the released
-        # download (see tests/smoke/init_workflow.bash, which skips its
-        # download when this file is already staged).
-        artifact="mgconsole"
-        artifact_name="mgconsole"
-        container_artifact_path="/opt/toolchain-${toolchain_version}/bin/mgconsole"
-        host_dir="$PROJECT_ROOT/tests/smoke/bin"
-        shift 1
-      ;;
       --logs-dir)
         container_artifact_path=$2
         artifact="logs"
@@ -1807,9 +1801,11 @@ copy_memgraph() {
   if [[ "$artifact" == "logs" ]]; then
     local temp_log_dir="/tmp/mg_logs_$$"
     docker exec -u mg "$build_container" bash -c "mkdir -p $temp_log_dir"
-    # Find and copy all .log files to the temporary directory and copy to host
+    # Copy all .log files to the temporary directory, keeping their paths relative to the logs
+    # dir: per-instance runs (continuous_integration_parallel, HA) reuse file names across
+    # subdirectories, so a flat copy would overwrite them.
     # Exclude log files that start with "0" (internal database logs like replication and streams)
-    docker exec -u mg "$build_container" bash -c "find $container_artifact_path -name '*.log' ! -name '0*' -exec cp {} $temp_log_dir/ \;"
+    docker exec -u mg "$build_container" bash -c "cd $container_artifact_path && find . -name '*.log' ! -name '0*' -exec cp --parents {} $temp_log_dir/ \;"
     docker cp "$build_container:$temp_log_dir/." "$host_dir/"
     docker exec -u mg "$build_container" bash -c "rm -rf $temp_log_dir"
     echo -e "Log files copied to $host_dir!"
@@ -1889,8 +1885,9 @@ test_memgraph() {
   local ACTIVATE_TOOLCHAIN="source /opt/toolchain-${toolchain_version}/activate"
   local ACTIVATE_VENV="source ve3/bin/activate"
   local ACTIVATE_CARGO="source $MGBUILD_HOME_DIR/.cargo/env"
-  local EXPORT_LICENSE="export MEMGRAPH_ENTERPRISE_LICENSE=$enterprise_license"
-  local EXPORT_ORG_NAME="export MEMGRAPH_ORGANIZATION_NAME=$organization_name"
+  # %q-escape: these are spliced into `bash -c` strings, and the values may contain spaces.
+  local EXPORT_LICENSE="export MEMGRAPH_ENTERPRISE_LICENSE=$(printf '%q' "$enterprise_license")"
+  local EXPORT_ORG_NAME="export MEMGRAPH_ORGANIZATION_NAME=$(printf '%q' "$organization_name")"
   local EXPORT_AWS_KEY_ID="export AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}"
   local EXPORT_AWS_SECRET_KEY="export AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}"
   local BUILD_DIR="$MGBUILD_ROOT_DIR/build"
@@ -1929,6 +1926,14 @@ test_memgraph() {
     _import_monitoring_targets "$("$PROJECT_ROOT/tests/integration/run-parallel.sh" monitoring-targets "$build_container")"
   }
 
+  resolve_stress_parallel_monitoring_targets() {
+    # Job i always runs on its own port block (bolt 7687+i), so the runner can list every
+    # instance before anything runs, labelled by job.
+    local workload="$1"
+    _import_monitoring_targets "$(docker exec -u mg "$build_container" bash -c \
+      "cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && ./continuous_integration_parallel --workload=$workload --monitoring-targets \"$build_container\"" | grep '^MEMGRAPH_')"
+  }
+
   resolve_eks_ha_monitoring_targets() {
     _import_monitoring_targets "$("$PROJECT_ROOT/tests/stress/ha/eks/deployment/deployment.sh" monitoring-targets)"
     # EKS monitoring targets are public endpoints; host network mode avoids the need for a shared Docker network.
@@ -1940,6 +1945,8 @@ test_memgraph() {
       stress-native-ha)  resolve_native_ha_monitoring_targets ;;
       stress-docker-ha)  resolve_docker_ha_monitoring_targets ;;
       integration-parallel) resolve_integration_parallel_monitoring_targets ;;
+      stress-plain-parallel) resolve_stress_parallel_monitoring_targets standalone/native/workloads/config_small.yaml ;;
+      stress-ssl-parallel)   resolve_stress_parallel_monitoring_targets standalone/native/workloads/config_ssl.yaml ;;
       # EKS targets are resolved later in the case body, after the cluster exists.
       stress-eks-ha)     : ;;
     esac
@@ -2037,8 +2044,24 @@ test_memgraph() {
     stress-plain)
       docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate "'&& ./continuous_integration --workload=standalone/native/workloads/config_small.yaml'
     ;;
+    stress-plain-parallel)
+      # --threads pins the core budget (default: container CPU count).
+      local stress_cores=""
+      if [[ "$threads" != "$DEFAULT_THREADS" ]]; then
+        stress_cores="--cores $threads"
+      fi
+      docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && ./continuous_integration_parallel --workload=standalone/native/workloads/config_small.yaml $stress_cores"
+    ;;
     stress-ssl)
       docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && ./continuous_integration --workload=standalone/native/workloads/config_ssl.yaml"
+    ;;
+    stress-ssl-parallel)
+      # --threads pins the core budget (default: container CPU count).
+      local stress_cores=""
+      if [[ "$threads" != "$DEFAULT_THREADS" ]]; then
+        stress_cores="--cores $threads"
+      fi
+      docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && ./continuous_integration_parallel --workload=standalone/native/workloads/config_ssl.yaml $stress_cores"
     ;;
     stress-large)
       docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && ./continuous_integration --workload=standalone/native/workloads/config_large.yaml"
@@ -2057,7 +2080,7 @@ test_memgraph() {
       if [[ ! -d "$PROJECT_ROOT/tests/ve3" ]]; then
         python3 -m venv $PROJECT_ROOT/tests/ve3
         source $PROJECT_ROOT/tests/ve3/bin/activate
-        pip install --upgrade pip
+        pip install --only-binary :all: --upgrade pip
         pip install -r $PROJECT_ROOT/tests/requirements.txt
       else
         source $PROJECT_ROOT/tests/ve3/bin/activate
@@ -2099,7 +2122,7 @@ test_memgraph() {
       if [[ ! -d "$PROJECT_ROOT/tests/ve3" ]]; then
         python3 -m venv "$PROJECT_ROOT/tests/ve3"
         source "$PROJECT_ROOT/tests/ve3/bin/activate"
-        pip install --upgrade pip
+        pip install --only-binary :all: --upgrade pip
         pip install -r "$PROJECT_ROOT/tests/requirements.txt"
       else
         source "$PROJECT_ROOT/tests/ve3/bin/activate"
@@ -2111,7 +2134,7 @@ test_memgraph() {
       docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && python3 durability --num-steps 5 --log-file=durability_test.log --verbose"
     ;;
     durability-large)
-      docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && python3 durability --num-steps 5 --log-file=durability_test_large.log --verbose"
+      docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/stress && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && python3 durability --num-steps 20 --log-file=durability_test_large.log --verbose"
     ;;
     gql-behave)
       local test_output_dir="$MGBUILD_ROOT_DIR/tests/gql_behave"
@@ -2243,6 +2266,30 @@ test_memgraph() {
       done
 
       docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && cd $MGBUILD_ROOT_DIR/tests/mgbench && ./benchmark.py --installation-type native $MGBENCH_CACHE_ARG --num-workers-for-benchmark 1 --export-results $EXPORT_RESULTS_FILE $NO_AUTHORIZATION supernode"
+    ;;
+    mgbench-hub-edge-rewrite)
+      shift 1
+      local EXPORT_RESULTS_FILE="$default_benchmark_result_file"
+      local NO_AUTHORIZATION=""
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --export-results-file)
+            EXPORT_RESULTS_FILE="$2"
+            shift 2
+          ;;
+          --no-authorization)
+            NO_AUTHORIZATION="--no-authorization"
+            shift 1
+          ;;
+          *)
+            echo "Error: Unknown flag '$1' for mgbench-hub-edge-rewrite" >&2
+            echo "Supported flags: --export-results-file, --no-authorization" >&2
+            exit 1
+          ;;
+        esac
+      done
+
+      docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && export PYTHONUNBUFFERED=1 && cd $MGBUILD_ROOT_DIR/tests/mgbench && ./benchmark.py --installation-type native $MGBENCH_CACHE_ARG --num-workers-for-benchmark 1 --export-results $EXPORT_RESULTS_FILE $NO_AUTHORIZATION hub_edge_rewrite"
     ;;
     mgbench-load-parquet)
       shift 1
@@ -2451,6 +2498,7 @@ test_memgraph() {
       smoke_image=""
       reuse_env=false
       smoke_fips=""
+      smoke_skip_mgagent=""
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --image)
@@ -2463,6 +2511,10 @@ test_memgraph() {
           ;;
           --fips)
             smoke_fips="--fips"
+            shift
+          ;;
+          --skip-mgagent)
+            smoke_skip_mgagent="--skip-mgagent"
             shift
           ;;
           *)
@@ -2493,7 +2545,7 @@ test_memgraph() {
         source env/bin/activate
         pip install -r "$PROJECT_ROOT/tests/smoke/requirements.txt"
       fi
-      ./test_single.bash "memgraph"  $smoke_fips
+      ./test_single.bash "memgraph"  $smoke_fips $smoke_skip_mgagent
     ;;
     *)
       echo "Error: Unknown test '$1'"
@@ -2778,7 +2830,7 @@ package_mage_offline_installer() {
   local wheels_dir="$PROJECT_ROOT/release/package/mage/wheels"
   local malloc=false
   local cuda=false
-  local cuda_version="13.0"
+  local cuda_version="13.2"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --memgraph-deb)
@@ -3098,6 +3150,7 @@ test_mage() {
       shift 1
       smoke_image=""
       reuse_env=false
+      smoke_skip_mgagent=""
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --image)
@@ -3107,6 +3160,10 @@ test_mage() {
           --reuse-env)
             reuse_env=$2
             shift 2
+          ;;
+          --skip-mgagent)
+            smoke_skip_mgagent="--skip-mgagent"
+            shift
           ;;
           *)
             echo "Error: Unknown flag '$1'"
@@ -3137,7 +3194,7 @@ test_mage() {
         source env/bin/activate
         pip install -r "$PROJECT_ROOT/tests/smoke/requirements.txt"
       fi
-      ./test_single.bash "mage"
+      ./test_single.bash "mage" $smoke_skip_mgagent
     ;;
     *)
       echo "Error: Unknown test '$1'"
@@ -3578,8 +3635,11 @@ if [[ "$os" != "all" ]]; then
 fi
 
 build_container="mgbuild_${toolchain_version}_${os}"
+build_image="memgraph/mgbuild:${toolchain_version}_${os}"
 if [[ "$cugraph" == "true" ]]; then
   build_container="${build_container}-cugraph"
+  # RAPIDS version is in the tag so release branches keep their own image.
+  build_image="${build_image}-cugraph-rapids26.10"
 fi
 
 if [[ "$command" == "" ]]; then
@@ -3608,8 +3668,9 @@ case $command in
       git_ref_flag="--build-arg GIT_REF=master"
       rust_version_flag="--build-arg RUST_VERSION=$DEFAULT_RUST_VERSION"
       node_version_flag="--build-arg NODE_VERSION=$DEFAULT_NODE_VERSION"
-      rapids_version_flag="--build-arg RAPIDS_VERSION=25.12"
-      cuda_version_minor="13.1.0"
+      rapids_version_flag="--build-arg RAPIDS_VERSION=26.10"
+      # >= 13.4: RAPIDS 26.10 needs nvJitLink 13.4 (see ubuntu-24.04-cugraph/Dockerfile).
+      cuda_version_minor="13.4.1"
       python_build_version_flag="--build-arg PY_VERSION=3.12"
       while [[ "$#" -gt 0 ]]; do
         case "$1" in
@@ -3713,7 +3774,7 @@ case $command in
       else
         if [[ "$pull" == "true" ]]; then
           $docker_compose_cmd $compose_files pull $build_container
-        elif ! docker image inspect memgraph/mgbuild:${toolchain_version}_${os} > /dev/null 2>&1; then
+        elif ! docker image inspect "$build_image" > /dev/null 2>&1; then
           $docker_compose_cmd $compose_files pull --ignore-pull-failures $build_container
         fi
         $docker_compose_cmd $compose_files up -d $build_container

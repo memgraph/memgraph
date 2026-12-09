@@ -25,12 +25,12 @@
 #include "dbms/constants.hpp"
 #include "dbms/global.hpp"
 #include "dbms/rpc.hpp"
-#include "license/license.hpp"
 #include "memory/global_memory_control.hpp"  // memory::PurgeUnusedMemory (synchronous reclaim on suspend)
 #include "query/db_accessor.hpp"
 #include "query/exceptions.hpp"
 #include "spdlog/spdlog.h"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/storage_mode.hpp"
 #include "utils/enum.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
@@ -45,6 +45,10 @@ namespace memgraph::dbms {
 
 namespace {
 #ifdef MG_ENTERPRISE
+void RefreshSnapshotSchedule(DatabaseAccess &db) {
+  static_cast<storage::InMemoryStorage *>(db->storage())->RefreshSnapshotSchedule();
+}
+
 constexpr std::string_view kDBPrefix = "database:";  // Key prefix for database durability
 constexpr std::string_view kUuidKey = "uuid";        // JSON key for a durable entry's tenant uuid
 constexpr std::string_view kRelDirKey = "rel_dir";   // JSON key for a durable entry's relative data dir
@@ -75,6 +79,35 @@ void RestoreReplication(replication::RoleMainData &mainData, DatabaseAccess db_a
     spdlog::info("Replica {} restored for {}.", instance_client.name_, db_acc->name());
   }
   spdlog::info("Replication role restored to MAIN.");
+}
+
+// Seconds elapsed since `start_steady_ms`, a steady_clock reading in milliseconds.
+double SecondsSince(int64_t start_steady_ms) {
+  auto const now_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+  return static_cast<double>(now_ms - start_steady_ms) / 1000.0;
+}
+
+metrics::StorageSnapshot MetricsSnapshot(Database &db) {
+  auto const info = db.storage()->GetBaseInfo();
+  metrics::StorageSnapshot snapshot{.vertex_count = info.vertex_count,
+                                    .edge_count = info.edge_count,
+                                    .disk_usage = info.disk_usage,
+                                    .db_memory_tracked = db.DbMemoryUsage(),
+                                    .db_peak_memory_tracked = db.DbPeakMemoryUsage(),
+                                    .db_storage_memory_tracked = db.DbStorageMemoryUsage(),
+                                    .db_embedding_memory_tracked = db.DbEmbeddingMemoryUsage(),
+                                    .db_query_memory_tracked = db.DbQueryMemoryUsage()};
+  if (auto const *mem = dynamic_cast<storage::InMemoryStorage const *>(db.storage())) {
+    if (auto const progress = mem->TryGetSnapshotProgress(); progress && progress->start_steady_ms > 0) {
+      snapshot.snapshot_running_seconds = SecondsSince(progress->start_steady_ms);
+    }
+    if (auto const gc = mem->TryGetGcRunInfo(); gc && gc->start_steady_ms > 0) {
+      snapshot.gc_running_seconds = SecondsSince(gc->start_steady_ms);
+    }
+  }
+  return snapshot;
 }
 }  // namespace
 
@@ -798,7 +831,9 @@ DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, system
   auto new_db = db_handler_.New(storage_config);
 
   if (new_db) {  // Success
-                 // Save delta
+    if (ttl_user_check_) (*new_db)->storage()->ttl_.SetUserCheck(ttl_user_check_);
+    RefreshSnapshotSchedule(*new_db);
+    // Save delta
     UpdateDurability(storage_config);
     if (txn) {
       txn->AddAction<CreateDatabase>(storage_config.salient, new_db.value());
@@ -937,43 +972,20 @@ std::optional<memgraph::metrics::StorageSnapshot> DbmsHandler::TryGetStorageSnap
   try {
     auto rd = std::shared_lock{lock_};
     auto db = Get_(uuid);
-    auto const info = db->storage()->GetBaseInfo();
-    return memgraph::metrics::StorageSnapshot{.vertex_count = info.vertex_count,
-                                              .edge_count = info.edge_count,
-                                              .disk_usage = info.disk_usage,
-                                              .db_memory_tracked = db->DbMemoryUsage(),
-                                              .db_peak_memory_tracked = db->DbPeakMemoryUsage(),
-                                              .db_storage_memory_tracked = db->DbStorageMemoryUsage(),
-                                              .db_embedding_memory_tracked = db->DbEmbeddingMemoryUsage(),
-                                              .db_query_memory_tracked = db->DbQueryMemoryUsage()};
+    return MetricsSnapshot(*db.get());
   } catch (UnknownDatabaseException const &) {
     return std::nullopt;
   }
 #else
   auto db_opt = db_gatekeeper_.access();
   if (!db_opt) return std::nullopt;
-  auto const info = (*db_opt)->storage()->GetBaseInfo();
-  return memgraph::metrics::StorageSnapshot{.vertex_count = info.vertex_count,
-                                            .edge_count = info.edge_count,
-                                            .disk_usage = info.disk_usage,
-                                            .db_memory_tracked = (*db_opt)->DbMemoryUsage(),
-                                            .db_peak_memory_tracked = (*db_opt)->DbPeakMemoryUsage(),
-                                            .db_storage_memory_tracked = (*db_opt)->DbStorageMemoryUsage(),
-                                            .db_embedding_memory_tracked = (*db_opt)->DbEmbeddingMemoryUsage(),
-                                            .db_query_memory_tracked = (*db_opt)->DbQueryMemoryUsage()};
+  return MetricsSnapshot(*db_opt->get());
 #endif
 }
 
 void DbmsHandler::RecoverStorageReplication(DatabaseAccess db_acc, replication::RoleMainData &role_main_data) {
-  auto const is_enterprise = license::global_license_checker.IsEnterpriseValidFast();
-  if (is_enterprise || db_acc->name() == dbms::kDefaultDB) {
-    // Handle global replication state
-    spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
-    // RECOVER REPLICA CONNECTIONS
-    memgraph::dbms::RestoreReplication(role_main_data, db_acc);
-  } else if (!role_main_data.registered_replicas_.empty()) {
-    spdlog::warn("Multi-tenant replication is currently not supported!");
-  }
+  spdlog::info("Replication configuration will be stored and will be automatically restored in case of a crash.");
+  memgraph::dbms::RestoreReplication(role_main_data, db_acc);
 }
 
 void DbmsHandler::RestoreTriggers(query::InterpreterContext *ic) {
@@ -1142,8 +1154,6 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
     // the config: a tenant switched to IN_MEMORY_ANALYTICAL at runtime suppresses WAL
     // (InitializeWalFile() returns false for analytical) and pauses the snapshot runner, yet
     // IsDurabilityCompleteForSuspend() only inspects the creation-time config.
-    // Rejecting anything not in-memory transactional covers both ON_DISK_TRANSACTIONAL and
-    // IN_MEMORY_ANALYTICAL.
     if (st->GetStorageMode() != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
       return std::unexpected{SuspendError::NOT_IN_MEMORY};
     }
@@ -1289,7 +1299,7 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
   // scheduler + async indexer) HERE — while the gatekeeper mutex is NOT held. finish_suspend() below
   // takes that mutex and holds it across ~Database -> ~InMemoryStorage, whose StopAllBackgroundTasks()
   // JOINS the TTL / async-indexer threads. Those threads call make_database_protector() ->
-  // DatabaseHandler::Get() -> Gatekeeper::access(), which blocks acquiring the very mutex finish_suspend()
+  // Gatekeeper::Ref::access(), which blocks acquiring the very mutex finish_suspend()
   // holds -> the join would deadlock (joiner holds the lock the joinee waits on). By stopping them now,
   // that in-destructor join is a no-op. The WAL-finalize-under-mutex suspend->resume directory handoff
   // that finish_suspend() protects is unaffected: only the thread joins move earlier; FinalizeWal still
@@ -1468,12 +1478,13 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
     // `fresh` destructs: ~Gatekeeper waits for count == 0, so an outstanding `acc` would self-deadlock
     // the fresh gatekeeper's destruction.
     try {
-      storage::Config cfg = default_config_;
+      storage::Config cfg = CurrentDefaultConfig();
       cfg.salient = salient;
       cfg.durability.recover_on_startup = true;
       storage::UpdatePaths(cfg, default_config_.durability.storage_directory / rel_dir);
       auto fresh = db_handler_.BuildDetached(std::move(cfg));  // Database ctor recovers from disk
       DatabaseAccess acc = fresh.access().value();             // fresh gk is HOT => has_value
+      RefreshSnapshotSchedule(acc);
       // Roll a failed pre-publish rebuild back to COLD (retriable). CRITICAL ORDERING: fully tear down
       // `fresh` (its InMemoryStorage closes WAL/snapshot fds; ~Database -> RemoveDatabase deregisters the
       // uuid-keyed prometheus metrics) BEFORE abort_resume() releases the single-flight RESUMING token.
@@ -1481,16 +1492,17 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
       // pointer-aliases `fresh`'s not-yet-freed metrics (heap-UAF), or let DeleteCold_ remove_all() the
       // data dir while `fresh` still holds it open.
       auto rollback_to_cold = [&] {
-        acc.reset();  // drop our accessor: fresh.count_ -> 0
-        // ~Gatekeeper<Database> runs now (count==0, HOT => no wait): ~Database -> RemoveDatabase(uuid)
-        // + storage teardown complete.
+        acc.reset();  // drop our accessor
+        // ~Gatekeeper<Database> runs now: it seals `fresh`, so its background workers
+        // mint no new protectors, waits for the ones they hold to drain, then ~Database ->
+        // RemoveDatabase(uuid) + storage teardown complete.
         {
           auto dying = std::move(fresh);
         }
         gk->abort_resume();  // RESUMING -> COLD; suspended_ untouched => retriable
       };
       try {
-        if (on_resume_) on_resume_(acc);  // PRE-PUBLISH arm (triggers/streams/TTL re-arm)
+        if (on_resume_) on_resume_(acc);  // PRE-PUBLISH arm (triggers/streams re-arm)
         {
           // PUBLISH — move-assign the fresh HOT gatekeeper over the RESUMING shell, under lock_.
           // `acc` survives the move (it points at fresh's pimpl, which the unique_ptr move transfers
@@ -1503,7 +1515,7 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
           // cold entry carries no epoch to restore (cold-tenant epoch machinery was intentionally removed).
           auto it = suspended_.find(name);  // valid across the move below (it touches db_handler_, not suspended_)
           // Overwriting the RESUMING shell here is deadlock-free because Gatekeeper's move-assign tears
-          // the old state down via ~GKInternals (non-blocking), NOT the count-waiting ~Gatekeeper — see
+          // the old state down via ~GKInternals (which never waits), NOT the count-waiting ~Gatekeeper — see
           // the load-bearing note on Gatekeeper::operator=(Gatekeeper&&) in utils/gatekeeper.hpp.
           *gk = std::move(fresh);
           if (it != suspended_.end()) suspended_.erase(it);
@@ -1592,6 +1604,9 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
       best_effort("recording the resume system action (may not replicate until the next system sync)", [&] {
         if (txn) txn->AddAction<ResumeDatabase>(salient.uuid, acc);
         spdlog::info("hot/cold: database '{}' resumed (COLD -> HOT)", name);
+      });
+      best_effort("applying the TTL user check", [&] {
+        if (ttl_user_check_) acc->storage()->ttl_.SetUserCheck(ttl_user_check_);
       });
       // Winner's own successful publish: a real COLD -> HOT rebuild, so already_hot is false.
       if (already_hot) *already_hot = false;
@@ -1682,9 +1697,12 @@ nlohmann::json ToJson(const Statistics &stats) {
   res["databases"] = stats.num_databases;
   res["indices"] = stats.indices;
   res["constraints"] = stats.constraints;
-  res["storage_modes"] = {{storage::StorageModeToString(static_cast<storage::StorageMode>(0)), stats.storage_modes[0]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(1)), stats.storage_modes[1]},
-                          {storage::StorageModeToString(static_cast<storage::StorageMode>(2)), stats.storage_modes[2]}};
+  auto storage_modes = nlohmann::json::object();
+  for (std::size_t mode = 0; mode != stats.storage_modes.size(); ++mode) {
+    storage_modes[std::string{storage::StorageModeToString(static_cast<storage::StorageMode>(mode))}] =
+        stats.storage_modes[mode];
+  }
+  res["storage_modes"] = std::move(storage_modes);
   res["isolation_levels"] = {
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(0)), stats.isolation_levels[0]},
       {storage::IsolationLevelToString(static_cast<storage::IsolationLevel>(1)), stats.isolation_levels[1]},

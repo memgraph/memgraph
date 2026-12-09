@@ -1024,16 +1024,17 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     } else if (auto *del = utils::Downcast<query::Delete>(clause)) {
       return std::make_unique<plan::Delete>(std::move(input_op), del->expressions_, del->detach_);
     } else if (auto *set = utils::Downcast<query::SetProperty>(clause)) {
-      if (!set->property_lookup_->use_nested_property_update_) {
-        return std::make_unique<plan::SetProperty>(std::move(input_op),
-                                                   GetProperty(set->property_lookup_->property_),
-                                                   set->property_lookup_,
-                                                   set->expression_);
+      if (auto *dynamic = std::get_if<SubscriptOperator *>(&set->target_)) {
+        return std::make_unique<plan::SetProperty>(
+            std::move(input_op), StorageProperty{(*dynamic)->expression2_}, (*dynamic)->expression1_, set->expression_);
+      }
+      auto *property_lookup = std::get<PropertyLookup *>(set->target_);
+      if (!property_lookup->use_nested_property_update_) {
+        return std::make_unique<plan::SetProperty>(
+            std::move(input_op), GetProperty(property_lookup->property_), property_lookup, set->expression_);
       } else {
-        return std::make_unique<plan::SetNestedProperty>(std::move(input_op),
-                                                         GetProperties(set->property_lookup_->property_path_),
-                                                         set->property_lookup_,
-                                                         set->expression_);
+        return std::make_unique<plan::SetNestedProperty>(
+            std::move(input_op), GetProperties(property_lookup->property_path_), property_lookup, set->expression_);
       }
     } else if (auto *set = utils::Downcast<query::SetProperties>(clause)) {
       auto op = set->update_ ? plan::SetProperties::Op::UPDATE : plan::SetProperties::Op::REPLACE;
@@ -1043,12 +1044,17 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       const auto &input_symbol = symbol_table.at(*set->identifier_);
       return std::make_unique<plan::SetLabels>(std::move(input_op), input_symbol, GetLabelIds(set->labels_));
     } else if (auto *rem = utils::Downcast<query::RemoveProperty>(clause)) {
-      if (rem->property_lookup_->property_path_.size() == 1) {
+      if (auto *dynamic = std::get_if<SubscriptOperator *>(&rem->target_)) {
         return std::make_unique<plan::RemoveProperty>(
-            std::move(input_op), GetProperty(rem->property_lookup_->property_), rem->property_lookup_);
+            std::move(input_op), StorageProperty{(*dynamic)->expression2_}, (*dynamic)->expression1_);
+      }
+      auto *property_lookup = std::get<PropertyLookup *>(rem->target_);
+      if (property_lookup->property_path_.size() == 1) {
+        return std::make_unique<plan::RemoveProperty>(
+            std::move(input_op), GetProperty(property_lookup->property_), property_lookup);
       } else {
         return std::make_unique<plan::RemoveNestedProperty>(
-            std::move(input_op), GetProperties(rem->property_lookup_->property_path_), rem->property_lookup_);
+            std::move(input_op), GetProperties(property_lookup->property_path_), property_lookup);
       }
     } else if (auto *rem = utils::Downcast<query::RemoveLabels>(clause)) {
       const auto &input_symbol = symbol_table.at(*rem->identifier_);
@@ -1268,7 +1274,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       // additionally, check for Cyphermorphism of the previous branch with new bound symbols
       for (const auto &new_symbol : cross_branch_new_symbols) {
-        if (new_symbol.type() == Symbol::Type::EDGE) {
+        // A variable-length relationship binds a list of relationships, and those are still
+        // relationships two patterns may not share, so both kinds of symbol are checked.
+        if (new_symbol.type() == Symbol::Type::EDGE || new_symbol.type() == Symbol::Type::EDGE_LIST) {
           last_op = EnsureCyphermorphism(std::move(last_op), new_symbol, matching, new_bound_symbols);
         }
       }
@@ -1386,9 +1394,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     const auto &node1_symbol = symbol_table.at(*expansion.node1->identifier_);
     const bool is_unseen_node = bound_symbols.insert(node1_symbol).second;
 
-    // we can just perform scanning from an edge if it's a simple edge
-    // we don't take into consideration path expansion as part of edge scanning
-    if (is_unseen_node && expansion.expand_from_edge && expansion.edge->type_ == EdgeAtom::Type::SINGLE) {
+    // Scan from a single-hop edge into a free node2 only; node1 is bound by now, so a self-loop's node2 is bound.
+    // TODO: a self-loop check in ScanAllByEdgeCursor would let (a)-[:T]->(a) keep the edge index.
+    if (is_unseen_node && expansion.expand_from_edge && expansion.edge->type_ == EdgeAtom::Type::SINGLE &&
+        !bound_symbols.contains(symbol_table.at(*expansion.node2->identifier_))) {
       const auto &node2_symbol = symbol_table.at(*expansion.node2->identifier_);
       const auto &edge_symbol = symbol_table.at(*expansion.edge->identifier_);
       auto edge_types = GetEdgeTypes(expansion.edge->edge_types_);
@@ -1479,7 +1488,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       std::optional<ExpansionLambda> weight_lambda;
       std::optional<Symbol> total_weight;
 
-      if (edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH || edge->type_ == EdgeAtom::Type::ALL_SHORTEST_PATHS) {
+      if (edge->weight_lambda_.expression) {
         weight_lambda.emplace(ExpansionLambda{.inner_edge_symbol = symbol_table.at(*edge->weight_lambda_.inner_edge),
                                               .inner_node_symbol = symbol_table.at(*edge->weight_lambda_.inner_node),
                                               .expression = edge->weight_lambda_.expression});
@@ -1565,7 +1574,6 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             "WITH clause.");
       }
 
-      // TODO: Pass weight lambda.
       last_op = std::make_unique<ExpandVariable>(std::move(last_op),
                                                  node1_symbol,
                                                  node_symbol,

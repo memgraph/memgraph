@@ -12,9 +12,15 @@
 #include "metrics/prometheus_metrics.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <prometheus/metric_family.h>
@@ -22,13 +28,17 @@
 
 #include "dbms/constants.hpp"
 #include "dbms/database.hpp"
-#include "disk_test_utils.hpp"
+#include "license/license.hpp"
+#include "metrics/replication_health.hpp"
 #include "metrics/scoped_gauge.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/build_info.hpp"
+#include "utils/memory_tracker.hpp"
+#include "utils/on_scope_exit.hpp"
 
 namespace {
 
@@ -65,7 +75,121 @@ std::optional<double> FindSampleByUuid(std::vector<prometheus::MetricFamily> con
   return std::nullopt;
 }
 
+std::optional<double> FindGauge(std::vector<prometheus::MetricFamily> const &families, std::string_view name,
+                                prometheus::Labels const &labels = {}) {
+  for (auto const &family : families) {
+    if (family.name != name) continue;
+    for (auto const &metric : family.metric) {
+      prometheus::Labels actual;
+      for (auto const &label : metric.label) actual.emplace(label.name, label.value);
+      if (actual == labels) return metric.gauge.value;
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
+
+TEST(PrometheusMetrics, BuildInfoCarriesTheBuildAsLabels) {
+  auto const build = memgraph::utils::GetBuildInfo();
+  memgraph::metrics::PrometheusMetrics pm;
+
+  EXPECT_EQ(
+      FindGauge(
+          pm.CollectForScrape(), "memgraph_build_info", {{"version", build.version}, {"build_type", build.build_name}}),
+      1.0);
+}
+
+TEST(PrometheusMetrics, UpdateGaugesReportsTrackedMemoryAndTheEnforcedLimit) {
+  constexpr int64_t kLimit = 64LL * 1024 * 1024 * 1024;
+  memgraph::utils::total_memory_tracker.SetHardLimit(kLimit);
+  memgraph::utils::OnScopeExit const reset_limit{[] { memgraph::utils::total_memory_tracker.ResetLimit(); }};
+  constexpr int64_t kTracked = 1024 * 1024;
+  ASSERT_TRUE(memgraph::utils::total_memory_tracker.Alloc(kTracked));
+  memgraph::utils::OnScopeExit const free_tracked{[] { memgraph::utils::total_memory_tracker.Free(kTracked); }};
+  memgraph::metrics::PrometheusMetrics pm;
+
+  pm.UpdateGauges();
+
+  auto const tracked = static_cast<double>(memgraph::utils::total_memory_tracker.Amount());
+  auto const families = pm.CollectForScrape();
+  EXPECT_EQ(FindGauge(families, "memgraph_memory_limit_bytes"), static_cast<double>(kLimit));
+  EXPECT_GT(tracked, 0.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_memory_tracked_bytes"), tracked);
+}
+
+namespace {
+
+std::optional<double> LicenseExpiryAfterUpdate(std::optional<int64_t> valid_until) {
+  auto &checker = memgraph::license::global_license_checker;
+  memgraph::utils::OnScopeExit const disable{[&] { checker.DisableTesting(); }};
+  if (valid_until) {
+    checker.EnableTesting();
+    checker.GetLicenseInfo().Lock()->value().license.valid_until = *valid_until;
+  }
+  memgraph::metrics::PrometheusMetrics pm;
+  pm.UpdateGauges();
+  return FindGauge(pm.CollectForScrape(), "memgraph_license_expiry_timestamp_seconds");
+}
+
+}  // namespace
+
+TEST(PrometheusMetrics, LicenseExpiryIsTheLicenceValidUntil) {
+  constexpr int64_t kValidUntil = 1'900'000'000;
+  EXPECT_EQ(LicenseExpiryAfterUpdate(kValidUntil), static_cast<double>(kValidUntil));
+}
+
+TEST(PrometheusMetrics, LicenseExpiryIsInfiniteForAPerpetualLicence) {
+  EXPECT_EQ(LicenseExpiryAfterUpdate(0), std::numeric_limits<double>::infinity());
+}
+
+TEST(PrometheusMetrics, LicenseExpiryIsAbsentWithoutALicence) {
+  EXPECT_EQ(LicenseExpiryAfterUpdate(std::nullopt), std::nullopt);
+}
+
+TEST(PrometheusMetrics, AReplicaWithAnUnknownStateKeepsItsLastState) {
+  memgraph::metrics::ReplicationHealth health{.is_main = true,
+                                              .writeable = true,
+                                              .registered_replicas = 1,
+                                              .replicas = {{.replica = "replica_1",
+                                                            .database = "memgraph",
+                                                            .mode = "sync",
+                                                            .states = {{"ready", true}, {"maybe_behind", false}},
+                                                            .txns_behind = 0}}};
+  memgraph::metrics::PrometheusMetrics pm;
+  pm.SetReplicationHealthResolver([&health] { return std::optional{health}; });
+  pm.UpdateGauges();
+
+  health.writeable = false;
+  auto &replica = health.replicas.front();
+  replica.states = {{"ready", false}, {"maybe_behind", false}};
+  replica.state_known = false;
+  replica.txns_behind = 3;
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  prometheus::Labels const labels{{"mg_instance", "replica_1"}, {"database", "memgraph"}, {"mode", "sync"}};
+  auto ready = labels;
+  ready.emplace("state", "ready");
+  EXPECT_EQ(FindGauge(families, "memgraph_replica_state", ready), 1.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_replica_transactions_behind", labels), 3.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_accepts_writes"), 0.0);
+}
+
+TEST(PrometheusMetrics, LicenseExpiryIsRemovedWhenTheLicenceGoesInvalid) {
+  auto &checker = memgraph::license::global_license_checker;
+  memgraph::utils::OnScopeExit const disable{[&] { checker.DisableTesting(); }};
+  checker.EnableTesting();
+  checker.GetLicenseInfo().Lock()->value().license.valid_until = 0;
+  memgraph::metrics::PrometheusMetrics pm;
+  pm.UpdateGauges();
+  ASSERT_TRUE(FindGauge(pm.CollectForScrape(), "memgraph_license_expiry_timestamp_seconds").has_value());
+
+  checker.DisableTesting();
+  pm.UpdateGauges();
+
+  EXPECT_EQ(FindGauge(pm.CollectForScrape(), "memgraph_license_expiry_timestamp_seconds"), std::nullopt);
+}
 
 TEST(PrometheusMetrics, GetOrAddDatabaseRegistersMetrics) {
   memgraph::metrics::PrometheusMetrics pm;
@@ -92,6 +216,110 @@ TEST(PrometheusMetrics, MultipleDatabasesAreIsolated) {
   EXPECT_EQ(FindSample(families, "memgraph_vertex_count", "db2"), 20.0);
 }
 
+TEST(PrometheusMetrics, AReleasedReplicaKeepsItsLatencyInTheTotals) {
+  memgraph::metrics::PrometheusMetrics pm;
+  auto const p99 = [&pm](std::string_view name) {
+    auto const info = pm.GetGlobalMetricsInfo();
+    auto const it = std::ranges::find(info, name, &memgraph::metrics::MetricInfo::name);
+    return it == info.end() ? std::nullopt : std::optional{std::get<double>(it->value)};
+  };
+  {
+    auto const replica = pm.AddReplica("replica_1");
+    auto const instance = pm.AddInstance("instance_1");
+    replica.handles().snapshot_rpc_seconds.Observe(0.005);
+    instance.handles().state_check_rpc_seconds.Observe(0.005);
+  }
+  auto const unobserved = pm.AddReplica("replica_2");
+
+  EXPECT_GT(p99("SnapshotRpc_us_99p").value_or(0.0), 0.0);
+  EXPECT_GT(p99("StateCheckRpc_us_99p").value_or(0.0), 0.0);
+  EXPECT_FALSE(pm.CollectForScrape().empty());
+  for (auto const &family : pm.CollectForScrape()) {
+    for (auto const &metric : family.metric) {
+      for (auto const &label : metric.label) {
+        EXPECT_NE(label.value, "replica_1") << family.name << " keeps a released replica's series";
+        EXPECT_NE(label.value, "instance_1") << family.name << " keeps a released instance's series";
+      }
+    }
+  }
+}
+
+TEST(PrometheusMetrics, PercentileAboveTheTopBucketReportsTheTopBound) {
+  memgraph::metrics::PrometheusMetrics pm;
+  auto const uuid = memgraph::utils::UUID{};
+  auto db = pm.AddDatabase(uuid, "db1");
+  db.handles().query_execution_latency_seconds.Observe(7200.0);
+
+  auto const p99 = [](std::vector<memgraph::metrics::MetricInfo> const &info) {
+    auto const it = std::ranges::find(info, "QueryExecutionLatency_us_99p", &memgraph::metrics::MetricInfo::name);
+    return it == info.end() ? std::nullopt : std::optional{std::get<double>(it->value)};
+  };
+  EXPECT_EQ(p99(*pm.GetDbMetricsInfo(uuid)), 3600e6);
+  EXPECT_EQ(p99(pm.GetGlobalMetricsInfoForJson()), 3600e6);
+}
+
+TEST(PrometheusMetrics, ReplicationFailureSeriesExistAtZeroWhileTheReplicaIsAttached) {
+  memgraph::metrics::PrometheusMetrics pm;
+  auto db = pm.AddDatabase(memgraph::utils::UUID{}, "db1");
+  auto const &counters = db.handles().replication_failures;
+
+  auto const replica_series = [&](std::string_view replica) {
+    std::vector<double> values;
+    for (auto const &family : pm.CollectForScrape()) {
+      if (family.name != "memgraph_replication_failures_total") continue;
+      for (auto const &metric : family.metric) {
+        if (r::any_of(metric.label, [&](auto const &l) { return l.name == "mg_instance" && l.value == replica; })) {
+          values.push_back(metric.counter.value);
+        }
+      }
+    }
+    return values;
+  };
+
+  counters.AddReplica("replica_1");
+  counters.AddReplica("replica_2");
+  EXPECT_EQ(replica_series("replica_1"), std::vector<double>(8, 0.0)) << "one series per outcome and reason, at 0";
+
+  counters.RemoveReplica("replica_1");
+  EXPECT_TRUE(replica_series("replica_1").empty());
+  EXPECT_EQ(replica_series("replica_2").size(), 8) << "removing one replica keeps the others";
+
+  counters.Increment("replica_1",
+                     memgraph::metrics::ReplicationFailureOutcome::COMMITTED,
+                     memgraph::metrics::ReplicationFailureReason::NOT_IN_SYNC);
+  EXPECT_TRUE(replica_series("replica_1").empty()) << "a failure counted after removal does not re-create the series";
+}
+
+TEST(PrometheusMetrics, ReplicationFailuresSumOnlyTheDatabasesOwnSeries) {
+  using enum memgraph::metrics::ReplicationFailureOutcome;
+  using enum memgraph::metrics::ReplicationFailureReason;
+  memgraph::metrics::PrometheusMetrics pm;
+  memgraph::utils::UUID const uuid1{};
+  memgraph::utils::UUID const uuid2{};
+  auto db1 = pm.AddDatabase(uuid1, "db1");
+  auto db2 = pm.AddDatabase(uuid2, "db2");
+
+  for (auto *db : {&db1, &db2}) {
+    for (auto const *replica : {"replica_1", "replica_2"}) db->handles().replication_failures.AddReplica(replica);
+  }
+  db1.handles().replication_failures.Increment("replica_1", COMMITTED, NOT_IN_SYNC);
+  db1.handles().replication_failures.Increment("replica_2", COMMITTED, RPC_ERROR);
+  db1.handles().replication_failures.Increment("replica_2", COMMITTED, RPC_ERROR);
+  db2.handles().replication_failures.Increment("replica_1", ABORTED, TIMEOUT);
+
+  auto const info_value = [&](memgraph::utils::UUID const &uuid, std::string_view name) {
+    auto const info = pm.GetDbMetricsInfo(uuid);
+    EXPECT_TRUE(info.has_value());
+    auto const it = r::find(*info, name, &memgraph::metrics::MetricInfo::name);
+    EXPECT_NE(it, info->end());
+    return std::get<int64_t>(it->value);
+  };
+  EXPECT_EQ(info_value(uuid1, "ReplicationFailuresCommitted"), 3);
+  EXPECT_EQ(info_value(uuid1, "ReplicationFailuresAborted"), 0);
+  EXPECT_EQ(info_value(uuid2, "ReplicationFailuresCommitted"), 0);
+  EXPECT_EQ(info_value(uuid2, "ReplicationFailuresAborted"), 1);
+}
+
 TEST(PrometheusMetrics, UpdateGaugesSetsStorageValues) {
   memgraph::metrics::PrometheusMetrics pm;
   memgraph::metrics::StorageSnapshot snapshot{.vertex_count = 7,
@@ -115,6 +343,74 @@ TEST(PrometheusMetrics, UpdateGaugesSetsStorageValues) {
   EXPECT_EQ(FindSample(families, "memgraph_disk_usage_bytes", "db1"), 1024.0);
   EXPECT_EQ(FindSample(families, "memgraph_db_memory_tracked_bytes", "db1"), 4096.0);
   EXPECT_EQ(FindSample(families, "memgraph_db_peak_memory_tracked_bytes", "db1"), 8192.0);
+}
+
+TEST(PrometheusMetrics, UpdateGaugesSetsBackgroundWorkElapsedTimes) {
+  memgraph::metrics::PrometheusMetrics pm;
+  memgraph::metrics::StorageSnapshot snapshot{.snapshot_running_seconds = 12.5, .gc_running_seconds = 0.25};
+  memgraph::utils::UUID const db_uuid{};
+  pm.SetStorageSnapshotResolver(
+      [&](memgraph::utils::UUID const &uuid) -> std::optional<memgraph::metrics::StorageSnapshot> {
+        if (uuid == db_uuid) return snapshot;
+        return std::nullopt;
+      });
+  auto const db = pm.AddDatabase(db_uuid, "db1");
+
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  EXPECT_EQ(FindSample(families, "memgraph_snapshot_running_seconds", "db1"), 12.5);
+  EXPECT_EQ(FindSample(families, "memgraph_gc_running_seconds", "db1"), 0.25);
+}
+
+TEST(PrometheusMetrics, LongestTransactionIsReportedPerDatabase) {
+  memgraph::metrics::PrometheusMetrics pm;
+  memgraph::utils::UUID const db1_uuid{};
+  memgraph::utils::UUID const dropped_db2_uuid{};
+  pm.SetTransactionAgeResolver(
+      [&] { return std::map<memgraph::utils::UUID, double>{{db1_uuid, 42.0}, {dropped_db2_uuid, 99.0}}; });
+  auto const db1 = pm.AddDatabase(db1_uuid, "db1");
+  auto const db2 = pm.AddDatabase(memgraph::utils::UUID{}, "db2");
+
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  EXPECT_EQ(FindSample(families, "memgraph_longest_transaction_seconds", "db1"), 42.0);
+  EXPECT_EQ(FindSample(families, "memgraph_longest_transaction_seconds", "db2"), 0.0);
+}
+
+TEST(PrometheusMetrics, ProcessStartTimeIsSetAtConstruction) {
+  auto const before = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  memgraph::metrics::PrometheusMetrics pm;
+  auto const after = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+
+  auto const start = FindGauge(pm.CollectForScrape(), "process_start_time_seconds");
+  ASSERT_TRUE(start);
+  EXPECT_GE(*start, before);
+  EXPECT_LE(*start, after);
+}
+
+TEST(PrometheusMetrics, WorkerPoolGaugesReportTheResolvedPool) {
+  memgraph::metrics::PrometheusMetrics pm;
+  pm.SetWorkerPoolResolver([] { return memgraph::metrics::WorkerPoolStats{.workers = 4, .busy = 2, .queued = 5}; });
+
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  EXPECT_EQ(FindGauge(families, "memgraph_workers"), 4.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers_busy"), 2.0);
+  EXPECT_EQ(FindGauge(families, "memgraph_worker_queue_length"), 5.0);
+}
+
+TEST(PrometheusMetrics, WorkerPoolGaugesAreAbsentWithoutAPool) {
+  memgraph::metrics::PrometheusMetrics pm;
+
+  pm.UpdateGauges();
+
+  auto const families = pm.CollectForScrape();
+  EXPECT_EQ(FindGauge(families, "memgraph_workers"), std::nullopt);
+  EXPECT_EQ(FindGauge(families, "memgraph_workers_busy"), std::nullopt);
+  EXPECT_EQ(FindGauge(families, "memgraph_worker_queue_length"), std::nullopt);
 }
 
 TEST(PrometheusMetrics, GetGlobalMetricsInfoReportsCorrectMemoryUsage) {
@@ -182,33 +478,6 @@ TEST(PrometheusMetrics, RemovingOneNameLeavesTheOtherRegisteredUnderThatUuid) {
   under_old_name.handles().vertex_count.Set(5.0);
   EXPECT_EQ(FindSample(pm.CollectForScrape(), "memgraph_vertex_count", "old"), 5.0);
   EXPECT_EQ(FindSample(pm.CollectForScrape(), "memgraph_vertex_count", "new"), std::nullopt);
-}
-
-TEST(DatabaseMetrics, SwitchToOnDiskUpdatesSnapshotCallback) {
-  disk_test_utils::RemoveRocksDbDirs("SwitchToOnDiskMetrics");
-  auto config = disk_test_utils::GenerateOnDiskConfig("SwitchToOnDiskMetrics");
-  config.durability.storage_directory = std::filesystem::temp_directory_path() / "mg_test_switch_to_on_disk_metrics";
-  std::filesystem::remove_all(config.durability.storage_directory);
-
-  {
-    memgraph::dbms::Database db{config};
-    memgraph::metrics::Metrics().SetStorageSnapshotResolver(
-        [&db](memgraph::utils::UUID const &uuid) -> std::optional<memgraph::metrics::StorageSnapshot> {
-          if (uuid != db.uuid()) return std::nullopt;
-          auto const info = db.storage()->GetBaseInfo();
-          return memgraph::metrics::StorageSnapshot{
-              .vertex_count = info.vertex_count, .edge_count = info.edge_count, .disk_usage = info.disk_usage};
-        });
-    memgraph::metrics::Metrics().UpdateGauges();
-
-    db.SwitchToOnDisk();
-    EXPECT_NO_FATAL_FAILURE(memgraph::metrics::Metrics().UpdateGauges());
-
-    memgraph::metrics::Metrics().SetStorageSnapshotResolver({});
-  }
-
-  std::filesystem::remove_all(config.durability.storage_directory);
-  disk_test_utils::RemoveRocksDbDirs("SwitchToOnDiskMetrics");
 }
 
 TEST(PrometheusMetrics, UpdateGaugesReturnsZeroAfterDefaultDbUuidChange) {

@@ -10,7 +10,6 @@
 // licenses/APL.txt.
 
 #include "glue/auth_checker.hpp"
-#include <range/v3/all.hpp>
 
 #include "auth/auth.hpp"
 #include "auth/models.hpp"
@@ -31,15 +30,23 @@
 #include <algorithm>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 #ifdef MG_ENTERPRISE
 
-// Not ideal defining aliases inside an ifdef, but clang-tidy complains about
-// these being unused when MG_ENTERPRISE is not defined if outside.
-namespace r = ranges;
-namespace rv = r::views;
-
 namespace {
+
+// The checker compares label sets: a caller's list may name a label twice, so each label's name appears once.
+std::vector<std::string> LabelNamesOnce(const memgraph::query::DbAccessor *dba,
+                                        std::span<memgraph::storage::LabelId const> labels) {
+  std::vector<std::string> names;
+  names.reserve(labels.size());
+  for (auto it = labels.begin(); it != labels.end(); ++it) {
+    if (std::ranges::find(labels.begin(), it, *it) == it) names.push_back(dba->LabelToName(*it));
+  }
+  return names;
+}
 
 bool IsAuthorizedLabels(memgraph::auth::FineGrainedAccessPermissions const &permissions,
                         const memgraph::query::DbAccessor *dba, std::span<memgraph::storage::LabelId const> labels,
@@ -48,9 +55,7 @@ bool IsAuthorizedLabels(memgraph::auth::FineGrainedAccessPermissions const &perm
     return true;
   }
 
-  auto const label_names = labels |
-                           rv::transform([dba](memgraph::storage::LabelId label) { return dba->LabelToName(label); }) |
-                           r::to_vector;
+  auto const label_names = LabelNamesOnce(dba, labels);
 
   return permissions.Has(std::span<const std::string>(label_names),
                          memgraph::glue::FineGrainedPrivilegeToFineGrainedPermission(
@@ -197,11 +202,6 @@ bool AuthChecker::CanImpersonate(const memgraph::auth::User &user, const memgrap
   return user.CanImpersonate(target, db_name);
 }
 
-bool AuthChecker::CanImpersonate(const memgraph::auth::Role &role, const memgraph::auth::User &target,
-                                 std::optional<std::string_view> db_name) {
-  return role.CanImpersonate(target, db_name);
-}
-
 bool AuthChecker::CanImpersonate(const memgraph::auth::Roles &roles, const memgraph::auth::User &target,
                                  std::optional<std::string_view> db_name) {
   return roles.CanImpersonate(target, db_name);
@@ -292,7 +292,7 @@ bool FineGrainedAuthChecker::HasAllGlobalPrivilegesOnVertices() const {
   }
   auto const &permissions = GetCachedLabelPermissions();
   auto const &global_grants = permissions.GetGlobalGrants();
-  auto const &global_denies = permissions.GetGlobalDenies();
+  auto const &global_denies = permissions.GetGlobalStrongDenies();
   return global_grants.has_value() &&
          static_cast<memgraph::auth::FineGrainedPermission>(global_grants.value()) ==
              memgraph::auth::kAllLabelPermissions &&
@@ -305,7 +305,7 @@ bool FineGrainedAuthChecker::HasAllGlobalPrivilegesOnEdges() const {
   }
   auto const &permissions = GetCachedEdgePermissions();
   auto const &global_grants = permissions.GetGlobalGrants();
-  auto const &global_denies = permissions.GetGlobalDenies();
+  auto const &global_denies = permissions.GetGlobalStrongDenies();
   return global_grants.has_value() &&
          static_cast<memgraph::auth::FineGrainedPermission>(global_grants.value()) ==
              memgraph::auth::kAllEdgeTypePermissions &&
@@ -387,12 +387,7 @@ bool FineGrainedAuthChecker::HasPropertyPermission(std::span<storage::LabelId co
   if (labels.empty()) {
     return permissions.HasGlobal(prop_name, perm_type) == auth::PermissionLevel::GRANT;
   }
-  std::vector<std::string> label_names;
-  label_names.reserve(labels.size());
-  for (auto label : labels) {
-    label_names.push_back(dba_->LabelToName(label));
-  }
-  auto level = permissions.Has(label_names, prop_name, perm_type);
+  auto level = permissions.Has(LabelNamesOnce(dba_, labels), prop_name, perm_type);
   return level == auth::PermissionLevel::GRANT;
 }
 

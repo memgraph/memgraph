@@ -39,6 +39,10 @@ on:
         type: boolean
         description: "mgbench-supernode"
         default: true
+      mgbench_hub_edge_rewrite:
+        type: boolean
+        description: "mgbench-hub-edge-rewrite"
+        default: true
       mgbench:
         type: boolean
         description: "mgbench"
@@ -96,8 +100,6 @@ jobs:
       OS: "ubuntu-24.04"
       TOOLCHAIN: "v8"
       BUILD_TYPE: "RelWithDebInfo"
-      MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-      MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
       DEFAULT_MGBENCH_EXPORT_RESULTS_FILE: 'benchmark_result.json'
       DEFAULT_MGBENCH_HA_EXPORT_RESULTS_FILE: 'benchmark_result_ha.json'
       DEFAULT_MGBENCH_HA_2_REPLICAS_EXPORT_RESULTS_FILE: 'benchmark_result_ha_2_replicas.json'
@@ -118,6 +120,12 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           fetch-depth: 0
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Clean up Docker
         if: always()
@@ -447,6 +455,20 @@ jobs:
             $BRANCH_NAME \
             mgbench
 
+      - name: Run and upload mgbench-hub-edge-rewrite
+        id: mgbench-hub-edge-rewrite
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mgbench_hub_edge_rewrite }}
+        continue-on-error: true
+        run: |
+          ./tools/ci/loop-benchmark.sh \
+            mgbench-hub-edge-rewrite \
+            hub-edge-rewrite \
+            ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }} \
+            ${{ github.run_id }} \
+            ${{ github.run_number }} \
+            $BRANCH_NAME \
+            mgbench
+
       - name: Run and upload mgbench
         id: mgbench
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.mgbench }}
@@ -521,6 +543,7 @@ jobs:
           check mgbench-text-search-edge-index   "${{ steps.mgbench-text-search-edge-index.outcome }}"
           check macro-benchmark                  "${{ steps.macro-benchmark.outcome }}"
           check mgbench-supernode                "${{ steps.mgbench-supernode.outcome }}"
+          check mgbench-hub-edge-rewrite        "${{ steps.mgbench-hub-edge-rewrite.outcome }}"
           check mgbench                          "${{ steps.mgbench.outcome }}"
           check planner                          "${{ steps.planner.outcome }}"
           if [ -n "$failed" ]; then

@@ -89,6 +89,13 @@ function(add_unit_test exec_name)
         set(test_properties ${ARG_TEST_PROPERTIES})
     endif()
 
+    # A test that takes a default directory from a config it did not fill in resolves it against the
+    # working directory, so running one from the checkout writes into the source tree and two tests
+    # agreeing on a name collide. Give each its own, inside the build tree. Created at configure
+    # time because test discovery runs the binary before any test does.
+    set(test_working_directory "${CMAKE_CURRENT_BINARY_DIR}/${exec_name}.wd")
+    file(MAKE_DIRECTORY "${test_working_directory}")
+
     # This project calls enable_testing() without including the CTest module, so
     # ctest applies no timeout of its own: a test that hangs runs until whatever
     # is driving ctest gives up, and the report names no test. Cap it here, above
@@ -124,27 +131,30 @@ function(add_unit_test exec_name)
     if(ARG_DISCOVER_TESTS)
         # Prepare test properties for gtest_discover_tests
         if(TEST_COVERAGE)
-            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${exec_name}_%p_%m.profraw")
+            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/${exec_name}_%p_%m.profraw")
         endif()
 
         if(test_properties)
             gtest_discover_tests(${target_name}
                 TEST_PREFIX "${target_name}."
+                WORKING_DIRECTORY "${test_working_directory}"
                 PROPERTIES ${test_properties} LABELS "unit"
             )
         else()
             gtest_discover_tests(${target_name}
                 TEST_PREFIX "${target_name}."
+                WORKING_DIRECTORY "${test_working_directory}"
                 PROPERTIES LABELS "unit"
             )
         endif()
     else()
         # Use regular add_test - runs all tests in the binary as one test
         if(TEST_COVERAGE)
-            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${exec_name}.profraw")
+            list(APPEND test_properties ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/${exec_name}.profraw")
         endif()
 
-        add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>)
+        add_test(NAME ${target_name} COMMAND $<TARGET_FILE:${target_name}>
+                 WORKING_DIRECTORY "${test_working_directory}")
         if(test_properties)
             set_tests_properties(${target_name} PROPERTIES ${test_properties} LABELS "unit")
         else()

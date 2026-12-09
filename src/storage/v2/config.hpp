@@ -31,12 +31,6 @@
 
 namespace memgraph::storage {
 
-/// Exception used to signal configuration errors.
-class StorageConfigException : public utils::BasicException {
-  using utils::BasicException::BasicException;
-  SPECIALIZE_GET_EXCEPTION_NAME(StorageConfigException)
-};
-
 struct SalientConfig {
   utils::SafeString name;
   utils::UUID uuid;
@@ -123,26 +117,17 @@ struct Config {
     friend bool operator==(const Durability &lrh, const Durability &rhs) = default;
   } durability;
 
+  // Selects the commit-lock-narrowing MVCC path. Startup-only and per-instance, so members of one
+  // cluster may disagree about it. Must stay out of SalientConfig: durable output must not depend on
+  // it, which is what lets an instance restart with the flag flipped and still recover what it wrote.
+  bool experimental_commit_lock_narrowing{false};
+
   struct Transaction {
     IsolationLevel isolation_level{IsolationLevel::SNAPSHOT_ISOLATION};
     friend bool operator==(const Transaction &lrh, const Transaction &rhs) = default;
   } transaction;  // PER DATABASE
 
-  struct DiskConfig {
-    std::filesystem::path main_storage_directory{"storage/rocksdb_main_storage"};
-    std::filesystem::path label_index_directory{"storage/rocksdb_label_index"};
-    std::filesystem::path label_property_index_directory{"storage/rocksdb_label_property_index"};
-    std::filesystem::path unique_constraints_directory{"storage/rocksdb_unique_constraints"};
-    std::filesystem::path name_id_mapper_directory{"storage/rocksdb_name_id_mapper"};
-    std::filesystem::path id_name_mapper_directory{"storage/rocksdb_id_name_mapper"};
-    std::filesystem::path durability_directory{"storage/rocksdb_durability"};
-    std::filesystem::path wal_directory{"storage/rocksdb_wal"};
-    friend bool operator==(const DiskConfig &lrh, const DiskConfig &rhs) = default;
-  } disk;
-
   SalientConfig salient;
-
-  bool force_on_disk{false};  // TODO: cleanup.... remove + make the default storage_mode ON_DISK_TRANSACTIONAL if true
 
   bool track_label_counts{false};
 
@@ -166,36 +151,10 @@ inline auto ReplicationStateRootPath(memgraph::storage::Config const &config) ->
   return {config.durability.storage_directory};
 }
 
+/// Re-roots a config at `storage_dir`, which is how a per-database config is derived from the
+/// instance-wide one.
 static inline void UpdatePaths(Config &config, const std::filesystem::path &storage_dir) {
-  auto contained = [](const auto &path, const auto &base) -> std::optional<std::filesystem::path> {
-    auto rel = std::filesystem::relative(path, base);
-    if (!rel.empty() && rel.native()[0] != '.') {  // Contained
-      return rel;
-    }
-    return {};
-  };
-
-  const auto old_base =
-      std::filesystem::weakly_canonical(std::filesystem::absolute(config.durability.storage_directory));
   config.durability.storage_directory = std::filesystem::weakly_canonical(std::filesystem::absolute(storage_dir));
-
-  auto UPDATE_PATH = [&](auto to_update) {
-    const auto old_path = std::filesystem::weakly_canonical(std::filesystem::absolute(to_update(config.disk)));
-    const auto contained_path = contained(old_path, old_base);
-    if (!contained_path) {
-      throw StorageConfigException("On-disk directories not contained in root.");
-    }
-    to_update(config.disk) = config.durability.storage_directory / *contained_path;
-  };
-
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::main_storage_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::label_index_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::label_property_index_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::unique_constraints_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::name_id_mapper_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::id_name_mapper_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::durability_directory));
-  UPDATE_PATH(std::mem_fn(&Config::DiskConfig::wal_directory));
 }
 
 }  // namespace memgraph::storage

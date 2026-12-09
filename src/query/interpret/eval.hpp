@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "query/auth_checker.hpp"
 #include "query/common.hpp"
 #include "query/context.hpp"
 #include "query/db_accessor.hpp"
@@ -31,6 +33,7 @@
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "query/interpret/frame.hpp"
+#include "query/interpret/property_as_value.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
@@ -78,6 +81,22 @@ bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAn
     case storage::Error::VERTEX_HAS_EDGES:
     case storage::Error::PROPERTIES_DISABLED:
       throw QueryRuntimeException("Unexpected error when accessing labels.");
+  }
+  LOG_FATAL("Unexpected storage::Error");
+}
+
+/// Throws the query error for a record whose property could not be read. Kept out of line for the
+/// same reason as the labels above: a read calls it only on failure.
+[[noreturn, gnu::cold, gnu::noinline]] inline void ThrowPropertyReadError(storage::Error error) {
+  switch (error) {
+    case storage::Error::DELETED_OBJECT:
+      throw QueryRuntimeException("Trying to get a property from a deleted object.");
+    case storage::Error::NONEXISTENT_OBJECT:
+      throw QueryRuntimeException("Trying to get a property from an object that doesn't exist.");
+    case storage::Error::SERIALIZATION_ERROR:
+    case storage::Error::VERTEX_HAS_EDGES:
+    case storage::Error::PROPERTIES_DISABLED:
+      throw QueryRuntimeException("Unexpected error when getting a property.");
   }
   LOG_FATAL("Unexpected storage::Error");
 }
@@ -191,6 +210,16 @@ class ReferenceExpressionEvaluator : public ExpressionVisitor<TypedValue const *
   const EvaluationContext *ctx_;
 };
 
+#define UNARY_OPERATOR_VISITOR(OP_NODE, CPP_OP, CYPHER_OP)                              \
+  TypedValue Visit(OP_NODE &op) override {                                              \
+    auto val = op.expression_->Accept(*this);                                           \
+    try {                                                                               \
+      return CPP_OP val;                                                                \
+    } catch (const TypedValueException &) {                                             \
+      throw QueryRuntimeException("Invalid type {} for '{}'.", val.type(), #CYPHER_OP); \
+    }                                                                                   \
+  }
+
 class PrimitiveLiteralExpressionEvaluator : public ExpressionVisitor<TypedValue> {
  public:
   explicit PrimitiveLiteralExpressionEvaluator(EvaluationContext const &ctx, DbAccessor *dba = nullptr)
@@ -260,10 +289,10 @@ class PrimitiveLiteralExpressionEvaluator : public ExpressionVisitor<TypedValue>
     return res;
   }
 
-#define INVALID_VISIT(expr_name)                                                             \
-  TypedValue Visit(expr_name & /*expr*/) override {                                          \
-    DLOG_FATAL("Invalid expression type visited with PrimitiveLiteralExpressionEvaluator."); \
-    return {};                                                                               \
+#define INVALID_VISIT(expr_name)                                                                              \
+  TypedValue Visit(expr_name & /*expr*/) override {                                                           \
+    throw QueryRuntimeException("Expression of type {} is not supported here; use a literal or a parameter.", \
+                                #expr_name);                                                                  \
   }
 
   INVALID_VISIT(NamedExpression)
@@ -288,8 +317,8 @@ class PrimitiveLiteralExpressionEvaluator : public ExpressionVisitor<TypedValue>
   INVALID_VISIT(SubscriptOperator)
   INVALID_VISIT(ListSlicingOperator)
   INVALID_VISIT(IfOperator)
-  INVALID_VISIT(UnaryPlusOperator)
-  INVALID_VISIT(UnaryMinusOperator)
+  UNARY_OPERATOR_VISITOR(UnaryPlusOperator, +, +);
+  UNARY_OPERATOR_VISITOR(UnaryMinusOperator, -, -);
   INVALID_VISIT(IsNullOperator)
   INVALID_VISIT(MapProjectionLiteral)
   INVALID_VISIT(PropertyLookup)
@@ -332,7 +361,10 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
         triggering_user_(context.triggering_user.get())
 #ifdef MG_ENTERPRISE
         ,
-        auth_checker_(context.auth_checker)
+        auth_checker_(context.auth_checker),
+        // Whether any property is restricted is fixed for the query, so every property read can be
+        // waved through on one flag instead of asking the checker again.
+        property_restrictions_(auth_checker_ != nullptr && auth_checker_->HasPropertyRestrictions())
 #endif
   {
   }
@@ -354,8 +386,6 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     RequireAccessor("Resolving a name");
     return dba_->GetStorageAccessor()->GetNameIdMapper();
   }
-
-  void ResetPropertyLookupCache() { property_lookup_cache_.clear(); }
 
   int64_t GetHopsCounter() { return hops_counter_ != nullptr ? *hops_counter_ : 0; }
 
@@ -379,16 +409,6 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     } catch (const TypedValueException &) {                                                                    \
       throw QueryRuntimeException("Invalid types: {} and {} for '{}'.", val1.type(), val2.type(), #CYPHER_OP); \
     }                                                                                                          \
-  }
-
-#define UNARY_OPERATOR_VISITOR(OP_NODE, CPP_OP, CYPHER_OP)                              \
-  TypedValue Visit(OP_NODE &op) override {                                              \
-    auto val = op.expression_->Accept(*this);                                           \
-    try {                                                                               \
-      return CPP_OP val;                                                                \
-    } catch (const TypedValueException &) {                                             \
-      throw QueryRuntimeException("Invalid type {} for '{}'.", val.type(), #CYPHER_OP); \
-    }                                                                                   \
   }
 
   BINARY_OPERATOR_VISITOR(XorOperator, ^, XOR);
@@ -487,7 +507,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       }
       // Exceptions have higher priority than returning nulls when list expression
       // is not null.
-      if (list.type() != TypedValue::Type::List) {
+      if (!list.IsList()) {
         throw QueryRuntimeException("IN expected a list, got {}.", list.type());
       }
       const auto &list_value = list.ValueList();
@@ -528,12 +548,15 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
           if (cached_value.Contains(literal)) {
             return TypedValue(true, ctx_->memory);
           }
-          // has null
-          if (cached_value.Contains(TypedValue(ctx_->memory))) {
+          // A list holding a Null answers Null rather than false for anything not in it. That is
+          // a property of the list, settled once when it was cached, rather than a second probe
+          // on every row that misses, which on a filter is every row it keeps out.
+          if (cached_value.HasNull()) {
             return TypedValue(ctx_->memory);
           }
           return TypedValue(false, ctx_->memory);
         }
+        // The set cannot answer for this pair, so the general comparison below does.
       }
     }
     // When caching is not an option, we need to evaluate list literal every time
@@ -601,12 +624,16 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 
     if (lhs_ptr->IsVertex()) {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
-      return {GetProperty(lhs_ptr->ValueVertex(), index.ValueString()), GetNameIdMapper(), ctx_->memory};
+      const auto &vertex = lhs_ptr->ValueVertex();
+      if (ctx_->compact_property_values) return LazyPropertyValue(vertex, index.ValueString());
+      return {GetProperty(vertex, index.ValueString()), GetNameIdMapper(), ctx_->memory};
     }
 
     if (lhs_ptr->IsEdge()) {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
-      return {GetProperty(lhs_ptr->ValueEdge(), index.ValueString()), GetNameIdMapper(), ctx_->memory};
+      const auto &edge = lhs_ptr->ValueEdge();
+      if (ctx_->compact_property_values) return LazyPropertyValue(edge, index.ValueString());
+      return {GetProperty(edge, index.ValueString()), GetNameIdMapper(), ctx_->memory};
     };
 
     // lhs is Null
@@ -635,7 +662,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     auto _list = op.list_->Accept(*this);
     if (_list.type() == TypedValue::Type::Null) {
       is_null = true;
-    } else if (_list.type() != TypedValue::Type::List) {
+    } else if (!_list.IsList()) {
       throw QueryRuntimeException("Expected a list to slice, got {}.", _list.type());
     }
 
@@ -809,20 +836,20 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       throw QueryRuntimeException("Function '{}' cannot be evaluated without a database accessor.",
                                   function.function_name_);
     }
-    FunctionContext function_ctx{dba_,
-                                 ctx_->memory,
-                                 ctx_->timestamp,
-                                 &ctx_->counters,
-                                 view_,
-                                 GetHopsCounter(),
-                                 user_or_role_,
-                                 triggering_user_,
+    FunctionContext function_ctx{.db_accessor = dba_,
+                                 .memory = ctx_->memory,
+                                 .timestamp = ctx_->timestamp,
+                                 .counters = &ctx_->counters,
+                                 .view = view_,
+                                 .hops_counter = GetHopsCounter(),
+                                 .user_or_role = user_or_role_,
+                                 .triggering_user = triggering_user_,
 #ifdef MG_ENTERPRISE
-                                 auth_checker_
+                                 .auth_checker = auth_checker_,
 #else
-                                 nullptr
+                                 .auth_checker = nullptr,
 #endif
-    };
+                                 .compact_property_values = ctx_->compact_property_values};
     bool is_transactional = storage::IsTransactional(dba_->GetStorageMode());
     TypedValue res(ctx_->memory);
     const SelectedFunction impl = SelectFunctionImpl(function, *ctx_);
@@ -861,7 +888,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("REDUCE expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -869,7 +896,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     const auto &accumulator_symbol = symbol_table_->at(*reduce.accumulator_);
     auto accumulator = reduce.initializer_->Accept(*this);
     for (auto &element : list) {
-      frame_writer_.WriteAt(accumulator_symbol, accumulator);
+      // `accumulator` is reassigned below without being read again, so the frame can take it.
+      frame_writer_.WriteAt(accumulator_symbol, std::move(accumulator));
       frame_writer_.WriteAt(element_symbol, std::move(element));
       accumulator = reduce.expression_->Accept(*this);
     }
@@ -881,7 +909,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("EXTRACT expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -905,7 +933,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       return TypedValue(ctx_->memory);
     }
 
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("List comprehension expected a list, got {}.", list_value.type());
     }
 
@@ -981,7 +1009,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("ALL expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -1018,7 +1046,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("SINGLE expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -1066,7 +1094,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("ANY expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -1104,7 +1132,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     if (list_value.IsNull()) {
       return TypedValue(ctx_->memory);
     }
-    if (list_value.type() != TypedValue::Type::List) {
+    if (!list_value.IsList()) {
       throw QueryRuntimeException("NONE expected a list, got {}.", list_value.type());
     }
     auto &list = list_value.ValueList();
@@ -1169,8 +1197,17 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   }
 
 #ifdef MG_ENTERPRISE
-  bool IsPropertyAllowed(VertexAccessor const &accessor, storage::PropertyId prop) const;
-  bool IsPropertyAllowed(EdgeAccessor const &accessor, storage::PropertyId prop) const;
+  bool IsPropertyAllowed(VertexAccessor const &accessor, storage::PropertyId prop) const {
+    if (!property_restrictions_) [[likely]]
+      return true;
+    return PropertyReadAllowed(auth_checker_, accessor, view_, prop);
+  }
+
+  bool IsPropertyAllowed(EdgeAccessor const &accessor, storage::PropertyId prop) const {
+    if (!property_restrictions_) [[likely]]
+      return true;
+    return PropertyReadAllowed(auth_checker_, accessor, prop);
+  }
 #else
   template <typename T>
     requires std::same_as<T, VertexAccessor> || std::same_as<T, EdgeAccessor>
@@ -1179,11 +1216,50 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   }
 #endif
 
+  /// How a value read at this evaluator's view is to be handed back.
+  PropertyValueContext ValueContext() {
+    return PropertyValueContext{.view = view_, .names = GetNameIdMapper(), .memory = ctx_->memory};
+  }
+
+  /// The answer this evaluator's reads were given is only known while running, so it picks which
+  /// rule to use rather than handing the answer along as a value.
+  template <class TRecordAccessor, class TPropertyValue>
+  TypedValue MakePropertyValue(const TRecordAccessor &record_accessor, storage::PropertyId prop_id,
+                               TPropertyValue &&raw) {
+    if (ctx_->compact_property_values) {
+      return PropertyAsValue<storage::EmbeddingRead::Reference>(
+          std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueContext());
+    }
+    return PropertyAsValue<storage::EmbeddingRead::Value>(
+        std::forward<TPropertyValue>(raw), record_accessor, prop_id, ValueContext());
+  }
+
   template <class TRecordAccessor>
+  TypedValue LazyPropertyValue(const TRecordAccessor &record_accessor, const PropertyIx &prop) {
+    auto raw = GetProperty<true>(record_accessor, prop);
+    return MakePropertyValue(record_accessor, ctx_->properties[prop.ix], std::move(raw));
+  }
+
+  template <class TRecordAccessor>
+  TypedValue LazyPropertyValue(const TRecordAccessor &record_accessor, const std::string_view name) {
+    auto raw = GetProperty<true>(record_accessor, name);
+    return MakePropertyValue(record_accessor, dba_->NameToProperty(name), std::move(raw));
+  }
+
+  template <bool kCompact, class TRecordAccessor>
+  static auto ReadProperty(const TRecordAccessor &record_accessor, storage::View view, storage::PropertyId prop) {
+    if constexpr (kCompact) {
+      return record_accessor.GetPropertyCompact(view, prop);
+    } else {
+      return record_accessor.GetProperty(view, prop);
+    }
+  }
+
+  template <bool kCompact = false, class TRecordAccessor>
   storage::PropertyValue GetProperty(const TRecordAccessor &record_accessor, const PropertyIx &prop) {
     RequireAccessor("Reading a property");
     if (!IsPropertyAllowed(record_accessor, ctx_->properties[prop.ix])) return storage::PropertyValue{};
-    auto maybe_prop = record_accessor.GetProperty(view_, ctx_->properties[prop.ix]);
+    auto maybe_prop = ReadProperty<kCompact>(record_accessor, view_, ctx_->properties[prop.ix]);
     if (maybe_prop == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
       // This is a very nasty and temporary hack in order to make MERGE work.
       // The old storage had the following logic when returning an `OLD` view:
@@ -1191,29 +1267,18 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       // exist, it returned the NEW view. With this hack we simulate that
       // behavior.
       // TODO (mferencevic, teon.banek): Remove once MERGE is reimplemented.
-      maybe_prop = record_accessor.GetProperty(storage::View::NEW, ctx_->properties[prop.ix]);
+      maybe_prop = ReadProperty<kCompact>(record_accessor, storage::View::NEW, ctx_->properties[prop.ix]);
     }
-    if (!maybe_prop) {
-      switch (maybe_prop.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to get a property from a deleted object.");
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw query::QueryRuntimeException("Trying to get a property from an object that doesn't exist.");
-        case storage::Error::SERIALIZATION_ERROR:
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException("Unexpected error when getting a property.");
-      }
-    }
+    if (!maybe_prop) ThrowPropertyReadError(maybe_prop.error());
     return *std::move(maybe_prop);
   }
 
-  template <class TRecordAccessor>
+  template <bool kCompact = false, class TRecordAccessor>
   storage::PropertyValue GetProperty(const TRecordAccessor &record_accessor, const std::string_view name) {
     RequireAccessor("Reading a property");
     auto prop_id = dba_->NameToProperty(name);
     if (!IsPropertyAllowed(record_accessor, prop_id)) return storage::PropertyValue{};
-    auto maybe_prop = record_accessor.GetProperty(view_, prop_id);
+    auto maybe_prop = ReadProperty<kCompact>(record_accessor, view_, prop_id);
     if (maybe_prop == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
       // This is a very nasty and temporary hack in order to make MERGE work.
       // The old storage had the following logic when returning an `OLD` view:
@@ -1221,27 +1286,21 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       // exist, it returned the NEW view. With this hack we simulate that
       // behavior.
       // TODO (mferencevic, teon.banek): Remove once MERGE is reimplemented.
-      maybe_prop = record_accessor.GetProperty(view_, prop_id);
+      maybe_prop = ReadProperty<kCompact>(record_accessor, view_, prop_id);
     }
-    if (!maybe_prop) {
-      switch (maybe_prop.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to get a property from a deleted object.");
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw query::QueryRuntimeException("Trying to get a property from an object that doesn't exist.");
-        case storage::Error::SERIALIZATION_ERROR:
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException("Unexpected error when getting a property.");
-      }
-    }
+    if (!maybe_prop) ThrowPropertyReadError(maybe_prop.error());
     return *maybe_prop;
   }
 
  private:
   template <class TRecordAccessor>
   std::map<storage::PropertyId, storage::PropertyValue> GetAllProperties(const TRecordAccessor &record_accessor) {
-    auto maybe_props = record_accessor.Properties(view_);
+    // Reading an embedding as a reference leaves its coordinates in the index, and the caller wraps
+    // each value it takes from here, so what this answers with never holds them itself.
+    const auto read = [&](storage::View view) {
+      return ctx_->compact_property_values ? record_accessor.PropertiesCompact(view) : record_accessor.Properties(view);
+    };
+    auto maybe_props = read(view_);
     if (maybe_props == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
       // This is a very nasty and temporary hack in order to make MERGE work.
       // The old storage had the following logic when returning an `OLD` view:
@@ -1249,7 +1308,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       // exist, it returned the NEW view. With this hack we simulate that
       // behavior.
       // TODO (mferencevic, teon.banek): Remove once MERGE is reimplemented.
-      maybe_props = record_accessor.Properties(storage::View::NEW);
+      maybe_props = read(storage::View::NEW);
     }
     if (!maybe_props) {
       switch (maybe_props.error()) {
@@ -1307,14 +1366,14 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   storage::View view_;
   FrameChangeCollector *frame_change_collector_;
   FrameWriter frame_writer_{*frame_, frame_change_collector_, ctx_->memory};
-  /// Property lookup cache ({symbol: {property_id: property_value, ...}, ...})
-  mutable std::unordered_map<int32_t, std::map<storage::PropertyId, storage::PropertyValue>> property_lookup_cache_{};
+
   // use the getter function GetHopsCounter() to handle possible error for segfault
   const int64_t *hops_counter_;
   const QueryUserOrRole *user_or_role_;
   const QueryUserOrRole *triggering_user_;
 #ifdef MG_ENTERPRISE
   FineGrainedAuthChecker const *auth_checker_{nullptr};
+  bool property_restrictions_{false};
 #endif
 };  // namespace memgraph::query
 

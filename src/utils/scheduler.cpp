@@ -11,8 +11,12 @@
 
 #include "utils/scheduler.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <ctime>
+#include <optional>
+#include <sstream>
+#include <utility>
 
 #include "croncpp.h"
 #include "utils/logging.hpp"
@@ -60,15 +64,8 @@ void Scheduler::SetInterval_(std::chrono::milliseconds pause,
                              std::optional<std::chrono::system_clock::time_point> start_time) {
   DMG_ASSERT(pause > std::chrono::milliseconds(0), "Pause is invalid. Expected > 0, got {}.", pause.count());
 
-  // Setup
-  std::chrono::system_clock::time_point next_execution;
   const auto now = std::chrono::system_clock::now();
-  if (start_time) {
-    while (*start_time < now) *start_time += pause;
-    next_execution = *start_time;
-  } else {
-    next_execution = now;
-  }
+  auto next_execution = start_time ? NextDue(*start_time, pause, now) : now;
 
   // Function to calculate next
   *find_next_.Lock() = [=](const auto &now, const bool incr) mutable {
@@ -84,16 +81,45 @@ void Scheduler::SetInterval_(std::chrono::milliseconds pause,
   };
 }
 
+namespace {
+auto NextCronFire(cron::cronexpr const &cron, std::chrono::system_clock::time_point now)
+    -> std::chrono::system_clock::time_point {
+  // Hack to force the mktime to reinterpret the time as is in the system tz
+  const auto in_system_tz = [](std::tm value) {
+    value.tm_gmtoff = 0;
+    value.tm_isdst = -1;
+    value.tm_zone = nullptr;
+    return value;
+  };
+
+  auto tm_cursor = in_system_tz(LocalDateTime{now}.tm());
+
+  // A repeated hour can map the calendar time a cron names to an instant already gone, which the
+  // worker would not wait for. Each match is later in calendar terms, so the search ends.
+  while (true) {
+    const auto tm_next = cron::cron_next(cron, tm_cursor);
+    if (tm_next.tm_mday == 0) {
+      // croncpp reports no match by returning a zeroed tm, and no calendar time has a zeroth
+      // day. Every other field being zero too is what makes the one field safe to test on, so a
+      // release that reported no match some other way stops here rather than passing it off as a
+      // date.
+      DMG_ASSERT(tm_next.tm_mon == 0 && tm_next.tm_year == 0 && tm_next.tm_hour == 0 && tm_next.tm_min == 0 &&
+                     tm_next.tm_sec == 0,
+                 "croncpp reported no next match for a cron expression in an unrecognised shape");
+      return std::chrono::system_clock::time_point::max();
+    }
+    const auto next = LocalDateTime{tm_next}.us_since_epoch_;
+    if (next > now) return next;
+    // cron_next normalises its answer through mktime, which fills in the fields cleared above.
+    tm_cursor = in_system_tz(tm_next);
+  }
+}
+
+}  // namespace
+
 void Scheduler::SetInterval_(std::string_view cron_expr) {
-  *find_next_.Lock() = [cron = cron::make_cron(cron_expr)](const auto &now, bool /* unused */) {
-    auto tm_now = LocalDateTime{now}.tm();
-    // Hack to force the mktime to reinterpret the time as is in the system tz
-    tm_now.tm_gmtoff = 0;
-    tm_now.tm_isdst = -1;
-    tm_now.tm_zone = nullptr;
-    const auto tm_next = cron::cron_next(cron, tm_now);
-    // LocalDateTime reads only the date and time values, ignoring the system tz
-    return LocalDateTime{tm_next}.us_since_epoch_;
+  *find_next_.Lock() = [cron = cron::make_cron(cron_expr)](const auto &now, bool /* unused */) -> time_point {
+    return NextCronFire(cron, now);
   };
 }
 
@@ -128,6 +154,25 @@ SchedulerInterval::operator bool() const {
       utils::Overloaded{[](const PeriodStartTime &pst) { return pst.period != std::chrono::milliseconds(0); },
                         [](const std::string &cron) { return !cron.empty(); }},
       period_or_cron);
+}
+
+SchedulerInterval SchedulerInterval::AsPeriod(std::chrono::system_clock::time_point now) const {
+  using namespace std::chrono_literals;
+  auto const *cron_expr = std::get_if<std::string>(&period_or_cron);
+  if (!cron_expr) return *this;
+  auto const cron = cron::make_cron(*cron_expr);
+  auto const next = NextCronFire(cron, now);
+  if (next == std::chrono::system_clock::time_point::max()) return {};
+
+  // cron::to_string lists the parsed fields as bit strings, seconds first.
+  std::istringstream fields{cron::to_string(cron)};
+  std::string seconds;
+  std::string minutes;
+  std::string hours;
+  fields >> seconds >> minutes >> hours;
+  auto const fires_a_day =
+      std::ranges::count(seconds, '1') * std::ranges::count(minutes, '1') * std::ranges::count(hours, '1');
+  return SchedulerInterval{std::chrono::milliseconds{24h} / fires_a_day, next};
 }
 
 // Checking stop_possible() is necessary because otherwise calling IsRunning
@@ -180,7 +225,15 @@ void Scheduler::ThreadRun(std::string service_name, std::function<void()> f, std
       }
     }
 
-    f();
+    // An exception leaving the task would terminate the process, and the schedule outlives any one
+    // execution. Computing the next time, above, is not covered.
+    try {
+      f();
+    } catch (const std::exception &e) {
+      spdlog::error("Scheduled task '{}' failed: {}", service_name, e.what());
+    } catch (...) {
+      spdlog::error("Scheduled task '{}' failed with an unrecognised exception", service_name);
+    }
   }
 }
 

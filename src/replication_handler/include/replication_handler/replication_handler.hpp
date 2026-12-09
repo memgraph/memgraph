@@ -18,6 +18,7 @@
 
 #include "dbms/dbms_handler.hpp"
 #include "flags/experimental.hpp"
+#include "metrics/replication_health.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "parameters/parameters.hpp"
 #include "replication/include/replication/state.hpp"
@@ -66,8 +67,9 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
   // We still need to system replicate.
   // NB: DbInfo is a local, in-process aggregate only — NOT a wire type, so it needs no versioning of
   // its own. Its fields are passed individually to Stream<SystemRecoveryRpc> below; the serialized
-  // request is the versioned SystemRecoveryReq (V1 -> V2 adds parameters -> V3 adds cold_databases,
-  // with server-side upgrade of an older peer's request). A future layout change bumps that RPC version.
+  // request is the versioned SystemRecoveryReq (V1 -> V2 adds parameters -> V3 adds cold_databases
+  // -> V4 adds includes_auth_and_databases, with server-side upgrade of an older peer's request). A future layout
+  // change bumps that RPC version.
   struct DbInfo {
     std::vector<storage::SalientConfig> configs;
     uint64_t last_committed_timestamp;
@@ -79,14 +81,15 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
 
   const auto is_enterprise = license::global_license_checker.IsEnterpriseValidFast();
 
-  DbInfo db_info = std::invoke([&] {
-    auto guard = std::invoke([&]() -> std::optional<system::TransactionGuard> {
-      if constexpr (REQUIRE_LOCK) {
-        return system.GenTransactionGuard();
-      }
-      return std::nullopt;
-    });
+  // Held until the stream is built so a later system tx cannot send its deltas before the recovery request.
+  auto guard = std::invoke([&]() -> std::optional<system::TransactionGuard> {
+    if constexpr (REQUIRE_LOCK) {
+      return system.GenTransactionGuard();
+    }
+    return std::nullopt;
+  });
 
+  DbInfo db_info = std::invoke([&] {
     if (is_enterprise) {
       auto configs = std::vector<storage::SalientConfig>{};
       dbms_handler.ForEach([&configs](dbms::DatabaseAccess acc) { configs.emplace_back(acc->config().salient); });
@@ -104,8 +107,22 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
     return DbInfo{{dbms_handler.Get()->config().salient}, system.LastCommittedSystemTimestamp(), {}};
   });
   try {
-    metrics::ScopedHistogramTimer const timer{metrics::Metrics().global.system_recovery_rpc_seconds};
+    metrics::ScopedHistogramTimer const timer{client.metrics_.handles().system_recovery_rpc_seconds.get()};
     auto const params_snapshot = parameters.GetSnapshotForRecovery();
+#ifdef MG_ENTERPRISE
+    auth::Auth::Config auth_config;
+    std::vector<auth::User> auth_users;
+    std::vector<auth::Role> auth_roles;
+    std::vector<auth::UserProfiles::Profile> auth_profiles;
+    if (is_enterprise) {
+      auth.WithReadLock([&](const auto &locked_auth) {
+        auth_config = locked_auth.GetConfig();
+        auth_users = locked_auth.AllUsers();
+        auth_roles = locked_auth.AllRoles();
+        auth_profiles = locked_auth.AllProfiles();
+      });
+    }
+#endif
     auto stream = std::invoke([&]() {
 #ifdef MG_ENTERPRISE
       if (!is_enterprise) {
@@ -116,19 +133,20 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
                                                             std::vector<auth::User>{},
                                                             std::vector<auth::Role>{},
                                                             std::vector<auth::UserProfiles::Profile>{},
-                                                            params_snapshot);
-      }
-      return auth.WithLock([&](auto &locked_auth) {
-        return client.rpc_client_.Stream<SystemRecoveryRpc>(main_uuid,
-                                                            db_info.last_committed_timestamp,
-                                                            std::move(db_info.configs),
-                                                            locked_auth.GetConfig(),
-                                                            locked_auth.AllUsers(),
-                                                            locked_auth.AllRoles(),
-                                                            locked_auth.AllProfiles(),
                                                             params_snapshot,
-                                                            std::move(db_info.cold_databases));
-      });
+                                                            std::vector<storage::ColdTenantRecovery>{},
+                                                            /*includes_auth_and_databases=*/false);
+      }
+      return client.rpc_client_.Stream<SystemRecoveryRpc>(main_uuid,
+                                                          db_info.last_committed_timestamp,
+                                                          std::move(db_info.configs),
+                                                          std::move(auth_config),
+                                                          std::move(auth_users),
+                                                          std::move(auth_roles),
+                                                          std::move(auth_profiles),
+                                                          params_snapshot,
+                                                          std::move(db_info.cold_databases),
+                                                          /*includes_auth_and_databases=*/true);
 #else
       return client.rpc_client_.Stream<SystemRecoveryRpc>(main_uuid,
                                                           db_info.last_committed_timestamp,
@@ -137,9 +155,12 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
                                                           std::vector<auth::User>{},
                                                           std::vector<auth::Role>{},
                                                           std::vector<auth::UserProfiles::Profile>{},
-                                                          params_snapshot);
+                                                          params_snapshot,
+                                                          std::vector<storage::ColdTenantRecovery>{},
+                                                          /*includes_auth_and_databases=*/false);
 #endif
     });
+    guard.reset();
     auto const response = stream.SendAndWait();
     if (response.result == SystemRecoveryRes::Result::FAILURE) {
       // System recovery failed; do not record confirmations so the reset is re-advertised on the next
@@ -194,8 +215,12 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
   auto GetRole() const -> replication_coordination_glue::ReplicationRole override;
   bool IsMain() const override;
   bool IsReplica() const override;
+  bool IsMainWriteable() const override;
 
   auto ShowReplicas() const -> std::expected<query::ReplicasInfos, query::ShowReplicaError> override;
+
+  // Empty when the replication state, the dbms handler, or a replica's state is locked.
+  auto GetReplicationHealth() const -> std::optional<metrics::ReplicationHealth>;
 
   auto GetReplState() const { return repl_state_.ReadLock(); }
 
@@ -319,10 +344,9 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
       if (!all_clients_good) return;
 
       auto *storage = db_acc->storage();
-      // Disk storage never participates in replication, so it is skipped rather than failed. Analytical
-      // does fail: silently skipping it is what leaves the replica permanently unattached. The up-front
-      // gate above already rejected that, so getting here means the mode flipped in between.
-      if (storage->storage_mode_ == storage::StorageMode::ON_DISK_TRANSACTIONAL) return;
+      // Analytical fails rather than being skipped: silently skipping it is what leaves the replica
+      // permanently unattached. The up-front gate above already rejected that, so getting here means
+      // the mode flipped in between.
       if (storage->storage_mode_ != storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
         all_clients_good = false;
         return;
@@ -454,7 +478,7 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
     // Pause TTL
     dbms_handler_.ForEach([&](dbms::DatabaseAccess db_acc) {
       auto &ttl = db_acc->ttl();
-      ttl.Pause();
+      ttl.Suspend();
     });
 
     // TODO Handle error (restore to main?)

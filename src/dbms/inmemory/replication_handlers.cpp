@@ -27,6 +27,7 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "utils/file.hpp"
 #include "utils/on_scope_exit.hpp"
+#include "utils/readable_size.hpp"
 
 #include <spdlog/spdlog.h>
 #include <optional>
@@ -160,10 +161,17 @@ void ProcessOldDurableFiles(bool const reset_needed, std::filesystem::path const
   }
 }
 
+// Size of a durability file received from main, for logging. Unknown when the file cannot be stat'ed.
+std::string ReceivedFileSize(std::filesystem::path const &path) {
+  std::error_code ec;
+  auto const size = std::filesystem::file_size(path, ec);
+  if (ec) return "unknown size";
+  return fmt::format("{} ({} bytes)", utils::GetReadableSize(static_cast<double>(size)), size);
+}
+
 std::pair<uint64_t, WalDeltaData> ReadDelta(storage::durability::BaseDecoder *decoder, const uint64_t version) {
   try {
     auto timestamp = ReadWalDeltaHeader(decoder);
-    spdlog::trace("       Timestamp {}", timestamp);
     auto delta = ReadWalDeltaData(decoder, version);
     return {timestamp, delta};
   } catch (const slk::SlkReaderException &) {
@@ -596,6 +604,8 @@ void InMemoryReplicationHandlers::FinalizeCommitHandler(dbms::DbmsHandler *dbms_
     // taking here another commit timestamp.
     auto &commit_ts = commit_accessor->GetCommitTimestamp();
     DMG_ASSERT(commit_ts.has_value(), "Commit ts without a value");
+    // Same committer serialization as the local commit path (see Storage::commit_mutex_).
+    auto commit_serializer = mem_storage->LockCommitMutexIfNarrowing();
     auto guard = std::unique_lock{mem_storage->engine_lock_};
     // Mark the old commit ts as finished before emplacing the new one
     mem_storage->commit_log_->MarkFinished(*commit_ts);
@@ -713,15 +723,6 @@ void InMemoryReplicationHandlers::SnapshotHandler(rpc::FileReplicationHandler co
   auto const &src_snapshot_file = active_files[0];
   auto const dst_snapshot_file = current_snapshot_dir / active_files[0].filename();
 
-  if (!utils::RenamePath(src_snapshot_file, dst_snapshot_file)) {
-    spdlog::error("Couldn't copy file from {} to {}", src_snapshot_file, dst_snapshot_file);
-    heartbeat.Stop();
-    rpc::SendFinalResponse(
-        storage::replication::SnapshotRes{std::nullopt, 0}, request_version, res_builder, storage->name());
-    return;
-  }
-
-  spdlog::info("Received snapshot saved to {}", dst_snapshot_file);
   {
     auto storage_guard = std::unique_lock{storage->main_lock_, std::defer_lock};
     if (!storage_guard.try_lock_for(kWaitForMainLockTimeout)) {
@@ -734,6 +735,18 @@ void InMemoryReplicationHandlers::SnapshotHandler(rpc::FileReplicationHandler co
     // Acquiring a contended lock is a completed step, so it counts. Recorded on success only -- recording while still
     // blocked would tell the peer we are advancing when we are not.
     record_progress();
+
+    // Moved only once the snapshot is about to be loaded; until then it stays in tmp/, where the request's
+    // FileReplicationHandler deletes it if this handler returns early.
+    if (!utils::RenamePath(src_snapshot_file, dst_snapshot_file)) {
+      spdlog::error("Couldn't copy file from {} to {}", src_snapshot_file, dst_snapshot_file);
+      heartbeat.Stop();
+      rpc::SendFinalResponse(
+          storage::replication::SnapshotRes{std::nullopt, 0}, request_version, res_builder, storage->name());
+      return;
+    }
+    spdlog::info(
+        "Received snapshot file {} from main, saved to {}", ReceivedFileSize(dst_snapshot_file), dst_snapshot_file);
 
     spdlog::info("Clearing database {} before recovering from snapshot.", storage->name());
 
@@ -763,7 +776,7 @@ void InMemoryReplicationHandlers::SnapshotHandler(rpc::FileReplicationHandler co
       storage->repl_storage_state_.epoch_.SetEpoch(std::move(snapshot_info.epoch_id));
       storage->vertex_id_ = recovery_info.next_vertex_id;
       storage->edge_id_ = recovery_info.next_edge_id;
-      storage->timestamp_ = std::max(storage->timestamp_, recovery_info.next_timestamp);
+      storage->SetTimestampQuiescent(std::max(storage->timestamp_, recovery_info.next_timestamp));
       storage::CommitTsInfo const new_info{.ldt_ = snapshot_info.durable_timestamp,
                                            .num_committed_txns_ = snapshot_info.num_committed_txns};
       storage->repl_storage_state_.commit_ts_info_.store(new_info, std::memory_order_release);
@@ -957,6 +970,12 @@ void InMemoryReplicationHandlers::WalFilesHandler(
   spdlog::debug("Received {} WAL files.", wal_file_number);
 
   auto const &active_files = file_replication_handler.GetActiveFileNames();
+  for (auto const &wal_file : active_files) {
+    spdlog::info("Received WAL file {} from main for db {}: {}",
+                 wal_file.filename(),
+                 storage->name(),
+                 ReceivedFileSize(wal_file));
+  }
 
   // On a force reset the storage was cleared above, so the old durability files must be removed regardless of
   // whether sending the response succeeds; otherwise a SendFinalResponse throw would orphan a stale WAL chain
@@ -1117,6 +1136,10 @@ void InMemoryReplicationHandlers::CurrentWalHandler(
   // When loading a single WAL file, we don't care about saving number of deltas
   auto const &active_files = file_replication_handler.GetActiveFileNames();
   MG_ASSERT(active_files.size() == 1, "Received {} files but expected 1 in CurrentWalHandler", active_files.size());
+  spdlog::info("Received current WAL file {} from main for db {}: {}",
+               active_files[0].filename(),
+               storage->name(),
+               ReceivedFileSize(active_files[0]));
   auto const load_wal_res = LoadWal(active_files[0], storage, heartbeat);
   heartbeat.Stop();
   if (!load_wal_res.success) {
@@ -1333,6 +1356,7 @@ std::optional<storage::SingleTxnDeltasProcessingResult> InMemoryReplicationHandl
   uint64_t num_committed_txns{0};
   uint64_t current_delta_idx{0};  // tracks over how many deltas we iterated, includes also skipped deltas.
   uint64_t applied_deltas{0};     // Non-skipped deltas
+  uint64_t skipped_deltas{0};     // Already present on the replica
   auto max_delta_timestamp = storage->repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
 
   auto current_durable_commit_timestamp = max_delta_timestamp;
@@ -1419,7 +1443,7 @@ std::optional<storage::SingleTxnDeltasProcessingResult> InMemoryReplicationHandl
     transaction_complete = IsWalDeltaDataTransactionEnd(delta, version);
 
     if (delta_timestamp <= current_durable_commit_timestamp) {
-      spdlog::trace("Skipping delta with timestamp: {}", delta_timestamp);
+      ++skipped_deltas;
       continue;
     }
 
@@ -2230,7 +2254,10 @@ std::optional<storage::SingleTxnDeltasProcessingResult> InMemoryReplicationHandl
   // by the time the loop exits.
   MG_ASSERT(pending_edge_deletes.empty(), "Buffered edge deletions were never applied");
 
-  spdlog::debug("Applied {} deltas. Committed {} txns.", applied_deltas, num_committed_txns);
+  spdlog::debug("Applied {} deltas, skipped {} already applied deltas. Committed {} txns.",
+                applied_deltas,
+                skipped_deltas,
+                num_committed_txns);
 
   return storage::SingleTxnDeltasProcessingResult{.commit_acc = std::move(commit_accessor),
                                                   .current_delta_idx = current_delta_idx,

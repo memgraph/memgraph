@@ -16,6 +16,8 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+
+#include <boost/unordered/unordered_flat_set.hpp>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -117,14 +119,17 @@ struct AsyncIndexHelper {
   void DispatchRequests(AsyncIndexer &async_indexer);
 
  private:
+  using LabelSet = boost::unordered_flat_set<LabelId, std::hash<LabelId>>;
+  using EdgeTypeSet = boost::unordered_flat_set<EdgeTypeId, std::hash<EdgeTypeId>>;
+
   struct LabelIndexInfo {
-    absl::flat_hash_set<LabelId> existing_;
-    absl::flat_hash_set<LabelId> requested_;
+    LabelSet existing_;
+    LabelSet requested_;
   };
 
   struct EdgeTypeIndexInfo {
-    absl::flat_hash_set<EdgeTypeId> existing_;
-    absl::flat_hash_set<EdgeTypeId> requested_;
+    EdgeTypeSet existing_;
+    EdgeTypeSet requested_;
   };
 
   std::optional<LabelIndexInfo> label_index_ = std::nullopt;
@@ -133,10 +138,10 @@ struct AsyncIndexHelper {
 
 struct Transaction {
   Transaction(uint64_t transaction_id, uint64_t start_timestamp, IsolationLevel isolation_level,
-              StorageMode storage_mode, bool edge_import_mode_active, PointIndexContext point_index_ctx,
-              ActiveIndicesPtr active_indices, ActiveConstraintsPtr active_constraints,
-              AsyncIndexHelper async_index_helper = {}, std::optional<uint64_t> last_durable_ts = std::nullopt,
-              uint64_t last_durable_num_committed_txns = 0, metrics::GaugeHandle unreleased_delta_gauge = {})
+              StorageMode storage_mode, PointIndexContext point_index_ctx, ActiveIndicesPtr active_indices,
+              ActiveConstraintsPtr active_constraints, AsyncIndexHelper async_index_helper = {},
+              std::optional<uint64_t> last_durable_ts = std::nullopt, uint64_t last_durable_num_committed_txns = 0,
+              metrics::GaugeHandle unreleased_delta_gauge = {})
       : transaction_id(transaction_id),
         start_timestamp(start_timestamp),
         original_start_timestamp(start_timestamp),
@@ -146,7 +151,6 @@ struct Transaction {
         has_serialization_error(false),
         isolation_level(isolation_level),
         storage_mode(storage_mode),
-        edge_import_mode_active(edge_import_mode_active),
         active_constraints_{std::move(active_constraints)},
         // The parameter has been moved from by now, so these ids come from the member.
         constraint_verification_info{
@@ -163,12 +167,6 @@ struct Transaction {
                                                       .existence_labels =
                                                           active_constraints_->existence_->ConstrainedLabels()}}
                 : std::nullopt},
-        vertices_{(storage_mode == StorageMode::ON_DISK_TRANSACTIONAL)
-                      ? std::optional<utils::SkipListDb<Vertex>>{std::in_place}
-                      : std::nullopt},
-        edges_{(storage_mode == StorageMode::ON_DISK_TRANSACTIONAL)
-                   ? std::optional<utils::SkipListDb<Edge>>{std::in_place}
-                   : std::nullopt},
         point_index_ctx_{std::move(point_index_ctx)},
         point_index_change_collector_{point_index_ctx_},
         query_memory_tracker_{},
@@ -184,8 +182,6 @@ struct Transaction {
   Transaction &operator=(Transaction &&other) = delete;
 
   ~Transaction() = default;
-
-  bool IsDiskStorage() const { return storage_mode == StorageMode::ON_DISK_TRANSACTIONAL; }
 
   /// @throw std::bad_alloc if failed to create the `commit_info`
   void EnsureCommitInfoExists() {
@@ -230,22 +226,51 @@ struct Transaction {
     manyDeltasCache.Invalidate(vertex);
   }
 
-  void SetParallelExecution() { parallel_execution_ = true; }
+  // Only sound when one thread reads the transaction: manyDeltasCache is a set of unsynchronised hash
+  // maps. Only worth it when the transaction re-reads a vertex, since a single pass pays to fill a
+  // cache it never reads back. A transaction can check neither, so it caches nothing until asked.
+  // Disabling is permanent for the transaction. A later statement cannot establish that an earlier
+  // one's workers have finished, and the protocol rule that keeps two statements from overlapping on
+  // one transaction is not storage's to lean on, so a transaction read from several threads once is
+  // never cached again.
+  void EnableDeltaChainCache() { delta_chain_cache_enabled_ = !delta_chain_cache_withdrawn_; }
 
-  bool UseCache() const { return isolation_level == IsolationLevel::SNAPSHOT_ISOLATION && !parallel_execution_; }
+  void DisableDeltaChainCache() {
+    delta_chain_cache_enabled_ = false;
+    delta_chain_cache_withdrawn_ = true;
+  }
+
+  bool UseCache() const { return isolation_level == IsolationLevel::SNAPSHOT_ISOLATION && delta_chain_cache_enabled_; }
 
   // Shared by the read path and the write path, so neither can disagree with the other about what is
   // visible. An uncommitted delta carries its writer's transaction id here rather than a commit
   // stamp, which this reports as outside the snapshot, since ids are handed out above every
-  // timestamp.
-  [[nodiscard]] bool CommittedBeforeSnapshot(uint64_t ts) const noexcept { return ts < start_timestamp; }
+  // timestamp. Narrowing moves an SI transaction's boundary down to snapshot_ts, which is where the
+  // test becomes inclusive.
+  [[nodiscard]] bool CommittedBeforeSnapshot(uint64_t ts) const noexcept {
+    return commit_lock_narrowing ? ts <= snapshot_ts : ts < start_timestamp;
+  }
+
+  // Exclusive bound for deferred delta reconstruction: in the snapshot iff ts < bound. Narrowing
+  // passes snapshot_ts + 1 so this names the same set the inclusive test above does.
+  [[nodiscard]] uint64_t SchemaReconstructionBound() const noexcept {
+    return commit_lock_narrowing ? snapshot_ts + 1 : start_timestamp;
+  }
 
   // The bound the snapshot writer hands to index and constraint listings, which admit an entry whose
-  // own commit stamp is at or below it. Inclusive, where the predicate above excludes its endpoint.
-  [[nodiscard]] uint64_t SnapshotVisibilityBound() const noexcept { return start_timestamp; }
+  // own commit stamp is at or below it. Inclusive, where the bound above excludes its endpoint, so
+  // narrowing passes snapshot_ts here and one more there. Adding one here instead would admit a
+  // commit the snapshot must not carry, and WAL recovery would refuse the duplicate.
+  [[nodiscard]] uint64_t SnapshotVisibilityBound() const noexcept {
+    return commit_lock_narrowing ? snapshot_ts : start_timestamp;
+  }
 
   uint64_t transaction_id{};
   uint64_t start_timestamp{};
+  // Last-published MVCC ts frozen at BEGIN (<= start_timestamp); the SI visibility boundary when narrowing is ON.
+  uint64_t snapshot_ts{};
+  // True only for SI txns with commit-lock-narrowing ON; otherwise visibility is ts < start_timestamp.
+  bool commit_lock_narrowing{false};
   // Set at construction; never reassigned. Stable across PeriodicCommit.
   uint64_t original_start_timestamp{};
   // The `Transaction` object is stack allocated, but the `commit_info`
@@ -270,7 +295,6 @@ struct Transaction {
   IndexArming index_arming{};
   IsolationLevel isolation_level{};
   StorageMode storage_mode{};
-  bool edge_import_mode_active{false};
 
   /// Concurrent safe constraints that existed at the beginning of the transaction
   /// Used for constraint validation during commit.
@@ -338,7 +362,8 @@ struct Transaction {
   /// Auto indexing infomation gathering
   AsyncIndexHelper async_index_helper_;
 
-  bool parallel_execution_{false};  // For now just disable for the whole query
+  bool delta_chain_cache_enabled_{false};
+  bool delta_chain_cache_withdrawn_{false};
 };
 
 inline bool operator==(const Transaction &first, const Transaction &second) {

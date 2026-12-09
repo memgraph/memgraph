@@ -12,10 +12,15 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
+#include <boost/unordered/unordered_flat_set.hpp>
 #include <nlohmann/json_fwd.hpp>
 
 #include "common_function_signatures.hpp"
@@ -28,6 +33,7 @@
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/description_store.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/edge_ref.hpp"
 #include "storage/v2/edges_chunked_iterable.hpp"
 #include "storage/v2/edges_iterable.hpp"
 #include "storage/v2/id_types.hpp"
@@ -91,10 +97,10 @@ constexpr StorageAccessType ToAccessType(utils::ResourceLockGuard::Type type) {
   }
 }
 
-class SharedAccessTimeout : public utils::BasicException {
+class SharedAccessTimeout : public utils::RetryableException {
  public:
   SharedAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get shared access to the storage. Try stopping other parallel queries. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
             "or via the --storage-access-timeout-sec flag. Run SHOW CONFIG to return the current value. "
@@ -102,10 +108,10 @@ class SharedAccessTimeout : public utils::BasicException {
   SPECIALIZE_GET_EXCEPTION_NAME(SharedAccessTimeout)
 };
 
-class UniqueAccessTimeout : public utils::BasicException {
+class UniqueAccessTimeout : public utils::RetryableException {
  public:
   UniqueAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get unique access to the storage. Try stopping other parallel queries. "
             "Note: Periodic snapshots also hold storage access. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
@@ -114,10 +120,10 @@ class UniqueAccessTimeout : public utils::BasicException {
   SPECIALIZE_GET_EXCEPTION_NAME(UniqueAccessTimeout)
 };
 
-class ReadOnlyAccessTimeout : public utils::BasicException {
+class ReadOnlyAccessTimeout : public utils::RetryableException {
  public:
   ReadOnlyAccessTimeout()
-      : utils::BasicException(
+      : utils::RetryableException(
             "Cannot get read-only access to the storage. Try stopping other parallel queries. "
             "You can increase the timeout via SET DATABASE SETTINGS 'storage.access_timeout_sec' TO 'value'; "
             "or via the --storage-access-timeout-sec flag. Run SHOW CONFIG to return the current value. "
@@ -226,10 +232,13 @@ struct ColdTenantRecovery {
 nlohmann::json ToJson(const StorageInfo &info);
 
 struct EdgeInfoForDeletion {
-  std::unordered_set<Gid> partial_src_edge_ids{};
-  std::unordered_set<Gid> partial_dest_edge_ids{};
-  std::unordered_set<Vertex *> partial_src_vertices{};
-  std::unordered_set<Vertex *> partial_dest_vertices{};
+  // Edges are identified by the EdgeRef an adjacency entry already holds, so matching an entry never reads the
+  // Edge object; on a dense vertex that read would be a cache miss for every entry scanned.
+  boost::unordered_flat_set<EdgeRef> partial_src_edges{};
+  boost::unordered_flat_set<EdgeRef> partial_dest_edges{};
+  // How many of those edges each vertex holds in the matching direction, so its scan can stop once all are found.
+  std::unordered_map<Vertex *, size_t> partial_src_vertices{};
+  std::unordered_map<Vertex *, size_t> partial_dest_vertices{};
 };
 
 struct TTLReplicationArgs {
@@ -254,6 +263,12 @@ struct PlanInvalidatorDefault : public PlanInvalidator {
 using PlanInvalidatorPtr = std::unique_ptr<PlanInvalidator>;
 
 class Accessor;
+
+/// The hold a borrowing accessor is built on, still owned by its lender. The borrower takes it only once it is
+/// fully constructed, so a borrower that fails to construct leaves the hold with the lender.
+struct LentHold {
+  utils::ResourceLockGuard &guard;
+};
 
 /// What a drop does when the index it names is not there.
 ///
@@ -329,7 +344,7 @@ class Storage {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
 
-  StorageMode GetStorageMode() const noexcept;
+  StorageMode GetStorageMode() const noexcept { return storage_mode_; }
 
   // True iff this storage's durability mode keeps BOTH periodic snapshots AND a WAL
   // chain — the precondition for hot/cold suspend (suspend tears down RAM and relies
@@ -444,6 +459,16 @@ class Storage {
   uint64_t timestamp_{kTimestampInitialId};
   uint64_t transaction_id_{kTransactionInitialId};
 
+  // EXPERIMENTAL (commit-lock-narrowing); only taken on the ON path. Serializes committers across
+  // mint->durability->publish and guards the WAL group.
+  // LOCK ORDER: main_lock_ -> commit_mutex_ -> engine_lock_. Never acquire commit_mutex_ while holding
+  // engine_lock_ (non-recursive SpinLock: inversion also risks self-deadlock). Enforced by convention: the
+  // committer holds commit_mutex_ while releasing/re-taking engine_lock_ (3-phase commit), so no RAII guard fits.
+  // The DMG_ASSERT in PublishCommit catches mint order != publish order, which would corrupt the watermark.
+  mutable std::mutex commit_mutex_;
+  // Runtime-only watermark: the last fully-published LOCAL MVCC commit timestamp (from timestamp_). Not
+  // commit_ts_info_.ldt_, which tracks MAIN's durable timestamp so a replica stays in sync with main.
+  std::atomic<uint64_t> last_committed_mvcc_ts_{kTimestampInitialId};
   // Written under a UNIQUE hold on main_lock_. UNIQUE excludes all three shared modes, so any hold
   // pins both values for its life, and releasing one un-pins them: a reader that reacquires must
   // re-read. Within a transaction read what the accessor pinned instead, transaction_.storage_mode
@@ -495,9 +520,8 @@ class Storage {
 
   /// Creates a database protector for async operations
   /// @return DatabaseProtector instance for committing async transactions
-  /// @note May return nullptr once the tenant's gatekeeper has been moved out of the live set by an
-  ///       in-flight FORCE drop (i.e. after Delete_ hands it to the deferred teardown worker).
-  ///       Callers must treat a nullptr result as "tenant gone" and abort the async operation.
+  /// @note May return nullptr while the tenant is not live: not yet bound to its gatekeeper, dropped,
+  ///       suspended, or being destroyed. Callers must abort the async operation on a nullptr result.
   auto make_database_protector() const -> std::unique_ptr<DatabaseProtector> { return database_protector_factory_(); }
 
   /// Gets the database protector factory for copying to new storage instances
@@ -505,6 +529,11 @@ class Storage {
   auto get_database_protector_factory() const -> std::function<std::unique_ptr<DatabaseProtector>()> {
     return database_protector_factory_;
   }
+
+ private:
+  /// An accessor on a hold the caller already owns; it acquires nothing. Used by Accessor::BorrowHold.
+  virtual std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
+                                                 std::optional<IsolationLevel> override_isolation_level) = 0;
 };
 
 inline std::ostream &operator<<(std::ostream &os, StorageAccessType type) {
@@ -545,6 +574,10 @@ class Accessor {
   /// them before acquiring could build a transaction against a mode that has since changed.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, utils::ResourceLockGuard guard);
 
+  /// Builds a borrower on its lender's hold, read under while the lender still owns it. The most-derived
+  /// constructor takes the hold with TakeHold() as its last step.
+  Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
   Accessor &operator=(Accessor &&other) = delete;
@@ -571,6 +604,23 @@ class Accessor {
   /// twice: once by the callee, again when this accessor is destroyed. What the callee requires of
   /// the hold is the callee's to check.
   auto ReleaseGuard() -> utils::ResourceLockGuard { return std::move(guard_); }
+
+  /// Hands the hold a BorrowHold() accessor borrowed back to its lender, after ending the borrower's
+  /// transaction, which needs the hold.
+  struct ReturnHold {
+    Accessor *lender;
+    void operator()(Accessor *borrower) const;
+  };
+
+  using BorrowedAccessor = std::unique_ptr<Accessor, ReturnHold>;
+
+  /// A second accessor, with a transaction of its own, on this accessor's hold of main_lock_.
+  ///
+  /// A thread that holds main_lock_ must not take a second hold: the lock admits a waiting UNIQUE
+  /// before new shared holds, and that UNIQUE waits for the first hold, so neither ever moves.
+  /// Borrowing keeps a single hold. This accessor holds nothing until the borrowed one is destroyed,
+  /// and must not be used until then.
+  auto BorrowHold(std::optional<IsolationLevel> override_isolation_level = {}) -> BorrowedAccessor;
 
   virtual VertexAccessor CreateVertex() = 0;
 
@@ -796,8 +846,11 @@ class Accessor {
   // NOLINTNEXTLINE(google-default-arguments)
   virtual std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) = 0;
 
+  // Commits the transaction and continues in a new one. after_commit runs once the batch is committed, while
+  // what it committed (including deleted objects) is still readable.
   // NOLINTNEXTLINE(google-default-arguments)
-  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) = 0;
+  virtual std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                       std::function<void()> const &after_commit) = 0;
 
   virtual void Abort() = 0;
 
@@ -829,6 +882,10 @@ class Accessor {
   /// The storage mode this accessor's hold pins, in force for the life of that hold. Prefer it over
   /// Storage::GetStorageMode(), which holds nothing and is stale on return.
   StorageMode GetPinnedStorageMode() const noexcept;
+
+  /// True when a vertex or edge vector index exists. The index set only changes under UNIQUE access, so the
+  /// answer is fixed for the transaction's life unless this accessor is itself the UNIQUE holder.
+  bool HasVectorIndices() const;
 
   std::string id() const { return storage_->name(); }
 
@@ -1380,6 +1437,12 @@ class Accessor {
   virtual storage::ttl::TtlInfo GetTtlConfig() const = 0;
 #endif
  protected:
+  /// Ends the transaction as destruction does: aborts it if still active, then finalizes it.
+  /// Ending it again does nothing.
+  virtual void EndTransaction() = 0;
+
+  void TakeHold(LentHold hold) noexcept;
+
   Storage *storage_;
   /// One guard for all four ways to hold main_lock_. The mode is mutable state, not a property of
   /// this type: a READ_ONLY hold downgrades to READ, and ReleaseUniqueGuard() leaves nothing held.

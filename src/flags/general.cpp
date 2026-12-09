@@ -95,9 +95,14 @@ DEFINE_bool(allow_load_csv, true, "Controls whether LOAD CSV clause is allowed i
 #ifdef MG_ENTERPRISE
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_bool(fips_mode, false,
-            "Run Memgraph in FIPS 140-3 approved mode. Enterprise only. Requires the validated OpenSSL FIPS "
-            "provider to be available and restricts password hashing and TLS to FIPS-approved algorithms. "
-            "Experimental: existing users' passwords must be reset, as their hashes cannot be re-hashed.");
+            "Run Memgraph in FIPS 140-3 approved mode. Enterprise only: without a valid license, whether it started "
+            "without one or its license expired while running, an instance accepts only SHOW LICENSE INFO, SHOW "
+            "DATABASE SETTINGS and SET DATABASE SETTING 'organization.name' and 'enterprise.license' until one is set. "
+            "Requires the validated OpenSSL FIPS provider to be available and restricts password hashing and TLS to "
+            "FIPS-approved algorithms. Experimental: existing users whose passwords were hashed with bcrypt (the "
+            "default) or sha256 are locked out, because only pbkdf2-sha256 is approved and their hashes cannot be "
+            "re-hashed; reset their passwords, ideally on a non-FIPS instance started with "
+            "--password-encryption-algorithm=pbkdf2-sha256 before enabling this flag.");
 #endif
 
 // Storage flags.
@@ -135,6 +140,12 @@ DEFINE_bool(storage_snapshot_on_exit, false, "Controls whether the storage creat
 DEFINE_bool(storage_allow_recovery_failure, false,
             "If true, a database that fails to recover on startup comes up in a broken state instead of crashing the "
             "process. Broken databases reject queries until recovered via RECOVER SNAPSHOT.");
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(storage_migrate_from_on_disk, true,
+            "Controls whether a database whose data directory was written by the removed on-disk storage mode is read "
+            "into memory on startup. If false, such a database comes up empty and its on-disk files are left exactly "
+            "where they are, which is the way to start an instance whose on-disk dataset does not fit in memory.");
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_uint64(storage_items_per_batch, memgraph::storage::Config::Durability().items_per_batch,
@@ -267,6 +278,11 @@ auto memgraph::flags::ParseQueryModulesDirectory() -> std::vector<std::filesyste
 
   return query_modules_directories;
 }
+
+// NOLINTNEXTLINE (cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(query_cache_properties, true,
+            "Controls whether an operator that reads several properties of one node or relationship reads them in a "
+            "single pass instead of one lookup per property.");
 
 // NOLINTNEXTLINE (cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_string(query_callable_mappings_path, "",

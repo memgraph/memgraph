@@ -11,11 +11,18 @@
 
 #include "flags/run_time_configurable.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -23,6 +30,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 #include "croncpp.h"
 #include "flags/coord_flag_env_handler.hpp"
@@ -39,6 +47,7 @@
 #include "utils/settings.hpp"
 #include "utils/string.hpp"
 #include "utils/synchronized.hpp"
+#include "utils/temporal.hpp"
 #include "utils/timezone.hpp"
 
 namespace {
@@ -68,10 +77,23 @@ DEFINE_VALIDATED_string(log_level, "WARNING", memgraph::flags::GetLogLevelHelpSt
                         { return memgraph::flags::ValidLogLevel(value); });
 
 // Query flags
+namespace {
+// Adding a timeout this large to the current steady-clock reading must not overflow the clock's duration.
+constexpr int64_t kMaxQueryTimeoutSec = 1'000'000'000;
+static_assert(std::chrono::duration<double>(std::chrono::steady_clock::duration::max()).count() >
+              2.0 * kMaxQueryTimeoutSec);
+}  // namespace
+
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-DEFINE_double(query_execution_timeout_sec, 600,
-              "Maximum allowed query execution time. Queries exceeding this "
-              "limit will be aborted. Value of 0 means no limit.");
+DEFINE_VALIDATED_double(query_execution_timeout_sec, 600,
+                        "Maximum allowed query execution time. Queries exceeding this "
+                        "limit will be aborted. Value of 0 means no limit.",
+                        {
+                          if (std::isfinite(value) && value >= 0 && value <= kMaxQueryTimeoutSec) return true;
+                          std::cerr << "Expected --" << flagname << " to be in range [0, " << kMaxQueryTimeoutSec
+                                    << "]\n";
+                          return false;
+                        });
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_bool(hops_limit_partial_results, true,
@@ -172,6 +194,10 @@ constexpr auto kTimezoneGFlagsKey = kTimezoneSettingKey;
 
 constexpr auto kSnapshotPeriodicSettingKey = "storage.snapshot.interval";
 constexpr auto kSnapshotPeriodicGFlagsKey = "storage-snapshot-interval";
+constexpr std::string_view kCronSnapshotNeedsLicense =
+    "Defining snapshot schedule via cron expressions is an enterprise feature. Check your license status by running "
+    "SHOW LICENSE INFO.";
+constexpr std::string_view kCronSnapshotsSkipped = "Scheduled snapshots are skipped until the license is valid.";
 
 // AWS configuration
 constexpr auto kAwsRegionSettingKey = "aws.region";
@@ -220,28 +246,81 @@ memgraph::utils::Settings::ValidatorResult ValidInt64Str(std::string_view in) {
   return {};
 }
 
+memgraph::utils::Settings::ValidatorResult ValidQueryTimeoutStr(std::string_view in) {
+  const auto error = [] {
+    return std::unexpected{fmt::format("Value must be a number in range [0, {}].", kMaxQueryTimeoutSec)};
+  };
+  const std::string str{in};
+  try {
+    size_t n_processed = 0;
+    const auto value = std::stod(str, &n_processed);
+    if (n_processed != str.size() || !std::isfinite(value) || value < 0 || value > kMaxQueryTimeoutSec) {
+      return error();
+    }
+  } catch (const std::logic_error & /* invalid_argument or out_of_range */) {
+    return error();
+  }
+  return {};
+}
+
 class PeriodicObservable : public memgraph::utils::Observable<memgraph::utils::SchedulerInterval> {
  public:
   void Accept(std::shared_ptr<memgraph::utils::Observer<memgraph::utils::SchedulerInterval>> observer) override {
-    const auto periodic_locked = periodic_.ReadLock();
-    observer->Update(*periodic_locked);
+    observer->Update(Effective());
   }
 
-  void Modify(std::chrono::seconds pause) {
-    *periodic_.Lock() = memgraph::utils::SchedulerInterval(pause, std::nullopt);
-    Notify();
+  bool IsCron() const { return std::holds_alternative<std::string>(periodic_.ReadLock()->configured.period_or_cron); }
+
+  // A cron schedule is an enterprise feature: without a valid license, snapshots run on its period instead.
+  memgraph::utils::SchedulerInterval Effective() const {
+    auto const periodic = *periodic_.ReadLock();
+    return memgraph::license::global_license_checker.IsEnterpriseValidFast() ? periodic.configured : periodic.as_period;
   }
 
-  void Modify(std::string in) {
-    *periodic_.Lock() = memgraph::utils::SchedulerInterval(std::move(in));
-    Notify();
+  void Republish() { Notify(); }
+
+  void Refresh(std::shared_ptr<memgraph::utils::Observer<memgraph::utils::SchedulerInterval>> const &observer) {
+    auto const lock = std::unique_lock{mtx_};
+    Accept(observer);
   }
+
+  void Modify(std::chrono::seconds pause) { Modify(memgraph::utils::SchedulerInterval(pause, std::nullopt)); }
+
+  void Modify(std::string in) { Modify(memgraph::utils::SchedulerInterval(std::move(in))); }
 
  private:
-  memgraph::utils::Synchronized<memgraph::utils::SchedulerInterval, memgraph::utils::RWSpinLock> periodic_;
+  void Modify(memgraph::utils::SchedulerInterval interval) {
+    auto as_period = interval.AsPeriod(std::chrono::system_clock::now());
+    *periodic_.Lock() = {.configured = std::move(interval), .as_period = std::move(as_period)};
+    Notify();
+  }
+
+  struct Schedule {
+    memgraph::utils::SchedulerInterval configured;
+    memgraph::utils::SchedulerInterval as_period;
+  };
+
+  memgraph::utils::Synchronized<Schedule, memgraph::utils::RWSpinLock> periodic_;
 } snapshot_periodic_;
 
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
+
+void LogCronScheduleWithoutLicense() {
+  if (!snapshot_periodic_.IsCron() || memgraph::license::global_license_checker.IsEnterpriseValidFast()) return;
+  auto const as_period = snapshot_periodic_.Effective();
+  auto const *period = std::get_if<memgraph::utils::SchedulerInterval::PeriodStartTime>(&as_period.period_or_cron);
+  if (!period) return;  // The license became valid after the check above.
+  if (!as_period) {
+    spdlog::error("{} {}", kCronSnapshotNeedsLicense, kCronSnapshotsSkipped);
+    return;
+  }
+  spdlog::error("{} Until the license is valid, snapshots are taken every {} seconds, starting at {}.",
+                kCronSnapshotNeedsLicense,
+                std::chrono::duration_cast<std::chrono::seconds>(period->period).count(),
+                memgraph::utils::LocalDateTime{
+                    memgraph::utils::NextDue(*period->start_time, period->period, std::chrono::system_clock::now())}
+                    .ToStringWTZ());
+}
 
 auto ToLLEnum(std::string_view val) {
   const auto ll_enum = memgraph::flags::LogLevelToEnum(val);
@@ -300,7 +379,11 @@ bool ValidPeriodicSnapshot(const std::string_view def) {
   try {
     // Try to get a period in seconds
     const auto period = ValidPeriod(def);
-    return period >= 0L && period <= 7L * 24 * 3600;
+    const bool in_range = period >= 0L && period <= 7L * 24 * 3600;
+    if constexpr (FATAL) {
+      if (!in_range) LOG_FATAL("Snapshot interval must be between 0 and 604800 seconds.");
+    }
+    return in_range;
   } catch (const std::invalid_argument & /* unused */) {
     // Handled later on
     failure = true;
@@ -310,13 +393,9 @@ bool ValidPeriodicSnapshot(const std::string_view def) {
     // NOTE: Cron is an enterprise feature
     const auto cron = cron::make_cron(def);
     if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
-      constexpr std::string_view msg =
-          "Defining snapshot schedule via cron expressions is an enterprise feature. Check your license status by "
-          "running SHOW LICENSE INFO.";
-      if constexpr (FATAL) {
-        LOG_FATAL(msg);
-      }
-      spdlog::error(msg);
+      // At startup an unlicensed cron schedule is kept and runs on its period until the license is valid.
+      if constexpr (FATAL) return true;
+      spdlog::error(kCronSnapshotNeedsLicense);
       return false;
     }
     return true;
@@ -337,24 +416,31 @@ namespace memgraph::flags::run_time {
 
 // NOTE: settings needs to be stable for the duration of the program
 void Initialize(utils::Settings &settings) {
-  constexpr bool kRestore = true;  //!< run-time flag is persistent between Memgraph restarts
+  // How a setting treats the value in the data directory. A kFlagOnly or kRestoreOnce setting never survives a
+  // restart; its flag is the only durable source of a value. Older versions restored the kRestoreOnce settings, so a
+  // value they left behind is applied one last time and deleted; a kFlagOnly leftover is deleted without being
+  // applied. A kPersisted setting survives a restart, and a flag given on the command line replaces the stored value.
+  enum class Durability : uint8_t { kFlagOnly, kRestoreOnce, kPersisted };
 
   /**
    * @brief Helper function that registers a run-time flag
    *
    * @param flag - GFlag name
    * @param key - Settings key used to store the flag
-   * @param restore - true if the flag is persistent between restarts
+   * @param durability - how the setting treats the value in the data directory
    * @param post_update - user defined callback executed post flag update
    * @param validator - user defined value correctness checker
+   * @param validate_startup_value - false applies the startup value without the validator; the caller has validated it.
+   *                                 Ignored for kPersisted.
    */
   auto register_flag = [&](
                            const std::string &flag,
                            const std::string &key,
-                           bool restore,
+                           Durability durability,
                            std::function<void(const std::string &)> post_update = [](auto) {},
                            utils::Settings::Validation validator =
-                               [](std::string_view) -> utils::Settings::ValidatorResult { return {}; }) {
+                               [](std::string_view) -> utils::Settings::ValidatorResult { return {}; },
+                           bool validate_startup_value = true) {
     // Get flag info
     gflags::CommandLineFlagInfo info;
     gflags::GetCommandLineFlagInfo(flag.c_str(), &info);
@@ -364,29 +450,57 @@ void Initialize(utils::Settings &settings) {
       const auto &val = update();
       post_update(val);
     };
-    // Register setting
-    settings.RegisterSetting(key, info.default_value, callback, std::move(validator));
 
-    if (restore && info.is_default) {
-      // No input from the user, restore persistent value from settings
-      callback();
-    } else {
-      // Override with current value - user defined a new value or the run-time flag is not persistent between starts
+    if (durability == Durability::kPersisted) {
+      settings.RegisterSetting(
+          key, info.default_value, utils::Settings::Persistence::kPersisted, callback, std::move(validator));
+      if (info.is_default) {
+        // The stored value is already in the settings map; propagate it to the flag and the caches
+        callback();
+      } else {
+        settings.SetValue(key, info.current_value);
+      }
+      return;
+    }
+
+    // Register setting; a leftover from an older version is deleted from the store and handed back
+    const auto leftover = settings.RegisterSetting(
+        key, info.default_value, utils::Settings::Persistence::kRuntimeOnly, callback, std::move(validator));
+
+    // Applying through SetValue validates the leftover and runs the callback that propagates it to the flag and the
+    // caches. A flag given on the command line always wins over the leftover.
+    if (durability == Durability::kRestoreOnce && info.is_default && leftover) {
+      try {
+        settings.SetValue(key, *leftover);
+        return;
+      } catch (const utils::BasicException &e) {
+        spdlog::warn("Ignoring the stored value of setting '{}': {}", key, e.what());
+      }
+    }
+    if (validate_startup_value) {
       settings.SetValue(key, info.current_value);
+    } else {
+      settings.SetValueForce(key, info.current_value);
+      callback();
     }
   };
 
   /*
    * Register bolt server name settings
    */
-  register_flag(kServerNameGFlagsKey, kServerNameSettingKey, kRestore);
+  register_flag(kServerNameGFlagsKey, kServerNameSettingKey, Durability::kRestoreOnce);
 
   /*
    * Register query timeout
    */
-  register_flag(kQueryTxGFlagsKey, kQueryTxSettingKey, !kRestore, [&](const std::string &val) {
-    execution_timeout_sec_ = std::stod(val);  // Cache for faster reads
-  });
+  register_flag(
+      kQueryTxGFlagsKey,
+      kQueryTxSettingKey,
+      Durability::kFlagOnly,
+      [&](const std::string &val) {
+        execution_timeout_sec_ = std::stod(val);  // Cache for faster reads
+      },
+      ValidQueryTimeoutStr);
 
   /*
    * Register hops limit partial results
@@ -394,7 +508,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kHopsLimitPartialResultsGFlagsKey,
       kHopsLimitPartialResultsSettingKey,
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { hops_limit_partial_results = val == "true"; },
       ValidBoolStr);
 
@@ -404,7 +518,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kLogLevelGFlagsKey,
       kLogLevelSettingKey,
-      !kRestore,
+      Durability::kFlagOnly,
       [](const std::string &val) {
         const auto ll_enum = ToLLEnum(val);
         spdlog::set_level(ll_enum);
@@ -423,7 +537,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kLogToStderrGFlagsKey,
       kLogToStderrSettingKey,
-      !kRestore,
+      Durability::kFlagOnly,
       [](const std::string &val) {
         if (val == "true") {
           TurnOnStdErr();
@@ -439,7 +553,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kCartesianProductEnabledGFlagsKey,
       kCartesianProductEnabledSettingKey,
-      !kRestore,
+      Durability::kFlagOnly,
       [](const std::string &val) { cartesian_product_enabled_ = val == "true"; },
       ValidBoolStr);
 
@@ -449,7 +563,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kDebugQueryPlansGFlagsKey,
       kDebugQueryPlansSettingKey,
-      !kRestore,
+      Durability::kFlagOnly,
       [](const std::string &val) { debug_query_plans_ = val == "true"; },
       ValidBoolStr);
 
@@ -459,7 +573,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kStorageGcAggressiveGFlagsKey,
       kStorageGcAggressiveSettingKey,
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { storage_gc_aggressive_ = val == "true"; },
       ValidBoolStr);
 
@@ -469,7 +583,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kOmitVectorIndexPropertiesOnReturnGFlagsKey,
       kOmitVectorIndexPropertiesOnReturnSettingKey,
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { omit_vector_index_properties_on_return_ = val == "true"; },
       ValidBoolStr);
 
@@ -479,7 +593,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kTimezoneGFlagsKey,
       kTimezoneSettingKey,
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) {
         timezone_ = ::GetTimezone(val);  // Cache for faster access
         utils::SetTimezone(timezone_);   // Propagate to utils layer
@@ -511,12 +625,13 @@ void Initialize(utils::Settings &settings) {
       }
     }
 
-    // FATAL validation at startup; can't be part of the flag defintion, since we need to check for license
+    // Fatal on an invalid schedule. Not part of the flag definition, because a cron schedule also needs the license,
+    // which an unlicensed instance keeps but runs on its period until the license is valid.
     ValidPeriodicSnapshot<true>(FLAGS_storage_snapshot_interval);
     register_flag(
         kSnapshotPeriodicGFlagsKey,
         kSnapshotPeriodicSettingKey,
-        !kRestore,
+        Durability::kFlagOnly,
         [](std::string_view val) {
           try {
             const auto period = ValidPeriod(val);
@@ -534,19 +649,29 @@ void Initialize(utils::Settings &settings) {
                 "Please note that a valid license is needed in order to use cron expressions."};
           }
           return {};
-        });
+        },
+        /*validate_startup_value=*/false);
+    LogCronScheduleWithoutLicense();
+    static std::once_flag listener_registered;
+    std::call_once(listener_registered, [] {
+      license::global_license_checker.OnEnterpriseValidityChange([] {
+        if (!snapshot_periodic_.IsCron()) return;
+        LogCronScheduleWithoutLicense();
+        snapshot_periodic_.Republish();
+      });
+    });
   }
 
   // AWS Section
-  register_flag(kAwsRegionGFlagsKey, kAwsRegionSettingKey, kRestore);
-  register_flag(kAwsAccessGFlagsKey, kAwsAccessSettingKey, kRestore);
-  register_flag(kAwsSecretGFlagsKey, kAwsSecretSettingKey, kRestore);
-  register_flag(kAwsEndpointUrlGFlagsKey, kAwsEndpointUrlSettingKey, kRestore);
+  register_flag(kAwsRegionGFlagsKey, kAwsRegionSettingKey, Durability::kPersisted);
+  register_flag(kAwsAccessGFlagsKey, kAwsAccessSettingKey, Durability::kPersisted);
+  register_flag(kAwsSecretGFlagsKey, kAwsSecretSettingKey, Durability::kPersisted);
+  register_flag(kAwsEndpointUrlGFlagsKey, kAwsEndpointUrlSettingKey, Durability::kPersisted);
 
   register_flag(
       kFileDownloadConnTimeoutSecGFlagsKey,
       kFileDownloadConnTimeoutSecSettingKey,
-      kRestore,
+      Durability::kRestoreOnce,
       [](std::string_view val) {
         file_download_conn_timeout_sec_ = utils::ParseStringToUint<uint64_t>(val);  // throw exception if not ok
       },
@@ -567,7 +692,7 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kStorageAccessTimeoutSecGFlagsKey,
       kStorageAccessTimeoutSecSettingKey,
-      !kRestore,
+      Durability::kFlagOnly,
       [](std::string_view val) {
         storage_access_timeout_sec_.store(utils::ParseStringToUint<uint64_t>(val), std::memory_order_release);
       },
@@ -586,21 +711,21 @@ void Initialize(utils::Settings &settings) {
   register_flag(
       kLogMinDurationMsGFlagsKey,
       std::string{memgraph::flags::run_time::kLogMinDurationMsKey},
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { log_min_duration_ms_.store(utils::ParseInt(val), std::memory_order_release); },
       ValidInt64Str);
 
   register_flag(
       kLogFailedQueriesGFlagsKey,
       std::string{memgraph::flags::run_time::kLogFailedQueriesKey},
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { log_failed_queries_.store(val == "true", std::memory_order_release); },
       ValidBoolStr);
 
   register_flag(
       kLogQueryPlanGFlagsKey,
       std::string{memgraph::flags::run_time::kLogQueryPlanKey},
-      kRestore,
+      Durability::kRestoreOnce,
       [](const std::string &val) { log_query_plan_.store(val == "true", std::memory_order_release); },
       ValidBoolStr);
 }
@@ -678,6 +803,12 @@ void SnapshotPeriodicAttach(std::shared_ptr<utils::Observer<utils::SchedulerInte
 void SnapshotPeriodicDetach(std::shared_ptr<utils::Observer<utils::SchedulerInterval>> observer) {
   snapshot_periodic_.Detach(observer);
 }
+
+void SnapshotPeriodicRefresh(std::shared_ptr<utils::Observer<utils::SchedulerInterval>> const &observer) {
+  snapshot_periodic_.Refresh(observer);
+}
+
+auto GetEffectiveSnapshotInterval() -> utils::SchedulerInterval { return snapshot_periodic_.Effective(); }
 
 int64_t GetLogMinDurationMs() { return log_min_duration_ms_.load(std::memory_order_acquire); }
 

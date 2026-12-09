@@ -11,8 +11,10 @@
 
 #pragma once
 
+#include <atomic>
 #include <concepts>
 #include <cstdint>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -107,7 +109,14 @@ class InMemoryStorage final : public Storage {
     static void Destroy(Edge *p) noexcept;
   };
 
-  enum class CreateSnapshotError : uint8_t { ReachedMaxNumTries, AbortSnapshot, AlreadyRunning, NothingNewToWrite };
+  enum class CreateSnapshotError : uint8_t {
+    ReachedMaxNumTries,
+    AbortSnapshot,
+    AlreadyRunning,
+    NothingNewToWrite,
+    NoSpaceLeft,
+    RenameFailed
+  };
 
   static const char *CreateSnapshotErrorToString(CreateSnapshotError error) {
     switch (error) {
@@ -120,6 +129,10 @@ class InMemoryStorage final : public Storage {
         return "Another snapshot creation is already in progress";
       case NothingNewToWrite:
         return "Nothing has been written since the last snapshot";
+      case NoSpaceLeft:
+        return "Not enough disk space to write the snapshot";
+      case RenameFailed:
+        return "Couldn't rename the complete snapshot to its final name";
       default:
         return "Unknown error";
     }
@@ -171,6 +184,9 @@ class InMemoryStorage final : public Storage {
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                               utils::ResourceLockGuard guard);
 
+    /// A borrower; see Storage::Accessor::BorrowHold.
+    InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
+
     std::expected<void, ConstraintViolation> ExistenceConstraintsViolation() const;
 
     std::expected<void, ConstraintViolation> UniqueConstraintsViolation() const;
@@ -201,6 +217,10 @@ class InMemoryStorage final : public Storage {
 
     ~InMemoryAccessor() override;
 
+   protected:
+    void EndTransaction() override;
+
+   public:
     /// @throw std::bad_alloc
     VertexAccessor CreateVertex() override;
 
@@ -465,7 +485,8 @@ class InMemoryStorage final : public Storage {
     // NOLINTNEXTLINE(google-default-arguments)
     std::expected<void, StorageManipulationError> PrepareForCommitPhase(CommitArgs commit_args) override;
 
-    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args) override;
+    std::expected<void, StorageManipulationError> PeriodicCommit(CommitArgs commit_args,
+                                                                 std::function<void()> const &after_commit) override;
 
     // `on_progress` is reported per delta undone. An interrupted 2PC leaves a transaction whose abort is
     // O(deltas), and on a replica that runs inside an RPC handler whose peer is timing it.
@@ -476,14 +497,19 @@ class InMemoryStorage final : public Storage {
 
     // Flips the WAL commit-status flag from pending to committed, which only 2PC writes. Must run before
     // FinalizeWalFile seals the file, so the flag byte lands in the sealed segment. Seeks and flushes the
-    // shared WAL encoder, so it needs engine_lock_ as every other wal_file_ access does.
+    // shared WAL encoder, so the caller must hold whichever lock serialises wal_file_ access: engine_lock_,
+    // or commit_mutex_ when narrowing.
     void FinalizeWalCommitStatus();
 
     // Makes the transaction's writes visible. The caller must hold engine_lock_ for the whole body, and
     // passes its guard to say so: CheckForFastDiscardOfDeltas reads transaction_id_, which a BEGIN races.
+    // Under commit-lock-narrowing the caller must also hold commit_mutex_, so that commits publish in
+    // the order they minted.
     void PublishCommit(uint64_t durability_commit_timestamp, std::unique_lock<utils::SpinLock> const &engine_guard);
 
-    // Completes a commit, and is the second phase when the transaction runs two-phase commit.
+    // Completes a commit, and is the second phase when the transaction runs two-phase commit. A
+    // STRICT_SYNC main calls the three steps separately instead, to hold the publish back until the
+    // replicas have finalized.
     // NOTE: If there is a single instance, PrepareForCommitPhase will call this method, you shouldn't call this method
     // independently of PrepareForCommitPhase.
     void FinalizeCommitPhase(uint64_t durability_commit_timestamp,
@@ -693,6 +719,8 @@ class InMemoryStorage final : public Storage {
       // Only MAIN should be running the TTL worker, it does write operations which only MAIN should be doing
       if (repl_args.is_main) {
         storage_->ttl_.Resume();
+      } else {
+        storage_->ttl_.SetWanted(true);
       }
       transaction_.md_deltas.emplace_back(
           MetadataDelta::ttl_operation, durability::TtlOperationType::ENABLE, std::nullopt, std::nullopt, false);
@@ -825,14 +853,16 @@ class InMemoryStorage final : public Storage {
   /// contender each time and can be starved by a stream of compatible holders. A caller that needs
   /// to be preferred while it retries holds a UniquePendingScope or ReadOnlyPendingScope across the
   /// whole loop.
-  ///
-  /// InMemoryStorage's alone: DiskStorage has no probe rather than one that always fails, so a
-  /// caller polling it would spin instead of learning that it should just block.
   std::unique_ptr<Accessor> TryAccess(StorageAccessType rw_type,
                                       std::optional<IsolationLevel> override_isolation_level = {});
 
   void FreeMemory(utils::ResourceLockGuard main_guard, bool periodic) override;
 
+ private:
+  std::unique_ptr<Accessor> AccessOnHold(LentHold hold,
+                                         std::optional<IsolationLevel> override_isolation_level) override;
+
+ public:
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
   utils::FileRetainer::FileLockerAccessor::ret_type LockPath();
   utils::FileRetainer::FileLockerAccessor::ret_type UnlockPath();
@@ -870,6 +900,9 @@ class InMemoryStorage final : public Storage {
   void CreateSnapshotHandler(
       std::function<std::expected<void, InMemoryStorage::CreateSnapshotError>(std::string_view)> cb);
 
+  // The schedule in effect can change while the storage is built, after its configuration was copied.
+  void RefreshSnapshotSchedule();
+
   Transaction CreateTransaction(IsolationLevel isolation_level, StorageMode storage_mode) override;
 
   void SetStorageMode(StorageMode storage_mode);
@@ -906,10 +939,26 @@ class InMemoryStorage final : public Storage {
 
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
+  // The highest fully-published commit timestamp; under the experiment this is what a snapshot
+  // isolation reader freezes as its own boundary at BEGIN.
+  [[nodiscard]] uint64_t LastCommittedMvccTimestamp() const {
+    return last_committed_mvcc_ts_.load(std::memory_order_acquire);
+  }
+
+  // Engaged only under commit-lock-narrowing. Lock order: see Storage::commit_mutex_ (before engine_lock_).
+  [[nodiscard]] std::optional<std::unique_lock<std::mutex>> LockCommitMutexIfNarrowing() const {
+    if (!config_.experimental_commit_lock_narrowing) return std::nullopt;
+    return std::unique_lock{commit_mutex_};
+  }
+
  private:
   /// @throw std::system_error
   /// @throw std::bad_alloc
   void CollectGarbage(utils::ResourceLockGuard main_guard, bool periodic);
+
+  // Single-threaded recovery/Clear only: keeps the read-snapshot watermark (everything below
+  // timestamp_ is published) in step with timestamp_.
+  void SetTimestampQuiescent(uint64_t next_timestamp);
 
   // Objects leave storage only through these, and only from a collection pass. An index entry
   // holds a raw pointer that nothing keeps alive, so an object may be retired only once that same
@@ -1138,6 +1187,17 @@ class InMemoryStorage final : public Storage {
   std::atomic<bool> gc_full_scan_vertices_delete_ = false;
   std::atomic<bool> gc_full_scan_edges_delete_ = false;
 
+  // EXPERIMENTAL (commit-lock-narrowing). A commit C mints commit_ts and publishes at end_ts = timestamp_;
+  // commit_mutex_ serializes committers, so every id in (commit_ts, end_ts) began in that window (start above C,
+  // snapshot below it). Only windows with such a txn are recorded (FIFO, disjoint); GC holds its horizon at commit_ts
+  // while one is live. Guarded by engine_lock_ (Clear(): main_lock_ UNIQUE).
+  struct CommitWindow {
+    uint64_t commit_ts;
+    uint64_t end_ts;
+  };
+
+  std::deque<CommitWindow> commit_windows_;
+
   free_mem_fn free_memory_func_;
 
   // Moved the create snapshot to a user defined handler so we can remove the global replication state from the storage
@@ -1166,17 +1226,19 @@ class InMemoryStorage final : public Storage {
   struct SchemaUpdateData {
     LocalSchemaTracking schema_diff;
     SchemaInfoPostProcess post_process;
-    uint64_t start_ts;
+    // Exclusive bound for deferred delta reconstruction (Transaction::SchemaReconstructionBound), captured at
+    // commit so ProcessTransaction rebuilds the pre-state the committing transaction saw.
+    uint64_t snapshot_bound;
     // The local mint, which is what identifies this transaction's own deltas. Not the durable
     // timestamp, for the reason GetState gives.
     uint64_t local_commit_ts;
     bool property_on_edges;
 
-    SchemaUpdateData(LocalSchemaTracking diff, SchemaInfoPostProcess post_proc, uint64_t start, uint64_t local_commit,
+    SchemaUpdateData(LocalSchemaTracking diff, SchemaInfoPostProcess post_proc, uint64_t bound, uint64_t local_commit,
                      bool prop_on_edges)
         : schema_diff(std::move(diff)),
           post_process(std::move(post_proc)),
-          start_ts(start),
+          snapshot_bound(bound),
           local_commit_ts(local_commit),
           property_on_edges(prop_on_edges) {}
   };

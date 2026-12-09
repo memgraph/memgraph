@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "query/interpret/awesome_memgraph_functions.hpp"
+#include "query/interpret/property_as_value.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -45,10 +46,29 @@
 #include "utils/temporal.hpp"
 #include "utils/uuid.hpp"
 
-#include "absl/container/flat_hash_map.h"
+#include <boost/unordered/unordered_flat_map.hpp>
 
 namespace memgraph::query {
 namespace {
+
+/// How a function's reads of a record's properties are to hand their values back.
+PropertyValueContext ValueContextOf(const FunctionContext &ctx) {
+  return PropertyValueContext{
+      .view = ctx.view, .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), .memory = ctx.memory};
+}
+
+/// As with an evaluator, a function knows the answer its reads were given only while running, so it
+/// picks which rule to use for each value it hands back.
+template <class TRecordAccessor, class TPropertyValue>
+TypedValue PropertyAsValueFor(const FunctionContext &ctx, TPropertyValue &&raw, TRecordAccessor const &record,
+                              storage::PropertyId property, PropertyValueContext const &value_context) {
+  if (ctx.compact_property_values) {
+    return PropertyAsValue<storage::EmbeddingRead::Reference>(
+        std::forward<TPropertyValue>(raw), record, property, value_context);
+  }
+  return PropertyAsValue<storage::EmbeddingRead::Value>(
+      std::forward<TPropertyValue>(raw), record, property, value_context);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // eDSL using template magic for describing a type of an awesome memgraph
@@ -464,7 +484,9 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
   auto *dba = ctx.db_accessor;
   auto get_properties = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TMap properties(ctx.memory);
-    auto maybe_props = record_accessor.Properties(ctx.view);
+    // Compact values leave an embedding a reference, so a map the query keeps holds no coordinates.
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -477,12 +499,12 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
           throw QueryRuntimeException("Unexpected error when getting properties.");
       }
     }
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &property : *maybe_props) {
       auto key = TypedValue::TString(dba->PropertyToName(property.first), ctx.memory);
       if (is_allowed(property.first)) {
-        auto typed_value =
-            TypedValue(property.second, ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), ctx.memory);
-        properties.emplace(std::move(key), std::move(typed_value));
+        properties.emplace(std::move(key),
+                           PropertyAsValueFor(ctx, property.second, record_accessor, property.first, value_context));
       } else {
         properties.emplace(std::move(key), TypedValue(ctx.memory));
       }
@@ -539,6 +561,9 @@ TypedValue Size(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   if (value.IsNull()) {
     return TypedValue(ctx.memory);
   } else if (value.IsList()) {
+    if (value.IsVectorRef()) {
+      return TypedValue(static_cast<int64_t>(value.ReadVectorRef().size()), ctx.memory);
+    }
     return TypedValue(static_cast<int64_t>(value.ValueList().size()), ctx.memory);
   } else if (value.IsString()) {
     return TypedValue(static_cast<int64_t>(utils::CountUtf8CodePoints(value.ValueString())), ctx.memory);
@@ -625,6 +650,8 @@ TypedValue IsEmpty(const TypedValue *args, int64_t nargs, const FunctionContext 
     using enum TypedValue::Type;
     case List:
       return TypedValue(arg.UnsafeValueList().empty(), ctx.memory);
+    case VectorRef:
+      return TypedValue(arg.ReadVectorRef().empty(), ctx.memory);
     case Map:
       return TypedValue(arg.UnsafeValueMap().empty(), ctx.memory);
     case String:
@@ -891,6 +918,7 @@ TypedValue ValueType(const TypedValue *args, int64_t nargs, const FunctionContex
     case TypedValue::Type::String:
       return TypedValue("STRING", ctx.memory);
     case TypedValue::Type::List:
+    case TypedValue::Type::VectorRef:  // a lazy embedding is semantically a list of floats
       return TypedValue("LIST", ctx.memory);
     case TypedValue::Type::Map:
       return TypedValue("MAP", ctx.memory);
@@ -934,7 +962,8 @@ TypedValue Keys(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   auto *dba = ctx.db_accessor;
   auto get_keys = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector keys(ctx.memory);
-    auto maybe_props = record_accessor.Properties(ctx.view);
+    // Only the property names are read below, so a value left as a reference is never looked at.
+    auto maybe_props = record_accessor.PropertiesCompact(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -1004,7 +1033,9 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
 
   auto get_values = [&](const auto &record_accessor, auto const &is_allowed) {
     TypedValue::TVector values(ctx.memory);
-    auto maybe_props = record_accessor.Properties(ctx.view);
+    // Like properties(n): compact values leave an embedding a reference.
+    auto maybe_props = ctx.compact_property_values ? record_accessor.PropertiesCompact(ctx.view)
+                                                   : record_accessor.Properties(ctx.view);
     if (!maybe_props) {
       switch (maybe_props.error()) {
         case storage::Error::DELETED_OBJECT:
@@ -1017,10 +1048,9 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
           throw QueryRuntimeException("Unexpected error when getting keys.");
       }
     }
+    const auto value_context = ValueContextOf(ctx);
     for (const auto &[key, value] : *maybe_props) {
-      if (is_allowed(key)) {
-        values.emplace_back(TypedValue(value, ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
-      }
+      if (is_allowed(key)) values.emplace_back(PropertyAsValueFor(ctx, value, record_accessor, key, value_context));
     }
     return TypedValue(std::move(values));
   };
@@ -1441,6 +1471,7 @@ std::optional<TypedValue> TryToString(const TypedValue &arg, const FunctionConte
     }
 
     case List:
+    case VectorRef:
     case Map:
     case Vertex:
     case Edge:
@@ -1553,6 +1584,11 @@ TypedValue Trim(const TypedValue *args, int64_t nargs, const FunctionContext &ct
 }
 
 TypedValue Reverse(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
+  FType<Or<Null, String, List>>("reverse", args, nargs);
+  if (args[0].IsList()) {
+    const auto &list = args[0].ValueList();
+    return TypedValue(TypedValue::TVector(list.rbegin(), list.rend(), ctx.memory));
+  }
   return CallStringFunction(args, nargs, ctx.memory, "reverse", [&](const auto &str) {
     TypedValue::TString res(ctx.memory);
     utils::ReverseUtf8(&res, str);
@@ -2166,123 +2202,126 @@ TypedValue Description(const TypedValue *args, int64_t nargs, const FunctionCont
   return TypedValue(TypedValue::TString(*desc, ctx.memory));
 }
 
-auto const builtin_functions = absl::flat_hash_map<std::string, func_info>{
-    // Predicate functions
-    {"ISEMPTY", func_info{.func_ = IsEmpty, .is_pure_ = true}},
+auto BuiltinFunctions() -> boost::unordered_flat_map<std::string, func_info> const & {
+  static auto const instance = boost::unordered_flat_map<std::string, func_info>{
+      // Predicate functions
+      {"ISEMPTY", func_info{.func_ = IsEmpty, .is_pure_ = true}},
 
-    // Reads mutable catalog state (server-side descriptions) -> not cacheable.
-    {"DESCRIPTION", func_info{.func_ = Description, .is_pure_ = false}},
+      // Reads mutable catalog state (server-side descriptions) -> not cacheable.
+      {"DESCRIPTION", func_info{.func_ = Description, .is_pure_ = false}},
 
-    // Scalar functions
-    {"DEGREE", func_info{.func_ = Degree, .is_pure_ = true}},
-    {"INDEGREE", func_info{.func_ = InDegree, .is_pure_ = true}},
-    {"OUTDEGREE", func_info{.func_ = OutDegree, .is_pure_ = true}},
-    {"ENDNODE", func_info{.func_ = EndNode, .is_pure_ = true}},
-    {"HEAD", func_info{.func_ = Head, .is_pure_ = true}},
-    {kId, func_info{.func_ = Id, .is_pure_ = true}},
-    {kElementId, func_info{.func_ = ElementId, .is_pure_ = true}},
-    {"LAST", func_info{.func_ = Last, .is_pure_ = true}},
-    {"NULLIF", func_info{.func_ = NullIf, .is_pure_ = true}},
-    {"PROPERTIES", func_info{.func_ = Properties, .is_pure_ = true}},
-    {"RANDOMUUID", func_info{.func_ = RandomUuid, .is_pure_ = false}},
-    {"SIZE", func_info{.func_ = Size, .is_pure_ = true}},
-    {"LENGTH", func_info{.func_ = Size, .is_pure_ = true}},
-    {"PROPERTYSIZE", func_info{.func_ = PropertySize, .is_pure_ = true}},
-    {"STARTNODE", func_info{.func_ = StartNode, .is_pure_ = true}},
-    {"TIMESTAMP", func_info{.func_ = Timestamp, .is_pure_ = false}},
-    {"TOBOOLEAN", func_info{.func_ = ToBoolean, .is_pure_ = true}},
-    {"TOFLOAT", func_info{.func_ = ToFloat, .is_pure_ = true}},
-    {"TOINTEGER", func_info{.func_ = ToInteger, .is_pure_ = true}},
-    {"TOBOOLEANORNULL", func_info{.func_ = ToBooleanOrNull, .is_pure_ = true}},
-    {"TOFLOATORNULL", func_info{.func_ = ToFloatOrNull, .is_pure_ = true}},
-    {"TOINTEGERORNULL", func_info{.func_ = ToIntegerOrNull, .is_pure_ = true}},
-    {"TOBOOLEANLIST", func_info{.func_ = ToBooleanList, .is_pure_ = true}},
-    {"TOFLOATLIST", func_info{.func_ = ToFloatList, .is_pure_ = true}},
-    {"TOINTEGERLIST", func_info{.func_ = ToIntegerList, .is_pure_ = true}},
-    {"TYPE", func_info{.func_ = Type, .is_pure_ = true}},
-    {"VALUETYPE", func_info{.func_ = ValueType, .is_pure_ = true}},
+      // Scalar functions
+      {"DEGREE", func_info{.func_ = Degree, .is_pure_ = true}},
+      {"INDEGREE", func_info{.func_ = InDegree, .is_pure_ = true}},
+      {"OUTDEGREE", func_info{.func_ = OutDegree, .is_pure_ = true}},
+      {"ENDNODE", func_info{.func_ = EndNode, .is_pure_ = true}},
+      {"HEAD", func_info{.func_ = Head, .is_pure_ = true}},
+      {kId, func_info{.func_ = Id, .is_pure_ = true}},
+      {kElementId, func_info{.func_ = ElementId, .is_pure_ = true}},
+      {"LAST", func_info{.func_ = Last, .is_pure_ = true}},
+      {"NULLIF", func_info{.func_ = NullIf, .is_pure_ = true}},
+      {"PROPERTIES", func_info{.func_ = Properties, .is_pure_ = true}},
+      {"RANDOMUUID", func_info{.func_ = RandomUuid, .is_pure_ = false}},
+      {"SIZE", func_info{.func_ = Size, .is_pure_ = true}},
+      {"LENGTH", func_info{.func_ = Size, .is_pure_ = true}},
+      {"PROPERTYSIZE", func_info{.func_ = PropertySize, .is_pure_ = true}},
+      {"STARTNODE", func_info{.func_ = StartNode, .is_pure_ = true}},
+      {"TIMESTAMP", func_info{.func_ = Timestamp, .is_pure_ = false}},
+      {"TOBOOLEAN", func_info{.func_ = ToBoolean, .is_pure_ = true}},
+      {"TOFLOAT", func_info{.func_ = ToFloat, .is_pure_ = true}},
+      {"TOINTEGER", func_info{.func_ = ToInteger, .is_pure_ = true}},
+      {"TOBOOLEANORNULL", func_info{.func_ = ToBooleanOrNull, .is_pure_ = true}},
+      {"TOFLOATORNULL", func_info{.func_ = ToFloatOrNull, .is_pure_ = true}},
+      {"TOINTEGERORNULL", func_info{.func_ = ToIntegerOrNull, .is_pure_ = true}},
+      {"TOBOOLEANLIST", func_info{.func_ = ToBooleanList, .is_pure_ = true}},
+      {"TOFLOATLIST", func_info{.func_ = ToFloatList, .is_pure_ = true}},
+      {"TOINTEGERLIST", func_info{.func_ = ToIntegerList, .is_pure_ = true}},
+      {"TYPE", func_info{.func_ = Type, .is_pure_ = true}},
+      {"VALUETYPE", func_info{.func_ = ValueType, .is_pure_ = true}},
 
-    // List, map functions
-    {"KEYS", func_info{.func_ = Keys, .is_pure_ = true}},
-    {"LABELS", func_info{.func_ = Labels, .is_pure_ = true}},
-    {"NODES", func_info{.func_ = Nodes, .is_pure_ = true}},
-    {"RANGE", func_info{.func_ = Range, .is_pure_ = true}},
-    {"RELATIONSHIPS", func_info{.func_ = Relationships, .is_pure_ = true}},
-    {"TAIL", func_info{.func_ = Tail, .is_pure_ = true}},
-    {"TOSET", func_info{.func_ = ToSet, .is_pure_ = true}},
-    {"UNIFORMSAMPLE", func_info{.func_ = UniformSample, .is_pure_ = false}},
-    {"VALUES", func_info{.func_ = Values, .is_pure_ = true}},
+      // List, map functions
+      {"KEYS", func_info{.func_ = Keys, .is_pure_ = true}},
+      {"LABELS", func_info{.func_ = Labels, .is_pure_ = true}},
+      {"NODES", func_info{.func_ = Nodes, .is_pure_ = true}},
+      {"RANGE", func_info{.func_ = Range, .is_pure_ = true}},
+      {"RELATIONSHIPS", func_info{.func_ = Relationships, .is_pure_ = true}},
+      {"TAIL", func_info{.func_ = Tail, .is_pure_ = true}},
+      {"TOSET", func_info{.func_ = ToSet, .is_pure_ = true}},
+      {"UNIFORMSAMPLE", func_info{.func_ = UniformSample, .is_pure_ = false}},
+      {"VALUES", func_info{.func_ = Values, .is_pure_ = true}},
 
-    // Mathematical functions - numeric
-    {"ABS", func_info{.func_ = Abs, .is_pure_ = true}},
-    {"CEIL", func_info{.func_ = Ceil, .is_pure_ = true}},
-    {"FLOOR", func_info{.func_ = Floor, .is_pure_ = true}},
-    {"RAND", func_info{.func_ = Rand, .is_pure_ = false}},
-    {"ROUND", func_info{.func_ = Round, .is_pure_ = true}},
-    {"SIGN", func_info{.func_ = Sign, .is_pure_ = true}},
+      // Mathematical functions - numeric
+      {"ABS", func_info{.func_ = Abs, .is_pure_ = true}},
+      {"CEIL", func_info{.func_ = Ceil, .is_pure_ = true}},
+      {"FLOOR", func_info{.func_ = Floor, .is_pure_ = true}},
+      {"RAND", func_info{.func_ = Rand, .is_pure_ = false}},
+      {"ROUND", func_info{.func_ = Round, .is_pure_ = true}},
+      {"SIGN", func_info{.func_ = Sign, .is_pure_ = true}},
 
-    // Mathematical functions - logarithmic
-    {"E", func_info{.func_ = E, .is_pure_ = true}},
-    {"EXP", func_info{.func_ = Exp, .is_pure_ = true}},
-    {"LOG", func_info{.func_ = Log, .is_pure_ = true}},
-    {"LOG10", func_info{.func_ = Log10, .is_pure_ = true}},
-    {"SQRT", func_info{.func_ = Sqrt, .is_pure_ = true}},
+      // Mathematical functions - logarithmic
+      {"E", func_info{.func_ = E, .is_pure_ = true}},
+      {"EXP", func_info{.func_ = Exp, .is_pure_ = true}},
+      {"LOG", func_info{.func_ = Log, .is_pure_ = true}},
+      {"LOG10", func_info{.func_ = Log10, .is_pure_ = true}},
+      {"SQRT", func_info{.func_ = Sqrt, .is_pure_ = true}},
 
-    // Mathematical functions - trigonometric
-    {"ACOS", func_info{.func_ = Acos, .is_pure_ = true}},
-    {"ASIN", func_info{.func_ = Asin, .is_pure_ = true}},
-    {"ATAN", func_info{.func_ = Atan, .is_pure_ = true}},
-    {"ATAN2", func_info{.func_ = Atan2, .is_pure_ = true}},
-    {"COS", func_info{.func_ = Cos, .is_pure_ = true}},
-    {"PI", func_info{.func_ = Pi, .is_pure_ = true}},
-    {"SIN", func_info{.func_ = Sin, .is_pure_ = true}},
-    {"TAN", func_info{.func_ = Tan, .is_pure_ = true}},
+      // Mathematical functions - trigonometric
+      {"ACOS", func_info{.func_ = Acos, .is_pure_ = true}},
+      {"ASIN", func_info{.func_ = Asin, .is_pure_ = true}},
+      {"ATAN", func_info{.func_ = Atan, .is_pure_ = true}},
+      {"ATAN2", func_info{.func_ = Atan2, .is_pure_ = true}},
+      {"COS", func_info{.func_ = Cos, .is_pure_ = true}},
+      {"PI", func_info{.func_ = Pi, .is_pure_ = true}},
+      {"SIN", func_info{.func_ = Sin, .is_pure_ = true}},
+      {"TAN", func_info{.func_ = Tan, .is_pure_ = true}},
 
-    // String functions
-    {kContains, func_info{.func_ = Contains, .is_pure_ = true}},
-    {kEndsWith, func_info{.func_ = EndsWith, .is_pure_ = true}},
-    {"LEFT", func_info{.func_ = Left, .is_pure_ = true}},
-    {"LTRIM", func_info{.func_ = LTrim, .is_pure_ = true}},
-    {"REPLACE", func_info{.func_ = Replace, .is_pure_ = true}},
-    {"REVERSE", func_info{.func_ = Reverse, .is_pure_ = true}},
-    {"RIGHT", func_info{.func_ = Right, .is_pure_ = true}},
-    {"RTRIM", func_info{.func_ = RTrim, .is_pure_ = true}},
-    {"SPLIT", func_info{.func_ = Split, .is_pure_ = true}},
-    {kStartsWith, func_info{.func_ = StartsWith, .is_pure_ = true}},
-    {"SUBSTRING", func_info{.func_ = Substring, .is_pure_ = true}},
-    {"TOLOWER", func_info{.func_ = ToLower, .is_pure_ = true}},
-    {"TOSTRING", func_info{.func_ = ToString, .is_pure_ = true}},
-    {"TOSTRINGORNULL", func_info{.func_ = ToStringOrNull, .is_pure_ = true}},
-    {"TOSTRINGLIST", func_info{.func_ = ToStringList, .is_pure_ = true}},
-    {"TOUPPER", func_info{.func_ = ToUpper, .is_pure_ = true}},
-    {"TRIM", func_info{.func_ = Trim, .is_pure_ = true}},
+      // String functions
+      {kContains, func_info{.func_ = Contains, .is_pure_ = true}},
+      {kEndsWith, func_info{.func_ = EndsWith, .is_pure_ = true}},
+      {"LEFT", func_info{.func_ = Left, .is_pure_ = true}},
+      {"LTRIM", func_info{.func_ = LTrim, .is_pure_ = true}},
+      {"REPLACE", func_info{.func_ = Replace, .is_pure_ = true}},
+      {"REVERSE", func_info{.func_ = Reverse, .is_pure_ = true}},
+      {"RIGHT", func_info{.func_ = Right, .is_pure_ = true}},
+      {"RTRIM", func_info{.func_ = RTrim, .is_pure_ = true}},
+      {"SPLIT", func_info{.func_ = Split, .is_pure_ = true}},
+      {kStartsWith, func_info{.func_ = StartsWith, .is_pure_ = true}},
+      {"SUBSTRING", func_info{.func_ = Substring, .is_pure_ = true}},
+      {"TOLOWER", func_info{.func_ = ToLower, .is_pure_ = true}},
+      {"TOSTRING", func_info{.func_ = ToString, .is_pure_ = true}},
+      {"TOSTRINGORNULL", func_info{.func_ = ToStringOrNull, .is_pure_ = true}},
+      {"TOSTRINGLIST", func_info{.func_ = ToStringList, .is_pure_ = true}},
+      {"TOUPPER", func_info{.func_ = ToUpper, .is_pure_ = true}},
+      {"TRIM", func_info{.func_ = Trim, .is_pure_ = true}},
 
-    // Memgraph specific functions
-    {"ASSERT", func_info{.func_ = Assert, .is_pure_ = false}},
-    {"COUNTER", func_info{.func_ = Counter, .is_pure_ = false}},
-    {"TOBYTESTRING", func_info{.func_ = ToByteString, .is_pure_ = true}},
-    {"FROMBYTESTRING", func_info{.func_ = FromByteString, .is_pure_ = true}},
-    {"DATE", func_info{.func_ = Date, .is_pure_ = false}},
-    {"LOCALTIME", func_info{.func_ = LocalTime, .is_pure_ = false}},
-    {"LOCALDATETIME", func_info{.func_ = LocalDateTime, .is_pure_ = false}},
-    {"DATETIME", func_info{.func_ = DateTime, .is_pure_ = false}},
-    {"DURATION", func_info{.func_ = Duration, .is_pure_ = true}},
+      // Memgraph specific functions
+      {"ASSERT", func_info{.func_ = Assert, .is_pure_ = false}},
+      {"COUNTER", func_info{.func_ = Counter, .is_pure_ = false}},
+      {"TOBYTESTRING", func_info{.func_ = ToByteString, .is_pure_ = true}},
+      {"FROMBYTESTRING", func_info{.func_ = FromByteString, .is_pure_ = true}},
+      {"DATE", func_info{.func_ = Date, .is_pure_ = false}},
+      {"LOCALTIME", func_info{.func_ = LocalTime, .is_pure_ = false}},
+      {"LOCALDATETIME", func_info{.func_ = LocalDateTime, .is_pure_ = false}},
+      {"DATETIME", func_info{.func_ = DateTime, .is_pure_ = false}},
+      {"DURATION", func_info{.func_ = Duration, .is_pure_ = true}},
 
-    // Functions for enum types
-    {"TOENUM", func_info{.func_ = ToEnum, .is_pure_ = true}},
+      // Functions for enum types
+      {"TOENUM", func_info{.func_ = ToEnum, .is_pure_ = true}},
 
-    // Functions for point types
-    {"POINT", func_info{.func_ = Point, .is_pure_ = true}},
-    {"POINT.DISTANCE", func_info{.func_ = Distance, .is_pure_ = true}},
-    {"POINT.WITHINBBOX", func_info{.func_ = WithinBBox, .is_pure_ = true}},
+      // Functions for point types
+      {"POINT", func_info{.func_ = Point, .is_pure_ = true}},
+      {"POINT.DISTANCE", func_info{.func_ = Distance, .is_pure_ = true}},
+      {"POINT.WITHINBBOX", func_info{.func_ = WithinBBox, .is_pure_ = true}},
 
-    // Functions for internal objects
-    {"GETHOPSCOUNTER", func_info{.func_ = GetHopsCounter, .is_pure_ = false}},
+      // Functions for internal objects
+      {"GETHOPSCOUNTER", func_info{.func_ = GetHopsCounter, .is_pure_ = false}},
 
-    // User and role functions
-    {"USERNAME", func_info{.func_ = Username, .is_pure_ = false}},
-    {"ROLES", func_info{.func_ = Roles, .is_pure_ = false}},
-};
+      // User and role functions
+      {"USERNAME", func_info{.func_ = Username, .is_pure_ = false}},
+      {"ROLES", func_info{.func_ = Roles, .is_pure_ = false}},
+  };
+  return instance;
+}
 
 auto UserFunction(const mgp_func &func, const std::string &fully_qualified_name) -> func_impl {
   return [func, fully_qualified_name](const TypedValue *args, int64_t nargs, const FunctionContext &ctx) -> TypedValue {
@@ -2336,8 +2375,8 @@ auto ReservedBuiltInModuleNames() -> ::memgraph::utils::CaseInsensitiveSet const
 auto NameToFunction(const std::string &function_name) -> std::variant<std::monostate, func_impl, user_func> {
   // First lookup for built-in functions
   auto upper_case = utils::ToUpperCase(function_name);
-  auto buildin_it = std::as_const(builtin_functions).find(upper_case);
-  if (buildin_it != builtin_functions.cend()) {
+  auto buildin_it = BuiltinFunctions().find(upper_case);
+  if (buildin_it != BuiltinFunctions().cend()) {
     return buildin_it->second.func_;
   }
 
@@ -2373,9 +2412,9 @@ auto ResolveUserFunctions(const std::vector<std::string> &names) -> std::shared_
 bool IsFunctionPure(std::string_view function_name) {
   // Lookup in builtin functions
   auto upper_case = utils::ToUpperCase(function_name);
-  auto buildin_it = std::as_const(builtin_functions).find(upper_case);
+  auto buildin_it = BuiltinFunctions().find(upper_case);
 
-  if (buildin_it != builtin_functions.cend()) {
+  if (buildin_it != BuiltinFunctions().cend()) {
     // Found a builtin function, return its purity status
     return buildin_it->second.is_pure_;
   }

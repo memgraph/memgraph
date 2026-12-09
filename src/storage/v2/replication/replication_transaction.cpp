@@ -41,7 +41,6 @@ auto StartTxnErrorToReason(StartTxnReplicationError const &error) -> ReplicaFail
   return std::visit(utils::Overloaded{
                         [](FailedToConnectErr const &) { return ReplicaFailureReason::NOT_IN_SYNC; },
                         [](ReplicaNotInSyncErr const &) { return ReplicaFailureReason::NOT_IN_SYNC; },
-                        [](FailedToGetAsyncRpcLock const &) { return ReplicaFailureReason::FAILED_TO_GET_LOCK; },
                         [](GenericRpcError const &) { return ReplicaFailureReason::RPC_ERROR; },
                         [](ReplicaDivergedErr const &) { return ReplicaFailureReason::DIVERGED; },
                     },
@@ -49,20 +48,14 @@ auto StartTxnErrorToReason(StartTxnReplicationError const &error) -> ReplicaFail
 }
 }  // namespace
 
-// For all replicas, we append transaction end
-// When handling STRICT_SYNC replica, we send deltas as part of the 1st phase of the 2PC protocol and wait for the
-// response.
-// When handling some other type of replica, it is checked whether there is another STRICT_SYNC replica. There are 2
-// possible cluster combinations: STRICT_SYNC and ASYNC or SYNC and ASYNC. If there are no STRICT_SYNC replicas in the
-// cluster, we send all deltas and commit immediately on replicas.
-auto TransactionReplication::ShipDeltas(uint64_t durability_commit_timestamp, CommitArgs const &commit_args) -> bool {
+// Waits for every fused task and records its result. A replica without a task already failed to start this
+// transaction, which the constructor recorded. ASYNC replicas are caught up later from durability files.
+auto TransactionReplication::CollectShipResults(CommitArgs const &commit_args) -> bool {
   if (locked_clients->empty()) return true;
 
   MG_ASSERT(commit_args.replication_allowed(),
             "Any clients assumes we are MAIN, we should have gatekeeper_access_wrapper so we can correctly "
             "handle ASYNC tasks");
-
-  auto const &db_acc = commit_args.database_protector();
 
   auto const record_failure = [&](ReplicationStorageClient const *client, ShipResult const &finalized) {
     if (finalized.has_value()) {
@@ -89,34 +82,13 @@ auto TransactionReplication::ShipDeltas(uint64_t durability_commit_timestamp, Co
     }
   };
 
-  // A streamless replica got no fused task; its bookkeeping is quick and RPC-free, so run it inline.
-  // Queueing it would make the commit thread await this replica's worker, whose queue may hold a task
-  // that blocks on the engine_lock_ this thread holds — a deadlock.
-  for (auto &&[client, replica_stream] : ranges::views::zip(*locked_clients, streams)) {
-    if (replica_stream) {
-      continue;
-    }
-    auto *raw_client = client.get();
-    if (raw_client->Mode() == replication_coordination_glue::ReplicationMode::ASYNC) {
-      // Even if it fails, we don't care, it's ASYNC
-      // NOLINTNEXTLINE(bugprone-unused-return-value)
-      ShipOne(raw_client, replica_stream, durability_commit_timestamp, db_acc);
-      continue;
-    }
-    record_failure(raw_client, ShipOne(raw_client, replica_stream, durability_commit_timestamp, db_acc));
-  }
-
   // Collect every fused task before rethrowing anything: an abandoned task keeps running against this
   // frame's db_acc, streams and this. record_failure allocates, so it stays inside the try: a
   // bad_alloc from it must not exit the loop before the drain finished.
   std::exception_ptr first_error;
   for (auto &[client, ship_result] : ship_futures_) {
     try {
-      auto const finalized = ship_result.get();
-      // Even if it failed, we don't care, it's ASYNC
-      if (client->Mode() != replication_coordination_glue::ReplicationMode::ASYNC) {
-        record_failure(client, finalized);
-      }
+      record_failure(client, ship_result.get());
     } catch (...) {
       if (!first_error) {
         first_error = std::current_exception();
@@ -153,18 +125,14 @@ auto TransactionReplication::ShipOne(ReplicationStorageClient *raw_client, std::
   // If there are no STRICT_SYNC replicas, shipping deltas means finalizing the transaction
   // RPC stream gets destroyed => RPC lock released.
   if (!ShouldRunTwoPC()) {
-    return raw_client->FinalizeTransactionReplication(
-        db_acc, std::move(replica_stream), durability_commit_timestamp, commit_num_committed_txns_);
+    return raw_client->FinalizeTransactionReplication(db_acc, std::move(replica_stream));
   }
-  // SYNC replica cannot be part of 2PC; an ASYNC replica in 2PC finalizes with the 2nd-phase decision.
+  // SYNC replica cannot be part of 2PC.
   return {};
 }
 
-// RPC locks will get released at the end of this function for all STRICT_SYNC and ASYNC replicas
-// We shouldn't execute this code for SYNC replicas, this is only executed if these replicas are part of STRICT_SYNC
-// cluster
+// Finalize the second phase for STRICT_SYNC replicas. SYNC has already finalized, and ASYNC has no transaction stream.
 auto TransactionReplication::FinalizeTransaction(bool const decision, utils::UUID const &storage_uuid,
-                                                 DatabaseProtector const &protector,
                                                  uint64_t const durability_commit_timestamp) -> bool {
   std::vector<std::pair<ReplicationStorageClient *, std::future<bool>>> decisions;
   // Reserve first: an emplace_back that throws after its task was enqueued would orphan a running
@@ -204,22 +172,12 @@ auto TransactionReplication::FinalizeTransaction(bool const decision, utils::UUI
                                  return false;
                                }
                              }));
-    } else if (client->Mode() == replication_coordination_glue::ReplicationMode::ASYNC) {
-      if (decision) {
-        // NOLINTNEXTLINE(bugprone-unused-return-value)
-        client->FinalizeTransactionReplication(
-            protector, std::move(replica_stream), durability_commit_timestamp, commit_num_committed_txns_);
-      } else if (replica_stream) {
-        // Reconnect needed because we optimistically prepared PrepareCommitReq message already.
-        // We should only do this if we own the RPC lock.
-        client->AbortRpcClient();
-      }
     }
   }
 
   bool strict_sync_replicas_succ{true};
   // Collect every future before rethrowing anything: an abandoned task keeps running against this,
-  // which the caller's unwind destroys — same rule as ShipDeltas. The push_back allocates, so it
+  // which the caller's unwind destroys — same rule as CollectShipResults. The push_back allocates, so it
   // stays inside the try: a bad_alloc from it must not exit the loop before the drain finished.
   std::exception_ptr first_error;
   for (auto &[client, commit_result] : decisions) {
@@ -274,14 +232,20 @@ void TransactionReplication::UpdateCommitTsInfo() {
   CommitTsInfo const observed{.ldt_ = durability_commit_timestamp_, .num_committed_txns_ = commit_num_committed_txns_};
   for (auto const &client : *locked_clients) {
     if (failed_replicas_.contains(client->Name())) continue;
-    // ASYNC replicas update their own commit_ts_info_ inside the async task
-    // upon confirmed success — updating here would be optimistic and could
-    // overcount if the async replication later fails.
     if (client->Mode() == replication_coordination_glue::ReplicationMode::ASYNC) continue;
     // Advance-only merge to this txn's absolute value rather than a blind +1, so a heartbeat that already folded in
     // the replica's self-reported count for this txn can't be double-counted.
     atomic_struct_update<CommitTsInfo>(client->commit_ts_info_,
                                        [observed](CommitTsInfo const &cur) { return Max(cur, observed); });
+  }
+}
+
+void TransactionReplication::MarkAsyncReplicasForRecovery() noexcept {
+  for (auto const &client : *locked_clients) {
+    if (client->Mode() == replication_coordination_glue::ReplicationMode::ASYNC) {
+      // Trigger periodic durability-file recovery without interrupting recovery that is already in progress.
+      client->MarkForRecovery();
+    }
   }
 }
 
@@ -301,17 +265,18 @@ TransactionReplication::TransactionReplication(uint64_t const durability_commit_
     for (const auto &client : *locked_clients) {
       // If any client requires two phase commit, then we are running that phase
       run_two_phase_commit |= client->TwoPhaseCommit();
+      if (client->Mode() == replication_coordination_glue::ReplicationMode::ASYNC) {
+        streams.emplace_back(std::nullopt);
+        continue;
+      }
       auto res = client->StartTransactionReplication(storage, db_acc, durability_commit_timestamp);
       if (res.has_value()) {
         streams.emplace_back(std::move(res.value()));
       } else {
         streams.emplace_back(std::nullopt);
-        // ASYNC replica errors are not reported — fire-and-forget
-        if (client->Mode() != replication_coordination_glue::ReplicationMode::ASYNC) {
-          replication_failures_.push_back({.name = client->Name(),
-                                           .mode = ReplicationModeToString(client->Mode()),
-                                           .reason = StartTxnErrorToReason(res.error())});
-        }
+        replication_failures_.push_back({.name = client->Name(),
+                                         .mode = ReplicationModeToString(client->Mode()),
+                                         .reason = StartTxnErrorToReason(res.error())});
       }
     }
   }

@@ -109,8 +109,8 @@ helm_install_myhadb() {
   # NOTE: --dry-run|apply instead of a plain create so that a leftover secret
   # from a previous run doesn't fail the whole test.
   kubectl create secret generic memgraph-secrets \
-    --from-literal=MEMGRAPH_ENTERPRISE_LICENSE=$MEMGRAPH_ENTERPRISE_LICENSE \
-    --from-literal=MEMGRAPH_ORGANIZATION_NAME=$MEMGRAPH_ORGANIZATION_NAME \
+    --from-literal=MEMGRAPH_ENTERPRISE_LICENSE="$MEMGRAPH_ENTERPRISE_LICENSE" \
+    --from-literal=MEMGRAPH_ORGANIZATION_NAME="$MEMGRAPH_ORGANIZATION_NAME" \
     --dry-run=client -o yaml | kubectl apply -f -
 
   # Pin chart version when installing from the helm repo; --version is rejected for local chart paths.

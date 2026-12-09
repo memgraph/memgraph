@@ -29,6 +29,7 @@
 #include <iostream>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -1008,7 +1009,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
 
       auto find_edge = [&](auto &edges,
                            memgraph::storage::Gid edge_gid) -> std::optional<memgraph::storage::EdgeAccessor> {
-        for (auto &edge : edges) {
+        for (auto edge : edges) {
           if (edge.Gid() == edge_gid) {
             return edge;
           }
@@ -1161,7 +1162,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Verify edges.
       for (uint64_t i = 0; i < kNumExtendedEdges; ++i) {
         auto find_edge = [&](auto &edges) -> std::optional<memgraph::storage::EdgeAccessor> {
-          for (auto &edge : edges) {
+          for (auto edge : edges) {
             if (edge.Gid() == extended_edge_gids_[i]) {
               return edge;
             }
@@ -1467,11 +1468,11 @@ void CorruptSnapshot(const std::filesystem::path &path) {
   auto info = memgraph::storage::durability::ReadSnapshotInfo(path);
   spdlog::info("Destroying snapshot {}", path);
   memgraph::utils::OutputFile file;
-  file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
+  std::ignore = file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
   file.SetPosition(memgraph::utils::OutputFile::Position::SET, info.offset_vertices);
   auto value = static_cast<uint8_t>(memgraph::storage::durability::Marker::TYPE_MAP);
-  file.Write(&value, sizeof(value));
-  file.Sync();
+  std::ignore = file.Write(&value, sizeof(value));
+  std::ignore = file.Sync();
   file.Close();
 }
 
@@ -1479,11 +1480,11 @@ void DestroyWalFirstDelta(const std::filesystem::path &path) {
   auto info = memgraph::storage::durability::ReadWalInfo(path);
   spdlog::info("Destroying WAL {}", path);
   memgraph::utils::OutputFile file;
-  file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
+  std::ignore = file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
   file.SetPosition(memgraph::utils::OutputFile::Position::SET, info.offset_deltas);
   auto value = static_cast<uint8_t>(memgraph::storage::durability::Marker::TYPE_MAP);
-  file.Write(&value, sizeof(value));
-  file.Sync();
+  std::ignore = file.Write(&value, sizeof(value));
+  std::ignore = file.Sync();
   file.Close();
 }
 
@@ -1491,13 +1492,13 @@ void DestroyWalSuffix(const std::filesystem::path &path) {
   auto info = memgraph::storage::durability::ReadWalInfo(path);
   spdlog::info("Destroying WAL {}", path);
   memgraph::utils::OutputFile file;
-  file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
+  std::ignore = file.Open(path, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
   ASSERT_LT(info.offset_deltas, file.SetPosition(memgraph::utils::OutputFile::Position::RELATIVE_TO_END, -100));
   uint8_t value = 0;
   for (size_t i = 0; i < 100; ++i) {
-    file.Write(&value, sizeof(value));
+    std::ignore = file.Write(&value, sizeof(value));
   }
-  file.Sync();
+  std::ignore = file.Sync();
   file.Close();
 }
 
@@ -1551,6 +1552,59 @@ TEST_P(DurabilityTest, SnapshotOnExit) {
     ASSERT_TRUE(edge.has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
+}
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(DurabilityTest, SnapshotInterruptedFilesIgnoredByRecoveryAndDeleted) {
+  auto const items = memgraph::storage::SalientConfig::Items{.properties_on_edges = GetParam(),
+                                                             .storage_light_edge = GetParam().light_edge};
+  {
+    memgraph::storage::Config config{.durability = {.storage_directory = storage_directory, .snapshot_on_exit = true},
+                                     .salient = {.items = items}};
+    memgraph::dbms::Database db{config};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateBaseDataset(db.storage(), GetParam());
+  }
+  auto const complete_snapshots = GetSnapshotsList();
+  ASSERT_EQ(complete_snapshots.size(), 1);
+
+  // A newer, valid snapshot with more data, left under its temporary name as if the rename never happened.
+  {
+    memgraph::storage::Config config{
+        .durability = {.storage_directory = storage_directory, .recover_on_startup = true, .snapshot_on_exit = true},
+        .salient = {.items = items}};
+    memgraph::dbms::Database db{config};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateExtendedDataset(db.storage());
+  }
+  auto snapshots = GetSnapshotsList();
+  ASSERT_EQ(snapshots.size(), 2);
+  std::erase(snapshots, complete_snapshots.front());
+  auto const interrupted = memgraph::storage::durability::MakeSnapshotTmpPath(snapshots.front());
+  std::filesystem::rename(snapshots.front(), interrupted);
+  auto const snapshot_directory = storage_directory / memgraph::storage::durability::kSnapshotDirectory;
+  auto const interrupted_part =
+      snapshot_directory /
+      fmt::format("{}_vertex_part_0{}", interrupted.stem().string(), memgraph::storage::durability::kSnapshotTmpSuffix);
+  std::filesystem::copy_file(interrupted, interrupted_part);
+
+  auto const listed = memgraph::storage::durability::GetSnapshotFiles(snapshot_directory);
+  ASSERT_TRUE(listed.has_value());
+  ASSERT_EQ(listed->size(), 1);
+  ASSERT_EQ(listed->front().path, complete_snapshots.front());
+
+  memgraph::storage::Config config{.durability = {.storage_directory = storage_directory, .recover_on_startup = true},
+                                   .salient = {.items = items}};
+  {
+    memgraph::dbms::Database db{config};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    VerifyDataset(db.storage(), DatasetType::ONLY_BASE, GetParam(), config.salient.items.enable_schema_info);
+  }
+
+  memgraph::storage::durability::DeleteInterruptedSnapshotFiles(snapshot_directory);
+  ASSERT_FALSE(std::filesystem::exists(interrupted));
+  ASSERT_FALSE(std::filesystem::exists(interrupted_part));
+  ASSERT_EQ(GetSnapshotsList(), complete_snapshots);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -2460,7 +2514,7 @@ TEST_F(DurabilityTest, SnapshotWithPropertiesOnEdgesButUnusedRecoveryWithoutProp
       for (auto vertex : acc->Vertices(memgraph::storage::View::OLD)) {
         auto in_edges = vertex.InEdges(memgraph::storage::View::OLD);
         ASSERT_TRUE(in_edges.has_value());
-        for (auto &edge : in_edges->edges) {
+        for (auto edge : in_edges->edges) {
           // TODO (mferencevic): Replace with `ClearProperties()`
           auto props = edge.Properties(memgraph::storage::View::NEW);
           ASSERT_TRUE(props.has_value());
@@ -2470,7 +2524,7 @@ TEST_F(DurabilityTest, SnapshotWithPropertiesOnEdgesButUnusedRecoveryWithoutProp
         }
         auto out_edges = vertex.InEdges(memgraph::storage::View::OLD);
         ASSERT_TRUE(out_edges.has_value());
-        for (auto &edge : out_edges->edges) {
+        for (auto edge : out_edges->edges) {
           // TODO (mferencevic): Replace with `ClearProperties()`
           auto props = edge.Properties(memgraph::storage::View::NEW);
           ASSERT_TRUE(props.has_value());
@@ -4468,8 +4522,8 @@ TEST_P(DurabilityTest, ConstraintsRecoveryFunctionSetting) {
   std::atomic<uint64_t> edge_count{0};
   uint64_t wal_seq_num{0};
   memgraph::utils::UUID uuid;
-  memgraph::storage::Indices indices{config, memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL};
-  memgraph::storage::Constraints constraints{config, memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL, {}};
+  memgraph::storage::Indices indices{config};
+  memgraph::storage::Constraints constraints{{}};
   memgraph::storage::ReplicationStorageState repl_storage_state;
   memgraph::storage::EnumStore enum_store;
   memgraph::storage::ttl::TTL ttl{nullptr, {}, {}};
@@ -5007,6 +5061,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       ASSERT_TRUE(config.should_run_edge_ttl);
       ASSERT_TRUE(config.start_time.has_value());
       ASSERT_TRUE(db.storage()->ttl_.Running());
+      ASSERT_FALSE(db.storage()->ttl_.Paused());
       ASSERT_TRUE(db.storage()->ttl_.Enabled());
     }
   }
@@ -5175,6 +5230,48 @@ TEST_F(DurabilityTest, TtlDurability) {
       ASSERT_TRUE(db.storage()->ttl_.Enabled());
     }
   }
+}
+
+namespace {
+
+// Enables TTL, optionally stops it, and shuts down so that only the exit snapshot records it.
+void EnableTtlAndShutDown(std::filesystem::path const &storage_directory, bool const stop) {
+  memgraph::dbms::Database db{
+      memgraph::storage::Config{.durability = {.storage_directory = storage_directory, .snapshot_on_exit = true}}};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  {
+    auto acc = db.UniqueAccess();
+    acc->ConfigureTtl(memgraph::storage::ttl::TtlInfo{std::chrono::hours(24), std::chrono::system_clock::now(), false});
+    acc->StartTtl();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  if (stop) {
+    auto acc = db.UniqueAccess();
+    acc->StopTtl();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+}
+
+}  // namespace
+
+TEST_F(DurabilityTest, RunningTtlStillRunsAfterExitSnapshotRestart) {
+  EnableTtlAndShutDown(storage_directory, false);
+  ASSERT_EQ(GetWalsList().size(), 0);
+
+  memgraph::dbms::Database db{
+      memgraph::storage::Config{.durability = {.storage_directory = storage_directory, .recover_on_startup = true}}};
+  EXPECT_TRUE(db.storage()->ttl_.Running());
+  EXPECT_FALSE(db.storage()->ttl_.Paused());
+}
+
+TEST_F(DurabilityTest, StoppedTtlStaysStoppedAfterExitSnapshotRestart) {
+  EnableTtlAndShutDown(storage_directory, true);
+  ASSERT_EQ(GetWalsList().size(), 0);
+
+  memgraph::dbms::Database db{
+      memgraph::storage::Config{.durability = {.storage_directory = storage_directory, .recover_on_startup = true}}};
+  EXPECT_TRUE(db.storage()->ttl_.Running());
+  EXPECT_TRUE(db.storage()->ttl_.Paused());
 }
 #endif
 
@@ -5790,7 +5887,9 @@ TEST_F(DurabilityTest, EdgeMetadataConsistentAfterSnapshotThenWalDelete) {
       auto to_delete =
           std::ranges::find_if(out_edges->edges, [&](auto const &e) { return e.Gid() == deleted_edge_gid; });
       ASSERT_NE(to_delete, out_edges->edges.end());
-      ASSERT_TRUE(acc->DeleteEdge(&*to_delete).has_value());
+      // Dereferencing builds the edge, so it has to be held before its address can be taken.
+      auto edge = *to_delete;
+      ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
       ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
   }

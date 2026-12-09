@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <concepts>
 #include <optional>
 
@@ -192,6 +193,16 @@ class Session {
 
   State state_{State::Handshake};
   bool at_least_one_run_{false};
+
+  // Bolt reports two server-side durations per statement, both measured where the messages are
+  // handled, so each covers everything the client waited on between its request and our reply.
+  // One pair serves the whole session because a RUN is only accepted from State::Idle, so at most
+  // one statement is ever open; letting a client open a second stream by qid would need a pair per
+  // statement.
+  std::chrono::steady_clock::time_point statement_started_{};
+  // Summed over the PULL and DISCARD messages that consumed the open statement. A client's own
+  // pauses between batches stay out of it.
+  std::chrono::steady_clock::duration consumed_for_{};
 
   struct Version {
     uint8_t major;

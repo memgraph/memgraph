@@ -40,10 +40,12 @@
 #include "dbms/database_info.hpp"
 #include "dbms/rpc.hpp"
 #include "dbms/tenant_profiles.hpp"
+#include "flags/run_time_configurable.hpp"
 #include "kvstore/kvstore.hpp"
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/storage.hpp"
 #ifdef MG_ENTERPRISE
 #include "dbms/database_handler.hpp"
@@ -56,6 +58,7 @@
 #include "storage/v2/isolation_level.hpp"
 #include "utils/logging.hpp"
 #include "utils/rw_lock.hpp"
+#include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
 
 namespace memgraph::dbms {
@@ -73,8 +76,8 @@ struct Statistics {
   uint64_t num_edge_types;                             //!< Number of distinct edge types
   uint64_t indices;                                    //!< Sum of indices in every database
   uint64_t constraints;                                //!< Sum of constraints in every database
-  std::array<uint64_t, 3>
-      storage_modes{};  //!< Number of databases in each storage mode [IN_MEM_TX, IN_MEM_ANA, ON_DISK_TX]
+  //!< Number of databases in each storage mode, indexed by StorageMode
+  std::array<uint64_t, static_cast<std::size_t>(storage::StorageMode::N)> storage_modes{};
   std::array<uint64_t, 3>
       isolation_levels{};     //!< Number of databases in each isolation level [SNAPSHOT, READ_COMM, READ_UNC]
   uint64_t snapshot_enabled;  //!< Number of databases with snapshots enabled
@@ -159,15 +162,9 @@ class DbmsHandler {
    */
   DbmsHandler(storage::Config config)
       : db_gatekeeper_{[&] {
-                         config.salient.name = kDefaultDB;
-                         return std::move(config);
-                       }(),
-                       [this]() -> storage::DatabaseProtectorPtr {
-                         if (auto db_acc = db_gatekeeper_.access()) {
-                           return std::make_unique<DatabaseProtector>(*db_acc);
-                         }
-                         return nullptr;
-                       }} {}
+          config.salient.name = kDefaultDB;
+          return std::move(config);
+        }()} {}
 #endif
 
 #ifdef MG_ENTERPRISE
@@ -186,19 +183,21 @@ class DbmsHandler {
   /**
    * @brief Create new if name/uuid do not match any database. Drop and recreate if database already present.
    * @note Default database is not dropped, only its UUID is updated and only if the database is clean.
+   * @note Only the name and uuid are taken from @p config; the rest of the database's config comes from this
+   * instance's flags, as it does for every other database on this instance and after a restart.
    *
-   * @param config desired salient config
+   * @param config salient config received from MAIN
    * @return NewResultT context on success, error on failure
    */
   NewResultT Update(const storage::SalientConfig &config) {
     auto wr = std::lock_guard{lock_};
-    auto new_db = New_(config);
+    const auto name_view = config.name.str_view();
+    auto new_db = New_(*name_view, config.uuid);
     if (new_db || new_db.error() != NewError::EXISTS) {
       // NOTE: If db already exists we retry below
       return new_db;
     }
 
-    const auto name_view = config.name.str_view();
     spdlog::debug("Trying to create db '{}' on replica which already exists.", *name_view);
 
     auto db = Get_(*name_view);
@@ -254,7 +253,7 @@ class DbmsHandler {
     // Defer drop
     (void)Delete_(db->name());
     // Second attempt
-    return New_(config);
+    return New_(*name_view, config.uuid);
   }
 
   void UpdateDurability(const storage::Config &config, std::optional<std::filesystem::path> rel_dir = {});
@@ -356,7 +355,7 @@ class DbmsHandler {
 
   /**
    * @brief Set the pre-publish resume arm (runs on the recovered DatabaseAccess BEFORE the fresh
-   *        gatekeeper is published into the map). Used for triggers/streams/TTL re-arm. Default empty.
+   *        gatekeeper is published into the map). Used for triggers/streams re-arm. Default empty.
    *        If it throws, the resume is aborted (RESUMING -> COLD) and the tenant stays retriable.
    *
    * INVARIANT: the arm must operate on the supplied DatabaseAccess and must NOT synchronously
@@ -817,6 +816,20 @@ class DbmsHandler {
   }
 
   /**
+   * @brief Set the check each database's TTL runs before deleting, and apply it to every database. Databases
+   *        created or resumed later get it too. Called once at startup, before any database is resumed, so
+   *        Resume_ reads ttl_user_check_ without holding lock_.
+   */
+  void SetTtlUserCheck(std::function<bool()> check) {
+#ifdef MG_ENTERPRISE
+    auto wr = std::unique_lock{lock_};
+#endif
+    MG_ASSERT(!ttl_user_check_, "The TTL user check is set once, at startup");
+    ttl_user_check_ = std::move(check);
+    ForEachLocked_([this](DatabaseAccess db_acc) { db_acc->storage()->ttl_.SetUserCheck(ttl_user_check_); });
+  }
+
+  /**
    * @brief Iterates over all DBs only if the handler lock can be taken without waiting.
    *        Returns false, without invoking f, when a database is being created, dropped or updated.
    *
@@ -954,7 +967,7 @@ class DbmsHandler {
    */
   NewResultT New_(std::string_view name, utils::UUID uuid, system::Transaction *txn = nullptr,
                   std::optional<std::filesystem::path> rel_dir = {}) {
-    auto config_copy = default_config_;
+    auto config_copy = CurrentDefaultConfig();
     config_copy.salient.name = name;
     config_copy.salient.uuid = uuid;
     spdlog::debug("Creating database '{}' - '{}'", name, std::string{uuid});
@@ -967,17 +980,11 @@ class DbmsHandler {
     return New_(std::move(config_copy), txn);
   }
 
-  /**
-   * @brief Create a new Database using the passed configuration
-   *
-   * @param config configuration to be used
-   * @return NewResultT context on success, error on failure
-   */
-  NewResultT New_(const storage::SalientConfig &config, system::Transaction *txn = nullptr) {
-    auto config_copy = default_config_;
-    config_copy.salient = config;  // name, uuid, mode, etc
-    UpdatePaths(config_copy, config_copy.durability.storage_directory / kMultiTenantDir / std::string{config.uuid});
-    return New_(std::move(config_copy), txn);
+  // The instance defaults on the snapshot schedule in effect now, which can change at run time.
+  storage::Config CurrentDefaultConfig() const {
+    auto config = default_config_;
+    config.durability.snapshot_interval = flags::run_time::GetEffectiveSnapshotInterval();
+    return config;
   }
 
   /**
@@ -1057,26 +1064,19 @@ class DbmsHandler {
       std::filesystem::create_directory(main_dir);
     }
 
-    // Force link on-disk directories
-    const auto conf = db_handler_.GetConfig(kDefaultDB);
-    MG_ASSERT(conf, "No configuration for the default database.");
-    const auto &tmp_conf = conf->disk;
-    std::vector<std::filesystem::path> to_link{
-        tmp_conf.main_storage_directory,
-        tmp_conf.label_index_directory,
-        tmp_conf.label_property_index_directory,
-        tmp_conf.unique_constraints_directory,
-        tmp_conf.name_id_mapper_directory,
-        tmp_conf.id_name_mapper_directory,
-        tmp_conf.durability_directory,
-        tmp_conf.wal_directory,
-    };
-
-    // Add in-memory paths
-    // Some directories are redundant (skip those)
+    // Every directory the default database owns gets a symlink, which covers a data directory left
+    // by the withdrawn on-disk storage mode: those directories were named explicitly here only so
+    // that they could be linked before they existed, and nothing creates them any more.
+    // Some directories are redundant (skip those), as is the archive a migration leaves behind,
+    // which holds data no database serves.
+    std::vector<std::filesystem::path> to_link;
     using namespace std::string_view_literals;
-    constexpr std::array<std::string_view, 5> skip{
-        "audit_log"sv, "auth"sv, "databases"sv, "internal_modules"sv, "settings"sv};
+    constexpr std::array<std::string_view, 6> skip{"audit_log"sv,
+                                                   "auth"sv,
+                                                   "databases"sv,
+                                                   "internal_modules"sv,
+                                                   "settings"sv,
+                                                   storage::disk_migration::kArchiveDirectory};
     for (auto const &item : std::filesystem::directory_iterator{*dir}) {
       const auto dir_name = std::filesystem::relative(item.path(), item.path().parent_path());
       auto const dir_name_str = dir_name.string();
@@ -1182,7 +1182,7 @@ class DbmsHandler {
   // TODO: move to be common
   std::unique_ptr<kvstore::KVStore> durability_;     //!< list of active dbs (pointer so we can postpone its creation)
   std::unique_ptr<TenantProfiles> tenant_profiles_;  //!< per-DB resource profiles (created after durability_)
-  std::function<void(DatabaseAccess)> on_resume_;    //!< pre-publish resume arm (triggers/streams/TTL); empty default
+  std::function<void(DatabaseAccess)> on_resume_;    //!< pre-publish resume arm (triggers/streams); empty default
   std::function<void(DatabaseAccess)> on_suspend_;   //!< pre-teardown suspend arm (stop streams); empty default
   std::function<void(DatabaseAccess)>
       restore_streams_;  //!< streams-only restore (undo a stopped suspend); empty default
@@ -1192,6 +1192,7 @@ class DbmsHandler {
 #ifndef MG_ENTERPRISE
   mutable utils::Gatekeeper<Database> db_gatekeeper_;  //!< Single databases gatekeeper
 #endif
+  std::function<bool()> ttl_user_check_;  //!< applied to each database's TTL; empty until SetTtlUserCheck
 };  // namespace memgraph::dbms
 
 }  // namespace memgraph::dbms

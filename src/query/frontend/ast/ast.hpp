@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <range/v3/view/transform.hpp>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -1065,8 +1066,6 @@ class PropertyLookup : public Expression {
 
   const utils::TypeInfo &GetTypeInfo() const override { return kType; }
 
-  enum class EvaluationMode { GET_OWN_PROPERTY, GET_ALL_PROPERTIES };
-
   enum class LookupMode { REPLACE, APPEND };
 
   PropertyLookup() = default;
@@ -1094,7 +1093,6 @@ class PropertyLookup : public Expression {
   memgraph::query::Expression *expression_{nullptr};
   PropertyIx property_;
   std::vector<PropertyIx> property_path_;
-  memgraph::query::PropertyLookup::EvaluationMode evaluation_mode_{EvaluationMode::GET_OWN_PROPERTY};
   memgraph::query::PropertyLookup::LookupMode lookup_mode_{LookupMode::REPLACE};
   bool use_nested_property_update_{false};
 
@@ -1106,7 +1104,6 @@ class PropertyLookup : public Expression {
     for (size_t i = 0; i < property_path_.size(); ++i) {
       object->property_path_[i] = storage->GetPropertyIx(property_path_[i].name);
     }
-    object->evaluation_mode_ = evaluation_mode_;
     object->lookup_mode_ = lookup_mode_;
     object->use_nested_property_update_ = use_nested_property_update_;
     return object;
@@ -1843,6 +1840,10 @@ class EdgeAtom : public memgraph::query::PatternAtom {
  public:
   static const utils::TypeInfo kType;
 
+  /// Appended to every KSHORTEST refusal a v3.13 filter-only spelling can produce.
+  static constexpr std::string_view kKShortestWeightFirstHint =
+      "KSHORTEST takes the weight lambda first. To filter without a weight, write (e, n | 1) (e, n | <filter>).";
+
   const utils::TypeInfo &GetTypeInfo() const override { return kType; }
 
   enum class Type : uint8_t {
@@ -1940,10 +1941,11 @@ class EdgeAtom : public memgraph::query::PatternAtom {
   /// Filter lambda for variable length expands. Can have an empty expression, but identifiers must be valid, because an
   /// optimization pass may inline other expressions into this lambda.
   memgraph::query::EdgeAtom::Lambda filter_lambda_;
-  /// Used in weighted shortest path. It must have valid expressions and identifiers. In all other expand types, it is
-  /// empty.
+  /// Mandatory for WSHORTEST and ALLSHORTEST, optional for KSHORTEST, unset otherwise. Where set, its
+  /// expression and identifiers must be valid.
   memgraph::query::EdgeAtom::Lambda weight_lambda_;
-  /// Variable where the total weight for weighted shortest path will be stored.
+  /// Variable where a weighted expansion's total path weight will be stored. Set whenever
+  /// `weight_lambda_` is, named by the query or anonymous.
   memgraph::query::Identifier *total_weight_{nullptr};
   /// Limit for the number of paths returned in kshortest path expansion.
   memgraph::query::Expression *limit_{nullptr};
@@ -2893,6 +2895,18 @@ class Delete : public memgraph::query::Clause {
   friend class AstStorage;
 };
 
+/// The property a SET or REMOVE item writes: `n.key` or `n[key]`.
+using PropertyTarget = std::variant<PropertyLookup *, SubscriptOperator *>;
+
+inline PropertyTarget ClonePropertyTarget(const PropertyTarget &target, AstStorage *storage) {
+  return std::visit([storage](auto *lookup) -> PropertyTarget { return lookup ? lookup->Clone(storage) : lookup; },
+                    target);
+}
+
+/// What a dynamic property key of the wrong type reports. A literal key is caught when the query is parsed and
+/// any other key per row, and the two must agree: a reader cannot tell which check a key reached.
+std::string DynamicPropertyKeyTypeError(TypedValue::Type type);
+
 class SetProperty : public memgraph::query::Clause {
  public:
   static const utils::TypeInfo kType;
@@ -2903,24 +2917,24 @@ class SetProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor) && expression_->Accept(visitor);
+      std::visit([&visitor](auto *lookup) { return lookup->Accept(visitor); }, target_) && expression_->Accept(visitor);
     }
     return visitor.PostVisit(*this);
   }
 
-  memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  PropertyTarget target_;
   memgraph::query::Expression *expression_{nullptr};
 
   SetProperty *Clone(AstStorage *storage) const override {
     SetProperty *object = storage->Create<SetProperty>();
-    object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->target_ = ClonePropertyTarget(target_, storage);
     object->expression_ = expression_ ? expression_->Clone(storage) : nullptr;
     return object;
   }
 
  protected:
   SetProperty(PropertyLookup *property_lookup, Expression *expression)
-      : property_lookup_(property_lookup), expression_(expression) {}
+      : target_(property_lookup), expression_(expression) {}
 
  private:
   friend class AstStorage;
@@ -3011,21 +3025,21 @@ class RemoveProperty : public memgraph::query::Clause {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
-      property_lookup_->Accept(visitor);
+      std::visit([&visitor](auto *lookup) { return lookup->Accept(visitor); }, target_);
     }
     return visitor.PostVisit(*this);
   }
 
-  memgraph::query::PropertyLookup *property_lookup_{nullptr};
+  PropertyTarget target_;
 
   RemoveProperty *Clone(AstStorage *storage) const override {
     RemoveProperty *object = storage->Create<RemoveProperty>();
-    object->property_lookup_ = property_lookup_ ? property_lookup_->Clone(storage) : nullptr;
+    object->target_ = ClonePropertyTarget(target_, storage);
     return object;
   }
 
  protected:
-  explicit RemoveProperty(PropertyLookup *property_lookup) : property_lookup_(property_lookup) {}
+  explicit RemoveProperty(PropertyLookup *property_lookup) : target_(property_lookup) {}
 
  private:
   friend class AstStorage;

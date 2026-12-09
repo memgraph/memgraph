@@ -213,6 +213,7 @@ memgraphCypherKeyword : cypherKeyword
                       | TENANT
                       | STRICT_SYNC
                       | STRING
+                      | STRONG
                       | SYNC
                       | SUSPEND
                       | TABLE
@@ -246,6 +247,7 @@ memgraphCypherKeyword : cypherKeyword
                       | VALUES
                       | VECTOR
                       | VERSION
+                      | WEAK
                       | WEBSOCKET
                       | YIELD
                       | ZONEDDATETIME
@@ -340,7 +342,7 @@ authQuery : createRole
           | showRoleForUser
           | showUsersForRole
           | grantDatabaseToUserOrRole
-          | denyDatabaseFromUserOrRole
+          | denyDatabaseToUserOrRole
           | revokeDatabaseFromUserOrRole
           | showDatabasePrivileges
           | setMainDatabase
@@ -397,6 +399,7 @@ clause : cypherMatch
        | callSubquery
        | loadParquet
        | loadJsonl
+       | orderSkipLimit
        ;
 
 updateClause : set
@@ -540,7 +543,9 @@ revokeRole : REVOKE ( ROLE | ROLES ) roles=listOfSymbolicNames FROM USER? user=u
 
 grantPrivilege : GRANT ( ALL PRIVILEGES | systemPrivileges=privilegesList | entityPrivileges=entityPrivilegeList ) TO target=userOrRole ;
 
-denyPrivilege : DENY ( ALL PRIVILEGES | systemPrivileges=privilegesList | entityPrivileges=entityPrivilegeList ) TO target=userOrRole ;
+denyStrength : WEAK | STRONG ;
+
+denyPrivilege : denyStrength? DENY ( ALL PRIVILEGES | systemPrivileges=privilegesList | entityPrivileges=entityPrivilegeList ) TO target=userOrRole ;
 
 revokePrivilege : REVOKE ( ALL PRIVILEGES | systemPrivileges=privilegesList | entityPrivileges=entityPrivilegeList ) FROM target=userOrRole ;
 
@@ -560,13 +565,13 @@ propertyPermissionTypeList : propertyPermissionType ( ',' propertyPermissionType
 
 grantPropertyPermission : GRANT permTypes=propertyPermissionTypeList propList=propertyPermissionList ON entityTypeSpec TO target=userOrRole ;
 
-denyPropertyPermission : DENY permTypes=propertyPermissionTypeList propList=propertyPermissionList ON entityTypeSpec TO target=userOrRole ;
+denyPropertyPermission : denyStrength? DENY permTypes=propertyPermissionTypeList propList=propertyPermissionList ON entityTypeSpec TO target=userOrRole ;
 
 revokePropertyPermission : REVOKE permTypes=propertyPermissionTypeList propList=propertyPermissionList ON entityTypeSpec FROM target=userOrRole ;
 
 grantDatabaseToUserOrRole : GRANT DATABASE db=wildcardName TO target=userOrRole ;
 
-denyDatabaseFromUserOrRole : DENY DATABASE db=wildcardName FROM target=userOrRole ;
+denyDatabaseToUserOrRole : DENY DATABASE db=wildcardName ( TO | FROM ) target=userOrRole ;
 
 revokeDatabaseFromUserOrRole : REVOKE DATABASE db=wildcardName FROM target=userOrRole ;
 
@@ -616,6 +621,7 @@ privilege : CREATE
           | RELOAD_TLS
           | COORDINATOR_READ
           | COORDINATOR_WRITE
+          | COORDINATOR
           ;
 
 granularPrivilege : READ | UPDATE | SET LABEL | REMOVE LABEL | SET PROPERTY | CREATE | DELETE | DELETE EDGE | CREATE EDGE | ASTERISK ;

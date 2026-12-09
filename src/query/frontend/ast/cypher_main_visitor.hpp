@@ -861,7 +861,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   /**
    * @return AuthQuery*
    */
-  antlrcpp::Any visitDenyDatabaseFromUserOrRole(MemgraphCypher::DenyDatabaseFromUserOrRoleContext *ctx) override;
+  antlrcpp::Any visitDenyDatabaseToUserOrRole(MemgraphCypher::DenyDatabaseToUserOrRoleContext *ctx) override;
 
   /**
    * @return AuthQuery*
@@ -887,6 +887,12 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
    * @return Return*
    */
   antlrcpp::Any visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) override;
+
+  /**
+   * @return ReturnBody holding only ORDER BY, SKIP and LIMIT: those of a WITH or RETURN projection, or of a
+   * standalone clause, which `visitClause` makes a `WITH *`.
+   */
+  antlrcpp::Any visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) override;
 
   /**
    * @return pair<bool, vector<NamedExpression*>> first member is true if
@@ -1537,6 +1543,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   Expression *PropertyLookupLabel(MemgraphCypher::VariableContext *variable_ctx,
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
   Expression *DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx);
+  SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
   /// dropping parentheses. Nothing else is simplified: `!!A` and `A&!A` survive as written.

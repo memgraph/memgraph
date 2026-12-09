@@ -15,18 +15,9 @@ target_sources(mg-storage-v2
         constraints/type_constraints.cpp
         constraints/type_constraints_validator.cpp
         constraints/unique_constraints.cpp
-        disk/delta_utils.cpp
-        disk/durable_metadata.cpp
-        disk/edge_import_mode_cache.cpp
-        disk/edge_property_index.cpp
-        disk/vertex_property_index.cpp
-        disk/edge_type_index.cpp
-        disk/edge_type_property_index.cpp
-        disk/label_index.cpp
-        disk/label_property_index.cpp
-        disk/rocksdb_storage.cpp
-        disk/storage.cpp
-        disk/unique_constraints.cpp
+        disk_migration/durable_metadata.cpp
+        disk_migration/importer.cpp
+        disk_migration/rocksdb_storage.cpp
         durability/durability.cpp
         durability/serialization.cpp
         durability/snapshot.cpp
@@ -44,6 +35,7 @@ target_sources(mg-storage-v2
         indices/indices_utils.hpp
         indices/label_index_stats.cpp
         indices/label_property_index.cpp
+        indices/ordered_property_paths.cpp
         indices/label_property_index_stats.cpp
         indices/point_index.cpp
         indices/point_index_change_collector.cpp
@@ -65,6 +57,7 @@ target_sources(mg-storage-v2
         inmemory/unique_constraints.cpp
         point_functions.cpp
         property_store.cpp
+        value_field.cpp
         property_value_utils.cpp
         replication/replication_client.cpp
         replication/replication_storage_state.cpp
@@ -108,7 +101,6 @@ target_sources(mg-storage-v2
         constraints/type_constraints_validator.hpp
         database_protector.hpp
         delta_container.hpp
-        disk/storage.hpp
         durability/ttl_operation_type.hpp
         edge_ref.hpp
         enum.hpp

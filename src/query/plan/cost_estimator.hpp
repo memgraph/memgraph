@@ -388,6 +388,14 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return false;
   }
 
+  bool PostVisit(PrefetchProperties &op) override {
+    // One pass per record per row, and the work in each grows with the set it reads.
+    auto properties = std::size_t{0};
+    for (auto const &of_one_record : op.per_record_) properties += of_one_record.properties().size();
+    IncrementCost(CostParam::kPrefetchProperties * static_cast<double>(properties));
+    return true;
+  }
+
   bool PostVisit(Produce &op) override {
     auto scope = Scope();
 

@@ -13,7 +13,9 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -26,6 +28,7 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage_v2_gc_metrics_fixture.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/skip_list.hpp"
 
 using testing::UnorderedElementsAre;
 
@@ -188,7 +191,7 @@ TEST(StorageV2Gc, Sanity) {
         if (i % 5 != 4 && i % 3 != 2) {
           EXPECT_EQ(out_edges.size(), 1);
           EXPECT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-          EXPECT_EQ(out_edges.at(0).EdgeType().AsUint(), i);
+          EXPECT_EQ(out_edges[0].EdgeType().AsUint(), i);
         } else {
           EXPECT_TRUE(out_edges.empty());
         }
@@ -197,7 +200,7 @@ TEST(StorageV2Gc, Sanity) {
         if (i % 5 != 1 && i % 3 != 1) {
           EXPECT_EQ(in_edges.size(), 1);
           EXPECT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-          EXPECT_EQ(in_edges.at(0).EdgeType().AsUint(), (i + 999) % 1000);
+          EXPECT_EQ(in_edges[0].EdgeType().AsUint(), (i + 999) % 1000);
         } else {
           EXPECT_TRUE(in_edges.empty());
         }
@@ -723,6 +726,10 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     v2_gid = v2.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
+  // A commit that overlaps a periodic GC pass leaves its deltas for the next pass; free them now.
+  // Exclusive, so it waits out a running periodic pass instead of skipping it.
+  storage->FreeMemory(UniqueGuard(storage->main_lock_), false);
+  ASSERT_EQ(0, handles().unreleased_delta_objects.Value());
 
   {
     auto acc0 = storage->Access(memgraph::storage::WRITE);  // older accessor is just used to stop GC.
@@ -782,6 +789,10 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     v2_gid = v2.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
+  // A commit that overlaps a periodic GC pass leaves its deltas for the next pass; free them now.
+  // Exclusive, so it waits out a running periodic pass instead of skipping it.
+  storage->FreeMemory(UniqueGuard(storage->main_lock_), false);
+  ASSERT_EQ(0, handles().unreleased_delta_objects.Value());
 
   {
     auto acc0 = storage->Access(memgraph::storage::WRITE);  // older accessor is just used to stop GC.
@@ -1599,17 +1610,37 @@ TEST(StorageV2Gc, ClearDrainsWaitingGcDeltas) {
 // Light-edge GC routing tests (storage_light_edge=true).
 
 namespace {
-auto MakeLightEdgeGcStorage() {
+auto MakeLightEdgeGcStorage(std::filesystem::path durability_directory) {
   return std::make_unique<ms::InMemoryStorage>(
       ms::Config{.gc = {.type = ms::Config::Gc::Type::PERIODIC, .interval = std::chrono::milliseconds(100)},
+                 .durability = {.storage_directory = std::move(durability_directory)},
                  .salient = {.items = {.properties_on_edges = true, .storage_light_edge = true}}});
 }
 }  // namespace
 
+// Leaving analytical mode writes a snapshot, and a storage given no durability directory writes
+// it under a relative path that every test binary sharing a working directory shares. A sibling
+// clearing that path between the write and the finalize fails whichever test is switching mode.
+class StorageV2GcLightEdge : public ::testing::Test {
+ protected:
+  void SetUp() override { Clear(); }
+
+  void TearDown() override { Clear(); }
+
+  void Clear() const {
+    if (std::filesystem::exists(storage_directory)) std::filesystem::remove_all(storage_directory);
+  }
+
+  std::filesystem::path storage_directory{
+      std::filesystem::temp_directory_path() /
+      ("MG_test_unit_storage_v2_gc_light_edge_" +
+       std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()))};
+};
+
 // Mirrors StorageV2Gc/Sanity: GC running while a transaction is still alive must not free live data.
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST(StorageV2GcLightEdge, Sanity) {
-  auto storage = MakeLightEdgeGcStorage();
+TEST_F(StorageV2GcLightEdge, Sanity) {
+  auto storage = MakeLightEdgeGcStorage(storage_directory);
 
   ms::Gid v1_gid, v2_gid;
   {
@@ -1665,8 +1696,8 @@ TEST(StorageV2GcLightEdge, Sanity) {
 // Mirrors StorageV2Gc/ConcurrentEdgeOperationsAbortDeleteRepeat:
 // two transactions each create an edge, both abort; GC must not crash.
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST(StorageV2GcLightEdge, ConcurrentEdgeOperationsAbortDeleteRepeat) {
-  auto storage = MakeLightEdgeGcStorage();
+TEST_F(StorageV2GcLightEdge, ConcurrentEdgeOperationsAbortDeleteRepeat) {
+  auto storage = MakeLightEdgeGcStorage(storage_directory);
 
   ms::Gid v1_gid, v2_gid;
   {
@@ -1711,8 +1742,8 @@ TEST(StorageV2GcLightEdge, ConcurrentEdgeOperationsAbortDeleteRepeat) {
 
 // Mirrors StorageV2Gc/Indices: index GC correctness with light edges.
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST(StorageV2GcLightEdge, Indices) {
-  auto storage = MakeLightEdgeGcStorage();
+TEST_F(StorageV2GcLightEdge, Indices) {
+  auto storage = MakeLightEdgeGcStorage(storage_directory);
 
   {
     auto unique_acc = storage->UniqueAccess();
@@ -1765,8 +1796,8 @@ TEST(StorageV2GcLightEdge, Indices) {
 //   - ~Edge() is called (catches PropertyStore heap-allocation leak under ASan)
 //   - graveyard is drained correctly after mode switch back to transactional
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST(StorageV2GcLightEdge, AnalyticalModeDeleteGoesToGraveyard) {
-  auto storage = MakeLightEdgeGcStorage();
+TEST_F(StorageV2GcLightEdge, AnalyticalModeDeleteGoesToGraveyard) {
+  auto storage = MakeLightEdgeGcStorage(storage_directory);
   auto *mem_storage = static_cast<ms::InMemoryStorage *>(storage.get());
 
   ms::Gid v1_gid, v2_gid;
@@ -1908,4 +1939,19 @@ TEST(StorageV2Gc, ConcurrentDeleteAndGcUAFSmoke) {
     ASSERT_TRUE(vf.has_value());
     EXPECT_EQ(vf->OutEdges(ms::View::OLD)->edges.size(), 0);
   }
+}
+
+// Readers reach the name mapper's lists through const accessors, which never free accessor-id blocks.
+// FreeMemory() runs the same function as periodic storage GC, so this covers both paths.
+TEST(StorageV2Gc, FreeMemoryReleasesNameMapperIdBlocks) {
+  std::unique_ptr<ms::Storage> store(
+      std::make_unique<ms::InMemoryStorage>(ms::Config{.gc = {.type = ms::Config::Gc::Type::NONE}}));
+  const auto label = store->NameToLabel("label");
+  constexpr uint64_t kIdsInBlock = memgraph::utils::kSkipListGcBlockSize * 64;
+  for (uint64_t i = 0; i < 4 * kIdsInBlock; ++i) {
+    ASSERT_EQ(store->LabelToName(label), "label");
+  }
+  store->FreeMemory();
+
+  EXPECT_LE(store->name_id_mapper_->IdBlockCount(), 2);
 }

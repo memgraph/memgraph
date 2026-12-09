@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 #include <sys/types.h>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <optional>
@@ -22,7 +24,9 @@
 #include "flags/run_time_configurable.hpp"
 #include "glue/communication.hpp"
 #include "query/exceptions.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
+#include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/indices/point_index.hpp"
 #include "storage/v2/indices/text_edge_index.hpp"
 #include "storage/v2/indices/text_index.hpp"
@@ -268,6 +272,73 @@ TEST_F(VectorEdgeIndexTest, ConcurrencyTest) {
   }
   auto acc = this->storage->Access(memgraph::storage::WRITE);
   EXPECT_EQ(acc->ListAllVectorEdgeIndices()[0].size, index_size);
+}
+
+TEST_F(VectorEdgeIndexTest, GetVectorIntoNeverReadsUncommittedFloats) {
+  this->CreateEdgeIndex(2, 10);
+  const std::vector<float> committed{1.0F, 1.0F};
+  Gid edge_gid;
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    PropertyValue initial(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
+    auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, initial, test_edge_type);
+    edge_gid = edge.Gid();
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> wrong_values{0};
+  std::atomic<uint64_t> failed_reads{0};
+  std::atomic<uint64_t> checked_reads{0};
+  std::atomic<uint64_t> aborts_started{0};
+  std::atomic<uint64_t> aborts_done{0};
+
+  std::thread writer([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      auto acc = this->storage->Access(memgraph::storage::WRITE);
+      auto edge = acc->FindEdge(edge_gid, View::OLD).value();
+      PropertyValue uncommitted(std::vector<PropertyValue>{PropertyValue(7.0), PropertyValue(7.0)});
+      MG_ASSERT(edge.SetProperty(acc->NameToProperty(test_property), uncommitted).has_value());  // NOLINT
+      std::this_thread::yield();
+      aborts_started.fetch_add(1);
+      acc->Abort();
+      aborts_done.fetch_add(1);
+    }
+  });
+
+  std::vector<std::thread> readers;
+  for (int i = 0; i < 2; i++) {
+    readers.emplace_back([&] {
+      std::vector<float> out;
+      while (!stop.load(std::memory_order_acquire)) {
+        auto acc = this->storage->Access(memgraph::storage::READ, IsolationLevel::SNAPSHOT_ISOLATION, std::nullopt);
+        auto edge = acc->FindEdge(edge_gid, View::OLD).value();
+        const auto property = acc->NameToProperty(test_property);
+        for (const auto view : {View::OLD, View::NEW}) {
+          const auto done_before = aborts_done.load();
+          out.clear();  // a read that returns true without writing `out` must not pass on stale floats
+          const bool ok = edge.GetVectorInto(property, view, out);
+          const auto started_after = aborts_started.load();
+          if (!ok) {
+            failed_reads.fetch_add(1, std::memory_order_relaxed);
+          } else if (started_after == done_before) {
+            // Rollback restores the store before the index, so a read overlapping any Abort() is not checked.
+            checked_reads.fetch_add(1, std::memory_order_relaxed);
+            if (out != committed) wrong_values.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      }
+    });
+  }
+
+  std::this_thread::sleep_for(std::chrono::seconds(3));
+  stop.store(true, std::memory_order_release);
+  writer.join();
+  for (auto &reader : readers) reader.join();
+
+  EXPECT_EQ(wrong_values.load(), 0u);
+  EXPECT_EQ(failed_reads.load(), 0u);
+  EXPECT_GT(checked_reads.load(), 0u) << "every read overlapped an abort, so nothing was checked";
 }
 
 TEST_F(VectorEdgeIndexTest, UpdatePropertyValueTest) {
@@ -1567,4 +1638,43 @@ TEST_F(VectorEdgeIndexTest, AbortMapStyleWriteRestoresEmbedding) {
     ASSERT_EQ(result.size(), 1);
     EXPECT_EQ(std::get<0>(result[0]).Gid(), edge_gid);
   }
+}
+
+// A read of a set of properties can leave a relationship's embedding naming the index that holds
+// its coordinates and carrying none of them, as it can for a node. Only the embedding is left that
+// way: every other property of the set reads its value.
+TEST_F(VectorEdgeIndexTest, ReadingASetOfPropertiesCanLeaveAVectorAReference) {
+  auto const other = std::string{"other_property"};
+  Gid edge_gid;
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    auto [from, to, edge] =
+        this->CreateEdge(acc.get(),
+                         test_property,
+                         PropertyValue(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)}),
+                         test_edge_type);
+    ASSERT_NO_ERROR(edge.SetProperty(acc->NameToProperty(other), PropertyValue("x")));
+    edge_gid = edge.Gid();
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  this->CreateEdgeIndex(2, 10);
+
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  auto edge = acc->FindEdge(edge_gid, View::OLD).value();
+  auto const embedding = acc->NameToProperty(test_property);
+  auto const plain = acc->NameToProperty(other);
+
+  auto const ordered = OrderedPropertyPaths::FromPropertyIds(std::array{embedding, plain});
+  auto values = std::vector<PropertyValue>(ordered.size());
+  ASSERT_TRUE(edge.ReadPropertyValues<EmbeddingRead::Reference>(ordered, values, View::OLD).has_value());
+
+  auto const embedding_slot = ordered.paths()[0].back() == embedding ? 0 : 1;
+  auto const &as_a_reference = values[embedding_slot];
+  ASSERT_EQ(as_a_reference.type(), PropertyValue::Type::VectorIndexId);
+  EXPECT_FALSE(as_a_reference.ValueVectorIndexIds().empty());
+  EXPECT_TRUE(as_a_reference.ValueVectorIndexList().empty());
+
+  auto const &plain_value = values[1 - embedding_slot];
+  ASSERT_EQ(plain_value.type(), PropertyValue::Type::String);
+  EXPECT_EQ(plain_value.ValueString(), "x");
 }

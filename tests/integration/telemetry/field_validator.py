@@ -52,6 +52,7 @@ def verify_execution_fields(item: dict) -> bool:
         ("run_id", str),
         ("timestamp", float),
         ("type", str),
+        ("product", str),
         ("ssl", bool),
         ("version", str),
     ]
@@ -114,7 +115,7 @@ def _verify_database_fields(database_items: list[dict]) -> bool:
         ("WAL_enabled", bool),
     ]
 
-    valid_storage_modes = {"IN_MEMORY_TRANSACTIONAL", "IN_MEMORY_ANALYTICAL", "ON_DISK_TRANSACTIONAL"}
+    valid_storage_modes = {"IN_MEMORY_TRANSACTIONAL", "IN_MEMORY_ANALYTICAL"}
 
     valid_isolation_levels = {"SNAPSHOT_ISOLATION", "READ_COMMITTED", "READ_UNCOMMITTED"}
 
@@ -215,6 +216,7 @@ EXPECTED_EVENT_COUNTERS = {
     "BecomeLeaderSuccess",
     "BoltMessages",
     "CallProcedureOperator",
+    "CardinalityScaleOperator",
     "CartesianOperator",
     "CommitedTransactions",
     "ConditionalOperator",
@@ -479,7 +481,7 @@ def _verify_storage_fields(storage_data: dict) -> bool:
         ("1M+", int),
     ]
 
-    valid_storage_modes = {"IN_MEMORY_TRANSACTIONAL", "IN_MEMORY_ANALYTICAL", "ON_DISK_TRANSACTIONAL"}
+    valid_storage_modes = {"IN_MEMORY_TRANSACTIONAL", "IN_MEMORY_ANALYTICAL"}
 
     valid_isolation_levels = {"SNAPSHOT_ISOLATION", "READ_COMMITTED", "READ_UNCOMMITTED"}
 
@@ -549,6 +551,7 @@ def verify_measurement_fields(item: dict) -> bool:
         ("run_id", str),
         ("timestamp", float),
         ("type", str),
+        ("product", str),
         ("ssl", bool),
         ("version", str),
     ]

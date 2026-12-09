@@ -31,6 +31,7 @@
 #include "replication/epoch.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/metadata.hpp"
+#include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/edge.hpp"
@@ -137,7 +138,7 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
-    if (!ValidateDurabilityFile(item)) continue;
+    if (!ValidateDurabilityFile(item) || IsSnapshotTmpFile(item.path())) continue;
 
     try {
       auto info = ReadSnapshotInfo(item.path());
@@ -157,6 +158,25 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 
   std::ranges::sort(snapshot_files);
   return snapshot_files;
+}
+
+void DeleteInterruptedSnapshotFiles(const std::filesystem::path &snapshot_directory) {
+  if (!utils::DirExists(snapshot_directory)) return;
+  std::error_code error_code;
+  for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
+    if (!item.is_regular_file() || !IsSnapshotTmpFile(item.path())) continue;
+    spdlog::warn("Deleting interrupted snapshot file {}", item.path());
+    std::error_code remove_error_code;
+    std::filesystem::remove(item.path(), remove_error_code);
+    if (remove_error_code) {
+      spdlog::warn("Couldn't delete interrupted snapshot file {}: {}", item.path(), remove_error_code.message());
+    }
+  }
+  if (error_code) {
+    spdlog::warn("Couldn't list snapshot directory {} to delete interrupted snapshot files: {}",
+                 snapshot_directory,
+                 error_code.message());
+  }
 }
 
 std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem::path &wal_directory,
@@ -305,7 +325,7 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
     spdlog::info("Recreating {} label+property indices from metadata.", indices_metadata.label_properties.size());
     for (auto const &[label, properties] : indices_metadata.label_properties) {
       if (!mem_label_property_index->CreateIndexOnePass(
-              label, properties, vertices->access(), parallel_exec_info, updater, on_progress))
+              label, properties, vertices->access(), parallel_exec_info, updater, name_id_mapper, on_progress))
         throw RecoveryFailure("The label+property index must be created here!");
       spdlog::info("Index on :{}({}) is recreated from metadata",
                    name_id_mapper->IdToName(label.AsUint()),
@@ -319,8 +339,14 @@ void RecoverIndicesAndStats(RecoveredIndicesAndConstraints::IndicesMetadata &ind
     spdlog::info("Recreating {} DESC label+property indices from metadata.",
                  indices_metadata.label_properties_desc.size());
     for (auto const &[label, properties] : indices_metadata.label_properties_desc) {
-      if (!mem_label_property_index->CreateIndexOnePass(
-              label, properties, vertices->access(), parallel_exec_info, updater, on_progress, IndexOrder::DESC))
+      if (!mem_label_property_index->CreateIndexOnePass(label,
+                                                        properties,
+                                                        vertices->access(),
+                                                        parallel_exec_info,
+                                                        updater,
+                                                        name_id_mapper,
+                                                        on_progress,
+                                                        IndexOrder::DESC))
         throw RecoveryFailure("The DESC label+property index must be created here!");
       spdlog::info("DESC index on :{}({}) is recreated from metadata",
                    name_id_mapper->IdToName(label.AsUint()),

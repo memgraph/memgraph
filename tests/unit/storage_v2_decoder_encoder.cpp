@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 #include "storage/v2/durability/marker.hpp"
@@ -96,7 +97,7 @@ TYPED_TEST(DecoderEncoderTest, StagedCapacityAndBypass) {
   EXPECT_EQ(encoder.GetPosition(), expected.size());
   EXPECT_EQ(encoder.GetSize(), expected.size());
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(expected));
-  encoder.Finalize();
+  ASSERT_TRUE(encoder.Finalize());
   this->ExpectBytes(expected);
 }
 
@@ -106,7 +107,7 @@ TYPED_TEST(DecoderEncoderTest, StagedCrcAndEmptyWrites) {
   ASSERT_TRUE(encoder.Initialize(this->storage_file));
   std::vector<uint8_t> expected{0x12, 0x34, 0x56};
   encoder.Write(expected.data(), expected.size());
-  encoder.Sync();  // Give empty writes a nonzero accumulated CRC to preserve.
+  ASSERT_TRUE(encoder.Sync());  // Give empty writes a nonzero accumulated CRC to preserve.
   encoder.Write(nullptr, 0);
   encoder.Write(expected.data(), 0);
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(expected));
@@ -120,7 +121,7 @@ TYPED_TEST(DecoderEncoderTest, StagedCrcAndEmptyWrites) {
   for (unsigned i = 0; i < sizeof(crc); ++i) expected.push_back(static_cast<uint8_t>(crc >> (8 * i)));
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(expected));
   EXPECT_EQ(encoder.GetPosition(), expected.size());
-  encoder.Finalize();
+  ASSERT_TRUE(encoder.Finalize());
   this->ExpectBytes(expected);
 }
 
@@ -134,7 +135,7 @@ TYPED_TEST(DecoderEncoderTest, StagedResetCrc) {
   EXPECT_EQ(encoder.CrcAccValue(), 0);
   encoder.Write(suffix.data(), suffix.size());
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(suffix));
-  encoder.Finalize();
+  ASSERT_TRUE(encoder.Finalize());
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(suffix));
   this->ExpectBytes({1, 2, 3, 4, 5});
 }
@@ -164,7 +165,7 @@ TYPED_TEST(DecoderEncoderTest, StagedSeekAndCrcPatch) {
   EXPECT_EQ(encoder.GetPosition(), 34);
   EXPECT_EQ(encoder.GetSize(), 34);
   EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(accumulated));
-  encoder.Finalize();
+  ASSERT_TRUE(encoder.Finalize());
   this->ExpectBytes(expected);
 }
 
@@ -181,13 +182,13 @@ TYPED_TEST(DecoderEncoderTest, StagedCompletion) {
       EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(expected));
       switch (completion) {
         case 0:
-          encoder.Sync();
+          ASSERT_TRUE(encoder.Sync());
           break;
         case 1:
           encoder.Close();
           break;
         case 2:
-          encoder.Finalize();
+          ASSERT_TRUE(encoder.Finalize());
           break;
       }
       if (completion != 3) this->ExpectBytes(expected);
@@ -213,8 +214,8 @@ TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
     encoder.TryFlushing();
     this->ExpectBytes({1, 2, 3, 4, 5});
   } else {
-    const auto source = std::unique_ptr<FILE, decltype(&std::fclose)>{
-        std::fopen(this->alternate_file.c_str(), "w+b"), &std::fclose};
+    const auto source =
+        std::unique_ptr<FILE, decltype(&std::fclose)>{std::fopen(this->alternate_file.c_str(), "w+b"), &std::fclose};
     ASSERT_NE(source, nullptr);
     ASSERT_EQ(std::fwrite(suffix.data(), 1, suffix.size(), source.get()), suffix.size());
     ASSERT_EQ(std::fflush(source.get()), 0);
@@ -224,7 +225,7 @@ TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
     EXPECT_EQ(encoder.GetPosition(), prefix.size() + suffix.size());
     EXPECT_EQ(encoder.GetSize(), prefix.size() + suffix.size());
     EXPECT_EQ(encoder.CrcAccValue(), this->ExpectedCrc(prefix));  // AppendFrom does not accumulate copied bytes.
-    encoder.Finalize();
+    ASSERT_TRUE(encoder.Finalize());
     this->ExpectBytes({1, 2, 3, 4, 5});
   }
 }
@@ -233,7 +234,7 @@ TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
 TYPED_TEST(DecoderEncoderTest, ReadMarker) {
   {
     memgraph::storage::durability::Encoder<TypeParam> encoder;
-    encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
+    std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
     for (const auto &item : memgraph::storage::durability::kMarkersAll) {
       encoder.WriteMarker(item);
     }
@@ -241,7 +242,7 @@ TYPED_TEST(DecoderEncoderTest, ReadMarker) {
       uint8_t invalid = 1;
       encoder.Write(&invalid, sizeof(invalid));
     }
-    encoder.Finalize();
+    std::ignore = encoder.Finalize();
   }
   {
     memgraph::storage::durability::Decoder decoder;
@@ -261,36 +262,36 @@ TYPED_TEST(DecoderEncoderTest, ReadMarker) {
 }
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define GENERATE_READ_TEST(name, type, ...)                              \
-  TYPED_TEST(DecoderEncoderTest, Read##name) {                           \
-    std::vector<type> dataset{__VA_ARGS__};                              \
-    {                                                                    \
-      memgraph::storage::durability::Encoder<TypeParam> encoder;         \
-      encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);  \
-      for (const auto &item : dataset) {                                 \
-        encoder.Write##name(item);                                       \
-      }                                                                  \
-      {                                                                  \
-        uint8_t invalid = 1;                                             \
-        encoder.Write(&invalid, sizeof(invalid));                        \
-      }                                                                  \
-      encoder.Finalize();                                                \
-    }                                                                    \
-    {                                                                    \
-      memgraph::storage::durability::Decoder decoder;                    \
-      auto version = decoder.Initialize(this->storage_file, kTestMagic); \
-      ASSERT_TRUE(version);                                              \
-      ASSERT_EQ(*version, kTestVersion);                                 \
-      for (const auto &item : dataset) {                                 \
-        auto decoded = decoder.Read##name();                             \
-        ASSERT_TRUE(decoded);                                            \
-        ASSERT_EQ(*decoded, item);                                       \
-      }                                                                  \
-      ASSERT_FALSE(decoder.Read##name());                                \
-      ASSERT_FALSE(decoder.Read##name());                                \
-      auto pos = decoder.GetPosition();                                  \
-      ASSERT_EQ(pos, decoder.GetSize());                                 \
-    }                                                                    \
+#define GENERATE_READ_TEST(name, type, ...)                                           \
+  TYPED_TEST(DecoderEncoderTest, Read##name) {                                        \
+    std::vector<type> dataset{__VA_ARGS__};                                           \
+    {                                                                                 \
+      memgraph::storage::durability::Encoder<TypeParam> encoder;                      \
+      std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion); \
+      for (const auto &item : dataset) {                                              \
+        encoder.Write##name(item);                                                    \
+      }                                                                               \
+      {                                                                               \
+        uint8_t invalid = 1;                                                          \
+        encoder.Write(&invalid, sizeof(invalid));                                     \
+      }                                                                               \
+      std::ignore = encoder.Finalize();                                               \
+    }                                                                                 \
+    {                                                                                 \
+      memgraph::storage::durability::Decoder decoder;                                 \
+      auto version = decoder.Initialize(this->storage_file, kTestMagic);              \
+      ASSERT_TRUE(version);                                                           \
+      ASSERT_EQ(*version, kTestVersion);                                              \
+      for (const auto &item : dataset) {                                              \
+        auto decoded = decoder.Read##name();                                          \
+        ASSERT_TRUE(decoded);                                                         \
+        ASSERT_EQ(*decoded, item);                                                    \
+      }                                                                               \
+      ASSERT_FALSE(decoder.Read##name());                                             \
+      ASSERT_FALSE(decoder.Read##name());                                             \
+      auto pos = decoder.GetPosition();                                               \
+      ASSERT_EQ(pos, decoder.GetSize());                                              \
+    }                                                                                 \
   }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -338,34 +339,34 @@ GENERATE_READ_TEST(
         memgraph::utils::small_vector<float>{1.0f, 2.0f, 3.0f}}));
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define GENERATE_SKIP_TEST(name, type, ...)                              \
-  TYPED_TEST(DecoderEncoderTest, Skip##name) {                           \
-    std::vector<type> dataset{__VA_ARGS__};                              \
-    {                                                                    \
-      memgraph::storage::durability::Encoder<TypeParam> encoder;         \
-      encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);  \
-      for (const auto &item : dataset) {                                 \
-        encoder.Write##name(item);                                       \
-      }                                                                  \
-      {                                                                  \
-        uint8_t invalid = 1;                                             \
-        encoder.Write(&invalid, sizeof(invalid));                        \
-      }                                                                  \
-      encoder.Finalize();                                                \
-    }                                                                    \
-    {                                                                    \
-      memgraph::storage::durability::Decoder decoder;                    \
-      auto version = decoder.Initialize(this->storage_file, kTestMagic); \
-      ASSERT_TRUE(version);                                              \
-      ASSERT_EQ(*version, kTestVersion);                                 \
-      for (auto it = dataset.begin(); it != dataset.end(); ++it) {       \
-        ASSERT_TRUE(decoder.Skip##name());                               \
-      }                                                                  \
-      ASSERT_FALSE(decoder.Skip##name());                                \
-      ASSERT_FALSE(decoder.Skip##name());                                \
-      auto pos = decoder.GetPosition();                                  \
-      ASSERT_EQ(pos, decoder.GetSize());                                 \
-    }                                                                    \
+#define GENERATE_SKIP_TEST(name, type, ...)                                           \
+  TYPED_TEST(DecoderEncoderTest, Skip##name) {                                        \
+    std::vector<type> dataset{__VA_ARGS__};                                           \
+    {                                                                                 \
+      memgraph::storage::durability::Encoder<TypeParam> encoder;                      \
+      std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion); \
+      for (const auto &item : dataset) {                                              \
+        encoder.Write##name(item);                                                    \
+      }                                                                               \
+      {                                                                               \
+        uint8_t invalid = 1;                                                          \
+        encoder.Write(&invalid, sizeof(invalid));                                     \
+      }                                                                               \
+      std::ignore = encoder.Finalize();                                               \
+    }                                                                                 \
+    {                                                                                 \
+      memgraph::storage::durability::Decoder decoder;                                 \
+      auto version = decoder.Initialize(this->storage_file, kTestMagic);              \
+      ASSERT_TRUE(version);                                                           \
+      ASSERT_EQ(*version, kTestVersion);                                              \
+      for (auto it = dataset.begin(); it != dataset.end(); ++it) {                    \
+        ASSERT_TRUE(decoder.Skip##name());                                            \
+      }                                                                               \
+      ASSERT_FALSE(decoder.Skip##name());                                             \
+      ASSERT_FALSE(decoder.Skip##name());                                             \
+      auto pos = decoder.GetPosition();                                               \
+      ASSERT_EQ(pos, decoder.GetSize());                                              \
+    }                                                                                 \
   }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -402,44 +403,44 @@ GENERATE_SKIP_TEST(
         memgraph::utils::small_vector<float>{1.0f, 2.0f, 3.0f}}));
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define GENERATE_PARTIAL_READ_TEST(name, value)                                                \
-  TYPED_TEST(DecoderEncoderTest, PartialRead##name) {                                          \
-    {                                                                                          \
-      memgraph::storage::durability::Encoder<TypeParam> encoder;                               \
-      encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);                        \
-      encoder.Write##name(value);                                                              \
-      encoder.Finalize();                                                                      \
-    }                                                                                          \
-    {                                                                                          \
-      memgraph::utils::InputFile ifile;                                                        \
-      memgraph::utils::OutputFile ofile;                                                       \
-      ASSERT_TRUE(ifile.Open(this->storage_file));                                             \
-      ofile.Open(this->alternate_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING); \
-      auto size = ifile.GetSize();                                                             \
-      for (size_t i = 0; i <= size; ++i) {                                                     \
-        if (i != 0) {                                                                          \
-          uint8_t byte;                                                                        \
-          ASSERT_TRUE(ifile.Read(&byte, sizeof(byte)));                                        \
-          ofile.Write(&byte, sizeof(byte));                                                    \
-          ofile.Sync();                                                                        \
-        }                                                                                      \
-        memgraph::storage::durability::Decoder decoder;                                        \
-        auto version = decoder.Initialize(this->alternate_file, kTestMagic);                   \
-        if (i < kTestMagic.size() + sizeof(kTestVersion)) {                                    \
-          ASSERT_FALSE(version);                                                               \
-        } else {                                                                               \
-          ASSERT_TRUE(version);                                                                \
-          ASSERT_EQ(*version, kTestVersion);                                                   \
-        }                                                                                      \
-        if (i != size) {                                                                       \
-          ASSERT_FALSE(decoder.Read##name());                                                  \
-        } else {                                                                               \
-          auto decoded = decoder.Read##name();                                                 \
-          ASSERT_TRUE(decoded);                                                                \
-          ASSERT_EQ(*decoded, value);                                                          \
-        }                                                                                      \
-      }                                                                                        \
-    }                                                                                          \
+#define GENERATE_PARTIAL_READ_TEST(name, value)                                                              \
+  TYPED_TEST(DecoderEncoderTest, PartialRead##name) {                                                        \
+    {                                                                                                        \
+      memgraph::storage::durability::Encoder<TypeParam> encoder;                                             \
+      std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);                        \
+      encoder.Write##name(value);                                                                            \
+      std::ignore = encoder.Finalize();                                                                      \
+    }                                                                                                        \
+    {                                                                                                        \
+      memgraph::utils::InputFile ifile;                                                                      \
+      memgraph::utils::OutputFile ofile;                                                                     \
+      ASSERT_TRUE(ifile.Open(this->storage_file));                                                           \
+      std::ignore = ofile.Open(this->alternate_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING); \
+      auto size = ifile.GetSize();                                                                           \
+      for (size_t i = 0; i <= size; ++i) {                                                                   \
+        if (i != 0) {                                                                                        \
+          uint8_t byte;                                                                                      \
+          ASSERT_TRUE(ifile.Read(&byte, sizeof(byte)));                                                      \
+          std::ignore = ofile.Write(&byte, sizeof(byte));                                                    \
+          std::ignore = ofile.Sync();                                                                        \
+        }                                                                                                    \
+        memgraph::storage::durability::Decoder decoder;                                                      \
+        auto version = decoder.Initialize(this->alternate_file, kTestMagic);                                 \
+        if (i < kTestMagic.size() + sizeof(kTestVersion)) {                                                  \
+          ASSERT_FALSE(version);                                                                             \
+        } else {                                                                                             \
+          ASSERT_TRUE(version);                                                                              \
+          ASSERT_EQ(*version, kTestVersion);                                                                 \
+        }                                                                                                    \
+        if (i != size) {                                                                                     \
+          ASSERT_FALSE(decoder.Read##name());                                                                \
+        } else {                                                                                             \
+          auto decoded = decoder.Read##name();                                                               \
+          ASSERT_TRUE(decoded);                                                                              \
+          ASSERT_EQ(*decoded, value);                                                                        \
+        }                                                                                                    \
+      }                                                                                                      \
+    }                                                                                                        \
   }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -489,42 +490,42 @@ GENERATE_PARTIAL_READ_TEST(
             memgraph::utils::small_vector<float>{1.0f, 2.0f, 3.0f}})}));
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define GENERATE_PARTIAL_SKIP_TEST(name, value)                                                \
-  TYPED_TEST(DecoderEncoderTest, PartialSkip##name) {                                          \
-    {                                                                                          \
-      memgraph::storage::durability::Encoder<TypeParam> encoder;                               \
-      encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);                        \
-      encoder.Write##name(value);                                                              \
-      encoder.Finalize();                                                                      \
-    }                                                                                          \
-    {                                                                                          \
-      memgraph::utils::InputFile ifile;                                                        \
-      memgraph::utils::OutputFile ofile;                                                       \
-      ASSERT_TRUE(ifile.Open(this->storage_file));                                             \
-      ofile.Open(this->alternate_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING); \
-      auto size = ifile.GetSize();                                                             \
-      for (size_t i = 0; i <= size; ++i) {                                                     \
-        if (i != 0) {                                                                          \
-          uint8_t byte;                                                                        \
-          ASSERT_TRUE(ifile.Read(&byte, sizeof(byte)));                                        \
-          ofile.Write(&byte, sizeof(byte));                                                    \
-          ofile.Sync();                                                                        \
-        }                                                                                      \
-        memgraph::storage::durability::Decoder decoder;                                        \
-        auto version = decoder.Initialize(this->alternate_file, kTestMagic);                   \
-        if (i < kTestMagic.size() + sizeof(kTestVersion)) {                                    \
-          ASSERT_FALSE(version);                                                               \
-        } else {                                                                               \
-          ASSERT_TRUE(version);                                                                \
-          ASSERT_EQ(*version, kTestVersion);                                                   \
-        }                                                                                      \
-        if (i != size) {                                                                       \
-          ASSERT_FALSE(decoder.Skip##name());                                                  \
-        } else {                                                                               \
-          ASSERT_TRUE(decoder.Skip##name());                                                   \
-        }                                                                                      \
-      }                                                                                        \
-    }                                                                                          \
+#define GENERATE_PARTIAL_SKIP_TEST(name, value)                                                              \
+  TYPED_TEST(DecoderEncoderTest, PartialSkip##name) {                                                        \
+    {                                                                                                        \
+      memgraph::storage::durability::Encoder<TypeParam> encoder;                                             \
+      std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);                        \
+      encoder.Write##name(value);                                                                            \
+      std::ignore = encoder.Finalize();                                                                      \
+    }                                                                                                        \
+    {                                                                                                        \
+      memgraph::utils::InputFile ifile;                                                                      \
+      memgraph::utils::OutputFile ofile;                                                                     \
+      ASSERT_TRUE(ifile.Open(this->storage_file));                                                           \
+      std::ignore = ofile.Open(this->alternate_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING); \
+      auto size = ifile.GetSize();                                                                           \
+      for (size_t i = 0; i <= size; ++i) {                                                                   \
+        if (i != 0) {                                                                                        \
+          uint8_t byte;                                                                                      \
+          ASSERT_TRUE(ifile.Read(&byte, sizeof(byte)));                                                      \
+          std::ignore = ofile.Write(&byte, sizeof(byte));                                                    \
+          std::ignore = ofile.Sync();                                                                        \
+        }                                                                                                    \
+        memgraph::storage::durability::Decoder decoder;                                                      \
+        auto version = decoder.Initialize(this->alternate_file, kTestMagic);                                 \
+        if (i < kTestMagic.size() + sizeof(kTestVersion)) {                                                  \
+          ASSERT_FALSE(version);                                                                             \
+        } else {                                                                                             \
+          ASSERT_TRUE(version);                                                                              \
+          ASSERT_EQ(*version, kTestVersion);                                                                 \
+        }                                                                                                    \
+        if (i != size) {                                                                                     \
+          ASSERT_FALSE(decoder.Skip##name());                                                                \
+        } else {                                                                                             \
+          ASSERT_TRUE(decoder.Skip##name());                                                                 \
+        }                                                                                                    \
+      }                                                                                                      \
+    }                                                                                                        \
   }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -565,13 +566,13 @@ GENERATE_PARTIAL_SKIP_TEST(
 TYPED_TEST(DecoderEncoderTest, PropertyValueInvalidMarker) {
   {
     memgraph::storage::durability::Encoder<TypeParam> encoder;
-    encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
+    std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
     encoder.WriteExternalPropertyValue(memgraph::storage::ExternalPropertyValue(123L));
-    encoder.Finalize();
+    std::ignore = encoder.Finalize();
   }
   {
     memgraph::utils::OutputFile file;
-    file.Open(this->storage_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
+    std::ignore = file.Open(this->storage_file, memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
     for (auto marker : memgraph::storage::durability::kMarkersAll) {
       bool valid_marker;
       switch (marker) {
@@ -662,8 +663,8 @@ TYPED_TEST(DecoderEncoderTest, PropertyValueInvalidMarker) {
         file.SetPosition(memgraph::utils::OutputFile::Position::RELATIVE_TO_END,
                          -(sizeof(uint64_t) + sizeof(memgraph::storage::durability::Marker)));
         auto byte = static_cast<uint8_t>(marker);
-        file.Write(&byte, sizeof(byte));
-        file.Sync();
+        std::ignore = file.Write(&byte, sizeof(byte));
+        std::ignore = file.Sync();
       }
       {
         memgraph::storage::durability::Decoder decoder;
@@ -685,8 +686,8 @@ TYPED_TEST(DecoderEncoderTest, PropertyValueInvalidMarker) {
         file.SetPosition(memgraph::utils::OutputFile::Position::RELATIVE_TO_END,
                          -(sizeof(uint64_t) + sizeof(memgraph::storage::durability::Marker)));
         uint8_t byte = 1;
-        file.Write(&byte, sizeof(byte));
-        file.Sync();
+        std::ignore = file.Write(&byte, sizeof(byte));
+        std::ignore = file.Sync();
       }
       {
         memgraph::storage::durability::Decoder decoder;
@@ -710,9 +711,9 @@ TYPED_TEST(DecoderEncoderTest, PropertyValueInvalidMarker) {
 TYPED_TEST(DecoderEncoderTest, DecoderPosition) {
   {
     memgraph::storage::durability::Encoder<TypeParam> encoder;
-    encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
+    std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
     encoder.WriteBool(true);
-    encoder.Finalize();
+    std::ignore = encoder.Finalize();
   }
   {
     memgraph::storage::durability::Decoder decoder;
@@ -734,12 +735,12 @@ TYPED_TEST(DecoderEncoderTest, DecoderPosition) {
 TYPED_TEST(DecoderEncoderTest, EncoderPosition) {
   {
     memgraph::storage::durability::Encoder<TypeParam> encoder;
-    encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
+    std::ignore = encoder.Initialize(this->storage_file, kTestMagic, kTestVersion);
     encoder.WriteBool(false);
     encoder.SetPosition(kTestMagic.size() + sizeof(kTestVersion));
     ASSERT_EQ(encoder.GetPosition(), kTestMagic.size() + sizeof(kTestVersion));
     encoder.WriteBool(true);
-    encoder.Finalize();
+    std::ignore = encoder.Finalize();
   }
   {
     memgraph::storage::durability::Decoder decoder;

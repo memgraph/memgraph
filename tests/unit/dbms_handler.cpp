@@ -21,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 
 #include <nlohmann/json.hpp>
 
@@ -171,7 +172,8 @@ class TestEnvironment : public ::testing::Environment {
     // Clean storage directory (running multiple parallel test, run only if the first process)
     if (std::filesystem::exists(storage_directory)) {
       memgraph::utils::OutputFile lock_file_handle_;
-      lock_file_handle_.Open(storage_directory / ".lock", memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
+      std::ignore =
+          lock_file_handle_.Open(storage_directory / ".lock", memgraph::utils::OutputFile::Mode::OVERWRITE_EXISTING);
       if (lock_file_handle_.AcquireLock()) {
         std::filesystem::remove_all(storage_directory);
       }
@@ -1297,6 +1299,44 @@ TEST(DBMS_Handler, RenameRelabelsDatabaseMetrics) {
   EXPECT_FALSE(scraped("metrics_before"));
 
   ASSERT_TRUE(dbms.TryDelete("metrics_after").has_value());
+}
+
+TEST(DBMS_Handler, RenamedTenantKeepsItsDatabaseProtector) {
+  auto &dbms = *TestEnvironment::get();
+  ASSERT_TRUE(dbms.New("protector_before").has_value());
+  ASSERT_TRUE(dbms.Rename("protector_before", "protector_after").has_value());
+
+  {
+    auto db = dbms.Get("protector_after");
+    auto const protector = db->storage()->make_database_protector();
+    ASSERT_NE(protector, nullptr);
+    EXPECT_FALSE(protector->sealed());
+  }
+
+  ASSERT_TRUE(dbms.TryDelete("protector_after").has_value());
+}
+
+TEST(DBMS_Handler, DroppedTenantHasNoDatabaseProtector) {
+  auto &dbms = *TestEnvironment::get();
+  auto db = dbms.New("protector_dropped");
+  ASSERT_TRUE(db.has_value());
+
+  ASSERT_TRUE(dbms.Delete("protector_dropped", static_cast<memgraph::system::Transaction *>(nullptr)).has_value());
+  EXPECT_EQ((*db)->storage()->make_database_protector(), nullptr);
+}
+
+// Every counted storage mode is reported under its own name. A slot with no live mode behind it
+// would be keyed by a string the mode names cannot supply.
+TEST(DBMS_Handler, StatisticsNameEveryStorageModeTheyCount) {
+  memgraph::dbms::Statistics stats{};
+  stats.storage_modes[static_cast<int>(memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL)] = 3;
+  stats.storage_modes[static_cast<int>(memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL)] = 7;
+
+  const auto reported = memgraph::dbms::ToJson(stats)["storage_modes"];
+
+  EXPECT_EQ(reported.size(), stats.storage_modes.size());
+  EXPECT_EQ(reported.at("IN_MEMORY_ANALYTICAL"), 3);
+  EXPECT_EQ(reported.at("IN_MEMORY_TRANSACTIONAL"), 7);
 }
 
 int main(int argc, char *argv[]) {

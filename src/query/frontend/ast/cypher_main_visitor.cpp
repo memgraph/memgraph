@@ -20,6 +20,7 @@
 #include <range/v3/all.hpp>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -34,6 +35,7 @@
 #include "query/frontend/ast/ast_storage.hpp"
 #include "query/frontend/ast/ast_visitor.hpp"
 #include "query/frontend/ast/cypher_main_visitor.hpp"
+#include "query/frontend/ast/projected_item_matcher.hpp"
 #include "query/frontend/ast/query/aggregation.hpp"
 #include "query/frontend/ast/query/binary_operator.hpp"
 #include "query/frontend/ast/query/expression.hpp"
@@ -150,6 +152,34 @@ bool HasUpdate(const CypherQuery &query) {
   auto const updates = [](const SingleQuery *single_query) { return single_query && single_query->has_update; };
   return updates(query.single_query_) ||
          std::ranges::any_of(query.cypher_unions_, [&](const auto *u) { return updates(u->single_query_); });
+}
+
+template <typename... TExpression>
+bool IsAnyOf(const Expression *expression) {
+  return ((utils::Downcast<const TExpression>(expression) != nullptr) || ...);
+}
+
+/// Whether `expression` has a common v3.13 KSHORTEST filter shape (boolean or null). A subset: the
+/// runtime weight check catches the rest.
+bool IsBooleanShaped(const Expression *expression) {
+  if (const auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) return literal->value_.IsBool();
+  if (const auto *function = utils::Downcast<const Function>(expression)) {
+    return function->function_name_ == kStartsWith || function->function_name_ == kEndsWith ||
+           function->function_name_ == kContains;
+  }
+  return IsAnyOf<OrOperator,
+                 XorOperator,
+                 AndOperator,
+                 NotOperator,
+                 EqualOperator,
+                 NotEqualOperator,
+                 LessOperator,
+                 GreaterOperator,
+                 LessEqualOperator,
+                 GreaterEqualOperator,
+                 IsNullOperator,
+                 InListOperator,
+                 RegexMatch>(expression);
 }
 }  // namespace
 
@@ -816,6 +846,18 @@ antlrcpp::Any CypherMainVisitor::visitDropPointIndex(MemgraphCypher::DropPointIn
   return index_query;
 }
 
+namespace {
+// A record is read for a whole set of properties in one pass, and such a pass answers a property
+// named twice only once, so the repeat would be indexed as a missing value rather than refused.
+void CheckTextIndexPropertiesAreUnique(std::vector<PropertyIx> const &properties) {
+  auto sorted = properties;
+  std::ranges::sort(sorted, {}, &PropertyIx::ix);
+  if (std::ranges::adjacent_find(sorted, {}, &PropertyIx::ix) != sorted.end()) {
+    throw SemanticException("Properties cannot be repeated in a text index.");
+  }
+}
+}  // namespace
+
 antlrcpp::Any CypherMainVisitor::visitCreateTextIndex(MemgraphCypher::CreateTextIndexContext *ctx) {
   auto *index_query = storage_->Create<TextIndexQuery>();
   index_query->index_name_ = std::any_cast<std::string>(ctx->indexName()->accept(this));
@@ -826,6 +868,7 @@ antlrcpp::Any CypherMainVisitor::visitCreateTextIndex(MemgraphCypher::CreateText
       index_query->properties_.emplace_back(std::any_cast<PropertyIx>(property_key_name_ctx->accept(this)));
     }
   }
+  CheckTextIndexPropertiesAreUnique(index_query->properties_);
   return index_query;
 }
 
@@ -845,6 +888,7 @@ antlrcpp::Any CypherMainVisitor::visitCreateTextEdgeIndex(MemgraphCypher::Create
       index_query->properties_.emplace_back(std::any_cast<PropertyIx>(property_key_name_ctx->accept(this)));
     }
   }
+  CheckTextIndexPropertiesAreUnique(index_query->properties_);
   query_ = index_query;
   return index_query;
 }
@@ -1995,10 +2039,13 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
   auto *single_query = storage_->Create<SingleQuery>();
+  // Parsed as `WITH *`; kept so that refusals name the clause.
+  std::vector<Clause const *> order_skip_limit_clauses;
   for (auto *child : ctx->clause()) {
     antlrcpp::Any got = child->accept(this);
     if (got.type() == typeid(Clause *)) {
       single_query->clauses_.push_back(std::any_cast<Clause *>(got));
+      if (child->orderSkipLimit()) order_skip_limit_clauses.push_back(single_query->clauses_.back());
     } else {
       auto child_clauses = std::any_cast<std::vector<Clause *>>(got);
       single_query->clauses_.insert(single_query->clauses_.end(), child_clauses.begin(), child_clauses.end());
@@ -2012,7 +2059,6 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   // consecutive SET clauses are undefined behaviour in neo4j.
   bool has_update = false;
   bool has_return = false;
-  bool has_optional_match = false;
   bool has_call_procedure = false;
   bool calls_write_procedure = false;
   bool has_any_update = false;
@@ -2076,14 +2122,9 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       has_load_parquet |= is_load_parquet;
       has_load_jsonl |= is_load_jsonl;
 
-    } else if (auto *match = utils::Downcast<Match>(clause)) {
+    } else if (utils::IsSubtype(clause_type, Match::kType)) {
       if (has_update || has_return) {
         throw SemanticException("MATCH can't be put after RETURN clause or after an update.");
-      }
-      if (match->optional_) {
-        has_optional_match = true;
-      } else if (has_optional_match) {
-        throw SemanticException("MATCH can't be put after OPTIONAL MATCH.");
       }
       check_write_procedure("MATCH");
     } else if (utils::IsSubtype(clause_type, Create::kType) || utils::IsSubtype(clause_type, Delete::kType) ||
@@ -2104,14 +2145,20 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       }
       has_return = true;
     } else if (utils::IsSubtype(clause_type, With::kType)) {
+      bool const is_order_skip_limit = std::ranges::contains(order_skip_limit_clauses, clause);
       if (has_return) {
-        throw SemanticException("RETURN can't be put before WITH.");
+        throw SemanticException(is_order_skip_limit ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
+                                                    : "RETURN can't be put before WITH.");
       }
-      check_write_procedure("WITH");
-      has_update = has_return = has_optional_match = false;
+      check_write_procedure(is_order_skip_limit ? "ORDER BY, SKIP and LIMIT" : "WITH");
+      has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");
     }
+  }
+  // Not left to the check below: it accepts `CALL { CREATE (:T) } ORDER BY a`, since the CALL counts as an update.
+  if (ctx->clause().back()->orderSkipLimit() && !parsing_subquery_body_) {
+    throw SemanticException("A query cannot end with ORDER BY, SKIP or LIMIT; add a RETURN clause.");
   }
   bool is_standalone_call_procedure = has_call_procedure && single_query->clauses_.size() == 1U;
   if (!has_update && !subquery_has_update && !has_return && !is_standalone_call_procedure && !parsing_subquery_body_) {
@@ -2184,6 +2231,13 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
   }
   if (ctx->callSubquery()) {
     return static_cast<Clause *>(std::any_cast<CallSubquery *>(ctx->callSubquery()->accept(this)));
+  }
+  if (ctx->orderSkipLimit()) {
+    // A standalone ORDER BY, SKIP or LIMIT is `WITH *` with them; `*` needs no `ReferToProjectedItems`.
+    auto *with = storage_->Create<With>();
+    with->body_ = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+    with->body_.all_identifiers = true;
+    return static_cast<Clause *>(with);
   }
   // TODO: implement other clauses.
   throw utils::NotYetImplemented("clause '{}'", ctx->getText());
@@ -2516,6 +2570,9 @@ antlrcpp::Any CypherMainVisitor::visitGrantPrivilege(MemgraphCypher::GrantPrivil
 antlrcpp::Any CypherMainVisitor::visitDenyPrivilege(MemgraphCypher::DenyPrivilegeContext *ctx) {
   auto *auth = storage_->Create<AuthQuery>();
   auth->action_ = AuthQuery::Action::DENY_PRIVILEGE;
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
   std::tie(auth->user_or_role_, auth->entity_type_) =
       std::any_cast<std::pair<std::string, AuthQuery::UserOrRoleType>>(ctx->target->accept(this));
   if (ctx->systemPrivileges) {
@@ -2724,13 +2781,17 @@ antlrcpp::Any CypherMainVisitor::visitGrantPropertyPermission(MemgraphCypher::Gr
 }
 
 antlrcpp::Any CypherMainVisitor::visitDenyPropertyPermission(MemgraphCypher::DenyPropertyPermissionContext *ctx) {
-  return BuildPropertyPermissionQuery(storage_,
-                                      AuthQuery::Action::DENY_PROPERTY_PERMISSION,
-                                      ctx->permTypes,
-                                      ctx->propList,
-                                      ctx->entityTypeSpec(),
-                                      ctx->target,
-                                      this);
+  auto *auth = BuildPropertyPermissionQuery(storage_,
+                                            AuthQuery::Action::DENY_PROPERTY_PERMISSION,
+                                            ctx->permTypes,
+                                            ctx->propList,
+                                            ctx->entityTypeSpec(),
+                                            ctx->target,
+                                            this);
+  if (ctx->denyStrength() && ctx->denyStrength()->WEAK()) {
+    auth->deny_strength_ = AuthQuery::DenyStrength::WEAK;
+  }
+  return auth;
 }
 
 antlrcpp::Any CypherMainVisitor::visitRevokePropertyPermission(MemgraphCypher::RevokePropertyPermissionContext *ctx) {
@@ -2862,6 +2923,12 @@ antlrcpp::Any CypherMainVisitor::visitPrivilege(MemgraphCypher::PrivilegeContext
   if (ctx->RELOAD_TLS()) return AuthQuery::Privilege::RELOAD_TLS;
   if (ctx->COORDINATOR_READ()) return AuthQuery::Privilege::COORDINATOR_READ;
   if (ctx->COORDINATOR_WRITE()) return AuthQuery::Privilege::COORDINATOR_WRITE;
+  if (ctx->COORDINATOR()) {
+    throw SemanticException(
+        "The COORDINATOR privilege was removed in Memgraph 3.13 and never gated any operation. Remove this statement. "
+        "To control access to high availability coordinators, grant COORDINATOR_READ or COORDINATOR_WRITE on a "
+        "coordinator.");
+  }
   LOG_FATAL("Should not get here - unknown privilege!");
 }
 
@@ -2999,11 +3066,11 @@ antlrcpp::Any CypherMainVisitor::visitGrantDatabaseToUserOrRole(MemgraphCypher::
 /**
  * @return AuthQuery*
  */
-antlrcpp::Any CypherMainVisitor::visitDenyDatabaseFromUserOrRole(
-    MemgraphCypher::DenyDatabaseFromUserOrRoleContext *ctx) {
+antlrcpp::Any CypherMainVisitor::visitDenyDatabaseToUserOrRole(MemgraphCypher::DenyDatabaseToUserOrRoleContext *ctx) {
   auto *auth = storage_->Create<AuthQuery>();
   auth->action_ = AuthQuery::Action::DENY_DATABASE_FROM_USER;
   auth->database_ = std::any_cast<std::string>(ctx->wildcardName()->accept(this));
+  auth->uses_deprecated_deny_database_from_ = ctx->FROM() != nullptr;
   std::tie(auth->user_or_role_, auth->entity_type_) =
       std::any_cast<std::pair<std::string, AuthQuery::UserOrRoleType>>(ctx->target->accept(this));
   return auth;
@@ -3045,246 +3112,6 @@ antlrcpp::Any CypherMainVisitor::visitSetMainDatabase(MemgraphCypher::SetMainDat
   return auth;
 }
 
-namespace {
-class AggregationFinder : public HierarchicalTreeVisitor {
- public:
-  using HierarchicalTreeVisitor::PostVisit;
-  using HierarchicalTreeVisitor::PreVisit;
-  using HierarchicalTreeVisitor::Visit;
-
-  bool PreVisit(Aggregation & /*aggregation*/) override {
-    found_ = true;
-    return false;
-  }
-
-  bool PreVisit(SubqueryExpression & /*subquery*/) override { return false; }
-
-  bool PreVisit(PatternComprehension & /*comprehension*/) override { return false; }
-
-  bool Visit(Identifier & /*identifier*/) override { return true; }
-
-  bool Visit(PrimitiveLiteral & /*literal*/) override { return true; }
-
-  bool Visit(ParameterLookup & /*lookup*/) override { return true; }
-
-  bool Visit(EnumValueAccess & /*access*/) override { return true; }
-
-  bool found_{false};
-};
-
-bool ProjectsAggregation(ReturnBody &body) {
-  AggregationFinder finder;
-  for (auto *item : body.named_expressions) {
-    item->Accept(finder);
-  }
-  return finder.found_;
-}
-
-using ParameterNames = std::unordered_map<int32_t, std::string>;
-
-using MapElements = std::unordered_map<PropertyIx, Expression *>;
-
-// The values of a map ordered by their keys, so that two maps written with the same keys in a different order still
-// pair each value with the one it should be compared against.
-std::vector<Expression **> ValuesByKey(MapElements &elements) {
-  auto entries = std::vector<MapElements::value_type *>{};
-  entries.reserve(elements.size());
-  for (auto &entry : elements) entries.push_back(&entry);
-  std::ranges::sort(entries, {}, [](auto const *entry) -> std::string const & { return entry->first.name; });
-  return entries | std::views::transform([](auto *entry) { return &entry->second; }) | std::ranges::to<std::vector>();
-}
-
-// Whether two label expressions test the same thing. Operands are compared in the order written, so a conjunction
-// and its reordering are two different tests here and one of them loses a match it could have had.
-bool SameLabelTerm(LabelTerm const &lhs, LabelTerm const &rhs) {
-  if (lhs.node.index() != rhs.node.index()) return false;
-  if (auto const *label = lhs.As<LabelTerm::Label>()) return label->label == rhs.As<LabelTerm::Label>()->label;
-  if (lhs.As<LabelTerm::Wildcard>()) return true;
-  if (auto const *conjunction = lhs.As<LabelTerm::And>()) {
-    return std::ranges::equal(conjunction->operands, rhs.As<LabelTerm::And>()->operands, SameLabelTerm);
-  }
-  if (auto const *disjunction = lhs.As<LabelTerm::Or>()) {
-    return std::ranges::equal(disjunction->operands, rhs.As<LabelTerm::Or>()->operands, SameLabelTerm);
-  }
-  if (auto const *negation = lhs.As<LabelTerm::Not>()) {
-    return SameLabelTerm(*negation->operand, *rhs.As<LabelTerm::Not>()->operand);
-  }
-  // What remains is a label named by an expression, which this does not compare.
-  return false;
-}
-
-bool SameKeys(MapElements const &lhs, MapElements const &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::ranges::all_of(lhs, [&](auto const &entry) { return rhs.contains(entry.first); });
-}
-
-// The child slots of the expression kinds that can match a projected item. Any other kind never matches.
-std::optional<std::vector<Expression **>> MatchableChildren(Expression *expr) {
-  auto addresses = [](std::vector<Expression *> &exprs) {
-    return exprs | std::views::transform([](auto &child) { return &child; }) | std::ranges::to<std::vector>();
-  };
-  // An aggregation is matchable, and is the case the whole rewrite exists for: ORDER BY count(n) repeats a projected
-  // count(n). It is named ahead of BinaryOperator, which it derives from and would otherwise be matched as.
-  if (auto *agg = utils::Downcast<Aggregation>(expr)) return std::vector{&agg->expression1_, &agg->expression2_};
-  if (auto *op = utils::Downcast<BinaryOperator>(expr)) return std::vector{&op->expression1_, &op->expression2_};
-  if (auto *op = utils::Downcast<UnaryOperator>(expr)) return std::vector{&op->expression_};
-  if (auto *lookup = utils::Downcast<PropertyLookup>(expr)) return std::vector{&lookup->expression_};
-  if (auto *test = utils::Downcast<LabelsTest>(expr)) return std::vector{&test->expression_};
-  if (auto *op = utils::Downcast<IfOperator>(expr)) {
-    return std::vector{&op->condition_, &op->then_expression_, &op->else_expression_};
-  }
-  if (auto *op = utils::Downcast<ListSlicingOperator>(expr)) {
-    return std::vector{&op->list_, &op->lower_bound_, &op->upper_bound_};
-  }
-  if (auto *match = utils::Downcast<RegexMatch>(expr)) return std::vector{&match->string_expr_, &match->regex_};
-  if (auto *lookup = utils::Downcast<AllPropertiesLookup>(expr)) return std::vector{&lookup->expression_};
-  if (auto *map = utils::Downcast<MapLiteral>(expr)) return ValuesByKey(map->elements_);
-  if (auto *projection = utils::Downcast<MapProjectionLiteral>(expr)) {
-    auto children = ValuesByKey(projection->elements_);
-    children.push_back(&projection->map_variable_);
-    return children;
-  }
-  if (auto *function = utils::Downcast<Function>(expr)) return addresses(function->arguments_);
-  if (auto *coalesce = utils::Downcast<Coalesce>(expr)) return addresses(coalesce->expressions_);
-  if (auto *list = utils::Downcast<ListLiteral>(expr)) return addresses(list->elements_);
-  if (utils::IsSubtype(*expr, Identifier::kType) || utils::IsSubtype(*expr, PrimitiveLiteral::kType) ||
-      utils::IsSubtype(*expr, ParameterLookup::kType) || utils::IsSubtype(*expr, EnumValueAccess::kType)) {
-    return std::vector<Expression **>{};
-  }
-  return std::nullopt;
-}
-
-// Compares two expressions by the state they hold other than their children. A literal the stripper replaced is a
-// ParameterLookup and matches by parameter name, which is distinct per literal, so two literals of different value
-// never match. A literal the stripper left in place matches by value.
-bool SameOwnFields(Expression &lhs, Expression &rhs, ParameterNames const &parameter_names) {
-  // Two kinds that differ hold no common state to compare. The check also stands behind the stateless list at the
-  // end, which reads the left side only.
-  if (lhs.GetTypeInfo() != rhs.GetTypeInfo()) return false;
-
-  if (auto *l = utils::Downcast<Aggregation>(&lhs), *r = utils::Downcast<Aggregation>(&rhs); l && r) {
-    return l->op_ == r->op_ && l->distinct_ == r->distinct_;
-  }
-  if (auto *l = utils::Downcast<Identifier>(&lhs), *r = utils::Downcast<Identifier>(&rhs); l && r) {
-    return l->name_ == r->name_;
-  }
-  if (auto *l = utils::Downcast<PrimitiveLiteral>(&lhs), *r = utils::Downcast<PrimitiveLiteral>(&rhs); l && r) {
-    return l->value_ == r->value_;
-  }
-  if (auto *l = utils::Downcast<PropertyLookup>(&lhs), *r = utils::Downcast<PropertyLookup>(&rhs); l && r) {
-    return l->property_path_ == r->property_path_;
-  }
-  if (auto *l = utils::Downcast<LabelsTest>(&lhs), *r = utils::Downcast<LabelsTest>(&rhs); l && r) {
-    if (auto const *lhs_cnf = l->Cnf(), *rhs_cnf = r->Cnf(); lhs_cnf && rhs_cnf) return *lhs_cnf == *rhs_cnf;
-    auto const *lhs_term = l->Term();
-    auto const *rhs_term = r->Term();
-    return lhs_term && rhs_term && SameLabelTerm(*lhs_term, *rhs_term);
-  }
-  if (auto *l = utils::Downcast<MapLiteral>(&lhs), *r = utils::Downcast<MapLiteral>(&rhs); l && r) {
-    return SameKeys(l->elements_, r->elements_);
-  }
-  if (auto *l = utils::Downcast<MapProjectionLiteral>(&lhs), *r = utils::Downcast<MapProjectionLiteral>(&rhs); l && r) {
-    return SameKeys(l->elements_, r->elements_);
-  }
-  if (auto *l = utils::Downcast<EnumValueAccess>(&lhs), *r = utils::Downcast<EnumValueAccess>(&rhs); l && r) {
-    return l->enum_name_ == r->enum_name_ && l->enum_value_ == r->enum_value_;
-  }
-  if (auto *l = utils::Downcast<Function>(&lhs), *r = utils::Downcast<Function>(&rhs); l && r) {
-    return l->function_name_ == r->function_name_ && IsFunctionPure(l->function_name_);
-  }
-  if (auto *l = utils::Downcast<ParameterLookup>(&lhs), *r = utils::Downcast<ParameterLookup>(&rhs); l && r) {
-    auto const lhs_name = parameter_names.find(l->token_position_);
-    auto const rhs_name = parameter_names.find(r->token_position_);
-    return lhs_name != parameter_names.end() && rhs_name != parameter_names.end() &&
-           lhs_name->second == rhs_name->second;
-  }
-  // The kinds whose whole state is their children, so two of the same kind match once their children do. Naming the
-  // concrete kinds rather than BinaryOperator and UnaryOperator is what keeps that true: a new operator derived from
-  // either is absent from here and loses a match, where a test against the base would match it while a field of its
-  // own differed.
-  static auto const kStateless =
-      std::array{&OrOperator::kType,        &XorOperator::kType,         &AndOperator::kType,
-                 &AdditionOperator::kType,  &SubtractionOperator::kType, &MultiplicationOperator::kType,
-                 &DivisionOperator::kType,  &ModOperator::kType,         &ExponentiationOperator::kType,
-                 &NotEqualOperator::kType,  &EqualOperator::kType,       &LessOperator::kType,
-                 &GreaterOperator::kType,   &LessEqualOperator::kType,   &GreaterEqualOperator::kType,
-                 &InListOperator::kType,    &SubscriptOperator::kType,   &NotOperator::kType,
-                 &UnaryPlusOperator::kType, &UnaryMinusOperator::kType,  &IsNullOperator::kType,
-                 &IfOperator::kType,        &ListSlicingOperator::kType, &Coalesce::kType,
-                 &ListLiteral::kType,       &RegexMatch::kType,          &AllPropertiesLookup::kType};
-  return std::ranges::any_of(kStateless, [&](auto const *kind) { return *kind == lhs.GetTypeInfo(); });
-}
-
-// An identifier named like a projected item refers to that item, not to the variable the item was computed from.
-bool IsShadowed(Expression *expr, std::vector<NamedExpression *> const &items) {
-  auto const *identifier = utils::Downcast<Identifier>(expr);
-  return identifier && std::ranges::contains(items, identifier->name_, &NamedExpression::name_);
-}
-
-bool AreEquivalent(Expression *lhs, Expression *rhs, std::vector<NamedExpression *> const &items,
-                   ParameterNames const &parameter_names) {
-  if (!lhs || !rhs) return lhs == rhs;
-  // SameOwnFields refuses two kinds that differ, so the children compared below belong to the one kind both have.
-  if (!SameOwnFields(*lhs, *rhs, parameter_names) || IsShadowed(lhs, items)) return false;
-  auto const lhs_children = MatchableChildren(lhs);
-  auto const rhs_children = MatchableChildren(rhs);
-  return lhs_children && rhs_children && std::ranges::equal(*lhs_children, *rhs_children, [&](auto *l, auto *r) {
-           return AreEquivalent(*l, *r, items, parameter_names);
-         });
-}
-
-// The storage owns every node the parser built, including the ones a replacement stopped the tree from reaching.
-// Those keep the identifiers they were built with, which symbol generation only ever reaches through the tree, so
-// anything reading the storage rather than walking it would meet an identifier carrying no symbol.
-void DropDetached(AstStorage &storage, std::vector<Expression *> const &roots) {
-  if (roots.empty()) return;
-  auto doomed = std::vector<Tree const *>{};
-  auto collect = [&doomed](auto const &self, Expression *expr) -> void {
-    if (!expr) return;
-    doomed.push_back(expr);
-    // A subtree is only ever replaced once it has matched, so every kind in it is one of the kinds named here. A
-    // kind that under-reports its children strands the rest, where the identifier with no symbol is still caught.
-    for (auto *child : MatchableChildren(expr).value_or(std::vector<Expression **>{})) self(self, *child);
-  };
-  for (auto *root : roots) collect(collect, root);
-  std::ranges::sort(doomed);
-  std::erase_if(storage.storage_, [&doomed](auto const &node) {
-    return std::ranges::binary_search(doomed, static_cast<Tree const *>(node.get()));
-  });
-}
-
-void ReferToProjectedItems(Expression *&expr, std::vector<NamedExpression *> const &items,
-                           ParameterNames const &parameter_names, AstStorage &storage,
-                           std::vector<Expression *> &detached) {
-  if (!expr) return;
-  auto const item = std::ranges::find_if(
-      items, [&](auto *item) { return AreEquivalent(item->expression_, expr, items, parameter_names); });
-  if (item != items.end()) {
-    detached.push_back(expr);
-    expr = storage.Create<Identifier>((*item)->name_);
-    return;
-  }
-  // An aggregation that repeats no projected item is rejected once the symbols are generated, so rewriting within its
-  // arguments would only detach a subtree that nothing goes on to read.
-  if (utils::IsSubtype(*expr, Aggregation::kType)) return;
-  for (auto *child : MatchableChildren(expr).value_or(std::vector<Expression **>{})) {
-    ReferToProjectedItems(*child, items, parameter_names, storage, detached);
-  }
-}
-
-// When a projection aggregates, ORDER BY and WHERE only see the projected items, so any part of them that repeats a
-// projected item's expression is replaced with a reference to that item.
-void ReferToProjectedItems(ReturnBody &body, Where *where, ParameterNames const &parameter_names, AstStorage &storage) {
-  if ((body.order_by.empty() && !where) || !ProjectsAggregation(body)) return;
-  auto detached = std::vector<Expression *>{};
-  for (auto &sort_item : body.order_by) {
-    ReferToProjectedItems(sort_item.expression, body.named_expressions, parameter_names, storage, detached);
-  }
-  if (where) ReferToProjectedItems(where->expression_, body.named_expressions, parameter_names, storage, detached);
-  DropDetached(storage, detached);
-}
-}  // namespace
-
 antlrcpp::Any CypherMainVisitor::visitCypherReturn(MemgraphCypher::CypherReturnContext *ctx) {
   auto *return_clause = storage_->Create<Return>();
   return_clause->body_ = std::any_cast<ReturnBody>(ctx->returnBody()->accept(this));
@@ -3297,11 +3124,21 @@ antlrcpp::Any CypherMainVisitor::visitCypherReturn(MemgraphCypher::CypherReturnC
 
 antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyContext *ctx) {
   ReturnBody body;
+  if (ctx->orderSkipLimit()) {
+    body = std::any_cast<ReturnBody>(ctx->orderSkipLimit()->accept(this));
+  }
+  std::tie(body.all_identifiers, body.named_expressions) =
+      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
+  return body;
+}
+
+antlrcpp::Any CypherMainVisitor::visitOrderSkipLimit(MemgraphCypher::OrderSkipLimitContext *ctx) {
+  ReturnBody body;
   if (ctx->order()) {
     body.order_by = std::any_cast<std::vector<SortItem>>(ctx->order()->accept(this));
   }
   if (ctx->skip()) {
-    body.skip = static_cast<Expression *>(std::any_cast<Expression *>(ctx->skip()->accept(this)));
+    body.skip = std::any_cast<Expression *>(ctx->skip()->accept(this));
   }
   if (ctx->limit()) {
     if (ctx->limit()->expression()) {
@@ -3310,8 +3147,6 @@ antlrcpp::Any CypherMainVisitor::visitReturnBody(MemgraphCypher::ReturnBodyConte
       body.limit = std::any_cast<ParameterLookup *>(ctx->limit()->accept(this));
     }
   }
-  std::tie(body.all_identifiers, body.named_expressions) =
-      std::any_cast<std::pair<bool, std::vector<NamedExpression *>>>(ctx->returnItems()->accept(this));
   return body;
 }
 
@@ -3877,10 +3712,12 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
 
   auto relationshipLambdas = relationshipDetail->relationshipLambda();
   if (variableExpansion) {
-    if (relationshipDetail->total_weight && edge->type_ != EdgeAtom::Type::WEIGHTED_SHORTEST_PATH &&
-        edge->type_ != EdgeAtom::Type::ALL_SHORTEST_PATHS)
+    const bool weight_lambda_comes_first = edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH ||
+                                           edge->type_ == EdgeAtom::Type::ALL_SHORTEST_PATHS ||
+                                           edge->type_ == EdgeAtom::Type::KSHORTEST;
+    if (relationshipDetail->total_weight && !weight_lambda_comes_first)
       throw SemanticException(
-          "Variable for total weight is allowed only with weighted and all shortest "
+          "Variable for total weight is allowed only with weighted, all shortest and K shortest "
           "path expansion.");
     auto visit_lambda = [this](auto *lambda) {
       EdgeAtom::Lambda edge_lambda;
@@ -3908,6 +3745,17 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         anonymous_identifiers.push_back(&edge->total_weight_);
       }
     };
+    // KSHORTEST's weight lambda sees one edge and its node, never a path. WSHORTEST and ALLSHORTEST
+    // still accept an accumulator the body does not read.
+    auto visit_weight_lambda = [&]() {
+      edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
+      if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->weight_lambda_.accumulated_path) {
+        throw SemanticException(
+            "The lambda for calculating weights cannot take the accumulated path or the accumulated weight. {}",
+            EdgeAtom::kKShortestWeightFirstHint);
+      }
+      visit_total_weight();
+    };
     switch (relationshipLambdas.size()) {
       case 0:
         if (edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH)
@@ -3932,12 +3780,12 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         }
         break;
       case 1:
-        if (edge->type_ == EdgeAtom::Type::WEIGHTED_SHORTEST_PATH ||
-            edge->type_ == EdgeAtom::Type::ALL_SHORTEST_PATHS) {
-          // For wShortest and allShortest, the first (and required) lambda is
-          // used for weight calculation.
-          edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
-          visit_total_weight();
+        if (weight_lambda_comes_first) {
+          visit_weight_lambda();
+          // The stripper turns literals into parameters, so a constant `true` reaches the runtime check instead.
+          if (edge->type_ == EdgeAtom::Type::KSHORTEST && IsBooleanShaped(edge->weight_lambda_.expression)) {
+            throw SemanticException("{}", EdgeAtom::kKShortestWeightFirstHint);
+          }
           // Add mandatory inner variables for filter lambda.
           anonymous_identifiers.push_back(&edge->filter_lambda_.inner_edge);
           anonymous_identifiers.push_back(&edge->filter_lambda_.inner_node);
@@ -3951,23 +3799,20 @@ antlrcpp::Any CypherMainVisitor::visitRelationshipPattern(MemgraphCypher::Relati
         } else {
           // Other variable expands only have the filter lambda.
           edge->filter_lambda_ = visit_lambda(relationshipLambdas[0]);
-          // A bidirectional search reusing inner searches has no one path leading to the tested edge.
-          if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->filter_lambda_.accumulated_path) {
-            throw SemanticException("KSHORTEST expansion does not support the accumulated path in a filter lambda.");
-          }
           if (edge->filter_lambda_.accumulated_weight) {
             throw SemanticException(
-                "Accumulated weight in filter lambda can be used only with "
-                "shortest paths expansion.");
+                "Accumulated weight in filter lambda can be used only with shortest paths expansion.");
           }
         }
         break;
       case 2:
-        if (edge->type_ != EdgeAtom::Type::WEIGHTED_SHORTEST_PATH && edge->type_ != EdgeAtom::Type::ALL_SHORTEST_PATHS)
-          throw SemanticException("Only one filter lambda can be supplied.");
-        edge->weight_lambda_ = visit_lambda(relationshipLambdas[0]);
-        visit_total_weight();
+        if (!weight_lambda_comes_first) throw SemanticException("Only one filter lambda can be supplied.");
+        visit_weight_lambda();
         edge->filter_lambda_ = visit_lambda(relationshipLambdas[1]);
+        // KSHORTEST's bidirectional and spur searches have no one path leading to the tested edge.
+        if (edge->type_ == EdgeAtom::Type::KSHORTEST && edge->filter_lambda_.accumulated_path) {
+          throw SemanticException("KSHORTEST expansion does not support the accumulated path in a filter lambda.");
+        }
         break;
       default:
         throw SemanticException("Only one filter lambda can be supplied.");
@@ -4734,15 +4579,70 @@ antlrcpp::Any CypherMainVisitor::visitSet(MemgraphCypher::SetContext *ctx) {
   return set_items;
 }
 
+namespace {
+
+// The literal an expression consists of, below operator-free precedence levels and unary signs; else nullptr.
+// Signs are skipped because stripping folds '-1' into one literal token.
+MemgraphCypher::LiteralContext *BareLiteral(antlr4::tree::ParseTree *expression) {
+  while (dynamic_cast<MemgraphCypher::LiteralContext *>(expression) == nullptr) {
+    if (auto *signed_expression = dynamic_cast<MemgraphCypher::Expression3Context *>(expression)) {
+      expression = signed_expression->expression2a();
+    } else if (expression->children.size() == 1) {
+      expression = expression->children[0];
+    } else {
+      return nullptr;
+    }
+  }
+  return dynamic_cast<MemgraphCypher::LiteralContext *>(expression);
+}
+
+// A non-string literal's type; nullopt for a string or an alternative not listed, which leaves the key to the
+// run-time check.
+std::optional<TypedValue::Type> NonStringLiteralType(MemgraphCypher::LiteralContext *literal) {
+  if (literal->CYPHERNULL()) return TypedValue::Type::Null;
+  if (literal->booleanLiteral()) return TypedValue::Type::Bool;
+  if (literal->numberLiteral())
+    return literal->numberLiteral()->integerLiteral() ? TypedValue::Type::Int : TypedValue::Type::Double;
+  if (literal->listLiteral()) return TypedValue::Type::List;
+  if (literal->mapLiteral() || literal->mapProjectionLiteral()) return TypedValue::Type::Map;
+  return std::nullopt;
+}
+
+}  // namespace
+
+SubscriptOperator *CypherMainVisitor::DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx) {
+  auto *subscript = utils::Downcast<SubscriptOperator>(std::any_cast<Expression *>(ctx->accept(this)));
+  if (subscript == nullptr) {
+    throw SyntaxException(
+        "SET and REMOVE items are 'n.key', '(expression).key', 'expression[key]' or 'variable:Label'.");
+  }
+  // A literal key of another type fails on every row; stripping keeps the literal's type, so cached ASTs agree.
+  if (!ctx->memberAccess().empty()) {
+    auto *literal = BareLiteral(ctx->memberAccess().back()->listIndexingOrSlicing()->expression(0));
+    if (auto type = literal ? NonStringLiteralType(literal) : std::nullopt) {
+      throw SemanticException(DynamicPropertyKeyTypeError(*type));
+    }
+  }
+  return subscript;
+}
+
 antlrcpp::Any CypherMainVisitor::visitSetItem(MemgraphCypher::SetItemContext *ctx) {
   // SetProperty
   if (ctx->propertyExpression()) {
     auto *set_property = storage_->Create<SetProperty>();
-    set_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    auto *property_lookup = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    set_property->target_ = property_lookup;
     set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     if (!ctx->getTokens(MemgraphCypher::PLUS_EQ).empty()) {
-      set_property->property_lookup_->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
+      property_lookup->lookup_mode_ = PropertyLookup::LookupMode::APPEND;
     }
+    return static_cast<Clause *>(set_property);
+  }
+
+  if (auto *target = ctx->expression2b()) {
+    auto *set_property = storage_->Create<SetProperty>();
+    set_property->target_ = DynamicPropertyTarget(target);
+    set_property->expression_ = std::any_cast<Expression *>(ctx->expression()->accept(this));
     return static_cast<Clause *>(set_property);
   }
 
@@ -4777,7 +4677,12 @@ antlrcpp::Any CypherMainVisitor::visitRemoveItem(MemgraphCypher::RemoveItemConte
   // RemoveProperty
   if (ctx->propertyExpression()) {
     auto *remove_property = storage_->Create<RemoveProperty>();
-    remove_property->property_lookup_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    remove_property->target_ = std::any_cast<PropertyLookup *>(ctx->propertyExpression()->accept(this));
+    return static_cast<Clause *>(remove_property);
+  }
+  if (auto *target = ctx->expression2b()) {
+    auto *remove_property = storage_->Create<RemoveProperty>();
+    remove_property->target_ = DynamicPropertyTarget(target);
     return static_cast<Clause *>(remove_property);
   }
 
@@ -5476,12 +5381,16 @@ antlrcpp::Any CypherMainVisitor::visitDescriptionQuery(MemgraphCypher::Descripti
 }
 
 namespace {
-// VALUE reuses the general `literal` rule, whose list/map alternatives admit arbitrary expressions. A property-value
-// code must be a constant, so reject anything that is not a literal (or a stripped-literal ParameterLookup) — otherwise
-// a non-constant would reach the prepare-time constant evaluator and terminate / evaluate to null.
+// VALUE reuses the general `literal` rule, whose list/map alternatives admit arbitrary expressions. Reject anything
+// that is not a constant (literal, stripped-literal ParameterLookup, or signed constant) so a non-constant VALUE gets
+// a clear semantic error at parse time.
 bool IsConstantLiteralExpression(Expression *expr) {
   if (utils::Downcast<PrimitiveLiteral>(expr) != nullptr || utils::Downcast<ParameterLookup>(expr) != nullptr) {
     return true;
+  }
+  if (auto *unary = utils::Downcast<UnaryOperator>(expr);
+      unary != nullptr && (utils::Downcast<UnaryPlusOperator>(unary) || utils::Downcast<UnaryMinusOperator>(unary))) {
+    return IsConstantLiteralExpression(unary->expression_);
   }
   if (auto *list = utils::Downcast<ListLiteral>(expr)) {
     return std::ranges::all_of(list->elements_, IsConstantLiteralExpression);

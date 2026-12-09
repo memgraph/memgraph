@@ -11,7 +11,9 @@
 
 import re
 import sys
+import time
 import urllib.request
+from collections import defaultdict
 
 import mgclient
 import pytest
@@ -22,6 +24,11 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "vertex_count",
     "edge_count",
     "disk_usage_bytes",
+    "snapshot_running_seconds",
+    "gc_running_seconds",
+    "longest_transaction_seconds",
+    "last_snapshot_timestamp_seconds",
+    "snapshot_failures_total",
     "db_memory_tracked_bytes",
     "db_peak_memory_tracked_bytes",
     "db_storage_memory_tracked_bytes",
@@ -64,6 +71,7 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "merge_operator_total",
     "optional_operator_total",
     "unwind_operator_total",
+    "cardinality_scale_operator_total",
     "distinct_operator_total",
     "union_operator_total",
     "cartesian_operator_total",
@@ -111,6 +119,8 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "successful_queries_total",
     "write_write_conflicts_total",
     "transient_errors_total",
+    "aborted_queries_total",
+    "query_duration_seconds",
     "unreleased_delta_objects",
     "gc_index_sweeps_total",
     # QueryType
@@ -130,6 +140,9 @@ EXPECTED_OPENMETRICS_PER_DB_FAMILIES = {
     "snapshot_recovery_latency_seconds",
     "gc_latency_seconds",
     "gc_skiplist_cleanup_latency_seconds",
+    "transaction_begin_seconds",
+    "commit_lock_wait_seconds",
+    "commit_seconds",
 }
 
 
@@ -288,6 +301,63 @@ def test_openmetrics_per_db_transaction_counters(populated_databases):
     m = parse_openmetrics(scrape_openmetrics())
     assert om_get(m, "memgraph_committed_transactions_total", "memgraph") > 0
     assert om_get(m, "memgraph_committed_transactions_total", "db2") > 0
+
+
+LATENCY_BUCKET_BOUNDS = {
+    0.00001,
+    0.00005,
+    0.0001,
+    0.0005,
+    0.001,
+    0.005,
+    0.01,
+    0.05,
+    0.1,
+    0.5,
+    1,
+    5,
+    10,
+    30,
+    60,
+    120,
+    300,
+    600,
+    1800,
+    3600,
+    float("inf"),
+}
+
+
+def test_openmetrics_latency_histograms_have_buckets_up_to_an_hour():
+    bounds = defaultdict(set)
+    for name, le in re.findall(r'^memgraph_(\w+_seconds)_bucket\{.*le="([^"]+)"', scrape_openmetrics(), re.MULTILINE):
+        bounds[name].add(float(le))
+    assert bounds
+    assert {name: les for name, les in bounds.items() if les != LATENCY_BUCKET_BOUNDS} == {}
+
+
+def test_openmetrics_last_snapshot_timestamp(populated_databases):
+    conn = mgclient.connect(host="localhost", port=7687)
+    conn.autocommit = True
+    before = time.time()
+    execute(conn.cursor(), "CREATE SNAPSHOT")
+    m = parse_openmetrics(scrape_openmetrics())
+    assert before <= om_get(m, "memgraph_last_snapshot_timestamp_seconds", "memgraph") <= time.time()
+
+
+def test_openmetrics_longest_transaction(populated_databases):
+    conn = mgclient.connect(host="localhost", port=7687)
+    execute(conn.cursor(), "MATCH (n) RETURN count(n)")
+    time.sleep(1)
+    m = parse_openmetrics(scrape_openmetrics())
+    conn.rollback()
+    assert om_get(m, "memgraph_longest_transaction_seconds", "memgraph") >= 1
+
+
+def test_openmetrics_per_db_transaction_timings(populated_databases):
+    m = parse_openmetrics(scrape_openmetrics())
+    for name in ("transaction_begin", "commit_lock_wait", "commit"):
+        assert om_get(m, f"memgraph_{name}_seconds_count", "memgraph") > 0
 
 
 if __name__ == "__main__":

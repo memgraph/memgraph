@@ -50,7 +50,7 @@ auto PointIndexChangeCollector::PreviousChanges() const -> TrackedChanges const 
   if (!previous_changes_) {
     // Lazy initialization - create empty sets for all current keys
     auto rng = current_changes_ | std::views::keys |
-               std::views::transform([](auto &key) { return std::pair{key, absl::flat_hash_set<Vertex const *>{}}; });
+               std::views::transform([](auto &key) { return std::pair{key, ChangedVertices{}}; });
     previous_changes_ = TrackedChanges{rng.begin(), rng.end()};
   }
   return *previous_changes_;
@@ -66,9 +66,7 @@ void PointIndexChangeCollector::ArchiveCurrentChanges() {
 
 PointIndexChangeCollector::PointIndexChangeCollector(PointIndexContext &ctx)
     : current_changes_{std::invoke([&]() {
-        auto rng = ctx.IndexKeys() | std::views::transform([](auto key) {
-                     return std::pair{key, absl::flat_hash_set<Vertex const *>{}};
-                   });
+        auto rng = ctx.IndexKeys() | std::views::transform([](auto key) { return std::pair{key, ChangedVertices{}}; });
         return TrackedChanges{rng.begin(), rng.end()};
       })},
       /// Note: previous_changes_ will be lazy initialized when needed

@@ -15,6 +15,7 @@
 #include <system_error>
 #include <type_traits>
 
+#include "metrics/metric_handles.hpp"
 #include "metrics/scoped_histogram_timer.hpp"
 #include "rpc/messages.hpp"
 #include "storage/v2/durability/durability.hpp"
@@ -23,11 +24,9 @@
 namespace memgraph::storage {
 template <rpc::IsRpc T>
 struct RpcInfo {
-  static prometheus::Histogram *histogram();
+  static prometheus::Histogram *histogram(metrics::ReplicaMetricHandles const &replica_metrics);
   static void ObserveThroughput(std::string const &instance_name, double bytes_per_second);
 };
-
-constexpr auto kRecoveryRpcTimeout = std::chrono::milliseconds(5000);
 
 class InMemoryStorage;
 
@@ -93,33 +92,42 @@ auto TotalFileBytes(const T &paths) -> std::optional<uint64_t> {
   return total;
 }
 
+// A file shipped under a relative path other than its own, e.g. a temporary copy of the current WAL.
+struct FileToSend {
+  std::filesystem::path path;
+  std::filesystem::path path_to_write;
+};
+
+template <typename T>
+  requires(std::is_same_v<T, FileToSend>)
+auto TotalFileBytes(const T &file) -> std::optional<uint64_t> {
+  return TotalFileBytes(file.path);
+}
+
+template <typename T>
+  requires(std::is_same_v<T, FileToSend>)
+bool WriteFiles(const T &file, std::filesystem::path const & /*root_data_dir*/, replication::Encoder &encoder,
+                utils::PageCachePolicy const page_cache) {
+  if (!encoder.WriteFile(file.path, file.path_to_write, page_cache)) {
+    spdlog::error("File {} couldn't be loaded so it won't be transferred to the replica.", file.path);
+    return false;
+  }
+  return true;
+}
+
 template <rpc::IsRpc T, typename R, typename... Args>
 std::optional<typename T::Response> TransferDurabilityFiles(const R &files, rpc::Client &client,
                                                             std::filesystem::path const &root_data_dir,
-                                                            replication_coordination_glue::ReplicationMode const mode,
                                                             std::string const &instance_name,
+                                                            metrics::ReplicaMetricHandles const &replica_metrics,
                                                             utils::PageCachePolicy const page_cache, Args &&...args) {
-  metrics::ScopedHistogramTimer const timer{RpcInfo<T>::histogram()};
-  std::optional<rpc::Client::StreamHandler<T>> maybe_stream_result;
-
-  // if ASYNC mode, we shouldn't block on transferring durability files because there could be a commit task which holds
-  // rpc stream and which needs to be executed
-  if (mode == replication_coordination_glue::ReplicationMode::ASYNC) {
-    maybe_stream_result = client.TryStream<T>(kRecoveryRpcTimeout, std::forward<Args>(args)...);
-  } else {
-    // in SYNC and STRICT_SYNC mode, we block until we obtain RPC lock
-    maybe_stream_result.emplace(client.Stream<T>(std::forward<Args>(args)...));
-  }
-
-  // If dealing with ASYNC replica and couldn't obtain the lock
-  if (!maybe_stream_result) {
-    return std::nullopt;
-  }
+  metrics::ScopedHistogramTimer const timer{RpcInfo<T>::histogram(replica_metrics)};
+  auto stream_result = client.Stream<T>(std::forward<Args>(args)...);
 
   // intentionally don't take into account waiting for RPC lock
   auto const transfer_start = std::chrono::steady_clock::now();
 
-  slk::Builder *builder = maybe_stream_result->GetBuilder();
+  slk::Builder *builder = stream_result.GetBuilder();
   builder->FlushSegment(/*final_segment*/ false, /*force_flush*/ true);
 
   // If writing files failed, fail the task by returning empty optional
@@ -127,7 +135,7 @@ std::optional<typename T::Response> TransferDurabilityFiles(const R &files, rpc:
     return std::nullopt;
   }
 
-  auto response = maybe_stream_result->SendAndWaitProgress();
+  auto response = stream_result.SendAndWaitProgress();
 
   // Record per-instance recovery throughput (bytes/s) so a slow replication link can be identified.
   auto const elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - transfer_start).count();

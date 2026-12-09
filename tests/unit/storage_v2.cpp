@@ -16,10 +16,11 @@
 #include <chrono>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <thread>
 
-#include "disk_test_utils.hpp"
-#include "storage/v2/disk/storage.hpp"
+#include "dbms/constants.hpp"
+#include "storage/v2/embedding_read.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -35,24 +36,18 @@ template <typename StorageType>
 class StorageV2Test : public testing::Test {
  public:
   StorageV2Test() {
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     config_.track_label_counts = true;
     store = std::make_unique<StorageType>(config_);
   }
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    store.reset(nullptr);
-  }
+  void TearDown() override { store.reset(nullptr); }
 
-  const std::string testSuite = "storage_v2";
   memgraph::storage::Config config_;
   std::unique_ptr<memgraph::storage::Storage> store;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(StorageV2Test, StorageTypes);
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -3160,13 +3155,38 @@ TEST(StorageAccessRaceTest, ReadsModeAndIsolationWithoutRacingTheWriter) {
 }
 
 // InMemoryStorage::TryAccess: acquire an accessor if main_lock_ admits it right now, or return
-// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's alone; DiskStorage has no
-// probe rather than a probe that always fails.
+// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's own entry point.
 class StorageTryAccessTest : public ::testing::Test {
  protected:
   memgraph::storage::InMemoryStorage store{memgraph::storage::Config{
       .transaction{.isolation_level = memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION}}};
 };
+
+// Snapshot creation is multi-threaded and single-pass, so it depends on the cache staying off unless
+// a caller asks for it.
+TEST_F(StorageTryAccessTest, DeltaChainCacheIsOffUntilACallerAsksForIt) {
+  using namespace memgraph::storage;
+
+  auto acc = store.TryAccess(READ);
+  ASSERT_NE(acc, nullptr);
+  auto *transaction = acc->GetTransaction();
+  ASSERT_EQ(transaction->isolation_level, IsolationLevel::SNAPSHOT_ISOLATION)
+      << "the cache is only ever eligible under snapshot isolation, so the rest of this test is vacuous";
+
+  EXPECT_FALSE(transaction->UseCache()) << "a transaction must not cache before a caller asks for it";
+
+  transaction->EnableDeltaChainCache();
+  EXPECT_TRUE(transaction->UseCache());
+
+  transaction->DisableDeltaChainCache();
+  EXPECT_FALSE(transaction->UseCache()) << "a caller must be able to take the cache away again";
+
+  transaction->EnableDeltaChainCache();
+  EXPECT_FALSE(transaction->UseCache())
+      << "once several threads have read a transaction, a later statement must not cache it again";
+
+  acc->Abort();
+}
 
 TEST_F(StorageTryAccessTest, SucceedsAndReturnsUsableAccessorWhenFree) {
   using namespace memgraph::storage;
@@ -3256,4 +3276,204 @@ TEST_F(StorageTryAccessTest, ReadOnlyHeldBlocksNewWrite) {
   auto write_acc = store.TryAccess(WRITE);
   ASSERT_NE(write_acc, nullptr);
   EXPECT_NO_THROW(write_acc->Abort());
+}
+
+// A thread that holds main_lock_ and needs a second transaction borrows its hold. Taking a second
+// hold would wait behind a pending UNIQUE, and that UNIQUE waits for the first hold.
+TEST_F(StorageTryAccessTest, BorrowedHoldDoesNotWaitBehindAPendingUnique) {
+  using namespace memgraph::storage;
+
+  auto lender = store.Access(WRITE);
+  ASSERT_TRUE(lender->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+
+  std::atomic<bool> unique_acquired{false};
+  std::jthread unique_taker{[&] {
+    auto unique = store.UniqueAccess();
+    unique_acquired = true;
+    unique->Abort();
+  }};
+  // A pending UNIQUE refuses new shared holds even where the held ones would admit them.
+  for (auto probe = store.TryAccess(WRITE); probe != nullptr; probe = store.TryAccess(WRITE)) {
+    probe->Abort();
+    probe.reset();
+    std::this_thread::yield();
+  }
+
+  {
+    auto borrower = lender->BorrowHold();
+    EXPECT_EQ(lender->type(), NO_ACCESS);
+    EXPECT_EQ(borrower->type(), WRITE);
+    borrower->CreateVertex();
+    ASSERT_TRUE(borrower->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  EXPECT_EQ(lender->type(), WRITE) << "the borrowed hold must come back to its lender";
+  EXPECT_FALSE(unique_acquired) << "the hold was never let go, so the UNIQUE must still be waiting";
+
+  lender.reset();
+  unique_taker.join();
+  EXPECT_TRUE(unique_acquired);
+
+  auto reader = store.Access(READ);
+  EXPECT_EQ(reader->ApproximateVertexCount(), 1) << "the borrower's transaction must have committed";
+  reader->Abort();
+}
+
+// In analytical mode an expansion is only ever the copy taken under the vertex's lock, with no
+// deltas to replay over it afterwards.
+//
+// The filtered collect reserves room for the whole edge list before it starts. These pin that the
+// reservation changes how much room is asked for and nothing else: a selective filter still hands
+// back only what matches, and an unfiltered expansion still hands back everything.
+TEST(StorageV2Analytical, ExpansionFiltersByEdgeType) {
+  memgraph::storage::InMemoryStorage store;
+  store.SetStorageMode(memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL);
+
+  auto acc = store.Access(memgraph::storage::WRITE);
+  auto from = acc->CreateVertex();
+  auto to = acc->CreateVertex();
+  auto const wanted = acc->NameToEdgeType("wanted");
+  auto const other = acc->NameToEdgeType("other");
+
+  // Deliberately lopsided: the type asked for is the rare one, which is the case the reservation
+  // over-allocates for.
+  ASSERT_TRUE(acc->CreateEdge(&from, &to, wanted).has_value());
+  for (int i = 0; i != 32; ++i) ASSERT_TRUE(acc->CreateEdge(&from, &to, other).has_value());
+
+  auto const all = from.OutEdges(memgraph::storage::View::NEW);
+  ASSERT_TRUE(all.has_value());
+  EXPECT_EQ(all->edges.size(), 33);
+  EXPECT_EQ(all->expanded_count, 33);
+
+  auto const filtered = from.OutEdges(memgraph::storage::View::NEW, {wanted});
+  ASSERT_TRUE(filtered.has_value());
+  ASSERT_EQ(filtered->edges.size(), 1);
+  EXPECT_EQ(filtered->edges.At(0).EdgeType(), wanted);
+  // Every edge is walked to decide, whether or not it is kept.
+  EXPECT_EQ(filtered->expanded_count, 33);
+
+  auto const none = from.OutEdges(memgraph::storage::View::NEW, {acc->NameToEdgeType("absent")});
+  ASSERT_TRUE(none.has_value());
+  EXPECT_EQ(none->edges.size(), 0);
+
+  auto const incoming = to.InEdges(memgraph::storage::View::NEW, {wanted});
+  ASSERT_TRUE(incoming.has_value());
+  ASSERT_EQ(incoming->edges.size(), 1);
+  EXPECT_EQ(incoming->edges.At(0).EdgeType(), wanted);
+}
+
+TEST(StorageV2Analytical, ExpansionSeesWhatThisAccessorJustWrote) {
+  memgraph::storage::InMemoryStorage store;
+  store.SetStorageMode(memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL);
+
+  auto acc = store.Access(memgraph::storage::WRITE);
+  auto from = acc->CreateVertex();
+  auto to = acc->CreateVertex();
+  auto const type = acc->NameToEdgeType("type");
+  ASSERT_TRUE(acc->CreateEdge(&from, &to, type).has_value());
+
+  // Without deltas there is nothing to replay, so a write is visible because it is in the record
+  // rather than because a chain says so.
+  auto const edges = from.OutEdges(memgraph::storage::View::NEW);
+  ASSERT_TRUE(edges.has_value());
+  ASSERT_EQ(edges->edges.size(), 1);
+  EXPECT_EQ(edges->edges.At(0).EdgeType(), type);
+  EXPECT_EQ(edges->edges.At(0).ToVertex(), to);
+  EXPECT_EQ(edges->edges.At(0).FromVertex(), from);
+}
+
+TEST(StorageV2, UpdatePropertiesHonoursDeltaOnIdenticalPropertyUpdate) {
+  using namespace memgraph::storage;
+
+  for (bool const delta_on_identical : {true, false}) {
+    SCOPED_TRACE(delta_on_identical);
+    Config config{};
+    config.salient.items.delta_on_identical_property_update = delta_on_identical;
+    InMemoryStorage store{config};
+
+    Gid gid;
+    PropertyId prop;
+    {
+      auto acc = store.Access(WRITE);
+      auto vertex = acc->CreateVertex();
+      gid = vertex.Gid();
+      prop = acc->NameToProperty("p");
+      ASSERT_TRUE(vertex.SetProperty(prop, PropertyValue(1)).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+
+    auto acc = store.Access(WRITE);
+    auto vertex = acc->FindVertex(gid, View::OLD);
+    ASSERT_TRUE(vertex.has_value());
+    auto *transaction = acc->GetTransaction();
+    auto const before = transaction->deltas.size();
+    std::map<PropertyId, PropertyValue> update{{prop, PropertyValue(1)}};
+    ASSERT_TRUE(vertex->UpdateProperties(update).has_value());
+    EXPECT_EQ(transaction->deltas.size() - before, delta_on_identical ? 1U : 0U);
+    acc->Abort();
+  }
+}
+
+// Values come back in the order the read needed, which is not the order they were named in, so each
+// one is found through the paths rather than by the position it was asked at.
+auto ValueOf(memgraph::storage::OrderedPropertyPaths const &ordered,
+             std::span<memgraph::storage::PropertyValue const> values, memgraph::storage::PropertyId property)
+    -> memgraph::storage::PropertyValue const & {
+  auto const paths = ordered.paths();
+  auto const it = std::ranges::find(paths, memgraph::storage::PropertyPath{property});
+  MG_ASSERT(it != paths.end(), "The property was not among those read");
+  return values[std::distance(paths.begin(), it)];
+}
+
+// Reading a set of properties walks the record once, forward, so it can only find a property it has
+// not already passed. The order the caller asks in is its own business: it may group them however
+// suits it, and nothing about a property id tells a caller where the record keeps it. So the read
+// establishes the order it needs rather than answering Null for whatever arrived out of it.
+TEST(StorageV2PropertySet, AVertexAnswersPropertiesAskedForInAnyOrder) {
+  memgraph::storage::InMemoryStorage store;
+  auto acc = store.Access(memgraph::storage::WRITE);
+
+  // Interned in this order, so "zebra" holds the lower id while sorting after "apple".
+  auto const zebra = acc->NameToProperty("zebra");
+  auto const apple = acc->NameToProperty("apple");
+  ASSERT_LT(zebra.AsUint(), apple.AsUint());
+
+  auto v = acc->CreateVertex();
+  ASSERT_TRUE(v.SetProperty(zebra, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(v.SetProperty(apple, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const descending = std::array{apple, zebra};
+  auto const ordered = memgraph::storage::OrderedPropertyPaths::FromPropertyIds(descending);
+  auto values = std::vector<memgraph::storage::PropertyValue>(ordered.size());
+  ASSERT_TRUE(
+      v.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(ordered, values, memgraph::storage::View::NEW)
+          .has_value());
+
+  EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
+  EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);
+}
+
+TEST(StorageV2PropertySet, AnEdgeAnswersPropertiesAskedForInAnyOrder) {
+  memgraph::storage::InMemoryStorage store{
+      memgraph::storage::Config{.salient = {.items = {.properties_on_edges = true}}}};
+  auto acc = store.Access(memgraph::storage::WRITE);
+
+  auto const zebra = acc->NameToProperty("zebra");
+  auto const apple = acc->NameToProperty("apple");
+  ASSERT_LT(zebra.AsUint(), apple.AsUint());
+
+  auto from = acc->CreateVertex();
+  auto to = acc->CreateVertex();
+  auto edge = acc->CreateEdge(&from, &to, acc->NameToEdgeType("et")).value();
+  ASSERT_TRUE(edge.SetProperty(zebra, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(edge.SetProperty(apple, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const descending = std::array{apple, zebra};
+  auto const ordered = memgraph::storage::OrderedPropertyPaths::FromPropertyIds(descending);
+  auto values = std::vector<memgraph::storage::PropertyValue>(ordered.size());
+  ASSERT_TRUE(
+      edge.ReadPropertyValues<memgraph::storage::EmbeddingRead::Value>(ordered, values, memgraph::storage::View::NEW)
+          .has_value());
+
+  EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
+  EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);
 }

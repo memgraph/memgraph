@@ -11,6 +11,29 @@
 # common memgraph install isn't redone — we only add the symbols and the
 # debugging tooling. Build the variant you want with `docker build --target`.
 
+# mgagent (Memgraph Agent) package, from Memgraph's download site. Bumping
+# MGAGENT_VERSION is all an upgrade needs.
+ARG MGAGENT_VERSION=v0.2.2
+ARG MGAGENT_BASE_URL=https://download.memgraph.com/memgraph-agent/${MGAGENT_VERSION}
+# Selects the per-arch stage below. Defaults to TARGETARCH, but package_docker
+# passes --build-arg TARGETARCH="" (so the package mount paths resolve), so it
+# sets MGAGENT_ARCH explicitly.
+ARG MGAGENT_ARCH=${TARGETARCH}
+
+# Per-arch stages because the artifacts are named x86_64/aarch64 rather than
+# Docker's amd64/arm64; BuildKit only builds the one MGAGENT_ARCH selects.
+FROM scratch AS mgagent-amd64
+ARG MGAGENT_BASE_URL
+ARG MGAGENT_VERSION
+ADD ${MGAGENT_BASE_URL}/linux-x86_64/memgraph-agent-${MGAGENT_VERSION}-linux-x86_64.deb /memgraph-agent.deb
+
+FROM scratch AS mgagent-arm64
+ARG MGAGENT_BASE_URL
+ARG MGAGENT_VERSION
+ADD ${MGAGENT_BASE_URL}/linux-aarch64/memgraph-agent-${MGAGENT_VERSION}-linux-aarch64.deb /memgraph-agent.deb
+
+FROM mgagent-${MGAGENT_ARCH} AS mgagent
+
 FROM ubuntu:24.04 AS ubuntu-updated
 ARG CUSTOM_MIRROR=false
 
@@ -67,7 +90,8 @@ COPY wheels /tmp/wheels
 
 USER memgraph
 RUN pip3 install --no-cache-dir --break-system-packages --find-links=/tmp/wheels --only-binary=gssapi -r /tmp/auth-module-requirements.txt && \
-    pip3 install --no-cache-dir --break-system-packages numpy==1.26.4 scipy==1.13.0 networkx==3.4.2 xmlsec==1.3.16
+    pip3 install --no-cache-dir --break-system-packages --only-binary :all: \
+      numpy==1.26.4 scipy==1.13.0 networkx==3.4.2 xmlsec==1.3.16
 
 ###############################################################################
 # prod: shipping image. Stripped memgraph binary + runtime dependencies only.
@@ -96,7 +120,7 @@ RUN --mount=type=secret,id=ubuntu_sources,target=/ubuntu.sources,required=false 
     /openssl/libssl3t64*.deb \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt-get install -y \
-    libcurl4 libseccomp2 python3 python3-pip libpython3.12 libatomic1 adduser ca-certificates \
+    libcurl4 libseccomp2 python3 python3-pip python3-venv libpython3.12 libatomic1 adduser ca-certificates \
     --no-install-recommends && \
   /mirrors/retry.sh -- apt install -y libxmlsec1 && \
   groupadd -g 103 memgraph && \
@@ -121,6 +145,13 @@ RUN --mount=type=secret,id=ubuntu_sources,target=/ubuntu.sources,required=false 
     /mirrors/pin_mirrors.sh restore; \
   fi
 
+RUN --mount=type=bind,from=mgagent,source=/memgraph-agent.deb,target=/memgraph-agent.deb,ro \
+  if [ -f /etc/dpkg/dpkg.cfg.d/excludes ]; then \
+    echo "path-include=/usr/share/doc/memgraph-agent/*" >> /etc/dpkg/dpkg.cfg.d/excludes; \
+  fi && \
+  DEBIAN_FRONTEND=noninteractive MGAGENT_ACCEPT_EULA=yes dpkg -i /memgraph-agent.deb && \
+  install -d -o memgraph -g memgraph -m 0755 /home/memgraph/.mgagent
+
 # Memgraph listens for Bolt Protocol on this port by default.
 EXPOSE 7687
 # Snapshots and logging volumes
@@ -138,7 +169,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-base --chown=memgraph:memgraph /home/memgraph/.local /home/memgraph/.local
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []
@@ -355,7 +386,7 @@ ENV MEMGRAPH_TELEMETRY_ID=DOCKER
 COPY --from=python-fips /usr/local/lib/python3.12/dist-packages /usr/local/lib/python3.12/dist-packages
 
 USER memgraph
-WORKDIR /usr/lib/memgraph
+WORKDIR /home/memgraph
 
 ENTRYPOINT ["/usr/lib/memgraph/memgraph"]
 CMD []
