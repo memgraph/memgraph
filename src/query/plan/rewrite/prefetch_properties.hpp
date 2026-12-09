@@ -504,16 +504,47 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   bool reads_a_filled_slot_{false};
 };
 
+/// Whether running this plan commits part way through it. An operator handing on many rows for one
+/// read keeps a slot only while nothing commits between two of those rows, so this is asked of the
+/// whole plan: the commit is above the reader rather than between it and the pass.
+[[nodiscard]] inline auto CommitsPartWayThrough(LogicalOperator &root) -> bool {
+  class Finder final : public HierarchicalLogicalOperatorVisitor {
+   public:
+    using HierarchicalLogicalOperatorVisitor::PostVisit;
+    using HierarchicalLogicalOperatorVisitor::PreVisit;
+    using HierarchicalLogicalOperatorVisitor::Visit;
+
+    bool Visit(Once & /*unused*/) override { return true; }
+
+    bool PreVisit(PeriodicCommit & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool PreVisit(PeriodicSubquery & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool found = false;
+  };
+
+  auto finder = Finder{};
+  root.Accept(finder);
+  return finder.found;
+}
+
 template <class TDbAccessor>
 class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisitor {
  public:
   PrefetchPropertiesRewriter(SymbolTable *symbol_table, AstStorage *ast_storage, TDbAccessor *db,
-                             PassPlanning *planning, PropertyWrites writes)
+                             PassPlanning *planning, PropertyWrites writes, bool commits_part_way_through)
       : symbol_table_(symbol_table),
         ast_storage_(ast_storage),
         db_(db),
         planning_(planning),
-        writes_(std::move(writes)) {}
+        writes_(std::move(writes)),
+        commits_part_way_through_(commits_part_way_through) {}
 
   ~PrefetchPropertiesRewriter() override = default;
 
@@ -621,7 +652,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
     for (auto const *below = &input; below != nullptr;) {
       auto const filled = slots_filled_by_.find(below);
       if (filled != slots_filled_by_.end()) return filled->second;
-      if (!KeepsSlotsFilledBelow(*below)) break;
+      if (!KeepsSlotsFilledBelow(*below, commits_part_way_through_)) break;
       below = below->HasSingleInput() ? below->input().get() : nullptr;
     }
     return {};
@@ -661,6 +692,8 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
   /// What this plan may write, which is what decides whether a slot one read filled answers
   /// another read.
   PropertyWrites writes_;
+  /// Whether the query commits part way through, which decides what a slot survives.
+  bool commits_part_way_through_;
   /// What each pass this rewrite hung leaves in the frame, so an operator above can read a slot
   /// rather than the record again. Keyed by address, which holds because this rewrite only ever
   /// adds a pass to the plan it is walking, and is itself gone before that plan runs.
@@ -678,7 +711,9 @@ std::unique_ptr<LogicalOperator> RewritePrefetchProperties(std::unique_ptr<Logic
   // operator one at a time: a write above a pass has already run for the rows after the first, so
   // it reaches a record the pass reads again whatever sits between the two.
   auto const writes = PropertyWritesOf(*root_op);
-  auto rewriter = impl::PrefetchPropertiesRewriter<TDbAccessor>{symbol_table, ast_storage, db, planning, writes};
+  auto const commits_part_way_through = impl::CommitsPartWayThrough(*root_op);
+  auto rewriter = impl::PrefetchPropertiesRewriter<TDbAccessor>{
+      symbol_table, ast_storage, db, planning, writes, commits_part_way_through};
   root_op->Accept(rewriter);
   return root_op;
 }

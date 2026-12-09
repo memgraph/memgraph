@@ -22,7 +22,7 @@
 namespace memgraph::query::plan {
 
 /// What one operator does with a row, as far as reading several of a record's properties at once is
-/// concerned. Three facts, each needed in more than one place and each quiet when wrong:
+/// concerned. Four facts, each needed in more than one place and each quiet when wrong:
 ///
 ///   - `kEvaluatesAt`, the view its expressions read a record at. A read standing in for one of its
 ///     lookups has to be made at the same view, or it answers what the operator would never have
@@ -32,9 +32,15 @@ namespace memgraph::query::plan {
 ///     to carry, and does not end the transaction the read was made in. The last is the one an
 ///     operator fails while looking harmless: committing part way through a query leaves a slot
 ///     holding what another transaction read.
+///   - `kKeepsSlotsAcrossACommit`, whether that answer survives a query which commits part way
+///     through. An operator handing on one row for each row it reads keeps its slots either way,
+///     since nothing of its own runs between filling one and reading it. One handing on many rows
+///     for a single read has a commit land between two of them, and from there a lookup reads the
+///     record again and sees what the commit made visible while the slot still holds what the
+///     record said before it.
 ///   - `ForEachExpression`, where its expressions are, for an operator a pass may serve.
 ///
-/// Every operator answers the first two, and one saying nothing is a compile error rather than a
+/// Every operator answers the first three, and one saying nothing is a compile error rather than a
 /// silent answer: the specialisations are folded over the list of operators the visitor is built
 /// from, which an operator has to be in to be visited at all.
 template <class TOperator>
@@ -44,12 +50,24 @@ struct OperatorEvaluation;
 struct EvaluatesNoRecord {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
   static constexpr bool kKeepsSlotsFilledBelow = false;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
 };
 
-/// The same, except that it hands a row on with the frame as its input left it.
+/// The same, except that it hands a row on with the frame as its input left it, one row for each
+/// row it reads.
 struct EvaluatesNoRecordAndKeepsSlots {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
   static constexpr bool kKeepsSlotsFilledBelow = true;
+  static constexpr bool kKeepsSlotsAcrossACommit = true;
+};
+
+/// The same, for an operator handing on many rows for each row it reads. A query that commits part
+/// way through can commit between two of them, and the rows after that carry a slot the record has
+/// moved on from.
+struct EvaluatesNoRecordAndKeepsSlotsUntilACommit {
+  static constexpr auto kEvaluatesAt = std::optional<storage::View>{};
+  static constexpr bool kKeepsSlotsFilledBelow = true;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
 };
 
 /// Names what one operator does with a row.
@@ -76,8 +94,9 @@ MG_OPERATOR_EVALUATION(ScanAllByPointWithinbbox, EvaluatesNoRecord);
 
 /// An expansion binds its edge and its node, and binds nothing where it expands into a symbol the row
 /// already holds, so the record a slot was read from is still that record for every row it makes from
-/// one input row.
-MG_OPERATOR_EVALUATION(Expand, EvaluatesNoRecordAndKeepsSlots);
+/// one input row. It makes many of them, so a commit between two reaches that record before the later
+/// rows do.
+MG_OPERATOR_EVALUATION(Expand, EvaluatesNoRecordAndKeepsSlotsUntilACommit);
 MG_OPERATOR_EVALUATION(ExpandVariable, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(ConstructNamedPath, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(Delete, EvaluatesNoRecord);
@@ -140,6 +159,7 @@ template <>
 struct OperatorEvaluation<Produce> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
   static constexpr bool kKeepsSlotsFilledBelow = false;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
 
   template <class TEach>
   static void ForEachExpression(Produce &op, TEach &&each) {
@@ -153,6 +173,7 @@ template <>
 struct OperatorEvaluation<Filter> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::OLD};
   static constexpr bool kKeepsSlotsFilledBelow = true;
+  static constexpr bool kKeepsSlotsAcrossACommit = true;
 
   template <class TEach>
   static void ForEachExpression(Filter &op, TEach &&each) {
@@ -168,6 +189,7 @@ template <>
 struct OperatorEvaluation<Aggregate> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
   static constexpr bool kKeepsSlotsFilledBelow = false;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
 
   template <class TEach>
   static void ForEachExpression(Aggregate &op, TEach &&each) {
@@ -195,17 +217,25 @@ struct EvaluationOfOperators<utils::CompositeVisitor<TOperators...>> {
   static_assert(((requires {
                    OperatorEvaluation<TOperators>::kEvaluatesAt;
                    OperatorEvaluation<TOperators>::kKeepsSlotsFilledBelow;
+                   OperatorEvaluation<TOperators>::kKeepsSlotsAcrossACommit;
                  }) && ...),
-                "every logical operator has to say which view it evaluates a record at and whether a slot filled "
-                "below it survives: give it an OperatorEvaluation specialisation");
+                "every logical operator has to say which view it evaluates a record at, whether a slot filled "
+                "below it survives, and whether that holds across a commit: give it an OperatorEvaluation "
+                "specialisation");
 
-  using Entry = std::pair<utils::TypeId, bool>;
+  struct Entry {
+    utils::TypeId type;
+    bool keeps_slots;
+    bool across_a_commit;
+  };
 
   /// Built once rather than at compile time, because an operator's type info is defined in its own
   /// translation unit.
   static auto const &KeepsSlotsTable() {
-    static auto const table = std::array<Entry, sizeof...(TOperators)>{
-        {{TOperators::kType.id, OperatorEvaluation<TOperators>::kKeepsSlotsFilledBelow}...}};
+    static auto const table =
+        std::array<Entry, sizeof...(TOperators)>{{{TOperators::kType.id,
+                                                   OperatorEvaluation<TOperators>::kKeepsSlotsFilledBelow,
+                                                   OperatorEvaluation<TOperators>::kKeepsSlotsAcrossACommit}...}};
     return table;
   }
 };
@@ -220,10 +250,14 @@ static_assert(sizeof(OperatorEvaluationTable) > 0);
 
 /// Whether a slot a pass below `op` filled still holds that read above it. An operator this does
 /// not know answers no, which costs a saving and never an answer.
-[[nodiscard]] inline auto KeepsSlotsFilledBelow(LogicalOperator const &op) -> bool {
+///
+/// `a_commit_may_intervene` says the query commits part way through, which an operator handing on
+/// many rows for one read cannot keep a slot across.
+[[nodiscard]] inline auto KeepsSlotsFilledBelow(LogicalOperator const &op, bool a_commit_may_intervene) -> bool {
   auto const &table = impl::OperatorEvaluationTable::KeepsSlotsTable();
-  auto const found = std::ranges::find(table, op.GetTypeInfo().id, &impl::OperatorEvaluationTable::Entry::first);
-  return found != table.end() && found->second;
+  auto const found = std::ranges::find(table, op.GetTypeInfo().id, &impl::OperatorEvaluationTable::Entry::type);
+  if (found == table.end() || !found->keeps_slots) return false;
+  return found->across_a_commit || !a_commit_may_intervene;
 }
 
 }  // namespace memgraph::query::plan
