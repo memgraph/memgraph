@@ -1112,6 +1112,9 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
 #ifdef MG_ENTERPRISE
+  /// Whether an edge object with this gid is stored, one deleted but not yet collected included. Heavy edges only.
+  [[nodiscard]] bool HoldsEdgeObject(Gid gid) const { return edges_.access().contains(gid); }
+
   /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
   /// and any call without the flag, returns an empty tail.
   [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
