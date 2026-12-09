@@ -859,6 +859,35 @@ TYPED_TEST(QueryExecution, PrefetchPropertiesReadsTwoSymbolsInTheRealPlan) {
   }
 }
 
+// An expansion hands on a row for each relationship it follows, all of them from one read of the
+// record the predicate below it was served a slot for. A periodic commit between two of those rows
+// makes the earlier row's write visible, and from there the record no longer says what the slot
+// says, so the later row has to read it again.
+TYPED_TEST(QueryExecution, APeriodicCommitLeavesNoSlotHeldAcrossAnExpansion) {
+  auto final_value = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    this->Execute("MATCH (n) DETACH DELETE n");
+    // The order of these decides which relationship the expansion follows first, and so which of
+    // the two rows the commit lands between.
+    this->Execute("CREATE (:N {a: 10})");
+    this->Execute("MATCH (n:N) CREATE (n)-[:R]->(:M {a: 5})");
+    this->Execute("MATCH (n:N) CREATE (n)-[:R]->(:M {a: 10.5})");
+    // A plan is held under the query's text, so without this the second arm runs the first's plan.
+    this->db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+
+    this->Execute(
+        "USING PERIODIC COMMIT 1 "
+        "MATCH (n) WHERE n.a > 0 AND n.a < 100 "
+        "MATCH (n)-[e]->(m) WHERE n.a > m.a "
+        "SET n.a = n.a + 1");
+    return this->Execute("MATCH (n:N) RETURN n.a").at(0).at(0).ValueInt();
+  };
+
+  // The first row raises it to 11, and the second compares 11 with 10.5 and raises it to 12.
+  EXPECT_EQ(final_value(false), 12);
+  EXPECT_EQ(final_value(true), 12) << "the second row was judged on what the record said before the commit";
+}
+
 TYPED_TEST(QueryExecution, PrefetchPropertiesReachesTheRealPlan) {
   // Guards the results tests above from passing because the rewrite never fired.
   // The two runs must not share a plan cache entry, so they differ in the returned column names.
