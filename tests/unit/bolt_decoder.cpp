@@ -237,6 +237,33 @@ TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
   ASSERT_EQ(decoder.ReadValue(&dv), false);
 }
 
+TEST_F(BoltDecoder, StringLengthExceedingBufferIsRejectedBeforeAllocating) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // A String32 marker and a length of 2^32-1, in five bytes, with nothing after it.
+  // Sizing first takes the length at its word and allocates up to 4 GiB in one call.
+  buffer.Write((const uint8_t *)"\xD2\xFF\xFF\xFF\xFF", 5);
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
+TEST_F(BoltDecoder, ListWithEnoughBytesButTooFewElementsIsRejected) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // An element can be wider than a byte, so a count the byte check admits can still run
+  // the buffer dry mid-element. Fourteen one-byte elements then an Int16 missing its
+  // second payload byte: sixteen bytes present against a declared fifteen, so the count
+  // passes the byte check and the read loop is what has to refuse it.
+  buffer.Write((const uint8_t *)"\xD4\x0F", 2);
+  for (uint8_t i = 0; i < 14; ++i) buffer.Write(&i, 1);
+  buffer.Write((const uint8_t *)"\xC9\x01", 2);
+
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
 TEST_F(BoltDecoder, MultiChunkListArrivingOverManyBufferLoadsIsNotRefused) {
   // The size bound compares the declared element count against the bytes the buffer
   // holds, so it is only sound if the whole message is buffered before decoding starts.
