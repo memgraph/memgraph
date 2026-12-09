@@ -94,10 +94,14 @@ CoreResult Branch::GetOrBuildCore(const CoreBuilder &build) {
 
 CoreResult BuildCore(storage::InMemoryStorage &main, const Branch &branch,
                      std::optional<std::chrono::milliseconds> timeout) {
-  auto built =
-      BranchCore::Build(main, branch.info().fork, branch.fork_ts(), branch.info().id, timeout, branch.name());
+  auto built = BranchCore::Build(main, branch.info().fork, branch.fork_ts(), branch.info().id, timeout, branch.name());
   if (!built) return std::unexpected(std::move(built.error().message));
   return std::move(*built);
+}
+
+std::shared_ptr<BranchCore> Branch::BuiltCore() const {
+  const std::scoped_lock guard{build_mutex_};
+  return core_;
 }
 
 uint64_t Branch::UnreleasedDeltas() const {
