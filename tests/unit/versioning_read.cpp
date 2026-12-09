@@ -89,7 +89,7 @@ class VersioningReadTest : public VersioningGatedTest {
   // A branch-native edge from base vertex `from` (through its overlay) to `to`, as a query-layer write creates it.
   static ms::EdgeAccessor CreateEdgeFromBase(mv::BranchContext &ctx, int64_t from, ms::VertexAccessor to,
                                              ms::EdgeTypeId type) {
-    auto overlay = ctx.FindStorageVertex(ms::Gid::FromInt(from));
+    auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(from));
     MG_ASSERT(overlay.has_value());
     auto edge = ctx.CreateEdge(&*overlay, &to, type);
     MG_ASSERT(edge.has_value());
@@ -1690,7 +1690,7 @@ TEST_F(VersioningReadTest, SubgraphAdjacencyOnBranchIsBranchView) {
 
   auto const name = Main()->NameToProperty("name");
   InBranchTxn([&](mv::BranchContext &ctx) {
-    auto c_overlay = ctx.FindStorageVertex(ms::Gid::FromInt(c_gid));
+    auto c_overlay = ctx.VertexForWrite(ms::Gid::FromInt(c_gid));
     ASSERT_TRUE(c_overlay.has_value());
     CreateEdgeFromBase(ctx, b_gid, *c_overlay, Main()->NameToEdgeType("R3"));
     auto r2_edge = ctx.FindBaseEdge(ms::Gid::FromInt(r2), ms::Gid::FromInt(a_gid));
@@ -1971,7 +1971,7 @@ TEST_F(VersioningReadTest, ApproximateCountsOnABranchCoverTheBaseState) {
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
         auto dba = BranchDba(ctx);
-        EXPECT_EQ(dba.VerticesCount(), main_vertices + 1) << "a committed base delete leaves the count";
+        EXPECT_EQ(dba.VerticesCount(), main_vertices + 2) << "the estimate keeps a deleted base vertex";
         EXPECT_EQ(dba.EdgesCount(), main_edges + 1);
       },
       /*commit=*/false);
@@ -1985,7 +1985,7 @@ TEST_F(VersioningReadTest, ApproximateCountsOnABranchCoverTheBaseState) {
       [&](mv::BranchContext &ctx) {
         auto dba = BranchDba(ctx);
         EXPECT_EQ(dba.EdgesCount(), main_edges) << "a committed base edge delete leaves the count";
-        EXPECT_EQ(dba.VerticesCount(), main_vertices + 1);
+        EXPECT_EQ(dba.VerticesCount(), main_vertices + 2);
       },
       /*commit=*/false);
 }

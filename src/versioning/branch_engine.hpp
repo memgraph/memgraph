@@ -139,6 +139,8 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
   bool MayHaveVertexDeleted(storage::Gid gid) const noexcept { return change_filters_.MayHaveVertexDeleted(gid); }
 
+  bool MayHaveAnyVertexDeleted() const noexcept { return change_filters_.MayHaveAnyVertexDeleted(); }
+
   // Clear: the branch never added or removed the label on a base vertex.
   void RecordLabelTouched(storage::LabelId label) noexcept { change_filters_.RecordLabelTouched(label); }
 
@@ -452,6 +454,8 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // non-branch-storage vertex whose gid is not a base candidate.
   std::optional<DirectExpansionPlan> DirectExpansion(const storage::VertexAccessor &vertex,
                                                      storage::EdgeDirection direction, storage::View view);
+
+  bool MayHaveAnyVertexDeleted() const noexcept { return core_->MayHaveAnyVertexDeleted(); }
 
   // Recovery only: the branch storage's creation at a recorded gid.
   using storage::InMemoryStorage::InMemoryAccessor::CreateVertexEx;

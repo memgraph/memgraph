@@ -353,7 +353,7 @@ TEST_F(VectorIndexTest, ToBoltVertexBranchArmOmitsVectorIndexedPropertyWhenFlagO
   auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
   const auto fork_ts = mem_storage->RegisterForkPin();
   memgraph::utils::OnScopeExit release_pin{[&] { mem_storage->ReleaseForkPin(fork_ts); }};
-  auto branch_core = memgraph::tests::versioning_core::CoreFromFork(*mem_storage, fork_ts);
+  auto branch_core = memgraph::tests::versioning_core::CoreFromFork(*mem_storage, fork_ts, /*branch_id=*/0);
   ASSERT_TRUE(branch_core.has_value());
   auto const branch_ctx = (*branch_core)->Access(memgraph::storage::READ);
   acc->GetTransaction()->branch_ctx = branch_ctx.get();

@@ -401,6 +401,7 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
   EXPECT_FALSE(core_->MayHavePropertyTouched(pid));
   EXPECT_FALSE(core_->MayHavePropertyFieldChange(gid, pid));
   EXPECT_FALSE(core_->MayHaveVertexDeleted(gid));
+  EXPECT_FALSE(core_->MayHaveAnyVertexDeleted());
   EXPECT_FALSE(core_->HasEdgeOverlay(gid));
 
   core_->RecordLabelChange(gid);
@@ -415,6 +416,7 @@ TEST_F(VersioningBranchCoreTest, ChangeFilterForwardersReachTheCoresFilters) {
   EXPECT_TRUE(core_->MayHavePropertyTouched(pid));
   EXPECT_TRUE(core_->MayHavePropertyFieldChange(gid, pid));
   EXPECT_TRUE(core_->MayHaveVertexDeleted(gid));
+  EXPECT_TRUE(core_->MayHaveAnyVertexDeleted());
   core_->edge_overlay_index().GetOrCreate(gid, ms::EdgeRef{gid});
   EXPECT_TRUE(core_->HasEdgeOverlay(gid));
 }
@@ -587,6 +589,9 @@ class VersioningBranchEngineTest : public testing::Test {
   }
 
   mv::BranchCore &Core() { return *core_; }
+
+  // The base vertices the branch deleted, as a fresh reader sees them.
+  uint64_t DeletedBaseVertices() { return core_->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD); }
 
   ms::InMemoryStorage &BranchStorage() { return core_->branch_storage(); }
 
@@ -3269,7 +3274,7 @@ TEST_F(VersioningBranchEdgeWriteTest, OverlaysAreNotNativeObjectsInTheBranchCoun
     auto n1 = Ctx().CreateVertex();
     auto n2 = Ctx().CreateVertex();
     ASSERT_TRUE(Ctx().CreateEdge(&n1, &n2, storage_->NameToEdgeType("N")).has_value());
-    auto overlay = Ctx().FindStorageVertex(g.a);
+    auto overlay = Ctx().VertexForWrite(g.a);
     ASSERT_TRUE(overlay.has_value());
     ASSERT_TRUE(Ctx().CreateEdge(&*overlay, &n1, storage_->NameToEdgeType("N")).has_value());
   });
