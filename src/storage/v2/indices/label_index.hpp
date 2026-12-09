@@ -79,7 +79,7 @@ struct LabelIndexActiveIndices {
   virtual bool IndexReady(LabelId label) const = 0;
 
 #ifdef MG_ENTERPRISE
-  // Committed at or before `timestamp`: a branch (historical) read must skip an index rebuilt after its fork.
+  // Committed strictly before `timestamp`: a branch (historical) read must skip an index rebuilt after its fork.
   virtual bool IndexVisibleAt(LabelId /*label*/, uint64_t /*timestamp*/) const {
     LOG_FATAL("IndexVisibleAt is implemented only for in-memory indices");
   }

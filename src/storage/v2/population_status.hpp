@@ -50,6 +50,11 @@ struct PopulationStatus {
   /// A schema object is visible if it was committed at or before the given timestamp.
   bool IsVisible(uint64_t timestamp) const { return commit_timestamp_.load(std::memory_order_acquire) <= timestamp; }
 
+  /// Strictly before `timestamp`: matches MVCC at a historical reader's fork_ts, which excludes a commit == fork_ts.
+  bool IsVisibleBefore(uint64_t timestamp) const {
+    return commit_timestamp_.load(std::memory_order_acquire) < timestamp;
+  }
+
   void Commit(uint64_t timestamp) { commit_timestamp_.store(timestamp, std::memory_order_release); }
 
  private:
