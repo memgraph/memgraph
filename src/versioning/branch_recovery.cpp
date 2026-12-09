@@ -201,7 +201,7 @@ class BranchWalReplayer {
   }
 
   // The vertex a record names: a base vertex of main at the fork, or the branch storage's native one.
-  storage::VertexAccessor Vertex(TxnState &txn, storage::Gid gid, std::string_view what) {
+  static storage::VertexAccessor Vertex(TxnState &txn, storage::Gid gid, std::string_view what) {
     if (!txn.acc->IsBaseVertexGid(gid)) {
       auto native = txn.acc->FindVertex(gid, storage::View::NEW);
       if (!native) throw utils::BasicException("Vertex {} to {} is not in the branch.", gid.AsUint(), what);
@@ -214,7 +214,7 @@ class BranchWalReplayer {
   }
 
   // The edge a record names without the transaction having created it: the record carries the FROM gid.
-  storage::EdgeAccessor FindEdge(TxnState &txn, storage::Gid gid, std::optional<storage::Gid> from) {
+  static storage::EdgeAccessor FindEdge(TxnState &txn, storage::Gid gid, std::optional<storage::Gid> from) {
     if (auto const known = txn.edges.find(gid.AsUint()); known != txn.edges.end()) return known->second;
     if (!from || *from == storage::kInvalidGid) {
       throw utils::BasicException("Edge {} names no endpoints.", gid.AsUint());
@@ -342,7 +342,7 @@ class BranchWalReplayer {
         delta.data_);
   }
 
-  void Commit(TxnState &txn) {
+  static void Commit(TxnState &txn) {
     // Not a detach, as stock replay (InMemoryStorage wal_apply.cpp, WalVertexDelete -> Accessor::DeleteVertex): the WAL
     // records every edge delete of the vertex, applied above, so an edge left over is an inconsistent WAL and fails the
     // replay (VERTEX_HAS_EDGES) instead of deleting edges the WAL never recorded.
