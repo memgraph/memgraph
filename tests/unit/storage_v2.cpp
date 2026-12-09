@@ -25,6 +25,7 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/vertex_accessor.hpp"
+#include "storage/v2/vertex_info_cache.hpp"
 #include "storage_test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/on_scope_exit.hpp"
@@ -121,6 +122,98 @@ TYPED_TEST(StorageV2Test, Abort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
+
+// A read at a view sees the writes of the commands before it, and `OLD` means the command before
+// this one rather than the start of the transaction. Three commands each write the property, so the
+// two views name two of the three states and the first is not among them.
+TYPED_TEST(StorageV2Test, AViewNamesTheCommandBeforeItRatherThanTheFirst) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(0)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const at_new = vertex.GetProperty(prop, memgraph::storage::View::NEW);
+  ASSERT_TRUE(at_new.has_value());
+  EXPECT_EQ(at_new->ValueInt(), 2) << "NEW is the state this command left";
+
+  auto const at_old = vertex.GetProperty(prop, memgraph::storage::View::OLD);
+  ASSERT_TRUE(at_old.has_value());
+  EXPECT_EQ(at_old->ValueInt(), 1) << "OLD is the command before this one, not the first";
+
+  acc->Abort();
+}
+
+// A read names the commands it is allowed to see, rather than choosing between the current one and
+// the one before it. The same three writes are then all reachable: the state after any command is
+// the state a read excluding every later command sees.
+TYPED_TEST(StorageV2Test, AReadNamesTheCommandsItSees) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(0)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+
+  auto const read = [&](uint64_t before) {
+    auto got = vertex.GetProperty(prop, memgraph::storage::BeforeCommand{before});
+    EXPECT_TRUE(got.has_value());
+    return got->ValueInt();
+  };
+
+  // The state the first command left, which neither view can name.
+  EXPECT_EQ(read(1), 0);
+  EXPECT_EQ(read(2), 1);
+  EXPECT_EQ(read(3), 2);
+
+  acc->Abort();
+}
+
+// What a read can tell apart is a write, not a command. A stretch of commands that wrote nothing is
+// one state however long it is, so coordinates inside it may be given the same number: that is what
+// lets reads between two writes share a coordinate, and so share whatever is cached under it.
+//
+// Both directions are asked for here. Without the second, a rule that answered the same thing to
+// every coordinate would satisfy the first.
+TYPED_TEST(StorageV2Test, OnlyAWriteSeparatesTwoCoordinates) {
+  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto const prop = acc->NameToProperty("p");
+
+  auto const read = [&](auto const &vertex, uint64_t before) {
+    auto got = vertex.GetProperty(prop, memgraph::storage::BeforeCommand{before});
+    EXPECT_TRUE(got.has_value());
+    return got->ValueInt();
+  };
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(7)).has_value());
+  acc->AdvanceCommand();  // command 1 writes nothing
+  acc->AdvanceCommand();  // command 2 writes nothing
+  acc->AdvanceCommand();  // command 3 writes nothing
+
+  // Every coordinate after the one write and before the next sees the same state, so a planner may
+  // hand them all one number.
+  EXPECT_EQ(read(vertex, 1), 7);
+  EXPECT_EQ(read(vertex, 2), 7);
+  EXPECT_EQ(read(vertex, 3), 7);
+  EXPECT_EQ(read(vertex, 4), 7);
+
+  // A write separates the coordinate it was made at from the one before it, so those two may not be
+  // given the same number.
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(8)).has_value());
+  EXPECT_EQ(read(vertex, 3), 7) << "a coordinate before the write still sees the old state";
+  EXPECT_EQ(read(vertex, 4), 8) << "the coordinate the write was made at sees the new one";
+
+  acc->Abort();
+}
+
 TYPED_TEST(StorageV2Test, AdvanceCommandCommit) {
   memgraph::storage::Gid gid1 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   memgraph::storage::Gid gid2 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
@@ -3476,4 +3569,153 @@ TEST(StorageV2PropertySet, AnEdgeAnswersPropertiesAskedForInAnyOrder) {
 
   EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
   EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);
+}
+
+// A coordinate names which of the transaction's own commands a read may see, so a read can ask for
+// a command that is neither the current one nor the one before it. Two views cannot name the middle
+// of three commands at all.
+//
+// In memory only: disk storage rebuilds a record from its own store rather than by undoing deltas,
+// so the only coordinates it can answer are the two a view names.
+TEST(StorageV2Coordinate, ReadAtACommandNeitherViewCanName) {
+  using memgraph::storage::BeforeCommand;
+  auto store = std::make_unique<memgraph::storage::InMemoryStorage>();
+  auto acc = store->Access(memgraph::storage::WRITE);
+
+  auto const first = acc->NameToLabel("First");
+  auto const second = acc->NameToLabel("Second");
+  auto const prop = acc->NameToProperty("p");
+
+  // command 0 creates the vertex, gives it one label and sets the property once
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.AddLabel(first).has_value());
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+
+  // command 1 adds the second label, overwrites the property and adds an edge
+  ASSERT_TRUE(vertex.AddLabel(second).has_value());
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+  auto other = acc->CreateVertex();
+  ASSERT_TRUE(acc->CreateEdge(&vertex, &other, acc->NameToEdgeType("E")).has_value());
+  acc->AdvanceCommand();
+
+  // Now at command 2. `OLD` is coordinate 2 and `NEW` is coordinate 3, so neither reaches the state
+  // command 0 left, which is coordinate 1.
+  EXPECT_THAT(vertex.Labels(BeforeCommand{1}).value(), UnorderedElementsAre(first));
+  EXPECT_TRUE(vertex.HasLabel(first, BeforeCommand{1}).value());
+  EXPECT_FALSE(vertex.HasLabel(second, BeforeCommand{1}).value());
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{1}).value(), memgraph::storage::PropertyValue(1));
+  EXPECT_EQ(vertex.OutDegree(BeforeCommand{1}).value(), 0U);
+
+  // coordinate 2 is the state command 1 left, which is what `OLD` reaches from here
+  EXPECT_THAT(vertex.Labels(BeforeCommand{2}).value(), UnorderedElementsAre(first, second));
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{2}).value(), memgraph::storage::PropertyValue(2));
+  EXPECT_EQ(vertex.OutDegree(BeforeCommand{2}).value(), 1U);
+  EXPECT_THAT(vertex.Properties(BeforeCommand{2}).value(),
+              UnorderedElementsAre(std::pair{prop, memgraph::storage::PropertyValue(2)}));
+
+  // coordinate 0 is before the vertex was created, so it is not there at all
+  EXPECT_FALSE(vertex.IsVisible(BeforeCommand{0}));
+  EXPECT_TRUE(vertex.IsVisible(BeforeCommand{1}));
+}
+
+// The delta chain cache must not change an answer. It only stores once a read has undone a run of
+// deltas, so the threshold is lowered to make every such read store, and the same reads are taken
+// with it storing nothing. Both arms owe the value the reader's snapshot was opened on.
+class StorageV2CacheAnswers : public ::testing::TestWithParam<uint64_t> {
+ public:
+  void SetUp() override {
+    saved_ = FLAGS_delta_chain_cache_threshold;
+    FLAGS_delta_chain_cache_threshold = GetParam();
+  }
+
+  void TearDown() override { FLAGS_delta_chain_cache_threshold = saved_; }
+
+ private:
+  uint64_t saved_ = 0;
+};
+
+TEST_P(StorageV2CacheAnswers, ASnapshotReadsPastAnotherTransactionsVersions) {
+  auto store = std::make_unique<memgraph::storage::InMemoryStorage>();
+  auto const prop = store->NameToProperty("p");
+  auto const label = store->NameToLabel("L");
+
+  memgraph::storage::Gid gid{};
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto vertex = acc->CreateVertex();
+    gid = vertex.Gid();
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(0)).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  // The reader's snapshot is opened here, so none of the versions below belong to it.
+  auto reader = store->Access(memgraph::storage::READ);
+  reader->GetTransaction()->EnableDeltaChainCache();
+
+  for (int i = 1; i <= 200; ++i) {
+    auto writer = store->Access(memgraph::storage::WRITE);
+    auto vertex = writer->FindVertex(gid, memgraph::storage::View::NEW);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_TRUE(vertex->SetProperty(prop, memgraph::storage::PropertyValue(i)).has_value());
+    ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  auto vertex = reader->FindVertex(gid, memgraph::storage::View::NEW);
+  ASSERT_TRUE(vertex.has_value());
+
+  // Each of these has to undo every version committed after the snapshot, which is what fills the
+  // cache, and the repeats are what read it back.
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    EXPECT_EQ(vertex->GetProperty(prop, memgraph::storage::View::NEW).value(), memgraph::storage::PropertyValue(0));
+    EXPECT_EQ(vertex->GetProperty(prop, memgraph::storage::View::OLD).value(), memgraph::storage::PropertyValue(0));
+    EXPECT_TRUE(vertex->HasLabel(label, memgraph::storage::View::NEW).value());
+    EXPECT_THAT(vertex->Labels(memgraph::storage::View::NEW).value(), UnorderedElementsAre(label));
+    EXPECT_EQ(vertex->Properties(memgraph::storage::View::NEW).value().at(prop), memgraph::storage::PropertyValue(0));
+  }
+
+  // An advance keeps the entries the newer view filled, because the older view now names the same
+  // deltas. The answers cannot move with it.
+  reader->AdvanceCommand();
+  EXPECT_EQ(vertex->GetProperty(prop, memgraph::storage::View::OLD).value(), memgraph::storage::PropertyValue(0));
+  EXPECT_EQ(vertex->GetProperty(prop, memgraph::storage::View::NEW).value(), memgraph::storage::PropertyValue(0));
+  EXPECT_THAT(vertex->Labels(memgraph::storage::View::OLD).value(), UnorderedElementsAre(label));
+}
+
+INSTANTIATE_TEST_SUITE_P(StoringEveryChainAndNone, StorageV2CacheAnswers,
+                         ::testing::Values(uint64_t{1}, std::numeric_limits<uint64_t>::max()));
+
+// Entries belong to the coordinate they were read at. Asking in decreasing order is the only way to
+// catch an entry filed under the wrong one, and it is a thing only a coordinate can ask for: a view
+// always names the command the transaction is on.
+TEST(StorageV2Coordinate, AnEntryAnswersOnlyItsOwnCoordinate) {
+  using memgraph::storage::BeforeCommand;
+  auto const saved = FLAGS_delta_chain_cache_threshold;
+  auto const restore = memgraph::utils::OnScopeExit{[saved] { FLAGS_delta_chain_cache_threshold = saved; }};
+  FLAGS_delta_chain_cache_threshold = 1;  // store on the first delta undone
+
+  auto store = std::make_unique<memgraph::storage::InMemoryStorage>();
+  auto acc = store->Access(memgraph::storage::WRITE);
+  acc->GetTransaction()->EnableDeltaChainCache();
+  auto const prop = acc->NameToProperty("p");
+
+  auto vertex = acc->CreateVertex();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  acc->AdvanceCommand();
+  ASSERT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(2)).has_value());
+  acc->AdvanceCommand();
+
+  // Reading down the commands. Each read undoes at least one delta, so each one stores, and a
+  // later read of a lower coordinate must not be answered by an entry from a higher one.
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{2}).value(), memgraph::storage::PropertyValue(2));
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{1}).value(), memgraph::storage::PropertyValue(1));
+  // the vertex itself was created by command 0, so below it there is nothing to read
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{0}).error(), memgraph::storage::Error::NONEXISTENT_OBJECT);
+
+  // and again, now that every one of them is cached
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{2}).value(), memgraph::storage::PropertyValue(2));
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{1}).value(), memgraph::storage::PropertyValue(1));
+  // the vertex itself was created by command 0, so below it there is nothing to read
+  EXPECT_EQ(vertex.GetProperty(prop, BeforeCommand{0}).error(), memgraph::storage::Error::NONEXISTENT_OBJECT);
 }
