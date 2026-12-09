@@ -131,7 +131,7 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
   bool const durable =
       branch_id.has_value() && main.config_.durability.snapshot_wal_mode ==
-                                       storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+                                   storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
   // A durable branch's directory holds its own WAL, which the replay reads after a restart: never moved aside.
   config.durability.keep_existing_files = durable;
   // A durable branch keeps its WAL in its own directory; BranchStorageConfig's snapshot interval stays empty because no

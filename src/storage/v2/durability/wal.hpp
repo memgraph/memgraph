@@ -515,6 +515,10 @@ WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHead
 uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
                                const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn);
 
+/// Opens `path` into `decoder` positioned at the first delta of `info` and returns the file's version.
+/// @throw RecoveryFailure
+uint64_t OpenWalAtDeltas(Decoder &decoder, const std::filesystem::path &path, const WalInfo &info);
+
 /// Function used to read the WAL delta header. The function returns the delta
 /// timestamp.
 /// @throw RecoveryFailure
@@ -539,13 +543,6 @@ void EncodeDelta(BaseEncoder *encoder, Storage *storage, SalientConfig::Items it
 /// Function used to encode a `Delta` that originated from an `Edge`.
 void EncodeDelta(BaseEncoder *encoder, Storage *storage, const Delta &delta, Edge *edge, uint64_t timestamp,
                  Gid in_vertex_gid, EdgeTypeId edge_type_id);
-
-#ifdef MG_ENTERPRISE
-/// Encodes a branch's deletion of a base edge as an edge delete: the edge overlay's delete mark is the branch's only
-/// write, so the endpoints and type come from the caller.
-void EncodeBaseEdgeDelete(BaseEncoder *encoder, Storage *storage, Gid edge_gid, Gid from_gid, Gid to_gid,
-                          EdgeTypeId edge_type_id, uint64_t timestamp);
-#endif
 
 struct WalTxnDataPos {
   uint64_t commit_flag_wal_position_{0};  // position of the commit flag inside the transaction-start frame

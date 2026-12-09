@@ -11,28 +11,19 @@
 
 #include "versioning/branch_recovery.hpp"
 
-#include <algorithm>
 #include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <tuple>
-#include <unordered_map>
 #include <utility>
-#include <vector>
-
-#include <fmt/format.h>
-#include <spdlog/spdlog.h>
 
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
 #include "storage/v2/durability/durability.hpp"
-#include "storage/v2/durability/exceptions.hpp"
 #include "storage/v2/durability/serialization.hpp"
-#include "storage/v2/durability/version.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
@@ -47,83 +38,10 @@ namespace {
 
 namespace dur = storage::durability;
 
-struct WalFileEntry {
-  std::filesystem::path path;
-  dur::WalInfo info;
-};
-
-// Selects files as main's GetWalFiles does: unreadable ones and ones with no complete transaction are warned about and
-// skipped, never renamed or deleted. Except a finalized (`_from_`) file: FinalizeWal renames a file (RemakeWalName)
-// only after syncing its summary, so it held a transaction and a read failure is damage, and an error.
-std::vector<WalFileEntry> ListWalFiles(const std::filesystem::path &dir) {
-  std::vector<WalFileEntry> files;
-  std::error_code ec;
-  for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
-    if (!dur::ValidateDurabilityFile(entry)) continue;
-    try {
-      auto header = dur::ReadWalHeader(entry.path());
-      auto info = dur::ReadWalContents(entry.path(), std::move(header));
-      files.push_back({.path = entry.path(), .info = std::move(info)});
-    } catch (const dur::RecoveryFailure &e) {
-      if (entry.path().filename().string().contains("_from_")) {
-        throw utils::BasicException(
-            "The finalized branch WAL file '{}' is damaged: {}", entry.path().string(), e.what());
-      }
-      spdlog::warn("Failed to read branch WAL file '{}'. Error: {}", entry.path().string(), e.what());
-    }
-  }
-  if (ec) throw utils::BasicException("Cannot list '{}': {}", dir.string(), ec.message());
-  std::ranges::sort(files, [](const WalFileEntry &a, const WalFileEntry &b) {
-    return std::tie(a.info.from_timestamp, a.info.seq_num) < std::tie(b.info.from_timestamp, b.info.seq_num);
-  });
-  return files;
-}
-
-// Main's chain rules (RecoverData) with no snapshot. Run continues the numbering across runs, so a missing file
-// anywhere shows as a gap; a skipped newest file leaves none, as its number is reused.
-void CheckWalChain(const std::vector<WalFileEntry> &files) {
-  if (files.empty()) return;
-  if (files.front().info.seq_num != 0) {
-    throw utils::BasicException("There are missing prefix WAL files: '{}' has sequence number {}, not 0.",
-                                files.front().path.string(),
-                                files.front().info.seq_num);
-  }
-  for (size_t i = 1; i < files.size(); ++i) {
-    const uint64_t previous = files[i - 1].info.seq_num;
-    if (files[i].info.seq_num <= previous) {
-      throw utils::BasicException(
-          "The WAL files '{}' and '{}' have sequence numbers {} and {}, repeated or out of order.",
-          files[i - 1].path.string(),
-          files[i].path.string(),
-          previous,
-          files[i].info.seq_num);
-    }
-    if (files[i].info.seq_num != previous + 1) {
-      throw utils::BasicException(
-          "You are missing a WAL file with the sequence number {} before '{}'.", previous + 1, files[i].path.string());
-    }
-  }
-}
-
-uint64_t OpenAtDeltas(dur::Decoder &decoder, const WalFileEntry &file) {
-  const auto version = decoder.Initialize(file.path, dur::kWalMagic);
-  if (!version) throw utils::BasicException("Cannot read the WAL magic and version of '{}'.", file.path.string());
-  if (!dur::IsVersionSupported(*version)) {
-    throw utils::BasicException("WAL '{}' has an unsupported version {}.", file.path.string(), *version);
-  }
-  if (!decoder.SetPosition(file.info.offset_deltas)) {
-    throw utils::BasicException("Cannot seek to the deltas of WAL '{}'.", file.path.string());
-  }
-  return *version;
-}
-
 struct TxnState {
   std::unique_ptr<BranchContext> acc;
   uint64_t timestamp{0};
   bool skip{false};
-  std::vector<storage::Gid> base_vertex_deletes;
-  // Edges created or found in this transaction: later records name them by gid only.
-  std::unordered_map<uint64_t, storage::EdgeAccessor> edges;
 };
 
 // Replays a branch's WAL into its freshly built core. A record on an object below the gid floors is a base-object write
@@ -136,31 +54,28 @@ class BranchWalReplayer {
       : core_(core), branch_storage_(core.branch_storage()), mapper_(branch_storage_.GetSharedNameIdMapper().get()) {}
 
   // @throw std::exception the WAL is corrupt or does not fit the base state
-  NativeGidEnds Run(const std::vector<WalFileEntry> &files) {
-    // PublishCommit asserts ldt_ never decreases, and Build's mirror commits already published their own.
-    auto info = branch_storage_.repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire);
-    info.ldt_ = 0;
-    branch_storage_.repl_storage_state_.commit_ts_info_.store(info, std::memory_order_release);
-
+  void Run(std::span<const dur::WalDurabilityInfo> files) {
     for (const auto &file : files) ReplayFile(file);
     branch_storage_.BumpClockPastDurable();
-    if (!files.empty()) branch_storage_.SetNextWalSeqNum(files.back().info.seq_num + 1);
-    return native_ends_;
+    branch_storage_.SetNextWalSeqNum(files.back().seq_num + 1);
   }
 
  private:
-  void ReplayFile(const WalFileEntry &file) {
-    dur::Decoder decoder;
-    const auto version = OpenAtDeltas(decoder, file);
+  void ReplayFile(const dur::WalDurabilityInfo &file) {
+    try {
+      const auto info = dur::ReadWalContents(file.path);
+      dur::Decoder decoder;
+      const auto version = dur::OpenWalAtDeltas(decoder, file.path, info);
 
-    uint64_t consumed = 0;
-    while (consumed < file.info.num_deltas) consumed += ReplayTransaction(decoder, version);
-    // A transaction runs to its end marker, so overshooting means a marker rotted into another delta.
-    if (consumed != file.info.num_deltas) {
-      throw utils::BasicException("WAL '{}' states {} deltas but replaying it consumed {}.",
-                                  file.path.string(),
-                                  file.info.num_deltas,
-                                  consumed);
+      uint64_t consumed = 0;
+      while (consumed < info.num_deltas) consumed += ReplayTransaction(decoder, version);
+      // A transaction runs to its end marker, so overshooting means a marker rotted into another delta.
+      if (consumed != info.num_deltas) {
+        throw utils::BasicException(
+            "WAL '{}' states {} deltas but replaying it consumed {}.", file.path.string(), info.num_deltas, consumed);
+      }
+    } catch (const std::exception &e) {
+      throw utils::BasicException("The branch WAL file '{}' is damaged: {}", file.path.string(), e.what());
     }
   }
 
@@ -200,34 +115,25 @@ class BranchWalReplayer {
     return std::move(*result);
   }
 
-  // The vertex a record names: a base vertex of main at the fork, or the branch storage's native one.
-  static storage::VertexAccessor Vertex(TxnState &txn, storage::Gid gid, std::string_view what) {
-    if (!txn.acc->IsBaseVertexGid(gid)) {
-      auto native = txn.acc->FindVertex(gid, storage::View::NEW);
-      if (!native) throw utils::BasicException("Vertex {} to {} is not in the branch.", gid.AsUint(), what);
-      return *native;
-    }
-    // A vertex the replay touched before has an overlay, which FindBaseVertex reads first: no walk of main's history.
-    auto base_vertex = txn.acc->FindBaseVertex(gid);
-    if (!base_vertex) throw utils::BasicException("Vertex {} to {} is not in the branch.", gid.AsUint(), what);
-    return *base_vertex;
+  static storage::VertexAccessor Vertex(BranchContext &acc, storage::Gid gid) {
+    auto vertex = acc.ResolveVertex(gid, storage::View::NEW);
+    if (!vertex) throw utils::BasicException("Vertex {} is not in the branch.", gid.AsUint());
+    return *vertex;
   }
 
-  // The edge a record names without the transaction having created it: the record carries the FROM gid.
-  static storage::EdgeAccessor FindEdge(TxnState &txn, storage::Gid gid, std::optional<storage::Gid> from) {
-    if (auto const known = txn.edges.find(gid.AsUint()); known != txn.edges.end()) return known->second;
+  // The record carries the FROM gid, as an edge id names no endpoints.
+  static storage::EdgeAccessor Edge(BranchContext &acc, storage::Gid gid, std::optional<storage::Gid> from) {
     if (!from || *from == storage::kInvalidGid) {
       throw utils::BasicException("Edge {} names no endpoints.", gid.AsUint());
     }
-    auto edge = txn.acc->IsBaseEdgeGid(gid) ? txn.acc->FindBaseEdge(gid, *from)
-                                            : txn.acc->FindCreatedEdge(gid, *from, storage::View::NEW);
+    auto edge = acc.ResolveEdge(gid, *from, storage::View::NEW);
     if (!edge) throw utils::BasicException("Edge {} is not in the branch.", gid.AsUint());
-    return txn.edges.emplace(gid.AsUint(), *edge).first->second;
+    return *edge;
   }
 
   void ToggleLabel(TxnState &txn, uint64_t ts, storage::Gid gid, const std::string &name, bool add) {
     auto &acc = Acc(txn, ts);
-    auto vertex = Vertex(txn, gid, add ? "label" : "unlabel");
+    auto vertex = Vertex(acc, gid);
     const auto label = core_.NameToLabel(name);
     const bool changed = Require(add ? acc.AddLabel(vertex, label) : acc.RemoveLabel(vertex, label),
                                  add ? "adding a label to vertex" : "removing a label from vertex",
@@ -266,18 +172,19 @@ class BranchWalReplayer {
               if (!acc.CreateVertexEx(d.gid)) {
                 throw utils::BasicException("Vertex {} already exists in the branch.", d.gid.AsUint());
               }
-              native_ends_.vertex = std::max(native_ends_.vertex, d.gid.AsUint() + 1);
             },
             [&](const dur::WalVertexDelete &d) {
               if (txn.skip) return;
               auto &acc = Acc(txn, ts);
               if (acc.IsBaseVertexGid(d.gid)) {
-                // Deferred to commit: the record precedes the deletes of the vertex's native and base edges, which need
-                // it alive.
-                txn.base_vertex_deletes.push_back(d.gid);
+                // Not a detach, as stock replay: the WAL records every edge delete of the vertex before its own, so an
+                // edge left over is an inconsistent WAL and fails the replay (VERTEX_HAS_EDGES).
+                if (!Require(acc.DeleteBaseVertex(d.gid, /*detach=*/false), "deleting base vertex", d.gid)) {
+                  throw utils::BasicException("Base vertex {} is already deleted in the branch.", d.gid.AsUint());
+                }
                 return;
               }
-              auto vertex = Vertex(txn, d.gid, "delete");
+              auto vertex = Vertex(acc, d.gid);
               auto deleted = acc.DeleteVertex(&vertex);
               if (!deleted || !deleted.value()) {
                 throw utils::BasicException("Deleting vertex {} failed.", d.gid.AsUint());
@@ -292,7 +199,7 @@ class BranchWalReplayer {
             [&](const dur::WalVertexSetProperty &d) {
               if (txn.skip) return;
               auto &acc = Acc(txn, ts);
-              auto vertex = Vertex(txn, d.gid, "modify");
+              auto vertex = Vertex(acc, d.gid);
               Require(
                   acc.SetProperty(vertex, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of vertex",
@@ -309,28 +216,22 @@ class BranchWalReplayer {
               }
               auto from = Require(acc.FindStorageVertex(d.from_vertex), "attaching an edge to vertex", d.from_vertex);
               auto to = Require(acc.FindStorageVertex(d.to_vertex), "attaching an edge to vertex", d.to_vertex);
-              auto edge =
-                  Require(acc.CreateEdgeAt(d.gid, from, to, core_.NameToEdgeType(d.edge_type)), "creating edge", d.gid);
-              txn.edges.emplace(d.gid.AsUint(), edge);
-              native_ends_.edge = std::max(native_ends_.edge, d.gid.AsUint() + 1);
+              Require(acc.CreateEdgeAt(d.gid, from, to, core_.NameToEdgeType(d.edge_type)), "creating edge", d.gid);
             },
             [&](const dur::WalEdgeDelete &d) {
               if (txn.skip) return;
               auto &acc = Acc(txn, ts);
-              auto edge = FindEdge(txn, d.gid, d.from_vertex);
+              auto edge = Edge(acc, d.gid, d.from_vertex);
               if (acc.IsBaseEdgeGid(d.gid)) {
-                if (!Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid)) {
-                  throw utils::BasicException("Base edge {} is already deleted in the branch.", d.gid.AsUint());
-                }
+                Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid);
                 return;
               }
               if (!acc.DeleteEdge(&edge)) throw utils::BasicException("Deleting edge {} failed.", d.gid.AsUint());
-              txn.edges.erase(d.gid.AsUint());
             },
             [&](const dur::WalEdgeSetProperty &d) {
               if (txn.skip) return;
               auto &acc = Acc(txn, ts);
-              auto edge = FindEdge(txn, d.gid, d.from_gid);
+              auto edge = Edge(acc, d.gid, d.from_gid);
               Require(
                   acc.SetProperty(edge, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of edge",
@@ -343,37 +244,41 @@ class BranchWalReplayer {
   }
 
   static void Commit(TxnState &txn) {
-    // Not a detach, as stock replay (InMemoryStorage wal_apply.cpp, WalVertexDelete -> Accessor::DeleteVertex): the WAL
-    // records every edge delete of the vertex, applied above, so an edge left over is an inconsistent WAL and fails the
-    // replay (VERTEX_HAS_EDGES) instead of deleting edges the WAL never recorded.
-    for (const auto gid : txn.base_vertex_deletes) {
-      if (!Require(txn.acc->DeleteBaseVertex(gid, /*detach=*/false), "deleting base vertex", gid)) {
-        throw utils::BasicException("Base vertex {} is already deleted in the branch.", gid.AsUint());
-      }
-    }
     auto committed = txn.acc->PrepareForCommitPhase(
         storage::CommitArgs::make_replica_write(txn.timestamp, /*two_phase_commit=*/false, [] {}).without_wal());
     if (!committed) throw utils::BasicException("Committing the replayed transaction {} failed.", txn.timestamp);
-    txn.edges.clear();
     txn.acc.reset();
   }
 
   BranchCore &core_;
   storage::InMemoryStorage &branch_storage_;
   storage::NameIdMapper *mapper_;
-  NativeGidEnds native_ends_;
 };
 
 }  // namespace
 
-std::expected<NativeGidEnds, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
-                                                          const std::filesystem::path &wal_dir) {
+std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
+                                                 const std::filesystem::path &wal_dir) {
   const memory::DbArenaScope arena_scope{core->main().DbArenaPool()};
   try {
-    const auto files = ListWalFiles(wal_dir);
-    CheckWalChain(files);
-    if (files.empty()) return NativeGidEnds{};
-    return BranchWalReplayer{*core}.Run(files);
+    // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
+    const auto files = dur::GetWalFiles(wal_dir, "");
+    if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
+    if (files->empty()) return {};
+    // Main's chain rules (RecoverData) with no snapshot. Run continues the numbering across runs, so a missing file
+    // anywhere shows as a gap; a skipped newest file leaves none, as its number is reused.
+    if (files->front().seq_num != 0) {
+      throw utils::BasicException("There are missing prefix WAL files: '{}' has sequence number {}, not 0.",
+                                  files->front().path.string(),
+                                  files->front().seq_num);
+    }
+    std::optional<uint64_t> previous_seq_num;
+    for (const auto &file : *files) {
+      dur::CheckWalSeqNumFollows(previous_seq_num, file.seq_num);
+      previous_seq_num = file.seq_num;
+    }
+    BranchWalReplayer{*core}.Run(*files);
+    return {};
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
   }

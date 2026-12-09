@@ -102,6 +102,11 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
                                                           std::string_view uuid = "",
                                                           std::optional<size_t> current_seq_num = {});
 
+/// Checks that WAL file `seq_num`, taken in sequence order, follows `previous_seq_num` (none for the first file)
+/// without a gap.
+/// @throw RecoveryFailure
+void CheckWalSeqNumFollows(std::optional<uint64_t> previous_seq_num, uint64_t seq_num);
+
 bool ValidateDurabilityFile(std::filesystem::directory_entry const &dir_entry);
 
 // Rebuild every piece of derived state from the recovered adjacency

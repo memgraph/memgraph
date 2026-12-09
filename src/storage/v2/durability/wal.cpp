@@ -1150,6 +1150,12 @@ WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHead
   return ScanWalDeltas(wal, version, std::move(header));
 }
 
+uint64_t OpenWalAtDeltas(Decoder &decoder, const std::filesystem::path &path, const WalInfo &info) {
+  const auto version = InitializeWalDecoder(decoder, path);
+  if (!decoder.SetPosition(info.offset_deltas)) throw RecoveryFailure("Couldn't seek to the deltas of the WAL!");
+  return version;
+}
+
 // Function used to read the WAL delta header. The function returns the delta
 // timestamp.
 uint64_t ReadWalDeltaHeader(BaseDecoder *decoder) {
@@ -1346,19 +1352,6 @@ void EncodeDelta(BaseEncoder *encoder, Storage *storage, const Delta &delta, Edg
       LOG_FATAL("Invalid database state!");
   }
 }
-
-#ifdef MG_ENTERPRISE
-void EncodeBaseEdgeDelete(BaseEncoder *encoder, Storage *storage, Gid edge_gid, Gid from_gid, Gid to_gid,
-                          EdgeTypeId edge_type_id, uint64_t timestamp) {
-  encoder->WriteMarker(Marker::SECTION_DELTA);
-  encoder->WriteUint(timestamp);
-  encoder->WriteMarker(Marker::DELTA_EDGE_DELETE);
-  encoder->WriteUint(edge_gid.AsUint());
-  encoder->WriteString(storage->name_id_mapper_->IdToName(edge_type_id.AsUint()));
-  encoder->WriteUint(from_gid.AsUint());
-  encoder->WriteUint(to_gid.AsUint());
-}
-#endif
 
 namespace {
 auto convert_to_transaction_access_type(StorageAccessType access_type) -> TransactionAccessType {

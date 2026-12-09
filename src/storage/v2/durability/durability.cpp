@@ -244,6 +244,12 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
   return wal_files;
 }
 
+void CheckWalSeqNumFollows(std::optional<uint64_t> previous_seq_num, uint64_t seq_num) {
+  if (previous_seq_num && (seq_num - *previous_seq_num) > 1) {
+    throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", *previous_seq_num + 1);
+  }
+}
+
 // Function used to recover all discovered indices and constraints. The
 // indices and constraints must be recovered after the data recovery is done
 // to ensure that the indices and constraints are consistent at the end of the
@@ -785,9 +791,7 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     spdlog::info("Trying to load WAL files.");
 
     for (const auto &wal_file : wal_files) {
-      if (previous_seq_num && (wal_file.seq_num - *previous_seq_num) > 1) {
-        throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", *previous_seq_num + 1);
-      }
+      CheckWalSeqNumFollows(previous_seq_num, wal_file.seq_num);
       previous_seq_num = wal_file.seq_num;
       // A file straddling the floor is both tailed and loaded up to it, so tail replay resumes from the recovered
       // durable timestamp; a file wholly past the floor is tail-only.
