@@ -29,15 +29,18 @@ constexpr std::string_view kRedaction = "****";
 // depends on the quote that opened it, and a regular expression cannot carry
 // that without a backreference.
 //
-// REPLACE is spelled loosely so that a typo still redacts the value after it.
-// The looseness is what makes the leading \s load-bearing: without it the
-// alternative matches the tail of any word ending in those letters, "fireplace"
-// being the one that occurs in ordinary text, and the redaction then runs from
-// that quote to the end of the value, or to the end of the whole string when no
-// closing quote follows. Requiring the c, rather than leaving it optional, keeps
-// the shortest accepted spelling at four letters.
+// REPLACE is spelled loosely so that a typo still redacts the value after it, and
+// the looseness is why that alternative is anchored. Searched freely it matches
+// any word ending in those letters, "fireplace" being the one that turns up in
+// ordinary text, and the redaction then runs from that quote to the end of the
+// value, or to the end of the whole string when no closing quote follows.
+//
+// Anchoring costs nothing, because `SET PASSWORD TO <literal> REPLACE <literal>`
+// is the only clause that spells it: the search resumes just past the first
+// value's closing quote, so a REPLACE belonging to that clause is always at the
+// start of what is left, with or without a separating space.
 constexpr auto kCredentialClause = ctre::search<
-    R"(password\s*:\s*['"]|pas+word\s+to\s*['"]|\sre?pl?ace?\s*['"]|identified\s+by\s*['"]|pas+word\s+for\s+\w+\s+to\s*['"]|['"]?aws_access_key['"]?\s*[:=]\s*['"]|['"]?aws_secret_key['"]?\s*[:=]\s*['"]|['"]?aws[._\-]?access[._\-]?key['"]?\s+to\s*['"]|['"]?aws[._\-]?secret[._\-]?key['"]?\s+to\s*['"])",
+    R"(password\s*:\s*['"]|pas+word\s+to\s*['"]|^\s*re?pl?ac?e?\s*['"]|identified\s+by\s*['"]|pas+word\s+for\s+\w+\s+to\s*['"]|['"]?aws_access_key['"]?\s*[:=]\s*['"]|['"]?aws_secret_key['"]?\s*[:=]\s*['"]|['"]?aws[._\-]?access[._\-]?key['"]?\s+to\s*['"]|['"]?aws[._\-]?secret[._\-]?key['"]?\s+to\s*['"])",
     ctre::case_insensitive>;
 
 // Offset of the quote closing a value that `quote` opened, or npos if it is
