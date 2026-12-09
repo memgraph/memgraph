@@ -13408,8 +13408,8 @@ auto EnsureRetentionCountSnapshotsExist(const std::filesystem::path &snapshot_di
 }
 
 namespace {
-// Newest snapshot at or below the floor is the recovery base (timestamp 0 never chosen); taken out of the list if the
-// count would drop it.
+// Newest snapshot at or below the floor is the recovery base; taken out of the list if the count would drop it.
+// Timestamp 0 marks corrupt or foreign-UUID files (see the file collection above), never a base.
 std::optional<OldSnapshotFiles::value_type> TakeFloorBase(OldSnapshotFiles &files, uint64_t const retention_count,
                                                           uint64_t const retention_floor) {
   if (retention_floor == kNoRetentionFloor) return std::nullopt;
