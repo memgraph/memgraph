@@ -61,7 +61,7 @@ inline const std::filesystem::path kOtherStorageDirectory{std::filesystem::temp_
 inline const std::filesystem::path kKvDirectory{std::filesystem::temp_directory_path() /
                                                 "versioning_branch_recovery_kv"};
 
-// One DBMS durability KVStore holds the branch ledgers; each database has its own uuid, hence its own ledger key.
+// One DBMS durability KVStore holds the branch ledgers; each database has its own directory, hence its own ledger key.
 inline const memgraph::utils::UUID kDbUuid;
 inline const memgraph::utils::UUID kOtherDbUuid;
 
@@ -91,7 +91,8 @@ inline ms::Config MakeConfig(bool recover_on_startup, Options options = {},
 
 // A Database wired to the test's ledger store.
 struct TestDatabase : memgraph::dbms::Database {
-  explicit TestDatabase(ms::Config config) : memgraph::dbms::Database(std::move(config), ledger_kv.Get()) {}
+  explicit TestDatabase(ms::Config config)
+      : memgraph::dbms::Database(config, ledger_kv.Get(), ledger_kv.RelDir(config.durability.storage_directory)) {}
 };
 
 inline auto *Mem(memgraph::dbms::Database &db) { return static_cast<ms::InMemoryStorage *>(db.storage()); }
@@ -216,8 +217,7 @@ inline std::map<std::string, std::string> Named(ms::Storage &st,
 inline std::string Bookkeeping(memgraph::dbms::Database &db, mv::BranchCore &core, const Base &base) {
   auto &st = *db.storage();
   std::ostringstream out;
-  const auto deletes = core.BaseDeletes();
-  out << "deletes v=" << deletes.vertices << " e=" << deletes.edges << "\n";
+  out << "deletes v=" << core.Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD) << "\n";
   for (const auto *name : {"L", "M", "X", "NewL", "N"}) {
     out << "label " << name << ":" << core.MayHaveLabelTouched(st.NameToLabel(name)) << "\n";
   }
@@ -227,13 +227,11 @@ inline std::string Bookkeeping(memgraph::dbms::Database &db, mv::BranchCore &cor
   for (const auto gid : {base.v1, base.v2, base.v3, base.v4}) {
     out << "filter v" << gid.AsUint() << " label=" << core.MayHaveLabelChange(gid)
         << " prop=" << core.MayHavePropertyChange(gid)
-        << " edge_out=" << core.MayHaveEdgeChange(gid, ms::EdgeDirection::OUT)
-        << " edge_in=" << core.MayHaveEdgeChange(gid, ms::EdgeDirection::IN)
+        << " overlay=" << (core.overlay_index().Find(gid).overlay != nullptr)
         << " deleted=" << core.MayHaveVertexDeleted(gid) << "\n";
   }
   for (const auto gid : {base.e1, base.e2, base.e3}) {
-    out << "filter e" << gid.AsUint() << " deleted=" << core.MayHaveBaseEdgeDeleted(gid)
-        << " prop=" << core.MayHaveBaseEdgePropertyChange(gid) << "\n";
+    out << "filter e" << gid.AsUint() << " overlay=" << core.HasEdgeOverlay(gid) << "\n";
   }
   return out.str();
 }
@@ -304,13 +302,12 @@ inline std::shared_ptr<mv::BranchCore> Checkout(memgraph::dbms::Database &db, st
 
 // Builds and registers `name`'s core from its recorded fork with its WAL replayed, so a later Checkout attaches to it.
 // `floor_shift` moves the recorded gid floors, to feed the replay a misread log.
-inline std::expected<mv::NativeGidEnds, std::string> Recover(memgraph::dbms::Database &db, std::string_view name,
-                                                             int64_t floor_shift = 0) {
+inline std::expected<void, std::string> Recover(memgraph::dbms::Database &db, std::string_view name,
+                                                int64_t floor_shift = 0) {
   auto branch = db.version_store()->Checkout(name);
   if (!branch) return std::unexpected(branch.error());
   const auto &info = (*branch)->info();
   const auto fork_ts = (*branch)->fork_ts();
-  mv::NativeGidEnds ends;
   auto core = (*branch)->GetOrBuildCore([&]() -> std::expected<std::shared_ptr<mv::BranchCore>, std::string> {
     auto fork = info.fork;
     fork.vertex_gid_floor += floor_shift;
@@ -319,11 +316,10 @@ inline std::expected<mv::NativeGidEnds, std::string> Recover(memgraph::dbms::Dat
     if (!built) return std::unexpected(built.error().message);
     auto replayed = mv::ReplayBranchWal(*built, BranchWalDir(info.id));
     if (!replayed) return std::unexpected(replayed.error());
-    ends = *replayed;
     return std::move(*built);
   });
   if (!core) return std::unexpected(core.error());
-  return ends;
+  return {};
 }
 
 struct Env {
