@@ -92,6 +92,12 @@ CoreResult Branch::GetOrBuildCore(const CoreBuilder &build) {
   return core_;
 }
 
+CoreResult BuildCore(storage::InMemoryStorage &main, const Branch &branch) {
+  auto built = BranchCore::Build(main, branch.info().fork, branch.fork_ts(), branch.info().id, branch.name());
+  if (!built) return std::unexpected(std::move(built.error().message));
+  return std::move(*built);
+}
+
 uint64_t Branch::UnreleasedDeltas() const {
   const std::unique_lock guard{build_mutex_, std::try_to_lock};
   return guard.owns_lock() && core_ ? core_->UnreleasedDeltas() : 0;
