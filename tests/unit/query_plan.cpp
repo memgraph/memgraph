@@ -9664,6 +9664,28 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyH
       << "the lookup a slot below holds still reads the record";
 }
 
+TYPED_TEST(TestPlanner, NoBarrierForAProjectionThatReadsNoRecord) {
+  // Test MATCH (p)-[r]->(q) WITH p, 1 + 1 AS c CREATE (:C) RETURN c
+  // The projection holds a value no write can change, so the rows need not be held back for one.
+  FakeDbAccessor dba;
+  auto ident_c = IDENT("c");
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"), EDGE("r"), NODE("q"))),
+                                   WITH("p", AS("p"), ADD(LITERAL(1), LITERAL(1)), AS("c")),
+                                   CREATE(PATTERN(NODE("new", "C"))),
+                                   RETURN(ident_c, AS("c"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto acc = ExpectAccumulate({symbol_table.at(*ident_c)});
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectExpand(),
+            ExpectProduce(),
+            ExpectCreateNode(),
+            acc,
+            ExpectProduce());
+}
+
 // A write names one property, so a slot holding another still holds what a read above the write
 // would have found, whichever view each reads at. Nothing in the plan's shape shows it, so what the
 // projection reads is the assertion.
