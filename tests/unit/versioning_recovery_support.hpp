@@ -75,9 +75,11 @@ inline const memgraph::utils::UUID kOtherDbUuid;
 
 inline memgraph::tests::LedgerKv ledger_kv{kKvDirectory};
 
-inline std::optional<std::string> ReadLedger() { return ledger_kv.Get()->Get(ledger_kv.Key(kDbUuid)); }
+inline std::optional<std::string> ReadLedger() { return ledger_kv.Get()->Get(ledger_kv.Key(kStorageDirectory)); }
 
-inline void WriteLedger(const std::string &value) { ASSERT_TRUE(ledger_kv.Get()->Put(ledger_kv.Key(kDbUuid), value)); }
+inline void WriteLedger(const std::string &value) {
+  ASSERT_TRUE(ledger_kv.Get()->Put(ledger_kv.Key(kStorageDirectory), value));
+}
 
 // A fresh database directory with a fresh ledger; no Database may be alive.
 inline void ResetStorage() {
