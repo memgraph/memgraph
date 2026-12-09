@@ -141,7 +141,7 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   if (durable) {
     config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config.durability.storage_directory =
-        main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(branch_id);
+        BranchDirectory(main.config_.durability.storage_directory / kBranchesDirectory, branch_id);
     config.durability.root_data_directory = config.durability.storage_directory;
   }
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(

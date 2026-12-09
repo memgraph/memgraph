@@ -30,6 +30,7 @@
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
 #include "storage/v2/durability/durability.hpp"
+#include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/serialization.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -273,8 +274,8 @@ std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> cor
 
 namespace {
 
-// Builds `name`'s core in the store with its WAL replayed, or returns the reason it cannot. The core is null for a
-// branch with no WAL file, which has nothing to replay.
+// Builds `name`'s core in the store with its WAL replayed, or returns the reason it cannot. A branch with no WAL file
+// gets a core with nothing replayed.
 std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionStore &store,
                                                                       storage::InMemoryStorage &main,
                                                                       const std::string &name) {
@@ -284,7 +285,7 @@ std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionSto
     // CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed,
     // not that the branch never wrote.
     const auto &directory = (*branch)->directory();
-    const auto wal_dir = directory / kBranchWalDirectory;
+    const auto wal_dir = directory / dur::kWalDirectory;
     if (!utils::DirExists(directory)) {
       throw utils::BasicException("The branch directory '{}' is missing, so the branch's committed writes are lost",
                                   directory.string());
@@ -296,7 +297,6 @@ std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionSto
     // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
     const auto files = dur::GetWalFiles(wal_dir, "");
     if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
-    if (files->empty()) return nullptr;
     const auto &info = (*branch)->info();
     return (*branch)->GetOrBuildCore([&]() -> CoreResult {
       auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
@@ -318,7 +318,7 @@ void WarnAboutOrphanBranchDirectories(const std::filesystem::path &branches_dir,
     std::error_code type_ec;
     if (!it->is_directory(type_ec)) continue;
     const auto name = it->path().filename().string();
-    if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c) != 0; })) continue;
+    if (!std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c) != 0; })) continue;
     if (std::ranges::any_of(listings, [&](const auto &l) { return std::to_string(l.info.id) == name; })) continue;
     spdlog::warn(
         "Graph Versioning: branch directory {} has no ledger entry; it is ignored and will be replaced if a branch "
@@ -333,11 +333,16 @@ void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
   const memory::DbArenaScope arena_scope{main.DbArenaPool()};
   const auto listings = store.List();
   for (const auto &listing : listings) {
-    std::shared_ptr<BranchCore> core;
+    auto vertex_gid = listing.info.fork.vertex_gid_floor;
+    auto edge_gid = listing.info.fork.edge_gid_floor;
     if (!listing.unavailable_reason) {
       auto recovered = RecoverBranch(store, main, listing.name);
       if (recovered) {
-        core = std::move(*recovered);
+        // A built branch's counters hold its floors and every native gid it replayed. Main recovers its counters from
+        // the gids it holds, which can be below a floor when the last gids before a fork went to an aborted
+        // transaction; a native created later must still get a gid at or above its branch's floor.
+        vertex_gid = (*recovered)->branch_storage().vertex_id_.load(std::memory_order_acquire);
+        edge_gid = (*recovered)->branch_storage().edge_id_.load(std::memory_order_acquire);
       } else {
         store.MarkUnavailable(listing.info.id, recovered.error());
         spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
@@ -346,13 +351,6 @@ void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
                      recovered.error());
       }
     }
-    // A replayed branch's counters hold its floors and every native gid it replayed. Main recovers its counters from
-    // the gids it holds, which can be below a floor when the last gids before a fork went to an aborted transaction; a
-    // native created later must still get a gid at or above its branch's floor.
-    const auto vertex_gid =
-        core ? core->branch_storage().vertex_id_.load(std::memory_order_acquire) : listing.info.fork.vertex_gid_floor;
-    const auto edge_gid =
-        core ? core->branch_storage().edge_id_.load(std::memory_order_acquire) : listing.info.fork.edge_gid_floor;
     atomic_fetch_max_explicit(&main.vertex_id_, vertex_gid, std::memory_order_acq_rel);
     atomic_fetch_max_explicit(&main.edge_id_, edge_gid, std::memory_order_acq_rel);
   }

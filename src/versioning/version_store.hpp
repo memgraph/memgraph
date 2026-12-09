@@ -65,7 +65,7 @@ class Branch {
   // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
-  // The branch's directory, holding its WAL in kBranchWalDirectory.
+  // The branch's directory, holding its WAL in durability::kWalDirectory.
   const std::filesystem::path &directory() const { return directory_; }
 
   bool dropped() const { return dropped_.load(std::memory_order_acquire); }

@@ -105,7 +105,7 @@ VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function
   DMG_ASSERT(next_branch_id_ >= 2, "branch id 1 is main; the first branch is 2");
   for (const auto &[ledger_branch, runtime_pin] : restored) {
     const auto &[name, info] = ledger_branch;
-    branches_.try_emplace(name, name, info, runtime_pin, branches_root_ / std::to_string(info.id), release_pin_);
+    branches_.try_emplace(name, name, info, runtime_pin, BranchDirectory(branches_root_, info.id), release_pin_);
   }
   memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches_.size()));
   PublishRetentionFloor_();
@@ -166,7 +166,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   const std::unique_lock guard{mutex_};
   if (branches_.contains(name)) return std::unexpected(fmt::format("Branch '{}' already exists.", name));
 
-  if (auto prepared = ResetBranchDirectory(branches_root_ / std::to_string(next_branch_id_)); !prepared) {
+  if (auto prepared = ResetBranchDirectory(BranchDirectory(branches_root_, next_branch_id_)); !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
 
@@ -180,7 +180,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   BranchMap::iterator it;
   try {
     it =
-        branches_.try_emplace(name, name, info, fork.durable_fork_ts, branches_root_ / std::to_string(id), release_pin_)
+        branches_.try_emplace(name, name, info, fork.durable_fork_ts, BranchDirectory(branches_root_, id), release_pin_)
             .first;
   } catch (...) {
     --next_branch_id_;

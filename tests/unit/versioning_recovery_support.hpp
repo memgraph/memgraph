@@ -70,7 +70,6 @@ inline memgraph::tests::LedgerKv ledger_kv{kKvDirectory};
 struct Options {
   bool properties_on_edges{true};
   bool auto_index{false};
-  bool light_edges{false};  // forces properties_on_edges
 };
 
 inline ms::Config MakeConfig(bool recover_on_startup, Options options = {},
@@ -83,8 +82,7 @@ inline ms::Config MakeConfig(bool recover_on_startup, Options options = {},
                      .snapshot_interval = memgraph::utils::SchedulerInterval{std::chrono::hours(24)}},
       .experimental_versioning = true,
   };
-  config.salient.items.properties_on_edges = options.properties_on_edges || options.light_edges;
-  config.salient.items.storage_light_edge = options.light_edges;
+  config.salient.items.properties_on_edges = options.properties_on_edges;
   config.salient.items.enable_label_index_auto_creation = options.auto_index;
   config.salient.items.enable_edge_type_index_auto_creation = options.auto_index;
   config.salient.uuid = directory == kOtherStorageDirectory ? kOtherDbUuid : kDbUuid;
