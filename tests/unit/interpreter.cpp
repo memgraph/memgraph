@@ -2889,6 +2889,33 @@ TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
   }
 }
 
+// A label the node does not carry is removed by nobody, so it is not counted. The static spelling reaches this
+// with a name no node carries; a dynamic list reaches it with a name written twice.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsRemoved) {
+  this->Interpret("CREATE (:A:B)");
+  {
+    // Counting nothing leaves every counter at zero, and the summary carries no stats at all.
+    auto [stream, qid] = this->Prepare("MATCH (n:A) REMOVE n:NeverStored;");
+    this->Pull(&stream);
+
+    EXPECT_EQ(stream.GetSummary().count("stats"), 0);
+  }
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:A) REMOVE n:$(['A', 'A']);");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-removed"].ValueInt(), 1);
+  }
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:B) REMOVE n:B;");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-removed"].ValueInt(), 1);
+  }
+}
+
 #if defined(MG_ENTERPRISE) && USE_JEMALLOC
 TYPED_TEST(InterpreterTest, UserTransactionMemoryLimitWithoutExplicitQueryLimitIsEnforced) {
   memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_enabler;
