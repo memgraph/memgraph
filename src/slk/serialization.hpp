@@ -197,16 +197,6 @@ inline void CheckLengthFitsStream(uint64_t const length, Reader *reader) {
   }
 }
 
-/// The fewest bytes an element of type T can occupy on the wire.
-///
-/// A primitive costs its own width. A string or a container writes its length before any
-/// content, so even an empty one costs that length field. The smaller of the two is a
-/// lower bound for either, and it has to be a lower bound on the ENCODED size rather than
-/// the in-memory size: a short string occupies far less on the wire than std::string does
-/// in memory, and dividing by the larger figure would shrink a legitimate reservation.
-template <typename T>
-inline constexpr uint64_t kMinEncodedSize = std::min(sizeof(T), sizeof(uint64_t));
-
 /// How many elements to reserve for a declared count of `length`.
 ///
 /// `CheckLengthFitsStream` bounds the count by the bytes left, which is exact only when
@@ -215,9 +205,15 @@ inline constexpr uint64_t kMinEncodedSize = std::min(sizeof(T), sizeof(uint64_t)
 /// at the element count those bytes could actually encode. The memory committed up front
 /// then stays proportional to the data received, and a well-formed message reserves its
 /// true length and allocates once.
+///
+/// The divisor has to bound the encoded size rather than the in-memory size, or a
+/// legitimate reservation shrinks: a primitive costs its own width, while a string or a
+/// container writes an eight-byte length before any content, so even an empty one costs
+/// that much. The smaller of the two is a lower bound for either.
 template <typename T>
 inline uint64_t ReserveCountFor(uint64_t const length, Reader *reader) {
-  return std::min<uint64_t>(length, reader->RemainingBytes() / kMinEncodedSize<T>);
+  constexpr auto kMinEncodedSize = std::min(sizeof(T), sizeof(uint64_t));
+  return std::min<uint64_t>(length, reader->RemainingBytes() / kMinEncodedSize);
 }
 
 inline void Save(const std::string &obj, Builder *builder) {
@@ -261,11 +257,21 @@ inline void Load(std::vector<T> *obj, Reader *reader) {
   Load(&size, reader);
   CheckLengthFitsStream(size, reader);
   obj->clear();
-  obj->reserve(ReserveCountFor<T>(size, reader));
-  for (uint64_t i = 0; i < size; ++i) {
-    T item;
-    Load(&item, reader);
-    obj->push_back(std::move(item));
+  // Sized in steps, each bounded by the bytes still unread, so the memory committed
+  // ahead of the data stays proportional to what has arrived. A well-formed message
+  // takes one step, which is why the elements are still loaded in place.
+  for (uint64_t done = 0; done < size;) {
+    auto const more = ReserveCountFor<T>(size - done, reader);
+    if (more == 0) {
+      throw SlkReaderException("The SLK stream ends before the {} elements it declares!", size);
+    }
+    // Reserved before resizing, because resizing past the capacity grows it by a factor
+    // and would commit more than the bytes so far justify.
+    obj->reserve(done + more);
+    obj->resize(done + more);
+    for (; done < obj->size(); ++done) {
+      Load(&(*obj)[done], reader);
+    }
   }
 }
 
@@ -284,11 +290,18 @@ inline void Load(utils::small_vector<T> *obj, Reader *reader) {
   Load(&size, reader);
   CheckLengthFitsStream(size, reader);
   obj->clear();
-  obj->reserve(ReserveCountFor<T>(size, reader));
-  for (uint64_t i = 0; i < size; ++i) {
-    T item;
-    Load(&item, reader);
-    obj->push_back(std::move(item));
+  for (uint64_t done = 0; done < size;) {
+    auto const more = ReserveCountFor<T>(size - done, reader);
+    if (more == 0) {
+      throw SlkReaderException("The SLK stream ends before the {} elements it declares!", size);
+    }
+    // Reserved before resizing, because resizing past the capacity grows it by a factor
+    // and would commit more than the bytes so far justify.
+    obj->reserve(done + more);
+    obj->resize(done + more);
+    for (; done < obj->size(); ++done) {
+      Load(&(*obj)[done], reader);
+    }
   }
 }
 
