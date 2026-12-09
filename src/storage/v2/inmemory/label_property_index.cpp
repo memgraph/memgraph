@@ -985,7 +985,7 @@ bool InMemoryLabelPropertyIndex::ActiveIndices::IndexVisibleAt(LabelId label, st
     if (it != indices_map.end()) {
       auto it2 = it->second.find(properties);
       if (it2 != it->second.end()) {
-        return WithIndex(it2->second, [&](auto const &index) { return index.status.IsVisible(timestamp); });
+        return WithIndex(it2->second, [&](auto const &index) { return index.status.IsVisibleBefore(timestamp); });
       }
     }
     return false;

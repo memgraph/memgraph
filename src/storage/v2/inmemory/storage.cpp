@@ -686,17 +686,13 @@ void InMemoryStorage::ForkPin::Release() {
 }
 #endif
 
-// Accessor(std::move(other)) moves only the base subobject; other's own members are still intact.
-// NOLINTBEGIN(bugprone-use-after-move)
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
     : Accessor(std::move(other)),
 #ifdef MG_ENTERPRISE
-      fork_pin_(std::move(other.fork_pin_)),
+      fork_pin_(std::move(other.fork_pin_)),  // NOLINT(bugprone-use-after-move)
 #endif
       config_(other.config_) {
 }
-
-// NOLINTEND(bugprone-use-after-move)
 
 // What may throw here is what aborting a transaction could always throw from this destructor.
 // NOLINTNEXTLINE(bugprone-exception-escape)
@@ -2006,14 +2002,13 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
   transaction_.abort_callbacks_.RunAll();
 
 #ifdef MG_ENTERPRISE
-  if (!transaction_.is_historical_) [[likely]] {
-    mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
-  } else {
+  if (transaction_.is_historical_) [[unlikely]] {
     fork_pin_.Release();
+    is_transaction_active_ = false;
+    return;
   }
-#else
-  mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
 #endif
+  mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
   is_transaction_active_ = false;
 }
 
@@ -3257,7 +3252,6 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
                           fork_ts,
                           IsolationLevel::SNAPSHOT_ISOLATION,
                           storage_mode_,
-                          false,
                           *std::move(point_index_context),
                           std::move(active_indices),
                           std::move(active_constraints),
@@ -3281,15 +3275,9 @@ InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::m
     if (!version_fork_pins_.contains(fork_ts)) {
       return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
     }
-    // Self-pin: a second reference to an already-pinned fork_ts, so a concurrent release of the owning pin (e.g. DROP
-    // BRANCH) cannot let GC unlink the history this reader needs. The oldest pin is unchanged. The accessor's ForkPin
-    // releases it on commit, abort or destruction.
+    // Self-pin: a second reference to fork_ts so a concurrent DROP BRANCH cannot let GC unlink history this reader
+    // needs. Inserted before minting so an allocation failure leaks no id.
     version_fork_pins_.insert(fork_ts);
-    // Inserted first so an allocation failure leaks no id. Like a transaction start, the id stays active in commit_log_
-    // until the ForkPin releases it: pins only bound unlinking, and this id bounds freeing what was unlinked. Minted
-    // here, before the reader's transaction_id_ (CreateHistoricalTransaction, a later engine_lock_ section); in that
-    // gap CheckForFastDiscardOfDeltas may see no newer transaction, but it requires every pin to be above the commit
-    // and runs under engine_lock_, so the reader (read at fork_ts) starts after the discard.
     reader_id = timestamp_++;
   }
   // The handle finishes the id and releases the self-pin if accessor construction throws; nothing here can throw.

@@ -253,7 +253,7 @@ bool InMemoryLabelIndex::ActiveIndices::IndexVisibleAt(LabelId label, uint64_t t
   if (it == index_container_->end()) [[unlikely]] {
     return false;
   }
-  return it->second->status.IsVisible(timestamp);
+  return it->second->status.IsVisibleBefore(timestamp);
 }
 #endif
 

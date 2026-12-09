@@ -309,7 +309,7 @@ bool InMemoryEdgeTypePropertyIndex::ActiveIndices::IndexVisibleAt(EdgeTypeId edg
   if (it == index_container_->cend()) [[unlikely]] {
     return false;
   }
-  return it->second->status.IsVisible(timestamp);
+  return it->second->status.IsVisibleBefore(timestamp);
 }
 #endif
 

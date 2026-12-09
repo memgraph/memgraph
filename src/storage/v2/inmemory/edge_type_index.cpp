@@ -233,7 +233,7 @@ bool InMemoryEdgeTypeIndex::ActiveIndices::IndexVisibleAt(EdgeTypeId edge_type, 
   auto const &indices = index_container_->indices_;
   auto it = indices.find(edge_type);
   if (it == indices.end()) return false;
-  return it->second->status_.IsVisible(timestamp);
+  return it->second->status_.IsVisibleBefore(timestamp);
 }
 #endif
 
