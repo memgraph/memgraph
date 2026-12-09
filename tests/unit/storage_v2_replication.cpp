@@ -2981,19 +2981,26 @@ TEST_F(ReplicationTest, ReplicaResyncIsRefusedWhenDroppingBranchesFails) {
 
   // The heartbeat can mark an in-sync replica READY again right after a refused resync, so the recovery counters
   // tell what the resync did.
-  auto const &metrics = memgraph::metrics::Metrics().global;
-  auto const success_before = metrics.replica_recovery_success->Value();
-  auto const fail_before = metrics.replica_recovery_fail->Value();
+  auto const recovery_count = [](std::string_view family_name) {
+    double sum = 0;
+    for (auto const &family : memgraph::metrics::Metrics().CollectForScrape()) {
+      if (family.name != family_name) continue;
+      for (auto const &metric : family.metric) sum += metric.counter.value;
+    }
+    return sum;
+  };
+  constexpr std::string_view kSuccess = "memgraph_replica_recovery_success_total";
+  constexpr std::string_view kFail = "memgraph_replica_recovery_fail_total";
+  auto const success_before = recovery_count(kSuccess);
+  auto const fail_before = recovery_count(kFail);
   force_resync();
-  ASSERT_TRUE(WaitUntil([&] { return metrics.replica_recovery_fail->Value() > fail_before; }))
-      << "the resync was not refused";
-  EXPECT_EQ(metrics.replica_recovery_success->Value(), success_before)
-      << "the resync went ahead with a branch in place";
+  ASSERT_TRUE(WaitUntil([&] { return recovery_count(kFail) > fail_before; })) << "the resync was not refused";
+  EXPECT_EQ(recovery_count(kSuccess), success_before) << "the resync went ahead with a branch in place";
   EXPECT_EQ(replica_store->List().size(), 1U) << "the branch was dropped although the drop failed";
 
   replica_store->Restore(10, {});
   force_resync();
-  ASSERT_TRUE(WaitUntil([&] { return metrics.replica_recovery_success->Value() > success_before; }));
+  ASSERT_TRUE(WaitUntil([&] { return recovery_count(kSuccess) > success_before; }));
   EXPECT_TRUE(replica_store->List().empty());
   EXPECT_EQ(replica_vertices(), 1U);
 }
