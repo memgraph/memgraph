@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -247,21 +248,31 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
     /// without reading one at all when it names no labels, and a test naming some decides which
     /// rows go on to read a property, so taking it for proof reads for the rows it turns away.
     [[nodiscard]] auto PropertiesWorthOnePass() const -> std::optional<Pass> {
+      // A relationship's property permissions are decided from its type alone, so a lookup the user
+      // may not read answers Null without reaching the record, and a row whose reads are all denied
+      // touches nothing. Only the properties every row reads can stand for that, since a lookup the
+      // user may read is a lookup that reached the record. A node's permissions are decided from its
+      // labels, which the pass reads first and which answer for a record that is gone.
+      auto const takes = [reads_every_row = symbol.type() == Symbol::Type::EDGE](GatheredProperty const &property) {
+        return !reads_every_row || property.unconditional_lookups > 0;
+      };
+
       auto const reads_one_on_every_row = std::ranges::any_of(
           properties, [](GatheredProperty const &property) { return property.unconditional_lookups > 0; });
       if (!reads_one_on_every_row) return std::nullopt;
 
+      auto taken = properties | std::views::filter(takes);
       auto const removes_a_read =
-          std::ranges::any_of(properties, [](GatheredProperty const &property) { return property.lookups > 1; });
+          std::ranges::any_of(taken, [](GatheredProperty const &property) { return property.lookups > 1; });
       // A read every row makes anyway carries the record's other properties for the cost of a slot
       // each and no read of its own.
-      auto const sharing_one_read = properties.size() >= 2;
+      auto const sharing_one_read = std::ranges::distance(taken) >= 2;
       // Judged before anything is built, since most symbols fall short and a plan is one of hundreds.
       if (!removes_a_read && !sharing_one_read) return std::nullopt;
 
       auto pass = Pass{.symbol = symbol, .properties = {}};
       pass.properties.reserve(properties.size());
-      for (auto const &gathered : properties) pass.properties.push_back(gathered.property);
+      for (auto const &gathered : taken) pass.properties.push_back(gathered.property);
       return pass;
     }
   };

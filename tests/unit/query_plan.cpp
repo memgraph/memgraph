@@ -9171,6 +9171,17 @@ struct Reads {
   size_t on_every_row;
 };
 
+auto GatheredFor(memgraph::query::Symbol::Type type, std::vector<Reads> const &per_property) -> Rewriter::Gathered {
+  auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true, type}, .properties = {}};
+  for (auto property = size_t{0}; property < per_property.size(); ++property) {
+    auto const index = Rewriter::AstPropertyIndex{
+        memgraph::query::PropertyIx{.name = "p" + std::to_string(property), .ix = static_cast<int64_t>(property)}};
+    auto const &reads = per_property[property];
+    for (auto lookup = size_t{0}; lookup < reads.lookups; ++lookup) gathered.Note(index, lookup < reads.on_every_row);
+  }
+  return gathered;
+}
+
 auto GatheredWith(std::vector<Reads> const &per_property) -> Rewriter::Gathered {
   auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true}, .properties = {}};
   for (auto property = size_t{0}; property < per_property.size(); ++property) {
@@ -9216,6 +9227,26 @@ TEST(PrefetchPropertiesDecision, APropertyReadOnEveryRowCarriesTheRestIntoItsRea
 
   // One property on its own has no second to share with and no read to remove.
   EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
+}
+
+TEST(PrefetchPropertiesDecision, ARelationshipTakesOnlyThePropertiesEveryRowReads) {
+  // A relationship's property permissions are decided from its type alone, so a lookup the user may
+  // not read answers Null without ever reaching the record. A row whose only read of this record is
+  // such a lookup therefore touches nothing, and a property behind a condition joining the pass
+  // would have it read a relationship that row never asked about.
+  auto const unconditional_and_conditional = std::vector<Reads>{{2, 2}, {2, 0}};
+  using Type = memgraph::query::Symbol::Type;
+
+  auto const on_a_node = GatheredFor(Type::VERTEX, unconditional_and_conditional).PropertiesWorthOnePass();
+  ASSERT_TRUE(on_a_node.has_value());
+  EXPECT_EQ(on_a_node->properties.size(), 2U) << "a node's pass reads labels first, so it may carry both";
+
+  auto const on_a_relationship = GatheredFor(Type::EDGE, unconditional_and_conditional).PropertiesWorthOnePass();
+  ASSERT_TRUE(on_a_relationship.has_value());
+  EXPECT_EQ(on_a_relationship->properties.size(), 1U) << "the property behind a condition was read ahead anyway";
+
+  // With nothing left once the conditional one is dropped, the remaining read pays for nothing.
+  EXPECT_FALSE(GatheredFor(Type::EDGE, {{1, 1}, {2, 0}}).PropertiesWorthOnePass().has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NoLookupEveryRowMakesPaysNothing) {
