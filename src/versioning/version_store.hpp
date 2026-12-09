@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -100,8 +101,10 @@ class Branch {
 
 class VersionStore;
 
-// Builds `branch`'s core on `main` at its fork, without caching it: callers go through Branch::GetOrBuildCore.
-CoreResult BuildCore(storage::InMemoryStorage &main, const Branch &branch);
+// Builds `branch`'s core on `main` at its fork, without caching it: callers go through Branch::GetOrBuildCore. `timeout`
+// bounds the wait for main's READ guard (see BranchCore::Build).
+CoreResult BuildCore(storage::InMemoryStorage &main, const Branch &branch,
+                     std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 
 // A session's hold on a branch: the branch stays alive, even if force-dropped, until the handle is destroyed.
 class BranchCheckout {
