@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -24,7 +23,6 @@
 #include <utility>
 
 #include "memory/db_arena_fwd.hpp"
-#include "storage/v2/commit_args.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/expanded_edges.hpp"
@@ -382,9 +380,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // All the branch's edges of `vertex`, unfiltered. DELETED_OBJECT when the vertex is deleted at `view`.
   storage::Result<storage::ExpandedEdges> OutEdges(const storage::VertexAccessor &vertex, storage::View view);
   storage::Result<storage::ExpandedEdges> InEdges(const storage::VertexAccessor &vertex, storage::View view);
-
-  // The base vertices whose overlay is deleted as of `view`.
-  uint64_t DeletedBaseVertexCount(storage::View view);
 
  private:
   friend class BranchCore;

@@ -20,12 +20,12 @@
 #include <shared_mutex>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "memory/db_arena.hpp"
 #include "metrics/metric_handles.hpp"
+#include "storage/v2/commit_args.hpp"
 #include "storage/v2/exceptions.hpp"
 #include "storage/v2/mvcc.hpp"
 #include "storage/v2/property_value.hpp"
@@ -277,15 +277,6 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   auto edge = FindBaseEdge(edge_gid, from_gid);
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
-}
-
-uint64_t BranchContext::DeletedBaseVertexCount(storage::View view) {
-  uint64_t deleted = 0;
-  overlays().ForEachOverlay([&](storage::Vertex *overlay) {
-    deleted += Deleted(overlay, view);
-    return true;
-  });
-  return deleted;
 }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
