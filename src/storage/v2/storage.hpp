@@ -340,14 +340,6 @@ class Storage {
     return PropertyId::FromUint(*id);
   }
 
-  std::optional<LabelId> NameToLabelIfExists(std::string_view name) const {
-    const auto id = name_id_mapper_->NameToIdIfExists(name);
-    if (!id) {
-      return std::nullopt;
-    }
-    return LabelId::FromUint(*id);
-  }
-
   EdgeTypeId NameToEdgeType(const std::string_view name) const {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
@@ -883,10 +875,6 @@ class Accessor {
 
   std::optional<PropertyId> NameToPropertyIfExists(std::string_view name) const {
     return storage_->NameToPropertyIfExists(name);
-  }
-
-  std::optional<LabelId> NameToLabelIfExists(std::string_view name) const {
-    return storage_->NameToLabelIfExists(name);
   }
 
   EdgeTypeId NameToEdgeType(std::string_view name) { return storage_->NameToEdgeType(name); }

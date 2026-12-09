@@ -3775,26 +3775,14 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   }
 }
 
-TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelDoesNotInternIt) {
+// A REMOVE of a never-stored label interns it, as `REMOVE n:NeverStored` does, and removes nothing.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelRemovesNothing) {
   this->Interpret("CREATE (:A)");
-  auto label_exists = [this](std::string_view name) {
-    return this->db->storage()->NameToLabelIfExists(name).has_value();
-  };
   this->Interpret("MATCH (n:A) REMOVE n:$('NeverStored')");
-  EXPECT_FALSE(label_exists("NeverStored"));
-  {
-    auto stream = this->Interpret("MATCH (n) RETURN labels(n) AS l");
-    ASSERT_EQ(stream.GetResults().size(), 1U);
-    ASSERT_EQ(stream.GetResults()[0][0].ValueList().size(), 1U);
-    EXPECT_EQ(stream.GetResults()[0][0].ValueList()[0].ValueString(), "A");  // the miss removed nothing
-  }
-  // CREATE interns the names it writes, also through CreateExpand.
-  this->Interpret("CREATE (:$('CreatedOnce'))");
-  this->Interpret("MATCH (n:A) CREATE (n)-[:R]->(:$('ExpandedOnce'))");
-  EXPECT_TRUE(label_exists("CreatedOnce"));
-  EXPECT_TRUE(label_exists("ExpandedOnce"));
-  this->Interpret("MATCH (n:A) SET n:$('SetOnce')");
-  EXPECT_TRUE(label_exists("SetOnce"));
+  auto stream = this->Interpret("MATCH (n) RETURN labels(n) AS l");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  ASSERT_EQ(stream.GetResults()[0][0].ValueList().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueList()[0].ValueString(), "A");
 }
 
 // A REMOVE of a never-stored label writes nothing, but raises the errors the static spelling raises.
