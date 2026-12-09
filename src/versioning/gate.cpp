@@ -55,7 +55,7 @@ std::string_view GateErrorMessage(GateError err) {
       return "Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required."sv;
     case kUnsupportedStorageMode:
       return "Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in "
-             "IN_MEMORY_ANALYTICAL or ON_DISK_TRANSACTIONAL."sv;
+             "IN_MEMORY_ANALYTICAL."sv;
   }
   return "unknown"sv;
 }

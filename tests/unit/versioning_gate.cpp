@@ -56,7 +56,7 @@ TEST(VersioningGate, ErrorMessagesAreExact) {
             "Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required.");
   ASSERT_EQ(GateErrorMessage(GateError::kUnsupportedStorageMode),
             "Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in "
-            "IN_MEMORY_ANALYTICAL or ON_DISK_TRANSACTIONAL.");
+            "IN_MEMORY_ANALYTICAL.");
 }
 
 TEST(VersioningGate, BranchesDurableNeedsWalAndRecoveryOnStartup) {
@@ -84,8 +84,8 @@ TEST(VersioningGate, ValidateStartupConfigNamesTheSettingThatCannotHostBranches)
   const auto durable = config_with(SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL, true);
   EXPECT_TRUE(ValidateStartupConfig(StorageMode::IN_MEMORY_TRANSACTIONAL, durable).has_value());
 
-  for (const auto mode : {StorageMode::IN_MEMORY_ANALYTICAL, StorageMode::ON_DISK_TRANSACTIONAL}) {
-    const auto error = ValidateStartupConfig(mode, durable);
+  {
+    const auto error = ValidateStartupConfig(StorageMode::IN_MEMORY_ANALYTICAL, durable);
     ASSERT_FALSE(error.has_value());
     EXPECT_NE(error.error().find("IN_MEMORY_TRANSACTIONAL"), std::string::npos) << error.error();
     EXPECT_NE(error.error().find("--experimental-enabled=versioning"), std::string::npos) << error.error();
