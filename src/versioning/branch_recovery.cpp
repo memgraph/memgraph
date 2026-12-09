@@ -115,25 +115,27 @@ class BranchWalReplayer {
     return std::move(*result);
   }
 
-  static storage::VertexAccessor Vertex(BranchContext &acc, storage::Gid gid) {
+  std::pair<BranchContext &, storage::VertexAccessor> Vertex(TxnState &txn, uint64_t ts, storage::Gid gid) {
+    auto &acc = Acc(txn, ts);
     auto vertex = acc.ResolveVertex(gid, storage::View::NEW);
     if (!vertex) throw utils::BasicException("Vertex {} is not in the branch.", gid.AsUint());
-    return *vertex;
+    return {acc, *vertex};
   }
 
   // The record carries the FROM gid, as an edge id names no endpoints.
-  static storage::EdgeAccessor Edge(BranchContext &acc, storage::Gid gid, std::optional<storage::Gid> from) {
+  std::pair<BranchContext &, storage::EdgeAccessor> Edge(TxnState &txn, uint64_t ts, storage::Gid gid,
+                                                         std::optional<storage::Gid> from) {
+    auto &acc = Acc(txn, ts);
     if (!from || *from == storage::kInvalidGid) {
       throw utils::BasicException("Edge {} names no endpoints.", gid.AsUint());
     }
     auto edge = acc.ResolveEdge(gid, *from, storage::View::NEW);
     if (!edge) throw utils::BasicException("Edge {} is not in the branch.", gid.AsUint());
-    return *edge;
+    return {acc, *edge};
   }
 
   void ToggleLabel(TxnState &txn, uint64_t ts, storage::Gid gid, const std::string &name, bool add) {
-    auto &acc = Acc(txn, ts);
-    auto vertex = Vertex(acc, gid);
+    auto [acc, vertex] = Vertex(txn, ts, gid);
     const auto label = core_.NameToLabel(name);
     const bool changed = Require(add ? acc.AddLabel(vertex, label) : acc.RemoveLabel(vertex, label),
                                  add ? "adding a label to vertex" : "removing a label from vertex",
@@ -184,8 +186,8 @@ class BranchWalReplayer {
                 }
                 return;
               }
-              auto vertex = Vertex(acc, d.gid);
-              auto deleted = acc.DeleteVertex(&vertex);
+              auto [vertex_acc, vertex] = Vertex(txn, ts, d.gid);
+              auto deleted = vertex_acc.DeleteVertex(&vertex);
               if (!deleted || !deleted.value()) {
                 throw utils::BasicException("Deleting vertex {} failed.", d.gid.AsUint());
               }
@@ -198,8 +200,7 @@ class BranchWalReplayer {
             },
             [&](const dur::WalVertexSetProperty &d) {
               if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto vertex = Vertex(acc, d.gid);
+              auto [acc, vertex] = Vertex(txn, ts, d.gid);
               Require(
                   acc.SetProperty(vertex, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of vertex",
@@ -211,12 +212,11 @@ class BranchWalReplayer {
               if (acc.IsBaseEdgeGid(d.gid)) {
                 throw utils::BasicException("The branch WAL creates edge {}, a gid of the base state.", d.gid.AsUint());
               }
-              if (acc.FindCreatedEdge(d.gid, d.from_vertex, storage::View::NEW)) {
+              // Stock edge creation aborts on a taken gid. A deleted edge stays in the store until GC, and
+              // FindCreatedEdge no longer sees it.
+              if (acc.FindCreatedEdge(d.gid, d.from_vertex, storage::View::NEW) ||
+                  branch_storage_.HoldsEdgeObject(d.gid)) {
                 throw utils::BasicException("Edge {} already exists in the branch.", d.gid.AsUint());
-              }
-              // A deleted edge stays in the store until GC, and FindCreatedEdge no longer sees it.
-              if (branch_storage_.HoldsEdgeObject(d.gid)) {
-                throw utils::BasicException("Edge with gid {} already exists.", d.gid.AsUint());
               }
               auto from = Require(acc.FindStorageVertex(d.from_vertex), "attaching an edge to vertex", d.from_vertex);
               auto to = Require(acc.FindStorageVertex(d.to_vertex), "attaching an edge to vertex", d.to_vertex);
@@ -224,8 +224,7 @@ class BranchWalReplayer {
             },
             [&](const dur::WalEdgeDelete &d) {
               if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto edge = Edge(acc, d.gid, d.from_vertex);
+              auto [acc, edge] = Edge(txn, ts, d.gid, d.from_vertex);
               if (acc.IsBaseEdgeGid(d.gid)) {
                 Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid);
                 return;
@@ -234,8 +233,7 @@ class BranchWalReplayer {
             },
             [&](const dur::WalEdgeSetProperty &d) {
               if (txn.skip) return;
-              auto &acc = Acc(txn, ts);
-              auto edge = Edge(acc, d.gid, d.from_gid);
+              auto [acc, edge] = Edge(txn, ts, d.gid, d.from_gid);
               Require(
                   acc.SetProperty(edge, core_.NameToProperty(d.property), storage::ToPropertyValue(d.value, mapper_)),
                   "setting a property of edge",
