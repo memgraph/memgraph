@@ -141,7 +141,7 @@ class VersioningFixture : public ::testing::Test {
     std::filesystem::remove_all(directory);
     return directory;
   }()};
-  memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config, &kv};
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config, &kv, "db"};
   memgraph::dbms::DatabaseAccess db{[&] {
     auto db_acc_opt = db_gk.access();
     MG_ASSERT(db_acc_opt, "Failed to access db");
@@ -186,8 +186,7 @@ class VersioningFixture : public ::testing::Test {
     auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
     const auto &info = (*checkout)->info();
     auto core = (*checkout)->GetOrBuildCore([&]() -> memgraph::versioning::CoreResult {
-      auto built = memgraph::versioning::BranchCore::Build(
-          *main, info.fork, (*checkout)->fork_ts(), info.id, name);
+      auto built = memgraph::versioning::BranchCore::Build(*main, info.fork, (*checkout)->fork_ts(), info.id, name);
       if (!built) return std::unexpected(std::move(built.error().message));
       return std::move(*built);
     });

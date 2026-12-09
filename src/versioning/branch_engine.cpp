@@ -118,8 +118,11 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   return config;
 }
 
-std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
-    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, std::optional<uint64_t> branch_id) {
+std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
+                                                                                     const ForkPoint &fork,
+                                                                                     uint64_t fork_ts,
+                                                                                     std::optional<uint64_t> branch_id,
+                                                                                     std::string name) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -166,8 +169,11 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   // commits are rebuilt on every build, so they stay out of the branch WAL.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
-  return std::shared_ptr<BranchCore>(
+  auto core = std::shared_ptr<BranchCore>(
       new BranchCore(&main, fork, fork_ts, std::move(delta_gauge), std::move(branch_storage)));
+  core->id_ = branch_id.value_or(0);
+  core->name_ = std::move(name);
+  return core;
 }
 
 BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
