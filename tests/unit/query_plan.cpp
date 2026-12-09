@@ -4188,11 +4188,7 @@ TEST_F(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropertyInd
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
     auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> input{new ExpectScanAll()};
-    std::list<BaseOpChecker *> branch{new ExpectScanAll(),
-                                      new ExpectPrefetchProperties("n", 1),
-                                      new ExpectFilter(),
-                                      new ExpectExpand(),
-                                      new ExpectProduce()};
+    std::list<BaseOpChecker *> branch{new ExpectScanAll(), new ExpectFilter(), new ExpectExpand(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectRollUpApply(input, branch), ExpectProduce());
     DeleteListContent(&input);
     DeleteListContent(&branch);
@@ -4931,8 +4927,7 @@ TEST_F(TestPlanner, RangeFilterNoIndex1) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 TEST_F(TestPlanner, RangeFilterWIndex1) {
@@ -4974,8 +4969,7 @@ TEST_F(TestPlanner, RangeFilterNoIndex2) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 TEST_F(TestPlanner, RangeFilterWIndex2) {
@@ -5019,8 +5013,7 @@ TEST_F(TestPlanner, RangeFilterNoIndex3) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 TEST_F(TestPlanner, RangeFilterWIndex3) {
@@ -5067,8 +5060,7 @@ TEST_F(TestPlanner, RangeFilterNoIndex4) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 TEST_F(TestPlanner, RangeFilterWIndex4) {
@@ -5116,8 +5108,7 @@ TEST_F(TestPlanner, RangeFilterNoIndex5) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 TEST_F(TestPlanner, RangeFilterWIndex5) {
@@ -9172,24 +9163,13 @@ TEST(PrefetchPropertiesDecision, APropertyReadOnEveryRowCarriesTheRestIntoItsRea
   EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
 }
 
-TEST(PrefetchPropertiesDecision, ALabelTestedRecordLetsThePropertiesBehindItBeReadAhead) {
-  // A label test reads the record just as a lookup does, so a row reaching one has touched the
-  // record whether or not it goes on to read a property. Two lookups of one property then have a
-  // read to remove even where a row may reach neither of them.
-  auto tested = GatheredWith({{2, 0}});
-  tested.NoteALabelTest();
-  EXPECT_TRUE(tested.PropertiesWorthOnePass().has_value());
-  EXPECT_TRUE(tested.PropertiesWorthOnePass().has_value());
-
-  // Without the test nothing says the record is touched at all, so reading ahead could reach one
-  // the query never asked about.
+TEST(PrefetchPropertiesDecision, NoLookupEveryRowMakesPaysNothing) {
+  // Nothing here says the record is touched at all, so reading ahead could reach one the query
+  // never asked about. Two lookups of one property behind a condition still answer no, however
+  // much a pass would save on the rows that do reach them.
   EXPECT_FALSE(GatheredWith({{2, 0}}).PropertiesWorthOnePass().has_value());
-
-  // A label test is not a property read, so one lookup still has no read to remove and a pass
-  // would be making the first property read of its own.
-  auto once = GatheredWith({{1, 0}});
-  once.NoteALabelTest();
-  EXPECT_FALSE(once.PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{1, 0}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{3, 0}, {2, 0}}).PropertiesWorthOnePass().has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
