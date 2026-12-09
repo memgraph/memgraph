@@ -523,12 +523,22 @@ class InMemoryStorage final : public Storage {
     bool LabelPropertyIndexReady(LabelId label, std::span<PropertyPath const> properties) const override {
 #ifdef MG_ENTERPRISE
       if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->label_properties_->IndexVisibleAt(
-            label, properties, transaction_.start_timestamp);
+        return transaction_.active_indices_->label_properties_->IndexVisibleAt(label, properties, IndexOrder::ASC,
+                                                                              transaction_.start_timestamp) ||
+               transaction_.active_indices_->label_properties_->IndexVisibleAt(label, properties, IndexOrder::DESC,
+                                                                              transaction_.start_timestamp);
       }
 #endif
       return transaction_.active_indices_->label_properties_->IndexReady(label, properties);
     }
+
+#ifdef MG_ENTERPRISE
+    bool HistoricalLabelPropertyIndexReady(LabelId label, std::span<PropertyPath const> properties,
+                                           IndexOrder order) const override {
+      return transaction_.active_indices_->label_properties_->IndexVisibleAt(
+          label, properties, order, transaction_.start_timestamp);
+    }
+#endif
 
     bool EdgeTypeIndexReady(EdgeTypeId edge_type) const override {
 #ifdef MG_ENTERPRISE

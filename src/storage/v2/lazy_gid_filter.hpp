@@ -25,6 +25,8 @@
 
 namespace memgraph::storage {
 
+class VertexAccessor;
+
 /// A read-only view of a lock-free register-blocked bloom filter of gids (k=2 bits in one 64-bit word, Fibonacci hash).
 /// The owner of the words (LazyGidFilter) inserts through `Locate`, so both sides share the layout.
 struct GidBloomProbe {
@@ -108,6 +110,28 @@ class LazyGidFilter {
   size_t num_words_;
   unsigned index_shift_;
   std::atomic<std::atomic<uint64_t> *> words_{nullptr};
+};
+
+/// A per-row veto an index scan applies in its skip loop, after MVCC visibility and the index predicate. The loop tests
+/// the `branched()` hint, then this filter's inline probe of the gid; only a row both pass reaches virtual `HidesSlow`.
+class VertexRowFilter {
+ public:
+  explicit VertexRowFilter(GidBloomProbe may_hide) : may_hide_(may_hide) {}
+
+  VertexRowFilter(VertexRowFilter const &) = delete;
+  VertexRowFilter &operator=(VertexRowFilter const &) = delete;
+  virtual ~VertexRowFilter() = default;
+
+  /// True if the scan must not yield `row`; `gid` is row's gid.
+  [[nodiscard]] bool Hides(Gid gid, VertexAccessor const &row) const {
+    return may_hide_.MayContain(gid) && HidesSlow(row);
+  }
+
+ protected:
+  virtual bool HidesSlow(VertexAccessor const &row) const = 0;
+
+ private:
+  GidBloomProbe may_hide_;
 };
 
 }  // namespace memgraph::storage
