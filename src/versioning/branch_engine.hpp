@@ -24,6 +24,7 @@
 #include <utility>
 
 #include "memory/db_arena_fwd.hpp"
+#include "metrics/metric_handles.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/expanded_edges.hpp"
@@ -100,6 +101,11 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   storage::InMemoryStorage &branch_storage() { return *branch_storage_; }
 
   storage::InMemoryStorage &main() { return *main_; }
+
+  // Deltas the branch storage holds that no GC has freed yet: the branch's own, never counted in main's gauge.
+  uint64_t UnreleasedDeltas() const noexcept {
+    return static_cast<uint64_t>(metrics::GaugeHandle{delta_gauge_.get()}.Value());
+  }
 
   uint64_t id() const { return id_; }
 
@@ -181,7 +187,7 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
 
  private:
   BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
-             std::unique_ptr<storage::InMemoryStorage> branch_storage);
+             std::unique_ptr<prometheus::Gauge> delta_gauge, std::unique_ptr<storage::InMemoryStorage> branch_storage);
 
   // Emplaced by ~BranchCore and destroyed last: the overlays go back to main's arenas whichever thread drops the last
   // reference.
@@ -193,6 +199,8 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
   IndexKeyParts key_parts_;
   uint64_t id_{0};
   std::string name_;
+  // The branch storage's unreleased-delta gauge, unregistered; declared before the engine so it outlives it.
+  std::unique_ptr<prometheus::Gauge> delta_gauge_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
 
   BranchChangeFilters change_filters_;

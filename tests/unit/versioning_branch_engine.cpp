@@ -257,6 +257,7 @@ TEST(VersioningBranchStorageConfig, OverridesOnlyDurabilityAutoCreationAndPerCom
 // What only a live branch storage shows: the arena, the gauge, and settings that take effect at construction.
 TEST_F(VersioningBranchCoreConfigTest, BranchStorageSharesMainsArenaButNotItsGaugeAndDefaultsEverythingElseOff) {
   EXPECT_EQ(BranchStorage().DbArenaPool(), pool_.get());
+  EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, nullptr);
   EXPECT_NE(BranchStorage().metric_handles_.unreleased_delta_objects.gauge, &delta_gauge_);
   EXPECT_TRUE(storage_->config_.salient.items.storage_light_edge);
   EXPECT_FALSE(BranchStorage().config_.salient.items.storage_light_edge) << "heavy while main is light";
@@ -293,6 +294,24 @@ TEST(VersioningIndexKeyParts, EachPartKnowsTheKeysItBelongsTo) {
   EXPECT_EQ(keys_of_property(y), (std::vector<ms::LabelId>{a, b}));
   EXPECT_EQ(keys_of_property(z), (std::vector<ms::LabelId>{}));
   EXPECT_TRUE(mv::IndexKeyParts{}.empty());
+}
+
+// Main's gauge counts main's deltas and the core's counts the branch storage's (overlays and native objects), never
+// each other's. The writes stay open so that no release can change a count.
+TEST_F(VersioningBranchCoreTest, MainAndTheBranchCountTheirOwnUnreleasedDeltas) {
+  const double main_before = delta_gauge_.Value();
+  ASSERT_EQ(core_->UnreleasedDeltas(), 0U);
+
+  auto branch_write = BranchStorage().Access(ms::WRITE);
+  branch_write->CreateVertex();
+  const auto branch_after_branch_write = core_->UnreleasedDeltas();
+  EXPECT_GT(branch_after_branch_write, 0U);
+  EXPECT_EQ(delta_gauge_.Value(), main_before) << "a branch write is not main's";
+
+  auto main_write = storage_->Access(ms::WRITE);
+  main_write->CreateVertex();
+  EXPECT_GT(delta_gauge_.Value(), main_before);
+  EXPECT_EQ(core_->UnreleasedDeltas(), branch_after_branch_write) << "a main write is not the branch's";
 }
 
 TEST_F(VersioningBranchCoreTest, BranchStorageSharesMainsNameIdMapperAndReportsMainsName) {

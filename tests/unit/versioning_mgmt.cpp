@@ -125,7 +125,6 @@ TEST_F(VersioningNoWalTest, ShowNeedsNoLicense) {
 TEST_F(VersioningGatedTest, DatabaseStartedInAnotherStorageModeHasNoBranches) {
   auto analytical_config = config;
   analytical_config.durability.storage_directory = data_directory / "analytical_db";
-  analytical_config.disk.main_storage_directory = data_directory / "analytical_db" / "disk";
   analytical_config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> gk{analytical_config, &kv, "analytical_db"};
   InterpreterFaker session{&interpreter_context, *gk.access()};
