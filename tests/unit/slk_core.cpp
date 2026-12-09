@@ -142,6 +142,59 @@ TEST(SlkCore, ReservationIsExactForAWellFormedMessage) {
   EXPECT_EQ(decoded.capacity(), decoded.size());
 }
 
+// A stream longer than one segment carries a 4-byte header per further segment, and
+// RemainingBytes() counts those as if they were payload. That makes it an overestimate
+// of the payload still to come, which is the safe direction: the length check can only
+// become harder to trip, never easier, so it cannot refuse a stream a Builder produced.
+// These cover the case directly, since every other test here fits in one segment.
+TEST(SlkCore, MultiSegmentVectorIsNotRefusedByTheLengthCheck) {
+  // Eight bytes an element, so this is comfortably past one segment.
+  std::vector<uint64_t> original(60'000, 0x1122'3344'5566'7788ULL);
+  memgraph::slk::Loopback loopback;
+  auto *builder = loopback.GetBuilder();
+  memgraph::slk::Save(original, builder);
+
+  std::vector<uint64_t> decoded;
+  auto *reader = loopback.GetReader();
+  memgraph::slk::Load(&decoded, reader);
+
+  ASSERT_GT(loopback.size(), memgraph::slk::kSegmentMaxDataSize) << "fits in one segment, so it tests nothing";
+  ASSERT_EQ(decoded, original);
+  EXPECT_EQ(decoded.capacity(), decoded.size());
+}
+
+TEST(SlkCore, MultiSegmentShortStringsAreNotRefusedByTheLengthCheck) {
+  // Short strings are where the reservation cap is tightest, so cross a segment boundary
+  // with them too.
+  std::vector<std::string> original(30'000, "abcd");
+  memgraph::slk::Loopback loopback;
+  auto *builder = loopback.GetBuilder();
+  memgraph::slk::Save(original, builder);
+
+  std::vector<std::string> decoded;
+  auto *reader = loopback.GetReader();
+  memgraph::slk::Load(&decoded, reader);
+
+  ASSERT_GT(loopback.size(), memgraph::slk::kSegmentMaxDataSize) << "fits in one segment, so it tests nothing";
+  ASSERT_EQ(decoded, original);
+  EXPECT_EQ(decoded.capacity(), decoded.size());
+}
+
+TEST(SlkCore, MultiSegmentStringIsNotRefusedByTheLengthCheck) {
+  // One value whose own bytes straddle the boundary, rather than many values either side.
+  std::string const original(400'000, 'x');
+  memgraph::slk::Loopback loopback;
+  auto *builder = loopback.GetBuilder();
+  memgraph::slk::Save(original, builder);
+
+  std::string decoded;
+  auto *reader = loopback.GetReader();
+  memgraph::slk::Load(&decoded, reader);
+
+  ASSERT_GT(loopback.size(), memgraph::slk::kSegmentMaxDataSize) << "fits in one segment, so it tests nothing";
+  ASSERT_EQ(decoded, original);
+}
+
 TEST(SlkCore, ArrayElementCountMismatchIsRejected) {
   // The destination array is fixed at two elements. Honouring a count of four would
   // write two elements past its end, so the count has to be refused outright.
