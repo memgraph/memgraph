@@ -69,12 +69,14 @@ class BranchCore : public std::enable_shared_from_this<BranchCore> {
     std::string message;
   };
 
-  // Builds an empty, non-durable branch storage whose gid floors are `fork`'s, and mirrors main's enum definitions. The
+  // Builds an empty branch storage whose gid floors are `fork`'s, and mirrors main's enum definitions. Durable only
+  // with a `branch_id` and a WAL-enabled main: its WAL is then under <main storage dir>/branches/<branch_id>/wal/. The
   // branch storage has properties_on_edges and heavy edges whatever main's config says, so code that interprets an
   // EdgeRef read from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
   // (Branch::fork_ts()).
   static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
-                                                                      const ForkPoint &fork, uint64_t fork_ts);
+                                                                      const ForkPoint &fork, uint64_t fork_ts,
+                                                                      std::optional<uint64_t> branch_id = std::nullopt);
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;
@@ -305,6 +307,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // DELETED_OBJECT for a deleted endpoint, SERIALIZATION_ERROR (poisoning the transaction) against a writer of one.
   storage::Result<storage::EdgeAccessor> CreateEdge(storage::VertexAccessor *from, storage::VertexAccessor *to,
                                                     storage::EdgeTypeId edge_type) override;
+
+  // CreateEdge at the gid a WAL record names (recovery), between branch-storage vertices (StorageVertex).
+  storage::Result<storage::EdgeAccessor> CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
+                                                      storage::VertexAccessor &to, storage::EdgeTypeId edge_type);
 
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
   std::optional<storage::VertexAccessor> ResolveVertex(storage::Gid gid, storage::View view);
