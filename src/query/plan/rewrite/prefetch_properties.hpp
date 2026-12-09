@@ -507,6 +507,9 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
 /// Whether running this plan commits part way through it. An operator handing on many rows for one
 /// read keeps a slot only while nothing commits between two of those rows, so this is asked of the
 /// whole plan: the commit is above the reader rather than between it and the pass.
+///
+/// The operators named here are the ones answering `kCommitsPartWayThrough`, and a static_assert
+/// beside that fact fails the build if a new one is added without being named here too.
 [[nodiscard]] inline auto CommitsPartWayThrough(LogicalOperator &root) -> bool {
   class Finder final : public HierarchicalLogicalOperatorVisitor {
    public:
