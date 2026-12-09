@@ -28,6 +28,16 @@ Feature: Dynamic labels
             | t    | s |
             | true | 3 |
 
+    Scenario: CREATE with a repeated name or an empty list
+        Given an empty graph
+        When executing query:
+            """
+            CREATE (a:$(['X', 'X'])), (b:Z:$([])) RETURN labels(a) AS a, labels(b) AS b
+            """
+        Then the result should be:
+            | a     | b     |
+            | ['X'] | ['Z'] |
+
     Scenario: CREATE with a label from a pattern comprehension
         Given an empty graph
         And having executed:
