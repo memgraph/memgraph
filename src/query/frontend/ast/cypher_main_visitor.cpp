@@ -3351,7 +3351,7 @@ LabelTerm Combine(std::vector<LabelTerm> operands) {
 }
 
 bool NamesALabelByPropertyLookup(const LabelTerm &term) {
-  return term.AnyDynamic([](const LabelTerm::Dynamic &leaf) { return leaf.legacy; });
+  return term.AnyDynamic([](const LabelTerm::Dynamic &leaf) { return leaf.property_lookup; });
 }
 
 bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
