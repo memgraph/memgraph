@@ -897,6 +897,30 @@ TYPED_TEST(QueryExecution, APeriodicCommitLeavesNoSlotHeldAcrossAnExpansion) {
   EXPECT_EQ(final_value(true), 12) << "the second row was judged on what the record said before the commit";
 }
 
+// A label test naming a parameter that holds no labels answers true without reading the record, so
+// a row reaching it has touched nothing. Taking it for proof that the record is read puts a pass on
+// a record the query never asks for, which on a deleted one turns an answer into a refusal.
+TYPED_TEST(QueryExecution, ALabelTestIsNoProofThatTheRecordIsRead) {
+  auto answer = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    this->Execute("MATCH (n) DETACH DELETE n");
+    this->Execute("CREATE (:Q {a: 1}), (:G {f: false})");
+    this->db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+
+    auto params = memgraph::query::UserParameters{};
+    params.emplace("p",
+                   memgraph::storage::ExternalPropertyValue{std::vector<memgraph::storage::ExternalPropertyValue>{}});
+    auto const rows = this->Execute(
+        "MATCH (n:Q), (g:G) DETACH DELETE n "
+        "RETURN n:$p AS t, g.f AND n.a = 1 AS x, g.f AND n.a = 2 AS y",
+        params);
+    return QueryExecutionFixture<TypeParam>::Spell(rows);
+  };
+
+  auto const without_a_pass = answer(false);
+  EXPECT_EQ(answer(true), without_a_pass) << "a pass read a record the query never touched";
+}
+
 TYPED_TEST(QueryExecution, PrefetchPropertiesReachesTheRealPlan) {
   // Guards the results tests above from passing because the rewrite never fired.
   // The two runs must not share a plan cache entry, so they differ in the returned column names.

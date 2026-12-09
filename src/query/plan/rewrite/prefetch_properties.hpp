@@ -226,11 +226,6 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   struct Gathered {
     Symbol symbol;
     std::vector<GatheredProperty> properties;
-    /// Whether every row reaching the operator tests this symbol's labels, which reads the record
-    /// as a lookup does and so says the record is touched whatever the rows go on to read.
-    bool tests_a_label_on_every_row{false};
-
-    void NoteALabelTest() { tests_a_label_on_every_row = true; }
 
     void Note(AstPropertyIndex property, bool unconditional) {
       auto found = std::ranges::find(properties, property, &GatheredProperty::property);
@@ -245,20 +240,22 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
     ///
     /// A pass reads ahead of the operator it serves, so the one thing it must not do is reach a
     /// record the query never touched: on a deleted record that turns an answer into a refusal.
-    /// Every row reaching the operator touches this record if it reads one of its properties or
-    /// tests its labels, and once it does, a property the rows may not ask for costs reading for
-    /// rows that stop first and nothing worse.
+    /// A lookup every row makes is what says the record is touched, and once it is, a property the
+    /// rows may not ask for costs reading for rows that stop first and nothing worse.
+    ///
+    /// Only a lookup proves it. A label test answers from a record's labels, which it can do
+    /// without reading one at all when it names no labels, and a test naming some decides which
+    /// rows go on to read a property, so taking it for proof reads for the rows it turns away.
     [[nodiscard]] auto PropertiesWorthOnePass() const -> std::optional<Pass> {
       auto const reads_one_on_every_row = std::ranges::any_of(
           properties, [](GatheredProperty const &property) { return property.unconditional_lookups > 0; });
-      if (!reads_one_on_every_row && !tests_a_label_on_every_row) return std::nullopt;
+      if (!reads_one_on_every_row) return std::nullopt;
 
       auto const removes_a_read =
           std::ranges::any_of(properties, [](GatheredProperty const &property) { return property.lookups > 1; });
       // A read every row makes anyway carries the record's other properties for the cost of a slot
-      // each and no read of its own. Where only a label test says the record is touched, the first
-      // property is a read the pass makes itself, so there it takes a read removed to pay.
-      auto const sharing_one_read = reads_one_on_every_row && properties.size() >= 2;
+      // each and no read of its own.
+      auto const sharing_one_read = properties.size() >= 2;
       // Judged before anything is built, since most symbols fall short and a plan is one of hundreds.
       if (!removes_a_read && !sharing_one_read) return std::nullopt;
 
@@ -466,19 +463,11 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   NOT_ENTERED(MapProjectionLiteral)
   NOT_ENTERED(ListSlicingOperator)
 
-  // Entered only for the record it tests. A test reads the record as a lookup does, so a row
-  // reaching one has touched the record whether or not it goes on to read a property. Its terms
-  // are left alone: a term naming a property is evaluated along with the test, and gathering it
-  // would read a property of a record this says nothing about.
-  void Visit(LabelsTest &op) override {
-    if (phase_ != Phase::GATHER || conditional_depth_ != 0) return;
-    if (op.expression_->GetTypeInfo() != Identifier::kType) return;
-    auto *identifier = static_cast<Identifier *>(op.expression_);
-    if (identifier->symbol_pos_ < 0) return;
-    auto const &symbol = symbol_table_->at(*identifier);
-    if (!symbol.BindsOneRecord()) return;
-    GatheredFor(symbol).NoteALabelTest();
-  }
+  // Holds no lookup, and says nothing about whether the record is read: a test naming no labels
+  // answers from the parameter it names, one on a relationship is refused before the record is
+  // reached, and one naming labels decides which rows read a property rather than saying they all
+  // do. Its terms are left alone for the same reason a lookup inside a condition is.
+  NOT_ENTERED(LabelsTest)
   NOT_ENTERED(EdgeTypesTest)
   NOT_ENTERED(RegexMatch)
 
