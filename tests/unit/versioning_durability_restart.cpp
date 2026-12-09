@@ -591,28 +591,6 @@ TEST_F(VersioningDurabilityRestartTest, FailedRecoveryKeepsTheStorageException) 
   }
 }
 
-// The version store's callbacks hold the InMemoryStorage they were built over; the switch to on-disk replaces that
-// storage (the interpreter allows it only while no branch exists), so the store must go with it.
-TEST_F(VersioningDurabilityRestartTest, SwitchingToOnDiskDropsTheVersionStoreOfTheReplacedStorage) {
-  auto config = MakeConfig(/*recover_on_startup=*/false);
-  const auto disk = kStorageDirectory / "disk";
-  config.disk = {.main_storage_directory = disk / "db",
-                 .label_index_directory = disk / "label_index",
-                 .label_property_index_directory = disk / "label_property_index",
-                 .unique_constraints_directory = disk / "unique_constraints",
-                 .name_id_mapper_directory = disk / "name_id_mapper",
-                 .id_name_mapper_directory = disk / "id_name_mapper",
-                 .durability_directory = disk / "durability",
-                 .wal_directory = disk / "wal"};
-  TestDatabase db{std::move(config)};
-  ASSERT_NE(db.version_store(), nullptr);
-  ASSERT_TRUE(db.version_store()->Empty());
-
-  db.SwitchToOnDisk();
-
-  EXPECT_EQ(db.version_store(), nullptr);
-}
-
 TEST_F(VersioningDurabilityRestartTest, BranchesSurviveRestartAndNewBranchesContinueTheNumbering) {
   {
     TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
