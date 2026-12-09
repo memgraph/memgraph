@@ -65,6 +65,9 @@ class Encoder final : public BaseEncoder {
   Encoder(Encoder &&) = delete;
   Encoder &operator=(Encoder &&) = delete;
 
+  // Staged bytes go to the file; WalFile is destroyed without closing its encoder.
+  ~Encoder() { DrainStage(); }
+
   /// Opens the file. If it couldn't be opened, running out of space is reported as `kNoSpace`.
   std::expected<void, utils::FileWriteError> Initialize(const std::filesystem::path &path);
   std::expected<void, utils::FileWriteError> Initialize(const std::filesystem::path &path, std::string_view magic,
@@ -139,25 +142,26 @@ class Encoder final : public BaseEncoder {
 
   // The accumulator only covers bytes handed to the file; fold the staged tail in without disturbing it.
   auto CrcAccValue() const -> uint32_t override {
-    if (staged_ == 0) return crc_acc.Value();
     auto acc = crc_acc;
     acc.Update(stage_.data(), static_cast<uint32_t>(staged_));
     return acc.Value();
   }
 
-  ~Encoder() { DrainStage(); }
-
  private:
-  // Batch small writes to amortize file locking and encoder CRC updates. Position/size getters
-  // are logical; operations that read or reposition the file drain first.
+  // Batch small writes so the file call and the CRC update are paid per stage, not per fragment.
+  // Position and size are logical; every call that hands bytes on (seek, sync, flush, close, append)
+  // or starts a new CRC section drains the stage first.
   static constexpr size_t kStageCapacity = 16'384;
+  void WriteToFile(const uint8_t *data, uint64_t size);
   void DrainStage();
 
   FileType file_;
   utils::CrcAccumulator crc_acc;
   std::array<uint8_t, kStageCapacity> stage_;  // intentionally uninitialized for performance
   size_t staged_{0};
-  // File offset plus bytes in both buffers, avoiding a flush and seek for GetPosition().
+  // Logical write position: the file offset plus the bytes still staged or sitting in file_'s buffer. Tracked
+  // here so GetPosition never has to flush the buffer and seek — two syscalls per query which, on the
+  // WAL hot path (every transaction records its start and end positions), defeat write batching.
   uint64_t logical_position_{0};
   // High-water mark of logical_position_: the size of everything this encoder wrote, so GetSize
   // never has to seek to the end of the file. Encoders write files from scratch or from their end

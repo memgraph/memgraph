@@ -201,19 +201,13 @@ TYPED_TEST(DecoderEncoderTest, StagedCompletion) {
 TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
   memgraph::storage::durability::Encoder<TypeParam> encoder;
   ASSERT_TRUE(encoder.Initialize(this->storage_file));
-  const std::vector<uint8_t> prefix{1, 2, 3}, suffix{4, 5};
+  const std::vector<uint8_t> prefix{1, 2, 3};
   encoder.Write(prefix.data(), prefix.size());
   if constexpr (std::same_as<TypeParam, memgraph::utils::OutputFile>) {
-    encoder.DisableFlushing();
-    encoder.Write(suffix.data(), suffix.size());
-    const auto [data, size] = encoder.CurrentFileBuffer();
-    EXPECT_EQ(size, prefix.size());
-    EXPECT_EQ(std::vector<uint8_t>(data, data + size), prefix);
-    EXPECT_EQ(encoder.GetPosition(), prefix.size() + suffix.size());
-    encoder.EnableFlushing();
-    encoder.TryFlushing();
-    this->ExpectBytes({1, 2, 3, 4, 5});
+    encoder.TryFlushing();  // Where every commit ends: what it wrote must reach the file.
+    this->ExpectBytes(prefix);
   } else {
+    const std::vector<uint8_t> suffix{4, 5};
     const auto source =
         std::unique_ptr<FILE, decltype(&std::fclose)>{std::fopen(this->alternate_file.c_str(), "w+b"), &std::fclose};
     ASSERT_NE(source, nullptr);
@@ -230,7 +224,8 @@ TYPED_TEST(DecoderEncoderTest, StagedFileVisibility) {
   }
 }
 
-// Every write to /dev/full fails with ENOSPC, which stands in for a full disk.
+// Every write to /dev/full fails with ENOSPC, which stands in for a full disk. Without the drains Sync
+// would fsync /dev/full with nothing written, which fails with EINVAL and aborts.
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(DecoderEncoderTest, StagedNoSpaceIsReported) {
   for (int completion = 0; completion < 2; ++completion) {

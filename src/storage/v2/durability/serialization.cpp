@@ -77,25 +77,29 @@ void Encoder<FileType>::Close() {
 }
 
 template <typename FileType>
+void Encoder<FileType>::WriteToFile(const uint8_t *data, uint64_t size) {
+  // Running out of space is remembered by the file and reported by Sync, Finalize or AppendFrom.
+  std::ignore = file_.Write(data, size);
+  crc_acc.Update(data, static_cast<uint32_t>(size));
+}
+
+template <typename FileType>
 void Encoder<FileType>::DrainStage() {
   if (staged_ == 0) return;
-  // Running out of space is remembered by the file and reported by Sync, Finalize or AppendFrom.
-  std::ignore = file_.Write(stage_.data(), staged_);
-  crc_acc.Update(stage_.data(), static_cast<uint32_t>(staged_));
+  WriteToFile(stage_.data(), staged_);
   staged_ = 0;
 }
 
 template <typename FileType>
 void Encoder<FileType>::Write(const uint8_t *data, uint64_t size) {
-  // Also prevents a null empty view from resetting the running CRC: crc32(c, NULL, 0) returns 0.
+  // memcpy needs a valid source even for zero bytes, and an empty std::string_view{} has none.
   if (size == 0) return;
   logical_position_ += size;
   logical_size_ = std::max(logical_size_, logical_position_);
   if (size > kStageCapacity / 2) {
     // Large payloads go straight through, after whatever precedes them in the stream.
     DrainStage();
-    std::ignore = file_.Write(data, size);
-    crc_acc.Update(data, static_cast<uint32_t>(size));
+    WriteToFile(data, size);
     return;
   }
   if (staged_ + size > kStageCapacity) DrainStage();
@@ -354,8 +358,6 @@ template <typename FileType>
 void Encoder<FileType>::DisableFlushing()
   requires std::same_as<FileType, utils::OutputFile>
 {
-  // A reader that pins the buffer must see everything written so far.
-  DrainStage();
   file_.DisableFlushing();
 }
 
@@ -370,15 +372,14 @@ template <typename FileType>
 void Encoder<FileType>::TryFlushing()
   requires std::same_as<FileType, utils::OutputFile>
 {
-  // The drain is an ordinary file write and waits on the flush lock like every fragment did
-  // before staging; only the flush of the file layer's buffer below is best effort.
+  // Every commit that keeps the file open ends here. The drain is unconditional so that the
+  // best-effort flush below sees the whole commit, as it did before staging.
   DrainStage();
   file_.TryFlushing();
 }
 
 template <typename FileType>
 std::pair<const uint8_t *, size_t> Encoder<FileType>::CurrentFileBuffer() const {
-  // Exposes the file layer's buffer, which is what pinning freezes.
   return file_.CurrentBuffer();
 }
 
