@@ -1079,7 +1079,7 @@ TEST_F(VersioningBranchRecoveryTest, ALogThatCreatesAnEdgeGidAgainAfterItsDelete
       },
       /*transactions=*/3,
       RepeatTransaction(/*copy=*/1, /*after=*/2),
-      "Edge with gid");
+      "already exists in the branch");
 }
 
 // A record on a native vertex the log never created is a damaged log, not a skipped record.

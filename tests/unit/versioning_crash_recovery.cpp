@@ -243,7 +243,9 @@ void BuildScenario(LastTxn kind, Scenario &out) {
   ASSERT_NE(out.before_last.branch, out.full.branch) << "the last transaction must change the branch";
 }
 
-void ExpectRecovers(const State &want, const Base &base, std::string_view name = "b") {
+// A branch whose only WAL files are torn has nothing to replay, so startup builds no core and the first checkout builds
+// it empty at the fork.
+void ExpectRecovers(const State &want, const Base &base, std::string_view name = "b", bool nothing_to_replay = false) {
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   ASSERT_TRUE(db.version_store()->Exists(name)) << "the branch must survive the restart";
@@ -252,7 +254,7 @@ void ExpectRecovers(const State &want, const Base &base, std::string_view name =
   bool built = false;
   auto ctx = Checkout(db, name, &built);
   ASSERT_NE(ctx, nullptr);
-  EXPECT_FALSE(built) << "startup recovered the branch";
+  if (!nothing_to_replay) EXPECT_FALSE(built) << "startup recovered the branch";
   EXPECT_EQ(StateOf(db, *ctx, base), want);
 }
 
@@ -284,15 +286,15 @@ std::string TxnLabel(const TxnSpan &txn) {
 }
 
 void ExpectTornNewestFileIsSkipped(const fs::path &wal, const std::vector<uint64_t> &cuts, const State &want,
-                                   const Base &base, const std::string &what) {
+                                   const Base &base, const std::string &what, bool nothing_to_replay = false) {
   for (const auto cut : cuts) {
     SCOPED_TRACE(what + ", cut " + std::to_string(cut));
     ASSERT_NO_FATAL_FAILURE(RestoreImage());
     fs::path crashed;
     ASSERT_NO_FATAL_FAILURE(CrashAt(wal, cut, &crashed));
-    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base));
+    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base, "b", nothing_to_replay));
     ASSERT_NO_FATAL_FAILURE(ExpectTornFileLeftInPlace(crashed));
-    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base));
+    ASSERT_NO_FATAL_FAILURE(ExpectRecovers(want, base, "b", nothing_to_replay));
   }
 }
 
@@ -633,11 +635,20 @@ TEST_F(VersioningCrashRecoveryTest, TornOnlyBranchWalFileRecoversEmptyAtTheFork)
   const auto txns = ParseTransactions(wal, FloorsOf(base));
   ASSERT_EQ(txns.size(), 1u);
   const auto header = dur::ReadWalHeader(wal);  // before the cuts below tear the file
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectTornNewestFileIsSkipped(wal, CutPoints(txns.back(), 8), before, base, TxnLabel(txns.back())));
+  ASSERT_NO_FATAL_FAILURE(ExpectTornNewestFileIsSkipped(wal,
+                                                        CutPoints(txns.back(), 8),
+                                                        before,
+                                                        base,
+                                                        TxnLabel(txns.back()),
+                                                        /*nothing_to_replay=*/true));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectTornNewestFileIsSkipped(
-      wal, {uint64_t{10}, header.offset_metadata + 3, header.offset_deltas - 1}, before, base, "header"));
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectTornNewestFileIsSkipped(wal,
+                                    {uint64_t{10}, header.offset_metadata + 3, header.offset_deltas - 1},
+                                    before,
+                                    base,
+                                    "header",
+                                    /*nothing_to_replay=*/true));
 }
 
 // Main fails startup on a WAL chain gap; a branch with one is set aside instead. Each transaction below carries a label
@@ -813,7 +824,7 @@ TEST_F(VersioningCrashRecoveryTest, AnUnreadableBranchDirectorySetsTheBranchAsid
   {
     const auto unavailable = UnavailableAfterAStart();
     ASSERT_TRUE(unavailable.contains("a")) << "a branch directory that cannot be read sets the branch aside";
-    EXPECT_THAT(unavailable.at("a"), HasSubstr("Cannot inspect"));
+    EXPECT_THAT(unavailable.at("a"), HasSubstr("is missing"));
     EXPECT_EQ(unavailable.size(), 1U) << "only the branch that fails is set aside";
   }
 
