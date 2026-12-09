@@ -92,6 +92,10 @@ inline storage::View SubqueryView(const Matching &matching, bool write_occurred)
 /// a read-only one as a write costs a command nothing needed, while missing a writing one would leave a later read
 /// naming a command from before that write.
 inline bool WritesTheGraph(Clause *clause) {
+  // A procedure writes through the graph it was handed, which it declares at registration.
+  if (auto *call_proc = utils::Downcast<query::CallProcedure>(clause)) {
+    return call_proc->graph_access_ == GraphAccess::Write;
+  }
   return utils::Downcast<Create>(clause) || utils::Downcast<query::Delete>(clause) ||
          utils::Downcast<query::SetProperty>(clause) || utils::Downcast<query::SetProperties>(clause) ||
          utils::Downcast<query::SetLabels>(clause) || utils::Downcast<query::RemoveProperty>(clause) ||
@@ -838,6 +842,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             input_op =
                 std::make_unique<plan::Unwind>(std::move(input_op), unwind->named_expression_->expression_, symbol);
           } else if (auto *call_proc = utils::Downcast<query::CallProcedure>(clause)) {
+            // A procedure handed a writable graph changes records the clauses before it read, so it owes them the
+            // same drain any other write does.
+            if (WritesTheGraph(clause)) begin_a_write(clause);
             std::vector<Symbol> result_symbols;
             result_symbols.reserve(call_proc->result_identifiers_.size());
             for (const auto *ident : call_proc->result_identifiers_) {
