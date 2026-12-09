@@ -6061,7 +6061,11 @@ bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionC
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
       auto const read_at = [&](storage::View view) {
         return of_the_record([&](auto const &record) {
+#ifdef MG_ENTERPRISE
+          return record.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
+#else
           return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
+#endif
         });
       };
 
