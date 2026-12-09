@@ -886,10 +886,16 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
               call_proc->where_->expression_ = SplitLabelsTests(call_proc->where_->expression_, *context.ast_storage);
               auto *filter_expr = call_proc->where_->expression_;
               auto where_filters = Filters::FromExpression(filter_expr, *context.symbol_table, *context.ast_storage);
+              // This filter belongs to the CALL, so it reads what the clauses before the CALL left, at the view the
+              // comprehensions spliced just below it were given.
+              auto const where_view = wrote_in_this_part() || call_proc->graph_access_ == GraphAccess::Write
+                                          ? storage::View::NEW
+                                          : storage::View::OLD;
               input_op = std::make_unique<Filter>(std::move(input_op),
                                                   std::vector<std::shared_ptr<LogicalOperator>>{},
                                                   filter_expr,
-                                                  std::move(where_filters));
+                                                  std::move(where_filters),
+                                                  where_view);
             }
           } else if (auto *load_csv = utils::Downcast<query::LoadCsv>(clause)) {
             const auto &row_sym = context.symbol_table->at(*load_csv->row_var_);
