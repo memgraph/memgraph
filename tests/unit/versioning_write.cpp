@@ -729,8 +729,8 @@ TEST_F(VersioningMultiSessionTest, SecondSessionSeesFirstSessionsCommittedWrites
 }
 
 // Overlapping writes on the same base vertex or edge, or on an edge and its endpoint, conflict as on main; the losing
-// transactions leave nothing behind. A base-edge delete writes only the edge, so it does not conflict with a write of
-// an endpoint, another edge at it, or an edge created there (branch_conflicts = false), as main would.
+// transactions leave nothing behind. A base-edge delete writes the edge and both endpoints, so it also conflicts with a
+// write of an endpoint, another edge at it, or an edge created there, as on main.
 TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
   faker.Interpret("CREATE (:K {id:1, v:10, w:5}), (:K {id:2, v:20, w:6})");
   faker.Interpret("CREATE (a:A {id:1})-[:R {w:1, x:2}]->(:B {id:2}), (a)-[:S]->(:C {id:3})");
@@ -742,7 +742,6 @@ TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
     const char *overlay_write;
     const char *a_write;
     const char *b_write;
-    bool branch_conflicts = true;
   };
 
   static constexpr const char *kCreateEdge = "MATCH (a:K {id:1}), (b:K {id:2}) CREATE (a)-[:N]->(b)";
@@ -763,23 +762,17 @@ TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
       {"EdgeSetThenEdgeDelete", "", "MATCH ()-[r:R]->() SET r.w = 10", "MATCH ()-[r:R]->() DELETE r"},
       {"EdgeDeleteThenEdgeDelete", "", "MATCH ()-[r:R]->() DELETE r", "MATCH ()-[r:R]->() DELETE r"},
       {"EdgeDeleteThenEndpointDetachDelete", "", "MATCH ()-[r:R]->() DELETE r", "MATCH (n:A) DETACH DELETE n"},
-      {"EdgeDeleteThenEndpointWrite", "", "MATCH ()-[r:R]->() DELETE r", "MATCH (n:B) SET n.z = 1", false},
-      {"EndpointWriteThenEdgeDelete", "", "MATCH (n:B) SET n.z = 1", "MATCH ()-[r:R]->() DELETE r", false},
-      {"EdgeDeleteThenEdgeDeleteAtASharedEndpoint",
-       "",
-       "MATCH ()-[r:R]->() DELETE r",
-       "MATCH ()-[r:S]->() DELETE r",
-       false},
+      {"EdgeDeleteThenEndpointWrite", "", "MATCH ()-[r:R]->() DELETE r", "MATCH (n:B) SET n.z = 1"},
+      {"EndpointWriteThenEdgeDelete", "", "MATCH (n:B) SET n.z = 1", "MATCH ()-[r:R]->() DELETE r"},
+      {"EdgeDeleteThenEdgeDeleteAtASharedEndpoint", "", "MATCH ()-[r:R]->() DELETE r", "MATCH ()-[r:S]->() DELETE r"},
       {"EdgeDeleteThenEdgeCreateAtAnEndpoint",
        "",
        "MATCH ()-[r:R]->() DELETE r",
-       "MATCH (a:A), (k:K {id:1}) CREATE (a)-[:N]->(k)",
-       false},
+       "MATCH (a:A), (k:K {id:1}) CREATE (a)-[:N]->(k)"},
       {"EdgeCreateAtAnEndpointThenEdgeDelete",
        "",
        "MATCH (a:A), (k:K {id:1}) CREATE (a)-[:N]->(k)",
-       "MATCH ()-[r:R]->() DELETE r",
-       false},
+       "MATCH ()-[r:R]->() DELETE r"},
       {"EdgeCreateThenEndpointDetachDelete", "", kCreateEdge, "MATCH (n:K {id:2}) DETACH DELETE n"},
       {"EndpointDetachDeleteThenEdgeCreate", "", "MATCH (n:K {id:2}) DETACH DELETE n", kCreateEdge},
       {"EdgeCreateThenEndpointDelete", "", kCreateEdge, "MATCH (n:K {id:2}) DELETE n"},
@@ -799,7 +792,7 @@ TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
     const auto main_outcome = OverlappingWriteOutcome(faker, faker2, c.a_write, c.b_write);
 
     EXPECT_THAT(main_outcome, ::testing::HasSubstr("TransactionSerializationException"));
-    EXPECT_EQ(branch_outcome, c.branch_conflicts ? main_outcome : std::string{});
+    EXPECT_EQ(branch_outcome, main_outcome);
   }
 
   Use(faker, "b");
@@ -813,69 +806,6 @@ TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
   EXPECT_NO_THROW(faker2.Interpret("MATCH ()-[r:R]->() SET r.x = 21"));
   EXPECT_EQ(IntRows(faker, "MATCH (n:K {id:2}) RETURN n.v"), (Rows{{22}}));
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN r.w, r.x"), (Rows{{1, 21}}));
-}
-
-// The overlapping writes that do not conflict on a branch leave both effects when both commit, and only the other
-// transaction's effect when the base-edge deleter aborts.
-TEST_F(VersioningMultiSessionTest, NonConflictingOverlappingWritesCommitOrAbortIndependently) {
-  faker.Interpret("CREATE (:K {id:1, v:10, w:5}), (:K {id:2, v:20, w:6})");
-  faker.Interpret("CREATE (a:A {id:1})-[:R {w:1, x:2}]->(:B {id:2}), (a)-[:S]->(:C {id:3})");
-  const auto r_gid = IntRows(faker, "MATCH ()-[r:R]->() RETURN id(r)")[0][0];
-
-  struct Case {
-    const char *name;
-    const char *a_write;
-    const char *b_write;
-    bool a_deletes_r;  // the transaction that aborts in the abort run
-    int b_z;           // B.z left by the other transaction
-    int n_edges;       // :N edges A->K left by the other transaction
-    bool s_deleted;
-  };
-
-  static constexpr const char *kDeleteR = "MATCH ()-[r:R]->() DELETE r";
-  static constexpr const char *kCreateN = "MATCH (a:A), (k:K {id:1}) CREATE (a)-[:N]->(k)";
-  static constexpr Case cases[] = {
-      {"EdgeDeleteThenEndpointWrite", kDeleteR, "MATCH (n:B) SET n.z = 1", true, 1, 0, false},
-      {"EndpointWriteThenEdgeDelete", "MATCH (n:B) SET n.z = 1", kDeleteR, false, 1, 0, false},
-      {"EdgeDeleteThenEdgeDeleteAtASharedEndpoint", kDeleteR, "MATCH ()-[r:S]->() DELETE r", true, 0, 0, true},
-      {"EdgeDeleteThenEdgeCreateAtAnEndpoint", kDeleteR, kCreateN, true, 0, 1, false},
-      {"EdgeCreateAtAnEndpointThenEdgeDelete", kCreateN, kDeleteR, false, 0, 1, false},
-  };
-
-  const auto count = [&](const std::string &pattern) {
-    return IntRows(faker, "MATCH " + pattern + " RETURN count(r)");
-  };
-  int branch_index = 0;
-  for (const bool deleter_aborts : {false, true}) {
-    for (const auto &c : cases) {
-      SCOPED_TRACE(std::string(c.name) + (deleter_aborts ? " (deleter aborts)" : " (both commit)"));
-      const auto name = "nc" + std::to_string(branch_index++);
-      CreateBranch(name);
-      Use(faker, name);
-      Use(faker2, name);
-
-      faker.Interpret("BEGIN");
-      faker2.Interpret("BEGIN");
-      faker.Interpret(c.a_write);
-      EXPECT_NO_THROW(faker2.Interpret(c.b_write));
-      auto &deleter = c.a_deletes_r ? faker : faker2;
-      auto &other = c.a_deletes_r ? faker2 : faker;
-      other.Interpret("COMMIT");
-      deleter.Interpret(deleter_aborts ? "ROLLBACK" : "COMMIT");
-
-      const Rows r_visible{{deleter_aborts ? 1 : 0}};
-      EXPECT_EQ(count("(:A)-[r:R]->(:B)"), r_visible);
-      EXPECT_EQ(count("(:B)<-[r:R]-(:A)"), r_visible);
-      EXPECT_EQ(count("(:A)-[r:R]-()"), r_visible);
-      EXPECT_EQ(count("(:B)-[r:R]-()"), r_visible);
-      EXPECT_EQ(count("()-[r]->() WHERE id(r) = " + std::to_string(r_gid)), r_visible);
-      EXPECT_EQ(IntRows(faker, "MATCH (n:B) RETURN coalesce(n.z, 0)"), (Rows{{c.b_z}}));
-      EXPECT_EQ(count("(:A)-[r:N]->(:K)"), (Rows{{c.n_edges}}));
-      EXPECT_EQ(count("(:K)<-[r:N]-(:A)"), (Rows{{c.n_edges}}));
-      EXPECT_EQ(count("(:A)-[r:S]->(:C)"), (Rows{{c.s_deleted ? 0 : 1}}));
-      EXPECT_EQ(count("(:C)<-[r:S]-(:A)"), (Rows{{c.s_deleted ? 0 : 1}}));
-    }
-  }
 }
 
 // A transaction that began before another committed a DETACH DELETE of a base vertex, or an edge create on it,
@@ -921,25 +851,30 @@ TEST_F(VersioningMultiSessionTest, BaseVertexDeleteAndEdgeCreateConflictAcrossCo
   }
 }
 
-// A base edge written after the DETACH DELETE of either endpoint committed, by a transaction that began before it, is
-// a serialization conflict; the retry runs on the post-delete state and succeeds.
+// A base edge property written after the DETACH DELETE of either endpoint committed, by a transaction that began before
+// it, is a serialization conflict; the retry runs on the post-delete state and succeeds. As on main, a late DELETE of
+// the edge is the stock delete's no-op: the edge is gone along with its endpoint.
 TEST_F(VersioningMultiSessionTest, BaseEdgeWriteAfterACommittedEndpointDetachDeleteConflicts) {
   faker.Interpret("CREATE (:A)-[:R {w: 1}]->(:B)");
 
   int index = 0;
   for (const char *endpoint : {"A", "B"}) {
-    for (const char *late : {"SET r.w = 9", "DELETE r"}) {
-      SCOPED_TRACE(std::string{endpoint} + " / " + late);
+    for (const bool delete_edge : {false, true}) {
+      SCOPED_TRACE(std::string{endpoint} + (delete_edge ? " / DELETE r" : " / SET r.w"));
       auto const name = "c" + std::to_string(index++);
       CreateBranch(name);
       Use(faker, name);
       Use(faker2, name);
-      auto const write = std::string{"MATCH ()-[r:R]->() "} + late;
+      auto const write = std::string{"MATCH ()-[r:R]->() "} + (delete_edge ? "DELETE r" : "SET r.w = 9");
 
       faker2.Interpret("BEGIN");
       EXPECT_EQ(IntRows(faker2, "MATCH ()-[r:R]->() RETURN r.w"), (Rows{{1}}));  // B's snapshot predates A's commit
       faker.Interpret(std::string{"MATCH (n:"} + endpoint + ") DETACH DELETE n");
-      EXPECT_THROW(faker2.Interpret(write), mq::TransactionSerializationException);
+      if (delete_edge) {
+        EXPECT_NO_THROW(faker2.Interpret(write));
+      } else {
+        EXPECT_THROW(faker2.Interpret(write), mq::TransactionSerializationException);
+      }
       faker2.Interpret("ROLLBACK");
 
       EXPECT_NO_THROW(faker2.Interpret(write));
