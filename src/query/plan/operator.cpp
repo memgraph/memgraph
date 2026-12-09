@@ -7460,7 +7460,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 #endif
 
     for (auto label : labels) {
-      auto maybe_value = vertex.RemoveLabel(label);
+      auto const maybe_value = vertex.RemoveLabel(label);
       if (!maybe_value) {
         switch (maybe_value.error()) {
           case storage::Error::SERIALIZATION_ERROR:
@@ -7475,7 +7475,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
         }
       }
 
-      context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
+      // A label the node does not carry is removed by nobody, so it counts for nothing.
+      if (*maybe_value) context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
       if (context.trigger_context_collector && *maybe_value) {
         context.trigger_context_collector->RegisterRemovedVertexLabel(vertex, label);
       }
