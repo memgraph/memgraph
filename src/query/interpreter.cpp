@@ -274,9 +274,6 @@ std::ostream &operator<<(std::ostream &os, const QueryLogWrapper &qlw) {
 #else
   os << "[Run] ";
 #endif
-  // Redaction is not a licensed feature. Gating it on the edition or on a valid licence
-  // would mean a Community build, or one whose licence lapsed, writes the credential out
-  // in full.
   if (auto masked = memgraph::logging::MaskSensitiveInformation(final_query.view())) {
     final_query = *std::move(masked);
   }
