@@ -637,15 +637,15 @@ void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
 }
 
 /// The label ids a CREATE, SET or REMOVE writes on one row, every name interned like the static spelling, REMOVE
-/// too. A wrong type raises even for a null subject; a null or empty name raises for a node, names nothing for null.
-std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool null_subject,
+/// too. A wrong type always raises; a null or empty name raises for a node subject and names nothing otherwise.
+std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
                                              ExpressionEvaluator &evaluator, DbAccessor *dba) {
   std::vector<storage::LabelId> ids;
   ids.reserve(labels.size());
   auto add_name = [&](std::optional<std::string_view> name) {
     if (name && !name->empty()) {
       ids.emplace_back(dba->NameToLabel(*name));
-    } else if (!null_subject) {
+    } else if (node_subject) {
       throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
     }
   };
@@ -953,7 +953,7 @@ bool CreateNode::CreateNodeCursor::Pull(Frame &frame, ExecutionContext &context)
 
   if (input_cursor_->Pull(frame, context)) {
     // we have to resolve the labels before we can check for permissions
-    auto labels = EvaluateLabels(self_.node_info_.labels, /*null_subject=*/false, evaluator, context.db_accessor);
+    auto labels = EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
@@ -1101,7 +1101,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, /*null_subject=*/false, evaluator, context.db_accessor);
+  auto labels = EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor);
   auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
@@ -7063,7 +7063,7 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
 
   if (!input_cursor_->Pull(frame, context)) return false;
   const auto labels =
-      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsNull(), evaluator, context.db_accessor);
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsVertex(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check CREATE on the labels being added (target check)
@@ -7434,7 +7434,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 
   if (!input_cursor_->Pull(frame, context)) return false;
   const auto labels =
-      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsNull(), evaluator, context.db_accessor);
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsVertex(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check DELETE on the target labels being removed
