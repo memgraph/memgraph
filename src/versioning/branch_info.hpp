@@ -36,8 +36,7 @@ struct ForkPoint {
   // Upper bound of the fork in main's durable timestamps: every commit below it is in the fork. Equals the MVCC pin at
   // CREATE; after a restart the pin is retaken on the rebuilt history and differs.
   uint64_t durable_fork_ts{0};
-  // Main's last durable commit when the pin was taken (lower bound): main recovering less lost history the branch
-  // forked from.
+  // Main's last durable commit at the pin; a main that recovers less than this lost history the branch forked from.
   uint64_t main_durable_ts{0};
   // Main's id counters right after the pin; every gid visible at the fork is below them.
   uint64_t vertex_gid_floor{0};
