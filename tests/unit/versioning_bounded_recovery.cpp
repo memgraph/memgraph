@@ -100,12 +100,9 @@ void Commit(ms::Storage::Accessor &acc) {
 
 struct Recovered {
   explicit Recovered(ms::Config const &config)
-      : config{config},
-        indices{config, ms::StorageMode::IN_MEMORY_TRANSACTIONAL},
-        constraints{config, ms::StorageMode::IN_MEMORY_TRANSACTIONAL, {}},
-        ttl{nullptr, {}, {}} {}
+      : config{config}, indices{config}, constraints{{}}, ttl{nullptr, {}, {}} {}
 
-  std::optional<md::RecoveryInfo> Recover(std::optional<uint64_t> bound, md::RecoveryTail *tail) {
+  std::optional<md::RecoveryInfo> Recover(uint64_t bound, md::RecoveryTail *tail) {
     md::Recovery recovery{kRoot / md::kSnapshotDirectory, kRoot / md::kWalDirectory};
     return recovery.RecoverData(
         uuid,
@@ -325,7 +322,7 @@ md::RecoveryTail RecoverAndCheck(History const &h, uint64_t bound) {
   return tail;
 }
 
-void ExpectRecoveryFailure(std::optional<uint64_t> bound, std::string_view message_part) {
+void ExpectRecoveryFailure(uint64_t bound, std::string_view message_part) {
   Recovered r{MakeConfig(true)};
   md::RecoveryTail tail;
   try {
@@ -392,7 +389,7 @@ TEST_F(VersioningBoundedRecoveryTest, AllSnapshotsPastTheBoundWithoutWalFail) {
   ASSERT_TRUE(snapshots.has_value() && snapshots->size() == 1U);
 
   ExpectRecoveryFailure(snapshots->front().durable_timestamp - 1,
-                        "No snapshot at or below the recovery bound and no WAL files to recover from!");
+                        "No snapshot at or below the recovery floor and no WAL files to recover from!");
 }
 
 // Every snapshot is past the bound and the WAL chain does not start at sequence 0: the existing missing-prefix
@@ -505,20 +502,19 @@ TEST_F(VersioningBoundedRecoveryTest, ConfiguredBoundRecoversStateAtBoundAndHand
                           nullptr,
                           nullptr,
                           nullptr,
-                          md::HistoryBounds{.floor = bound, .recover_only_to_floor = true}};
+                          md::HistoryFloor{.floor = bound, .recover_only_to_floor = true}};
     StorageReader reader{s};
     ExpectStateAsOf(reader, h, bound);
-    auto tail = s.TakeRecoveryTail();
-    ASSERT_TRUE(tail.has_value());
-    EXPECT_EQ(tail->reached_timestamp, bound);
-    EXPECT_EQ(tail->wal_files, expected_tail);
-    EXPECT_FALSE(s.TakeRecoveryTail().has_value()) << "the tail is moved out";
+    auto const tail = s.TakeRecoveryTail();
+    EXPECT_EQ(tail.reached_timestamp, bound);
+    EXPECT_EQ(tail.wal_files, expected_tail);
+    EXPECT_TRUE(s.TakeRecoveryTail().wal_files.empty()) << "the tail is moved out";
   }
   {
     memgraph::dbms::Database db{MakeConfig(true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
     StorageReader reader{*db.storage()};
     ExpectStateAsOf(reader, h, h.end_ts);
-    EXPECT_FALSE(static_cast<ms::InMemoryStorage *>(db.storage())->TakeRecoveryTail().has_value());
+    EXPECT_TRUE(static_cast<ms::InMemoryStorage *>(db.storage())->TakeRecoveryTail().wal_files.empty());
   }
 }

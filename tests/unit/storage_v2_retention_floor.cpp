@@ -51,9 +51,9 @@ ms::Config MakeConfig(bool recover_on_startup, uint64_t snapshot_retention_count
   };
 }
 
-// The storage under test, with the history bounds the branch ledger would hand it.
+// The storage under test, with the history floor the branch ledger would hand it.
 struct Db {
-  explicit Db(ms::Config config, md::HistoryBounds bounds = {})
+  explicit Db(ms::Config config, md::HistoryFloor history = {})
       : store{std::move(config),
               std::nullopt,
               std::make_unique<ms::PlanInvalidatorDefault>(),
@@ -61,7 +61,7 @@ struct Db {
               nullptr,
               nullptr,
               nullptr,
-              bounds} {}
+              history} {}
 
   ms::InMemoryStorage *storage() { return &store; }
 
@@ -70,9 +70,9 @@ struct Db {
   ms::InMemoryStorage store;
 };
 
-md::HistoryBounds Bound(uint64_t bound) { return {.floor = bound, .recover_only_to_floor = true}; }
+md::HistoryFloor Bound(uint64_t bound) { return {.floor = bound, .recover_only_to_floor = true}; }
 
-md::HistoryBounds Floor(uint64_t floor) { return {.floor = floor}; }
+md::HistoryFloor Floor(uint64_t floor) { return {.floor = floor}; }
 
 auto *Mem(Db &db) { return db.storage(); }
 
@@ -193,7 +193,7 @@ TEST_P(RetainedBaseTest, FloorKeepsTheBaseRecoverable) {
   {
     Db db{MakeConfig(/*recover_on_startup=*/false, retention_count)};
     gids = CreateBase(db, snapshot_below_floor);
-    EXPECT_EQ(Mem(db)->RetentionFloor(), ms::Storage::kNoRetentionFloor);
+    EXPECT_EQ(Mem(db)->RetentionFloor(), md::kNoRetentionFloor);
     floor = Mem(db)->RegisterBranchForkPin() - 1;
     EXPECT_EQ(Mem(db)->RetentionFloor(), floor);
 
@@ -282,7 +282,7 @@ TEST_F(RetentionFloorTest, RaisedFloorReleasesTheExtraBase) {
   ASSERT_EQ(names.size(), 2U);
   EXPECT_EQ(names.front(), newer_base) << "the raised floor's base replaces the old one";
 
-  Mem(db)->SetRetentionFloor(ms::Storage::kNoRetentionFloor);
+  Mem(db)->SetRetentionFloor(md::kNoRetentionFloor);
   SnapshotPass(db, gids, 400);
   EXPECT_EQ(SnapshotNames().size(), 1U);
 }
@@ -296,15 +296,15 @@ TEST_F(RetentionFloorTest, ClearedFloorPrunesTheWalChain) {
   SnapshotPass(db, gids, 100);
   ASSERT_TRUE(HasFirstWalFile()) << "the floor keeps the chain";
 
-  Mem(db)->SetRetentionFloor(ms::Storage::kNoRetentionFloor);
+  Mem(db)->SetRetentionFloor(md::kNoRetentionFloor);
   SnapshotPass(db, gids, 200);
   EXPECT_FALSE(HasFirstWalFile());
   EXPECT_EQ(CountFiles("snapshots"), 1U);
 }
 
-// HistoryBounds::floor seeds the floor of a storage start: a plain floor keeps its base through the passes of that
+// HistoryFloor::floor seeds the floor of a storage start: a plain floor keeps its base through the passes of that
 // run, and one that also stops recovery keeps the floor it recovered at.
-TEST_F(RetentionFloorTest, HistoryBoundsSeedTheFloor) {
+TEST_F(RetentionFloorTest, HistoryFloorSeedsTheFloor) {
   Gids gids{};
   uint64_t floor = 0;
   {

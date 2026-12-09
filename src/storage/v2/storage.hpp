@@ -13,7 +13,6 @@
 
 #include <atomic>
 #include <functional>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -325,10 +324,8 @@ class Storage {
   // lowering); the version store does this under its registry lock.
   void SetRetentionFloor(uint64_t floor) { retention_floor_.store(floor, std::memory_order_release); }
 
-  static constexpr uint64_t kNoRetentionFloor = durability::kNoRetentionFloor;
-
  protected:
-  std::atomic<uint64_t> retention_floor_{kNoRetentionFloor};
+  std::atomic<uint64_t> retention_floor_{durability::kNoRetentionFloor};
 
  public:
 #endif
