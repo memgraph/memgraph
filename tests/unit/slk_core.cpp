@@ -84,10 +84,8 @@ TEST(SlkCore, String) {
 }
 
 TEST(SlkCore, StringLengthExceedingStreamIsRejectedBeforeAllocating) {
-  // The whole encoded stream is in memory by the time it is decoded, so a length
-  // larger than the bytes left in it can never be satisfied. Refusing it is what
-  // keeps a peer from choosing how much memory the server commits: the refusal has
-  // to come from the length check, not from the allocator failing afterwards.
+  // The refusal has to come from the length check rather than from the allocator
+  // failing afterwards, which is what the exception type distinguishes.
   auto const stream = SingleSegmentStream(EncodedLength(std::numeric_limits<uint64_t>::max()));
   memgraph::slk::Reader reader(stream.data(), stream.size());
 
@@ -96,8 +94,6 @@ TEST(SlkCore, StringLengthExceedingStreamIsRejectedBeforeAllocating) {
 }
 
 TEST(SlkCore, VectorLengthExceedingStreamIsRejectedBeforeAllocating) {
-  // Every element needs at least one byte on the wire, so an element count above the
-  // remaining byte count is unsatisfiable regardless of what the elements are.
   auto const stream = SingleSegmentStream(EncodedLength(std::numeric_limits<uint64_t>::max()));
   memgraph::slk::Reader reader(stream.data(), stream.size());
 
@@ -106,11 +102,8 @@ TEST(SlkCore, VectorLengthExceedingStreamIsRejectedBeforeAllocating) {
 }
 
 TEST(SlkCore, WideElementCountDoesNotReserveBeyondTheBytesReceived) {
-  // A count below the byte count still passes the length check, because an element is
-  // only guaranteed to cost one byte. For an element wider than a byte that is not
-  // enough on its own: reserving the full count would commit count * sizeof(T) against
-  // a stream that holds far less. The reservation has to shrink to what the bytes can
-  // back, so capacity stays within the data actually received.
+  // A count the length check admits, because it is below the byte count, paired with an
+  // element eight times wider than the byte it is allowed to cost.
   constexpr uint64_t kDeclared = 512;
   std::vector<uint8_t> payload;
   AppendRaw(payload, kDeclared);
@@ -142,11 +135,8 @@ TEST(SlkCore, ReservationIsExactForAWellFormedMessage) {
   EXPECT_EQ(decoded.capacity(), decoded.size());
 }
 
-// A stream longer than one segment carries a 4-byte header per further segment, and
-// RemainingBytes() counts those as if they were payload. That makes it an overestimate
-// of the payload still to come, which is the safe direction: the length check can only
-// become harder to trip, never easier, so it cannot refuse a stream a Builder produced.
-// These cover the case directly, since every other test here fits in one segment.
+// Every other test here fits in one segment, so none of them reaches the further segment
+// headers that RemainingBytes() counts as payload.
 TEST(SlkCore, MultiSegmentVectorIsNotRefusedByTheLengthCheck) {
   // Eight bytes an element, so this is comfortably past one segment.
   std::vector<uint64_t> original(60'000, 0x1122'3344'5566'7788ULL);
