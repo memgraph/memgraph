@@ -1542,9 +1542,9 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   /// A `variable.prop` label, which only CREATE accepts.
   Expression *PropertyLookupLabel(MemgraphCypher::VariableContext *variable_ctx,
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
-  Expression *DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx);
+  Expression *PropertyLookupLabelFrom(MemgraphCypher::PropertyLookupLabelContext *ctx);
   SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
-  /// The `$(x)` or `$any(x)` leaf; `DynamicLabelFrom` reads the legacy `m.k` one.
+  /// The `$(x)` or `$any(x)` leaf; `PropertyLookupLabelFrom` reads the legacy `m.k` one.
   LabelTerm RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
