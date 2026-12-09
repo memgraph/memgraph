@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "storage/v2/inmemory/storagefwd.hpp"
 #include "versioning/branch_info.hpp"
 #include "versioning/branch_ledger.hpp"
 
@@ -98,6 +99,9 @@ class Branch {
 };
 
 class VersionStore;
+
+// Builds `branch`'s core on `main` at its fork, without caching it: callers go through Branch::GetOrBuildCore.
+CoreResult BuildCore(storage::InMemoryStorage &main, const Branch &branch);
 
 // A session's hold on a branch: the branch stays alive, even if force-dropped, until the handle is destroyed.
 class BranchCheckout {
