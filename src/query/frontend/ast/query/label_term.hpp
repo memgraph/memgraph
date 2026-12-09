@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "query/frontend/ast/ast_storage.hpp"
+#include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
 
@@ -118,29 +119,28 @@ struct LabelCnf {
   bool operator==(LabelCnf const &) const = default;
 };
 
-template <typename Fn>
-void LabelTerm::ForEachDynamic(const Fn &fn) const {
-  if (const auto *leaf = As<Dynamic>()) {
-    fn(*leaf);
-  } else if (const auto *conjunction = As<And>()) {
-    for (const auto &operand : conjunction->operands) operand.ForEachDynamic(fn);
-  } else if (const auto *disjunction = As<Or>()) {
-    for (const auto &operand : disjunction->operands) operand.ForEachDynamic(fn);
-  } else if (const auto *negation = As<Not>()) {
-    negation->operand->ForEachDynamic(fn);
-  }
-}
-
 template <typename Pred>
 bool LabelTerm::AnyDynamic(const Pred &pred) const {
-  if (const auto *leaf = As<Dynamic>()) return pred(*leaf);
   auto any_operand = [&](const std::vector<LabelTerm> &operands) {
     return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
   };
-  if (const auto *conjunction = As<And>()) return any_operand(conjunction->operands);
-  if (const auto *disjunction = As<Or>()) return any_operand(disjunction->operands);
-  if (const auto *negation = As<Not>()) return negation->operand->AnyDynamic(pred);
-  return false;
+  return std::visit(utils::Overloaded{
+                        [&](const Dynamic &leaf) -> bool { return pred(leaf); },
+                        [&](const And &conjunction) { return any_operand(conjunction.operands); },
+                        [&](const Or &disjunction) { return any_operand(disjunction.operands); },
+                        [&](const Not &negation) { return negation.operand->AnyDynamic(pred); },
+                        [](const Label &) { return false; },
+                        [](const Wildcard &) { return false; },
+                    },
+                    node);
+}
+
+template <typename Fn>
+void LabelTerm::ForEachDynamic(const Fn &fn) const {
+  AnyDynamic([&](const Dynamic &leaf) {
+    fn(leaf);
+    return false;
+  });
 }
 
 }  // namespace memgraph::query
