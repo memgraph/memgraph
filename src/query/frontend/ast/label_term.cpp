@@ -116,9 +116,8 @@ LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm
     return storage.Create<LabelsTest>(subject, std::move(term));
   }
   if (auto labels = term.Conjunction()) {
-    std::vector<LabelIx> plain;
-    plain.reserve(labels->size());
-    for (const auto &label : *labels) plain.push_back(std::get<LabelIx>(label));
+    auto plain = *labels | std::views::transform([](const auto &label) { return std::get<LabelIx>(label); }) |
+                 std::ranges::to<std::vector>();
     return storage.Create<LabelsTest>(subject, std::move(plain));
   }
   if (IsLabelChoice(term)) {
