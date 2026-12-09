@@ -254,12 +254,57 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
                                            const std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                            SubqueryContext &subquery_ctx, Expression *commit_frequency);
 
-/// Whether a projection read anything out of a record, rather than passing symbols through. Only such a projection
-/// can be contradicted by a later write: `n AS a` holds the record, which a write to it does not change, while
-/// `n.p` holds a value a write to `p` would have changed had it run first.
+/// Whether an expression reads anything out of a record: a property, the whole property map, a label test, or a
+/// function given a record. Such a read holds a value a later write could have changed had it run first, where a
+/// value computed from literals or carried in a symbol holds the same thing whatever any write does.
+class RecordReadFinder final : public HierarchicalTreeVisitor {
+ public:
+  using HierarchicalTreeVisitor::PostVisit;
+  using HierarchicalTreeVisitor::PreVisit;
+  using HierarchicalTreeVisitor::Visit;
+
+  bool PostVisit(query::PropertyLookup & /*unused*/) override { return Found(); }
+
+  bool PostVisit(query::AllPropertiesLookup & /*unused*/) override { return Found(); }
+
+  // The property is named by an expression evaluated per row, so a record is read whatever that names.
+  bool PostVisit(query::SubscriptOperator & /*unused*/) override { return Found(); }
+
+  bool PostVisit(query::LabelsTest & /*unused*/) override { return Found(); }
+
+  // Covers the functions that read a record whole, `properties`, `keys`, `labels` and the degrees among them. Taken
+  // broadly: the cost of saying yes too often is a drain that was not needed.
+  bool PostVisit(query::Function & /*unused*/) override { return Found(); }
+
+  // The leaves the visitor must name; none of them reads a record on its own.
+  bool Visit(query::Identifier & /*unused*/) override { return true; }
+
+  bool Visit(query::PrimitiveLiteral & /*unused*/) override { return true; }
+
+  bool Visit(query::ParameterLookup & /*unused*/) override { return true; }
+
+  bool Visit(query::EnumValueAccess & /*unused*/) override { return true; }
+
+  bool found() const { return found_; }
+
+ private:
+  bool Found() {
+    found_ = true;
+    return false;
+  }
+
+  bool found_ = false;
+};
+
+/// Whether a projection read anything out of a record, rather than passing symbols or computed values through. Only
+/// such a projection can be contradicted by a later write: `n AS a` holds the record, which a write to it does not
+/// change, and `1 + 1 AS c` holds neither, while `n.p` holds a value a write to `p` would have changed.
 inline bool ProjectionReadsARecord(const query::With &with) {
   return std::ranges::any_of(with.body_.named_expressions, [](query::NamedExpression *named) {
-    return named != nullptr && utils::Downcast<query::Identifier>(named->expression_) == nullptr;
+    if (named == nullptr || named->expression_ == nullptr) return false;
+    RecordReadFinder finder;
+    named->expression_->Accept(finder);
+    return finder.found();
   });
 }
 
