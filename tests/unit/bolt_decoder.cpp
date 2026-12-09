@@ -13,7 +13,10 @@
 
 #include "bolt_common.hpp"
 #include "bolt_testdata.hpp"
+#include "communication/bolt/v1/constants.hpp"
+#include "communication/bolt/v1/decoder/chunked_decoder_buffer.hpp"
 #include "communication/bolt/v1/decoder/decoder.hpp"
+#include "communication/buffer.hpp"
 #include "timezone_handler.hpp"
 
 using memgraph::communication::bolt::Value;
@@ -232,6 +235,63 @@ TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
   // is a Value.
   buffer.Write((const uint8_t *)"\xD6\xFF\xFF\xFF\xFF", 5);
   ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
+TEST_F(BoltDecoder, MultiChunkListIsNotRefusedByTheSizeBound) {
+  // The size bound compares the declared element count against the bytes the buffer
+  // holds, so it is only sound if the whole message is buffered before decoding starts.
+  // A client sending a list too large for one chunk is the case that tells the two
+  // apart: were the bound to see a single chunk, this legitimate list would be refused.
+  // Driven through the real ChunkedDecoderBuffer rather than the stub used above.
+  using memgraph::communication::bolt::kChunkMaxDataSize;
+  constexpr uint32_t kElements = 100'000;
+
+  std::vector<uint8_t> message;
+  message.push_back(0xD6);  // List32
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    message.push_back(static_cast<uint8_t>((kElements >> shift) & 0xFF));
+  }
+  for (uint32_t i = 0; i < kElements; ++i) {
+    message.push_back(static_cast<uint8_t>(i % 0x7F));  // one-byte tiny int
+  }
+
+  // Framed the way a client frames it: chunks of at most kChunkMaxDataSize, then the
+  // zero-length end marker.
+  std::vector<uint8_t> framed;
+  for (size_t offset = 0; offset < message.size();) {
+    auto const take = std::min<size_t>(kChunkMaxDataSize, message.size() - offset);
+    framed.push_back(static_cast<uint8_t>((take >> 8) & 0xFF));
+    framed.push_back(static_cast<uint8_t>(take & 0xFF));
+    framed.insert(framed.end(), message.begin() + offset, message.begin() + offset + take);
+    offset += take;
+  }
+  framed.push_back(0);
+  framed.push_back(0);
+
+  memgraph::communication::Buffer buffer;
+  buffer.write_end()->Resize(framed.size() + 2);
+  auto stream_buffer = buffer.write_end()->GetBuffer();
+  ASSERT_GE(stream_buffer.len, framed.size());
+  memcpy(stream_buffer.data, framed.data(), framed.size());
+  buffer.write_end()->Written(framed.size());
+
+  memgraph::communication::bolt::ChunkedDecoderBuffer<memgraph::communication::Buffer::ReadEnd> decoder_buffer(
+      *buffer.read_end());
+  memgraph::communication::bolt::Decoder<decltype(decoder_buffer)> decoder(decoder_buffer);
+
+  int whole_chunks = 0;
+  auto chunk_state = decoder_buffer.GetChunk();
+  while (chunk_state == memgraph::communication::bolt::ChunkState::Whole) {
+    ++whole_chunks;
+    chunk_state = decoder_buffer.GetChunk();
+  }
+  ASSERT_EQ(chunk_state, memgraph::communication::bolt::ChunkState::Done);
+  ASSERT_GT(whole_chunks, 1) << "one chunk only, so this tests nothing";
+
+  Value dv;
+  ASSERT_EQ(decoder.ReadValue(&dv), true);
+  ASSERT_EQ(dv.type(), Value::Type::List);
+  ASSERT_EQ(dv.ValueList().size(), kElements);
 }
 
 TEST_F(BoltDecoder, Map) {
