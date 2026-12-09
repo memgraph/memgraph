@@ -26,7 +26,7 @@ inline std::unique_ptr<storage::Storage> CreateInMemoryStorage(
     memgraph::memory::ArenaPool *db_arena = nullptr, utils::MemoryTracker *db_embedding_memory_tracker = nullptr
 #ifdef MG_ENTERPRISE
     ,
-    storage::durability::HistoryBounds history_bounds = {}
+    storage::durability::HistoryFloor history_floor = {}
 #endif
 ) {
   // Use default safe factory from Storage constructor for basic usage
@@ -40,7 +40,7 @@ inline std::unique_ptr<storage::Storage> CreateInMemoryStorage(
                                                             nullptr  // shared_name_id_mapper
 #ifdef MG_ENTERPRISE
                                                             ,
-                                                            history_bounds
+                                                            history_floor
 #endif
   );
 

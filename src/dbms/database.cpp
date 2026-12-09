@@ -42,6 +42,7 @@
 #include "query/trigger.hpp"
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/disk_migration/importer.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
@@ -200,8 +201,7 @@ versioning::ForkPoint AcquireForkPoint(storage::InMemoryStorage &main) {
           .counts = {.vertices = counts.vertices, .edges = counts.edges}};
 }
 
-using CreateMain =
-    std::function<std::unique_ptr<storage::Storage>(storage::Config, storage::durability::HistoryBounds)>;
+using CreateMain = std::function<std::unique_ptr<storage::Storage>(storage::Config, storage::durability::HistoryFloor)>;
 
 struct RecoveredMain {
   std::unique_ptr<storage::Storage> storage;
@@ -243,7 +243,7 @@ RecoveredMain RecoverMainWithBranches(const storage::Config &config, const versi
     return main;
   }
 
-  const auto floor = versioning::RecoverableBelow(branches.front().info.fork.durable_fork_ts);
+  const auto floor = storage::durability::RecoverableBelow(branches.front().info.fork.durable_fork_ts);
   std::string failure;
   try {
     // A failed bounded recovery must throw, not come back as a broken storage.
@@ -253,7 +253,7 @@ RecoveredMain RecoverMainWithBranches(const storage::Config &config, const versi
     auto &recovered = static_cast<storage::InMemoryStorage &>(*main.storage);
     const auto fork_ts = branches | std::views::transform([](const auto &b) { return b.info.fork.durable_fork_ts; }) |
                          std::ranges::to<std::vector>();
-    const auto tail = recovered.TakeRecoveryTail().value_or(storage::durability::RecoveryTail{});
+    const auto tail = recovered.TakeRecoveryTail();
     auto pins = ReplayHistoryTail(recovered, tail, fork_ts);
     if (pins) {
       main.fork_pins = std::move(*pins);
@@ -292,8 +292,7 @@ std::optional<std::string> UnavailableReason(const versioning::LedgerBranch &bra
   return std::nullopt;
 }
 
-void RestoreBranches(versioning::VersionStore &store, const storage::InMemoryStorage &main,
-                     const RecoveredMain &recovered, std::string_view db_name) {
+std::vector<versioning::VersionStore::RestoredBranch> RestoredBranches(const RecoveredMain &recovered) {
   DMG_ASSERT(recovered.fork_pins.size() == recovered.ledger.branches.size(),
              "Every restored branch needs its fork pin");
   std::vector<versioning::VersionStore::RestoredBranch> restored;
@@ -301,8 +300,11 @@ void RestoreBranches(versioning::VersionStore &store, const storage::InMemorySto
   for (size_t i = 0; i < recovered.fork_pins.size(); ++i) {
     restored.push_back({.branch = recovered.ledger.branches[i], .runtime_pin = recovered.fork_pins[i]});
   }
-  store.Restore(recovered.ledger.next_branch_id, restored);
+  return restored;
+}
 
+void MarkUnavailableBranches(versioning::VersionStore &store, const storage::InMemoryStorage &main,
+                             const RecoveredMain &recovered, std::string_view db_name) {
   const auto last_durable_ts = LastDurableTimestamp(main);
   for (const auto &branch : recovered.ledger.branches) {
     const auto reason = UnavailableReason(branch, recovered.unavailable, last_durable_ts);
@@ -391,14 +393,14 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
     else {
       DMG_ASSERT(durability != nullptr && !rel_dir_.empty(), "Graph Versioning requires the DBMS durability store");
       versioning::BranchLedger ledger{*durability, rel_dir_};
-      const CreateMain create_main = [&](storage::Config main_config, storage::durability::HistoryBounds bounds) {
+      const CreateMain create_main = [&](storage::Config main_config, storage::durability::HistoryFloor history_floor) {
         return dbms::CreateInMemoryStorage(std::move(main_config),
                                            std::make_unique<PlanInvalidatorForDatabase>(plan_cache_),
                                            metrics_.handles(),
                                            database_protector_factory,
                                            db_arena_.get(),
                                            &db_embedding_memory_tracker_,
-                                           bounds);
+                                           history_floor);
       };
       auto recovered = RecoverMainWithBranches(config, ledger, create_main);
       storage_ = std::move(recovered.storage);
@@ -409,8 +411,10 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
           [&in_memory](uint64_t fork_ts) { in_memory.ReleaseForkPin(fork_ts); },
           [&in_memory](uint64_t floor) { in_memory.SetRetentionFloor(floor); },
           std::move(ledger),
-          config.durability.storage_directory / "branches");
-      RestoreBranches(*version_store_, in_memory, recovered, name());
+          config.durability.storage_directory / "branches",
+          recovered.ledger.next_branch_id,
+          RestoredBranches(recovered));
+      MarkUnavailableBranches(*version_store_, in_memory, recovered, name());
     }
 #endif
 

@@ -607,8 +607,8 @@ TEST_F(VersioningBoundedRecoveryTest, WithVersioningOffALedgerIsIgnored) {
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
     EXPECT_EQ(db.Access(ms::READ)->ApproximateVertexCount(), 3U);
     EXPECT_EQ(db.version_store(), nullptr);
-    EXPECT_FALSE(static_cast<ms::InMemoryStorage *>(db.storage())->TakeRecoveryTail().has_value());
-    EXPECT_EQ(db.storage()->RetentionFloor(), ms::Storage::kNoRetentionFloor);
+    EXPECT_TRUE(static_cast<ms::InMemoryStorage *>(db.storage())->TakeRecoveryTail().wal_files.empty());
+    EXPECT_EQ(db.storage()->RetentionFloor(), ms::durability::kNoRetentionFloor);
   }
   EXPECT_EQ(ReadLedger(), "not a ledger");
   EXPECT_TRUE(std::filesystem::exists(marker));

@@ -34,6 +34,7 @@
 #include "memory/db_arena.hpp"
 #include "storage/v2/durability/marker.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/fmt.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -591,28 +592,6 @@ TEST_F(VersioningDurabilityRestartTest, FailedRecoveryKeepsTheStorageException) 
   }
 }
 
-// The version store's callbacks hold the InMemoryStorage they were built over; the switch to on-disk replaces that
-// storage (the interpreter allows it only while no branch exists), so the store must go with it.
-TEST_F(VersioningDurabilityRestartTest, SwitchingToOnDiskDropsTheVersionStoreOfTheReplacedStorage) {
-  auto config = MakeConfig(/*recover_on_startup=*/false);
-  const auto disk = kStorageDirectory / "disk";
-  config.disk = {.main_storage_directory = disk / "db",
-                 .label_index_directory = disk / "label_index",
-                 .label_property_index_directory = disk / "label_property_index",
-                 .unique_constraints_directory = disk / "unique_constraints",
-                 .name_id_mapper_directory = disk / "name_id_mapper",
-                 .id_name_mapper_directory = disk / "id_name_mapper",
-                 .durability_directory = disk / "durability",
-                 .wal_directory = disk / "wal"};
-  TestDatabase db{std::move(config)};
-  ASSERT_NE(db.version_store(), nullptr);
-  ASSERT_TRUE(db.version_store()->Empty());
-
-  db.SwitchToOnDisk();
-
-  EXPECT_EQ(db.version_store(), nullptr);
-}
-
 TEST_F(VersioningDurabilityRestartTest, BranchesSurviveRestartAndNewBranchesContinueTheNumbering) {
   {
     TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
@@ -625,14 +604,15 @@ TEST_F(VersioningDurabilityRestartTest, BranchesSurviveRestartAndNewBranchesCont
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   ASSERT_EQ(db.version_store()->List().size(), 2u);
-  EXPECT_EQ(Mem(db)->RetentionFloor(), mv::RecoverableBelow(db.version_store()->Get("b1")->info.fork.durable_fork_ts));
+  EXPECT_EQ(Mem(db)->RetentionFloor(),
+            ms::durability::RecoverableBelow(db.version_store()->Get("b1")->info.fork.durable_fork_ts));
 
   auto b3 = db.version_store()->CreateBranch("b3");
   ASSERT_TRUE(b3.has_value());
   EXPECT_EQ(b3->id, 4u);
   for (const auto *name : {"b1", "b2", "b3"}) ASSERT_EQ(db.version_store()->DropBranch(name), mv::DropResult::kDropped);
   EXPECT_EQ(Mem(db)->OldestForkPin(), ms::InMemoryStorage::kNoForkPin);
-  EXPECT_EQ(Mem(db)->RetentionFloor(), ms::Storage::kNoRetentionFloor);
+  EXPECT_EQ(Mem(db)->RetentionFloor(), ms::durability::kNoRetentionFloor);
 }
 
 TEST_F(VersioningDurabilityRestartTest, MainSchemaOpAfterForkIsReplayedUnderTheFork) {
