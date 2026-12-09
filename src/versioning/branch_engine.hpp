@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -396,7 +397,9 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
  private:
   friend class BranchCore;
 
-  // `historical` is main's accessor at fork_ts, opened before `guard` was acquired on the branch storage.
+  // `historical` is main's accessor at fork_ts, opened before `guard` was acquired on the branch storage. The
+  // constructor is the only writer of `branch_ctx` and `branch_storage_ctx` on the branch transaction and of
+  // `branch_ctx` on the historical one: query accessors find the branch through them.
   BranchContext(std::shared_ptr<BranchCore> core, HistoricalAccessor historical, storage::IsolationLevel isolation,
                 utils::ResourceLockGuard guard);
 
