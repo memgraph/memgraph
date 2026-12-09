@@ -405,7 +405,11 @@ mgp_value_type FromTypedValueType(memgraph::query::TypedValue::Type type) {
 
 bool IsDeleted(const mgp_vertex *vertex) {
   if (vertex->IsVirtual()) return false;
+#ifdef MG_ENTERPRISE
+  return vertex->getImpl().IsDeleted();
+#else
   return vertex->getImpl().impl_.vertex_->deleted();
+#endif
 }
 
 bool IsDeleted(const mgp_edge *edge) {
@@ -5960,6 +5964,11 @@ mgp_execution_result::mgp_execution_result(mgp_graph *graph, allocator_type allo
                                                                               ));
 #ifdef MG_ENTERPRISE
   pImpl->interpreter->MarkNested();
+  // The caller's accessor has a branch only when its query runs on one, so under USING BRANCH main the nested query
+  // runs on main.
+  if (auto const *branch = graph->getImpl()->branch_context(); branch != nullptr) [[unlikely]] {
+    pImpl->interpreter->current_db_.AttachBranchOf(*branch);
+  }
 #endif
 }
 
