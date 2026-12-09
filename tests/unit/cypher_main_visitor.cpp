@@ -10863,7 +10863,7 @@ std::string TermToString(const LabelTerm &term) {
   return std::visit(memgraph::utils::Overloaded{
                         [](const LabelTerm::Label &leaf) { return leaf.label.name; },
                         [](const LabelTerm::Dynamic &leaf) {
-                          if (leaf.legacy) return std::string{"<dynamic>"};
+                          if (leaf.property_lookup) return std::string{"<dynamic>"};
                           return std::string{leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny ? "$any" : "$"};
                         },
                         [](const LabelTerm::Wildcard &) { return std::string{"%"}; },
@@ -11359,7 +11359,7 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
   }
 }
 
-// `$(x)` requires every label it names, `$any(x)` one of them; the legacy `m.k` stays apart.
+// `$(x)` requires every label it names, `$any(x)` one of them; the property-lookup `m.k` stays apart.
 TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
   auto &ast_generator = *GetParam();
   const std::vector<std::pair<std::string, std::string>> created{

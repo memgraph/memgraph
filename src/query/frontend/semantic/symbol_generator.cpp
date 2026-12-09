@@ -1003,12 +1003,12 @@ namespace {
 constexpr std::string_view kDynamicLabelReadRefusal =
     "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET "
     "and REMOVE.";
-constexpr std::string_view kLegacyLabelRefusal =
+constexpr std::string_view kPropertyLookupLabelRefusal =
     "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
     "whose name contains a dot, put the name in backticks.";
 
 [[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) {
-  throw SemanticException(leaf.legacy ? kLegacyLabelRefusal : kDynamicLabelReadRefusal);
+  throw SemanticException(leaf.property_lookup ? kPropertyLookupLabelRefusal : kDynamicLabelReadRefusal);
 }
 
 }  // namespace
