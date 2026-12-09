@@ -20,6 +20,7 @@
 #include <mutex>
 #include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -278,6 +279,16 @@ storage::VertexAccessor BranchContext::BaseVertexAccessor(storage::Vertex *base_
   return storage::VertexAccessor{base_vertex, &main(), historical_->GetTransaction()};
 }
 
+storage::VertexAccessor BranchContext::BaseIdentity(const storage::VertexAccessor &vertex) {
+  if (!IsOverlay(vertex)) return vertex;
+  // Every branch-storage vertex below the gid floor is one of the overlay index's, which names its base vertex: pinned
+  // for the branch's life and visible at the fork, so there is no lookup and no visibility read.
+  auto *const base_vertex = static_cast<OverlayIndex::BaseVertexOverlay const *>(vertex.vertex_)->base_vertex;
+  DMG_ASSERT(base_vertex == overlays().Find(vertex.Gid()).base_vertex,
+             "an overlay's base vertex is pinned for the branch's life.");
+  return BaseVertexAccessor(base_vertex);
+}
+
 std::optional<storage::EdgeAccessor> BranchContext::FindBaseEdge(storage::Gid edge_gid, storage::Gid from_gid) {
   // `from_gid` can be caller-supplied (a procedure's edge lookup), so a native one is a miss.
   if (!IsBaseEdgeGid(edge_gid) || !IsBaseVertexGid(from_gid)) return std::nullopt;
@@ -422,10 +433,37 @@ storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::VertexAc
   return overlay::MergePropertySize(*own, vertex, key);
 }
 
+namespace {
+
+template <typename Record>
+storage::Result<void> ReadEachProperty(BranchContext &ctx, const Record &record,
+                                       const storage::OrderedPropertyPaths &ordered_properties,
+                                       std::span<storage::PropertyValue> out, storage::View view) {
+  MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
+  auto const paths = ordered_properties.paths();
+  for (std::size_t slot = 0; slot != paths.size(); ++slot) {
+    MG_ASSERT(paths[slot].size() == 1, "A branch reads a set of paths only for single-property paths");
+    auto value = ctx.GetProperty(record, paths[slot][0], view);
+    if (!value) return std::unexpected(value.error());
+    out[slot] = std::move(*value);
+  }
+  return {};
+}
+
+}  // namespace
+
+storage::Result<void> BranchContext::ReadPropertyValues(const storage::VertexAccessor &vertex,
+                                                        const storage::OrderedPropertyPaths &ordered_properties,
+                                                        std::span<storage::PropertyValue> out, storage::View view) {
+  return ReadEachProperty(*this, vertex, ordered_properties, out, view);
+}
+
 // ---- Edge reads
 
 storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchContext::Properties(
     const storage::EdgeAccessor &edge, storage::View view) {
+  // Ahead of the delete check: main answers so for a deleted edge too.
+  if (PropertyWritesDisabled(edge)) return std::map<storage::PropertyId, storage::PropertyValue>{};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.Properties(view);
   auto own = overlay::ReadProperties(&transaction_, *overlay, view);
@@ -435,6 +473,7 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchCon
 
 storage::Result<storage::PropertyValue> BranchContext::GetProperty(const storage::EdgeAccessor &edge,
                                                                    storage::PropertyId key, storage::View view) {
+  if (PropertyWritesDisabled(edge)) return storage::PropertyValue{};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.GetProperty(key, view);
   auto own = overlay::ReadProperty(&transaction_, *overlay, key, view);
@@ -444,11 +483,18 @@ storage::Result<storage::PropertyValue> BranchContext::GetProperty(const storage
 
 storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::EdgeAccessor &edge, storage::PropertyId key,
                                                          storage::View view) {
+  if (PropertyWritesDisabled(edge)) return uint64_t{0};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.GetPropertySize(key, view);
   auto own = overlay::ReadPropertySize(&transaction_, *overlay, key, view);
   if (!own) return std::unexpected{own.error()};
   return overlay::MergePropertySize(*own, edge, key);
+}
+
+storage::Result<void> BranchContext::ReadPropertyValues(const storage::EdgeAccessor &edge,
+                                                        const storage::OrderedPropertyPaths &ordered_properties,
+                                                        std::span<storage::PropertyValue> out, storage::View view) {
+  return ReadEachProperty(*this, edge, ordered_properties, out, view);
 }
 
 // ---- Vertex writes
@@ -823,6 +869,23 @@ storage::ExpandedEdges BranchContext::NativeEdges(storage::Vertex *overlay, stor
   // The expansion replays the overlay's deltas, so an entry a stock delete popped is back in it too: the claim's
   // entries are told apart by their gid, which is a base one.
   return edges.Filtered([&](const storage::EdgeAccessor &edge) { return !IsBaseEdgeGid(edge.Gid()); });
+}
+
+// Exact because a native edge is appended to the overlay's in/out edges under the overlay's lock before its transaction
+// commits, so every edge this reader may see is in the overlay's adjacency at `view`. A base vertex without an overlay
+// has no native edge, no deleted base edge and no delete of itself, so it expands as the base does.
+std::optional<BranchContext::DirectExpansionPlan> BranchContext::DirectExpansion(const storage::VertexAccessor &vertex,
+                                                                                 storage::EdgeDirection direction,
+                                                                                 storage::View view) {
+  if (InBranchStorage(vertex)) return DirectExpansionPlan{.view = view, .deleted = {}, .natives = {}};
+  auto const gid = vertex.Gid();
+  if (!IsBaseVertexGid(gid)) return std::nullopt;
+  auto *const overlay = overlays().Find(gid).overlay;
+  if (overlay == nullptr) return DirectExpansionPlan{.view = storage::View::OLD, .deleted = {}, .natives = {}};
+  if (Deleted(overlay, view)) return std::nullopt;
+  return DirectExpansionPlan{.view = storage::View::OLD,
+                             .deleted = MakeBaseEdgeFilter(gid, view),
+                             .natives = NativeEdges(overlay, direction, view)};
 }
 
 // The base expansion keeps its stored form (accessors built when read) unless native edges join it: those come first,
