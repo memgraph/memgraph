@@ -3802,6 +3802,24 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   }
 }
 
+// The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
+// syntax error. So each quantifier spelling the stripper does not hold back is named `$<word>` by the user,
+// and loses its syntax error to `Parameter $<word> not provided.`.
+TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReportsSyntax) {
+  for (const auto *query :
+       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) SET n:$all(['X'])"}) {
+    EXPECT_THROW(this->Interpret(query), memgraph::query::SyntaxException) << query;
+  }
+  // `$any(` parses, so it reaches the refusal that explains it: the stripper let the text through as written.
+  EXPECT_THROW(this->Interpret("MATCH (n) RETURN n:$any(['A']) AS t"), memgraph::query::SemanticException);
+  // Both words stay parameter names where no `(` follows.
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  auto stream = this->Interpret("RETURN $any AS a, $all AS b", {{"any", EPV(int64_t{1})}, {"all", EPV(int64_t{2})}});
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 1);
+  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 2);
+}
+
 // A REMOVE of a never-stored label writes nothing, but raises the errors the static spelling raises.
 TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelOnADeletedNodeErrors) {
   auto error_of = [this](const std::string &query) -> std::string {
