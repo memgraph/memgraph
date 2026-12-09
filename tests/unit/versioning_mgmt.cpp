@@ -563,6 +563,18 @@ TEST_F(VersioningGatedTest, CreateAndDropBranch) {
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("DROP BRANCH main"); }), "Branch 'main' does not exist.");
 }
 
+// A new branch has its core from the start, as one recovered at startup does, instead of building it on first use.
+TEST_F(VersioningGatedTest, CreateBranchBuildsTheCoreImmediately) {
+  faker.Interpret("CREATE (:A)");
+  faker.Interpret("CREATE BRANCH 'b'");
+  auto checkout = db->version_store()->Checkout("b");
+  ASSERT_TRUE(checkout) << checkout.error();
+  const auto core = (*checkout)->GetOrBuildCore([]() -> memgraph::versioning::CoreResult {
+    return std::unexpected(std::string{"the core was not built by CREATE BRANCH"});
+  });
+  EXPECT_TRUE(core) << core.error();
+}
+
 TEST_F(VersioningGatedTest, InvalidBranchNameRejected) {
   constexpr auto kAt = "Branch name must not contain '@': it names a branch as <database>@<branch>.";
   auto const too_long = fmt::format("CREATE BRANCH '{}'", std::string(64, 'a'));
