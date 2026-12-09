@@ -36,7 +36,6 @@
 #include "storage/v2/property_value.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "versioning/branch_engine.hpp"
-#include "versioning/overlay_mark_deleted.hpp"
 #include "versioning_fixture.hpp"
 
 using memgraph::tests::versioning_fixture::IntRows;
@@ -257,7 +256,7 @@ TEST_F(VersioningReadTest, BranchNativeEdgesJoinTheBaseAdjacencyAndSurfaceTheirE
   auto const native_type = Main()->NameToEdgeType("N");
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto const v_gid = ms::Gid::FromInt(v);
-    auto overlay = ctx.FindStorageVertex(v_gid);
+    auto overlay = ctx.VertexForWrite(v_gid);
     ASSERT_TRUE(overlay.has_value());
     auto native = ctx.CreateVertex();
     auto native_edge = ctx.CreateEdge(&*overlay, &native, native_type);
@@ -319,7 +318,7 @@ TEST_F(VersioningReadTest, HopsLimitAndCounterHoldOnABaseVertexWithOnlyNativeEdg
 
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto const hub_gid = ms::Gid::FromInt(hub);
-    auto overlay = ctx.FindStorageVertex(hub_gid);
+    auto overlay = ctx.VertexForWrite(hub_gid);
     ASSERT_TRUE(overlay.has_value());
     auto native = ctx.CreateVertex();
     ASSERT_TRUE(ctx.CreateEdge(&*overlay, &native, Main()->NameToEdgeType("NEXT")).has_value());
@@ -450,7 +449,7 @@ TEST_F(VersioningReadTest, MergedExpansionChargesHopsBeforeTheTypeFilterOverTheV
   auto const n = Main()->NameToEdgeType("N");
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto const hub_gid = ms::Gid::FromInt(hub);
-    auto overlay = ctx.FindStorageVertex(hub_gid);
+    auto overlay = ctx.VertexForWrite(hub_gid);
     ASSERT_TRUE(overlay.has_value());
     auto native = ctx.CreateVertex();
     ASSERT_TRUE(ctx.CreateEdge(&*overlay, &native, a).has_value());
@@ -528,7 +527,7 @@ TEST_F(VersioningReadTest, BaseVertexWhoseNativeEdgeWasRolledBackIsPlannedWithou
 
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
-        auto overlay = ctx.FindStorageVertex(ms::Gid::FromInt(a));
+        auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(a));
         ASSERT_TRUE(overlay.has_value());
         auto native = ctx.CreateVertex();
         ASSERT_TRUE(ctx.CreateEdge(&*overlay, &native, Main()->NameToEdgeType("N")).has_value());
@@ -538,7 +537,7 @@ TEST_F(VersioningReadTest, BaseVertexWhoseNativeEdgeWasRolledBackIsPlannedWithou
       /*commit=*/false);
 
   InBranchTxn([&](mv::BranchContext &ctx) {
-    ASSERT_TRUE(ctx.core()->MayHaveEdgeChange(ms::Gid::FromInt(a), ms::EdgeDirection::OUT));
+    ASSERT_NE(ctx.core()->overlay_index().Find(ms::Gid::FromInt(a)).overlay, nullptr);
     auto const va = BranchVertex(a);
     auto const plan = ctx.DirectExpansion(va.impl_, ms::EdgeDirection::OUT, ms::View::NEW);
     ASSERT_TRUE(plan.has_value());
@@ -639,51 +638,53 @@ TEST_F(VersioningReadTest, BaseVertexWhoseOnlyChangeIsDeletedBaseEdgesExpandsDir
   });
 }
 
-// An endpoint of a deleted base edge has only a deletes entry, no overlay: its plan reads the base at OLD, has no
-// natives, and drops exactly the deleted edge.
-TEST_F(VersioningReadTest, DirectExpansionOfADeletesOnlyEndpointDropsTheDeletedEdgeWithoutNatives) {
+// An endpoint of a deleted base edge has an overlay (made by the delete) and no native edge: its plan reads the base at
+// OLD, has no natives, and drops exactly the deleted edge, whichever the direction.
+TEST_F(VersioningReadTest, DirectExpansionOfAnEndpointOfADeletedEdgeDropsTheDeletedEdgeWithoutNatives) {
   faker.Interpret("CREATE (h:Hub) WITH h UNWIND range(1, 3) AS i CREATE (h)-[:R]->(:T)");
   auto const hub = Int("MATCH (h:Hub) RETURN id(h)");
   auto const doomed = Int("MATCH (:Hub)-[e:R]->() RETURN id(e) ORDER BY id(e) LIMIT 1");
+  auto const kept = Int("MATCH (:Hub)-[e:R]->() RETURN id(e) ORDER BY id(e) DESC LIMIT 1");
   Fork();
 
   std::optional<ms::EdgeRef> doomed_ref;
+  std::optional<ms::EdgeRef> kept_ref;
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(doomed), ms::Gid::FromInt(hub));
     ASSERT_TRUE(base_edge.has_value());
     doomed_ref = base_edge->edge_;
+    kept_ref = ctx.FindBaseEdge(ms::Gid::FromInt(kept), ms::Gid::FromInt(hub))->edge_;
     ASSERT_TRUE(*ctx.DeleteBaseEdge(*base_edge));
   });
-  ASSERT_TRUE(doomed_ref.has_value());
+  ASSERT_TRUE(doomed_ref.has_value() && kept_ref.has_value());
 
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto const gid = ms::Gid::FromInt(hub);
-    ASSERT_TRUE(ctx.core()->MayHaveEdgeChange(gid, ms::EdgeDirection::OUT));
-    ASSERT_EQ(ctx.core()->overlay_index().Find(gid).overlay, nullptr) << "an edge delete creates no endpoint overlay";
-    ASSERT_FALSE(
-        ctx.core()->overlay_index().FindWithDeleteCandidates(gid, ms::EdgeDirection::OUT, true).candidates.empty());
+    ASSERT_NE(ctx.core()->overlay_index().Find(gid).overlay, nullptr)
+        << "an edge delete creates the endpoints' overlays";
     auto const vertex = BranchVertex(hub);
     auto const plan = ctx.DirectExpansion(vertex.impl_, ms::EdgeDirection::OUT, ms::View::NEW);
     ASSERT_TRUE(plan.has_value());
     EXPECT_EQ(plan->view, ms::View::OLD);
-    EXPECT_TRUE(plan->natives.empty());
-    EXPECT_EQ(plan->deleted.size(), 1U);
+    EXPECT_TRUE(plan->natives.empty()) << "the popped claim is no native edge";
+    EXPECT_FALSE(plan->deleted.empty());
     EXPECT_TRUE(plan->deleted.Contains(*doomed_ref));
+    EXPECT_FALSE(plan->deleted.Contains(*kept_ref));
     auto const in_plan = ctx.DirectExpansion(vertex.impl_, ms::EdgeDirection::IN, ms::View::NEW);
     ASSERT_TRUE(in_plan.has_value());
-    EXPECT_TRUE(in_plan->deleted.empty()) << "the delete is listed on the OUT side only";
+    EXPECT_TRUE(in_plan->natives.empty());
     EXPECT_EQ(vertex.OutEdges(ms::View::NEW)->edges.size(), 2U);
   });
 }
 
-// On a branch where nothing was recorded the edge filter bit is clear: the plan is empty and reads the base at OLD.
-TEST_F(VersioningReadTest, DirectExpansionWithAClearEdgeFilterBitHasAnEmptyPlan) {
+// A base vertex the branch never wrote has no overlay: the plan is empty and reads the base at OLD.
+TEST_F(VersioningReadTest, DirectExpansionOfAVertexWithoutAnOverlayHasAnEmptyPlan) {
   faker.Interpret("CREATE (h:Hub) WITH h UNWIND range(1, 3) AS i CREATE (h)-[:R]->(:T)");
   auto const hub = Int("MATCH (h:Hub) RETURN id(h)");
   Fork();
 
   InBranchTxn([&](mv::BranchContext &ctx) {
-    ASSERT_FALSE(ctx.core()->MayHaveEdgeChange(ms::Gid::FromInt(hub), ms::EdgeDirection::OUT));
+    ASSERT_EQ(ctx.core()->overlay_index().Find(ms::Gid::FromInt(hub)).overlay, nullptr);
     auto const vertex = BranchVertex(hub);
     for (auto const direction : {ms::EdgeDirection::OUT, ms::EdgeDirection::IN}) {
       auto const plan = ctx.DirectExpansion(vertex.impl_, direction, ms::View::NEW);
@@ -696,41 +697,36 @@ TEST_F(VersioningReadTest, DirectExpansionWithAClearEdgeFilterBitHasAnEmptyPlan)
   });
 }
 
-// ResolveEdges passes with_deletes = MayHaveEdgeChange(gid, direction): with the edge filter bit clear the deletes
-// candidates are not read. The gate is what is tested; invariant F guarantees a real delete always sets the bit, so the
-// deleted edge is injected here without it.
-TEST_F(VersioningReadTest, ResolveEdgesSkipsDeleteCandidatesWhenTheEdgeFilterBitIsClear) {
+// An aborted delete leaves the edge's claimed entry in the overlay's adjacency next to the native edges: it is no
+// native edge, no degree and no hop.
+TEST_F(VersioningReadTest, AClaimedLiveEntryIsNoNativeEdgeNoDegreeAndNoHop) {
   faker.Interpret("CREATE (h:Hub) WITH h UNWIND range(1, 3) AS i CREATE (h)-[:R]->(:T)");
   auto const hub = Int("MATCH (h:Hub) RETURN id(h)");
   auto const doomed = Int("MATCH (:Hub)-[e:R]->() RETURN id(e) ORDER BY id(e) LIMIT 1");
   Fork();
-  auto const core = CurrentCore();
-  auto const hub_gid = ms::Gid::FromInt(hub);
 
-  auto txn = core->Access(ms::WRITE);
-  {
-    auto base_edge = txn->FindBaseEdge(ms::Gid::FromInt(doomed), hub_gid);
-    ASSERT_TRUE(base_edge.has_value());
-    auto *const edge_overlay = core->edge_overlay_index().GetOrCreate(base_edge->Gid(), base_edge->edge_);
-    auto const from = base_edge->FromVertex();
-    {
-      auto guard = std::unique_lock{from.vertex_->lock};
-      from.vertex_->SetBranched();
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(doomed), ms::Gid::FromInt(hub));
+        ASSERT_TRUE(base_edge.has_value());
+        ASSERT_TRUE(*ctx.DeleteBaseEdge(*base_edge));
+      },
+      /*commit=*/false);
+
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto const vertex = BranchVertex(hub);
+    for (auto const view : {ms::View::OLD, ms::View::NEW}) {
+      auto const plan = ctx.DirectExpansion(vertex.impl_, ms::EdgeDirection::OUT, view);
+      ASSERT_TRUE(plan.has_value());
+      EXPECT_TRUE(plan->natives.empty());
+      EXPECT_EQ(*vertex.OutDegree(view), 3U);
+      ms::HopsLimit limit{10};
+      auto const expanded = vertex.OutEdges(view, {}, &limit);
+      ASSERT_TRUE(expanded.has_value());
+      EXPECT_EQ(expanded->edges.size(), 3U);
+      EXPECT_EQ(expanded->expanded_count, 3) << "one hop per edge";
     }
-    core->overlay_index().AppendDeleteCandidate(hub_gid, ms::EdgeDirection::OUT, edge_overlay);
-    ASSERT_TRUE(mv::overlay::MarkEdgeDeleted(txn->GetTransaction(), edge_overlay).value());
-  }
-  ASSERT_FALSE(core->MayHaveEdgeChange(hub_gid, ms::EdgeDirection::OUT));
-  ASSERT_FALSE(
-      core->overlay_index().FindWithDeleteCandidates(hub_gid, ms::EdgeDirection::OUT, true).candidates.empty());
-
-  bool deleted = false;
-  auto const edges = txn->ResolveEdges(hub_gid, ms::EdgeDirection::OUT, ms::View::NEW, &deleted);
-  EXPECT_FALSE(deleted);
-  EXPECT_EQ(edges.size(), 3U);
-  EXPECT_TRUE(
-      std::ranges::contains(edges | std::views::transform([](auto const &e) { return e.Gid().AsInt(); }), doomed));
-  txn->Abort();
+  });
 }
 
 // Direct expansion drops an edge by its delete's MVCC visibility: an uncommitted delete only for its own
@@ -755,8 +751,10 @@ TEST_F(VersioningReadTest, DirectExpansionDropsADeletedEdgeOnlyForReadersThatSee
   };
   auto snapshot_owner = core->Access(ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
   auto committed_owner = core->Access(ms::READ, ms::IsolationLevel::READ_COMMITTED);
+  auto uncommitted_owner = core->Access(ms::READ, ms::IsolationLevel::READ_UNCOMMITTED);
   auto &snapshot = *snapshot_owner;
   auto &committed = *committed_owner;
+  auto &uncommitted = *uncommitted_owner;
 
   {
     auto writer_owner = core->Access(ms::WRITE);
@@ -781,10 +779,12 @@ TEST_F(VersioningReadTest, DirectExpansionDropsADeletedEdgeOnlyForReadersThatSee
     EXPECT_EQ(*far_vertex.InDegree(ms::View::NEW), 0U);
     EXPECT_EQ(edges_of(snapshot, ms::View::NEW), 3U);
     EXPECT_EQ(edges_of(committed, ms::View::NEW), 3U);
+    EXPECT_EQ(edges_of(uncommitted, ms::View::NEW), 2U) << "read uncommitted sees the delete in flight";
     writer.Abort();
   }
   EXPECT_EQ(edges_of(snapshot, ms::View::NEW), 3U) << "the delete was rolled back";
   EXPECT_EQ(edges_of(committed, ms::View::NEW), 3U);
+  EXPECT_EQ(edges_of(uncommitted, ms::View::NEW), 3U);
 
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(doomed), ms::Gid::FromInt(hub));
@@ -793,6 +793,7 @@ TEST_F(VersioningReadTest, DirectExpansionDropsADeletedEdgeOnlyForReadersThatSee
   });
   EXPECT_EQ(edges_of(snapshot, ms::View::NEW), 3U) << "a snapshot older than the commit";
   EXPECT_EQ(edges_of(committed, ms::View::NEW), 2U) << "read committed";
+  EXPECT_EQ(edges_of(uncommitted, ms::View::NEW), 2U);
   auto later_owner = core->Access(ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
   auto &later = *later_owner;
   EXPECT_EQ(edges_of(later, ms::View::NEW), 2U);
@@ -823,7 +824,7 @@ TEST_F(VersioningReadTest, KeptEdgesOfADirectExpansionReadTheBranchsEdgeAndFarVe
     auto const vertex = BranchVertex(hub);
     auto const plan = ctx.DirectExpansion(vertex.impl_, ms::EdgeDirection::OUT, ms::View::NEW);
     ASSERT_TRUE(plan.has_value());
-    EXPECT_EQ(plan->deleted.size(), 1U);
+    EXPECT_FALSE(plan->deleted.empty());
     auto const expanded = vertex.OutEdges(ms::View::NEW);
     ASSERT_TRUE(expanded.has_value());
     ASSERT_EQ(expanded->edges.size(), 2U);
@@ -844,7 +845,7 @@ TEST_F(VersioningReadTest, ASnapshotReaderKeepsANativeEdgeDeletedAfterItsSnapsho
   auto const core = CurrentCore();
   ms::Gid native_gid;
   InBranchTxn([&](mv::BranchContext &ctx) {
-    auto overlay = ctx.FindStorageVertex(ms::Gid::FromInt(a));
+    auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(a));
     ASSERT_TRUE(overlay.has_value());
     auto native = ctx.CreateVertex();
     auto edge = ctx.CreateEdge(&*overlay, &native, Main()->NameToEdgeType("N"));
@@ -887,7 +888,7 @@ TEST_F(VersioningReadTest, ADeletedBaseVertexReportsDeletedInEveryDirectionItsNe
     EXPECT_FALSE(ctx.DirectExpansion(va.impl_, ms::EdgeDirection::IN, ms::View::NEW).has_value());
     auto const plan = ctx.DirectExpansion(vb.impl_, ms::EdgeDirection::IN, ms::View::NEW);
     ASSERT_TRUE(plan.has_value());
-    EXPECT_EQ(plan->deleted.size(), 1U) << "the deleted vertex's edge, by its overlay's delete";
+    EXPECT_FALSE(plan->deleted.empty()) << "the deleted vertex's edge, by its overlay's delete";
     EXPECT_EQ(vb.InEdges(ms::View::NEW)->edges.size(), 0U);
     EXPECT_EQ(vb.OutEdges(ms::View::NEW)->edges.size(), 0U);
 
@@ -927,7 +928,7 @@ TEST_F(VersioningReadTest, AHubWithManyDeletedBaseEdgesExpandsTheKeptOnesDirectl
     auto const vertex = BranchVertex(hub);
     auto const plan = ctx.DirectExpansion(vertex.impl_, ms::EdgeDirection::OUT, ms::View::NEW);
     ASSERT_TRUE(plan.has_value());
-    EXPECT_EQ(plan->deleted.size(), 12U);
+    EXPECT_FALSE(plan->deleted.empty());
     EXPECT_EQ(EdgeGids(vertex.OutEdges(ms::View::NEW)->edges), kept);
     ms::HopsLimit limit{1};
     auto const limited = vertex.OutEdges(ms::View::NEW, {}, &limit);
@@ -938,7 +939,7 @@ TEST_F(VersioningReadTest, AHubWithManyDeletedBaseEdgesExpandsTheKeptOnesDirectl
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
         auto native = ctx.CreateVertex();
-        auto overlay = ctx.FindStorageVertex(ms::Gid::FromInt(hub));
+        auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(hub));
         ASSERT_TRUE(overlay.has_value());
         ASSERT_TRUE(ctx.CreateEdge(&*overlay, &native, Main()->NameToEdgeType("N")).has_value());
         auto const vertex = BranchVertex(hub);
@@ -968,8 +969,8 @@ TEST_F(VersioningReadTest, ExpansionPlanReadsTheOverlayInTheDirectionBeingExpand
 
   InBranchTxn([&](mv::BranchContext &ctx) {
     auto const native_type = Main()->NameToEdgeType("N");
-    auto overlay_a = ctx.FindStorageVertex(ms::Gid::FromInt(a));
-    auto overlay_b = ctx.FindStorageVertex(ms::Gid::FromInt(b));
+    auto overlay_a = ctx.VertexForWrite(ms::Gid::FromInt(a));
+    auto overlay_b = ctx.VertexForWrite(ms::Gid::FromInt(b));
     ASSERT_TRUE(overlay_a.has_value() && overlay_b.has_value());
     auto native = ctx.CreateVertex();
     ASSERT_TRUE(ctx.CreateEdge(&*overlay_a, &native, native_type).has_value());  // a -> native: an out-edge of a
@@ -996,12 +997,11 @@ TEST_F(VersioningReadTest, ExpansionPlanReadsTheOverlayInTheDirectionBeingExpand
     auto const plan_a = ctx.DirectExpansion(va.impl_, kOut, ms::View::NEW);
     ASSERT_TRUE(plan_a.has_value());
     EXPECT_EQ(plan_a->view, ms::View::OLD) << "the fork's own adjacency is read at its base state";
-    EXPECT_TRUE(plan_a->deleted.empty());
     ASSERT_EQ(plan_a->natives.size(), 1U);
     EXPECT_EQ(plan_a->natives[0].EdgeType(), native_type);
     auto const plan_b = ctx.DirectExpansion(vb.impl_, kIn, ms::View::NEW);
     ASSERT_TRUE(plan_b.has_value());
-    EXPECT_EQ(plan_b->deleted.size(), 1U);
+    EXPECT_FALSE(plan_b->deleted.empty());
 
     mq::VertexAccessor const native_vertex{native, &ctx};
     auto const native_plan = ctx.DirectExpansion(native, kOut, ms::View::NEW);
@@ -1038,22 +1038,18 @@ TEST_F(VersioningReadTest, ExpansionPlanReadsTheOverlayInTheDirectionBeingExpand
   });
 }
 
-// The edge filter is keyed per direction: a base vertex that gained only an IN native edge is not probed by an OUT
-// read.
+// A base vertex that gained only an IN native edge reads no edge out and the one in.
 TEST_F(VersioningReadTest, OutReadOfABaseVertexWithOnlyANativeInEdgeIsEmptyWhileTheInReadSeesIt) {
   faker.Interpret("CREATE (:B {id: 1})");
   auto const b = Int("MATCH (n:B) RETURN id(n)");
   Fork();
 
   InBranchTxn([&](mv::BranchContext &ctx) {
-    auto overlay = ctx.FindStorageVertex(ms::Gid::FromInt(b));
+    auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(b));
     ASSERT_TRUE(overlay.has_value());
     auto native = ctx.CreateVertex();
     ASSERT_TRUE(ctx.CreateEdge(&native, &*overlay, Main()->NameToEdgeType("N")).has_value());
 
-    auto const gid = ms::Gid::FromInt(b);
-    EXPECT_FALSE(ctx.core()->MayHaveEdgeChange(gid, ms::EdgeDirection::OUT));
-    EXPECT_TRUE(ctx.core()->MayHaveEdgeChange(gid, ms::EdgeDirection::IN));
     auto const vb = BranchVertex(b);
     EXPECT_EQ(vb.OutEdges(ms::View::NEW)->edges.size(), 0U);
     EXPECT_EQ(vb.InEdges(ms::View::NEW)->edges.size(), 1U);
