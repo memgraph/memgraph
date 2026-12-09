@@ -393,6 +393,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The base edge out of base vertex `from_gid`, found in its base-state out-adjacency: O(out-degree).
   std::optional<storage::EdgeAccessor> FindBaseEdge(storage::Gid edge_gid, storage::Gid from_gid);
 
+  // The base edge `overlay` (an edge overlay) stands for, O(1) from the edge overlay index's creation-time record;
+  // nullopt if an endpoint overlay has no base vertex.
+  std::optional<storage::EdgeAccessor> BaseEdgeOf(const storage::EdgeAccessor &overlay);
+
   // Branch-storage-only lookup of a branch-native edge (on a native vertex or an overlay). Null for a base edge gid.
   // Without a from vertex, a miss on the native vertices scans every overlay's out-edges.
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::View view);
