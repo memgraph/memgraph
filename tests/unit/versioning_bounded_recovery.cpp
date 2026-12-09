@@ -101,8 +101,8 @@ void Commit(ms::Storage::Accessor &acc) {
 struct Recovered {
   explicit Recovered(ms::Config const &config)
       : config{config},
-        indices{config, ms::StorageMode::IN_MEMORY_TRANSACTIONAL},
-        constraints{config, ms::StorageMode::IN_MEMORY_TRANSACTIONAL, {}},
+        indices{config},
+        constraints{{}},
         ttl{nullptr, {}, {}} {}
 
   std::optional<md::RecoveryInfo> Recover(std::optional<uint64_t> bound, md::RecoveryTail *tail) {
