@@ -28,6 +28,7 @@
 #include "storage/v2/property_value.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/overlay_index.hpp"
 #include "versioning_fixture.hpp"
 
 using memgraph::tests::versioning_fixture::ExplainText;
@@ -51,6 +52,48 @@ class EdgeTest : public Base {
     auto rows = IntRows(this->faker, query);
     EXPECT_EQ(rows.size(), 1U) << query;
     return rows.empty() ? kNullInt : rows[0][0];
+  }
+
+  // Whether the branch has an overlay for the base vertex `gid`, and whether it claimed a base edge.
+  struct Overlay {
+    bool exists;
+    bool claimed;
+  };
+
+  // A hub whose deleted base edges outgrow the linear search (10 of 12 out-edges), with a self-loop.
+  void HubWithManyDeletedBaseEdges() {
+    this->faker.Interpret("CREATE (h:H {id: 0})");
+    this->faker.Interpret("MATCH (h:H) UNWIND range(1, 12) AS i CREATE (h)-[:R]->(:L {id: i})");
+    this->faker.Interpret("MATCH (h:H) CREATE (h)-[:R]->(h)");
+    this->Fork();
+    auto const out = [&] { return Int("MATCH (:H)-[r:R]->() RETURN count(r)"); };
+    auto const in = [&] { return Int("MATCH (:L)<-[r:R]-() RETURN count(r)"); };
+    ASSERT_EQ(out(), 13);
+
+    this->faker.Interpret("BEGIN");
+    EXPECT_EQ(Int("MATCH (:H)-[r:R]->(l:L) WHERE l.id <= 10 DELETE r RETURN count(r)"), 10);
+    EXPECT_EQ(out(), 3) << "the transaction sees its own deletes";
+    EXPECT_EQ(in(), 2);
+    this->faker.Interpret("ROLLBACK");
+    EXPECT_EQ(out(), 13) << "an aborted delete is restored";
+    EXPECT_EQ(in(), 12);
+
+    this->faker.Interpret("MATCH (:H)-[r:R]->(l:L) WHERE l.id <= 10 DELETE r");
+    EXPECT_EQ(out(), 3);
+    EXPECT_EQ(in(), 2);
+    this->faker.Interpret("MATCH (h:H)-[r:R]->(h) DELETE r");
+    EXPECT_EQ(out(), 2);
+    EXPECT_EQ(Int("MATCH (h:H)<-[r:R]-(h) RETURN count(r)"), 0) << "the loop is gone at both ends";
+
+    this->UseMain();
+    EXPECT_EQ(out(), 13);
+  }
+
+  Overlay OverlayOf(int64_t gid) {
+    auto *const overlay =
+        this->faker.interpreter.current_db_.branch_core()->overlay_index().Find(ms::Gid::FromInt(gid)).overlay;
+    if (overlay == nullptr) return {false, false};
+    return {true, static_cast<memgraph::versioning::BaseVertexOverlay *>(overlay)->claims.load() != nullptr};
   }
 };
 
@@ -212,6 +255,41 @@ TEST_F(VersioningEdgeTest, BranchDeleteWrittenBaseEdgeIsGoneEverywhere) {
 
   UseMain();
   EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN r.w ORDER BY r.w"), (Rows{{1}, {4}, {5}, {6}}));
+}
+
+TEST_F(VersioningEdgeTest, AnOverlayExpandsAsMainUntilABaseEdgeDeleteClaimsIntoIt) {
+  faker.Interpret("CREATE (a:A {id: 1}), (b:B {id: 2}), (c:C {id: 3}), (a)-[:R {w: 1}]->(b), (a)-[:R {w: 2}]->(a)");
+  Fork();
+  auto const a = Int("MATCH (n:A) RETURN id(n)");
+  auto const b = Int("MATCH (n:B) RETURN id(n)");
+  auto const c = Int("MATCH (n:C) RETURN id(n)");
+
+  faker.Interpret("MATCH (n:A) SET n:X, n.p = 1");
+  faker.Interpret("MATCH (n:C) SET n:X");
+  ASSERT_TRUE(OverlayOf(a).exists);
+  EXPECT_FALSE(OverlayOf(a).claimed) << "a label and property write claims no edge";
+  EXPECT_EQ(IntRows(faker, "MATCH (:A)-[r:R]->() RETURN r.w ORDER BY r.w"), (Rows{{1}, {2}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (:B)<-[r:R]-() RETURN r.w"), (Rows{{1}}));
+
+  faker.Interpret("BEGIN");
+  faker.Interpret("MATCH (:A)-[r:R {w: 1}]->() DELETE r");
+  EXPECT_TRUE(OverlayOf(a).claimed);
+  EXPECT_TRUE(OverlayOf(b).claimed);
+  EXPECT_FALSE(OverlayOf(c).claimed) << "an unrelated overlay is untouched";
+  faker.Interpret("ROLLBACK");
+  EXPECT_TRUE(OverlayOf(a).claimed) << "the claims are never cleared";
+  EXPECT_EQ(IntRows(faker, "MATCH (:A)-[r:R]->() RETURN r.w ORDER BY r.w"), (Rows{{1}, {2}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (:B)<-[r:R]-() RETURN r.w"), (Rows{{1}}));
+
+  faker.Interpret("MATCH (:A)-[r:R {w: 2}]->() DELETE r");
+  EXPECT_EQ(IntRows(faker, "MATCH (:A)-[r:R]->() RETURN r.w"), (Rows{{1}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (:A)<-[r:R]-() RETURN count(r)"), (Rows{{0}})) << "the loop is gone at both ends";
+}
+
+TEST_F(VersioningEdgeTest, AHubWithManyDeletedBaseEdgesExpandsWithoutThem) { HubWithManyDeletedBaseEdges(); }
+
+TEST_F(VersioningReferenceEdgeTest, AHubWithManyDeletedBaseEdgesExpandsWithoutThemWithReferenceEdges) {
+  HubWithManyDeletedBaseEdges();
 }
 
 TEST_F(VersioningEdgeTest, BranchEdgeBetweenBaseAndNativeVertices) {
