@@ -1013,8 +1013,9 @@ class SkipList final : detail::SkipListNode_base {
     }
 
     /// Estimates how many items from `first` to `last` (list order; absent = open end) pass `filter`.
-    /// Exact on small lists and on ranges under kSkipListCountSampleRange nodes with under kSkipListCountSampleMatches
-    /// passing; otherwise sampled.
+    /// Exact on small lists, and whenever every layer above 0 holds under kSkipListCountSampleRange range nodes and
+    /// under kSkipListCountSampleMatches passing ones. Otherwise sampled, and a sample resolves no fewer than 2^layer
+    /// passing items.
     template <typename TKey, typename TFilter>
     uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
                                            const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
@@ -1643,7 +1644,7 @@ class SkipList final : detail::SkipListNode_base {
         return std::max<uint64_t>({filtered_above << (layer + 1), filtered << layer, 1});
       }
       if (layer == 0) return filtered;
-      // A range that holds nodes never reads as empty.
+      // A sampled layer cannot tell a few passing items from none, so the floor stands in for "fewer than 2^layer".
       if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
         return std::max<uint64_t>(filtered << layer, 1);
       }
