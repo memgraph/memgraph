@@ -22,6 +22,8 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/bound.hpp"
+#include "utils/skip_list.hpp"
 
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
@@ -635,6 +637,86 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   // Unwind 2: cost += 2 * kUnwind, cardinality = 4
   // Scan: independence result = 1, unwind_factor = 4, per-row = 0.25. cardinality = 4 * 0.25 = 1.
   EXPECT_COST(3 * CostParam::kUnwind + 1 * CostParam::kScanAllByLabelProperties);
+}
+
+// -- Indexes past the exact walk of small ones (500 entries): the count is scaled from a sample --
+
+// A point stays exact and a 1000-entry range lands within 2x.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostTracksLargeIndex) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  AddVertices(2000, 2000, 2000);
+  MakeOp<ScanAllByLabelProperties>(nullptr,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::Equal(Literal(7))});
+  EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+  MakeOp<ScanAllByLabelProperties>(
+      nullptr,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_a}},
+      std::vector{ExpressionRange::Range(std::nullopt,
+                                         std::make_optional(memgraph::utils::MakeBoundExclusive(Literal(1000))))});
+  EXPECT_GE(Cost(), 500 * CostParam::kScanAllByLabelProperties);
+  EXPECT_LE(Cost(), 2000 * CostParam::kScanAllByLabelProperties);
+}
+
+// Each element of a list is counted on its own: `a` holds every value twice, so each element is two rows.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListLargeIndex) {
+  for (int i = 0; i < 2000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 1000)).has_value());
+  }
+  dba->AdvanceCommand();
+  auto const cost_of = [&](std::vector<Expression *> const &elements) {
+    MakeOp<memgraph::query::plan::Unwind>(
+        std::make_shared<Once>(), MakeInUnwindExpression(storage_, elements), NextSymbol());
+    MakeOp<ScanAllByLabelProperties>(
+        last_op_,
+        NextSymbol(),
+        label,
+        std::vector{ms::PropertyPath{prop_a}},
+        std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
+    return Cost();
+  };
+  EXPECT_FLOAT_EQ(cost_of({Literal(5), Literal(6)}), CostParam::kUnwind + 4 * CostParam::kScanAllByLabelProperties);
+  // A Null element matches nothing; the parameter is resolved at plan time.
+  EXPECT_FLOAT_EQ(cost_of({Parameter(5), Literal(ms::ExternalPropertyValue())}),
+                  CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
+}
+
+// Two IN slots of a composite index: c = 0 AND a IN [1, 2] AND b IN [3, 4] holds 4 rows of 2000 (a = i % 40,
+// b = i / 40); the later slot's marginal is spread over the whole index.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  for (int i = 0; i < 2000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 40)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 40)).has_value());
+  }
+  dba->AdvanceCommand();
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindExpression(storage_, {Literal(1), Literal(2)}), NextSymbol());
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindExpression(storage_, {Literal(3), Literal(4)}), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{
+          ExpressionRange::Equal(Literal(0)),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_a"),
+                              storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2)})),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_b"),
+                              storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(3), Literal(4)}))});
+  auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  EXPECT_GE(scan_rows, 2);
+  EXPECT_LE(scan_rows, 8);
 }
 
 #undef TEST_OP
