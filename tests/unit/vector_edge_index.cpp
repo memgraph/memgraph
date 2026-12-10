@@ -46,6 +46,12 @@
 #include "tests/unit/ddl_abort_helpers.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/settings.hpp"
+#ifdef MG_ENTERPRISE
+#include "query/edge_accessor.hpp"
+#include "query/typed_value.hpp"
+#include "versioning/branch_engine.hpp"
+#include "versioning_core_from_fork.hpp"
+#endif
 
 #include "storage/v2/exceptions.hpp"
 // NOLINTNEXTLINE(google-build-using-namespace)
@@ -195,6 +201,50 @@ TEST_F(VectorEdgeIndexTest, ToBoltEdgeOmitsVectorIndexedPropertyWhenFlagOn) {
   EXPECT_FALSE(without_prop->properties.contains(test_property.data()));
   EXPECT_TRUE(without_prop->properties.contains("weight"));
 }
+
+#ifdef MG_ENTERPRISE
+// The edge is untouched on the branch, so reads fall through to main@fork while the index lookup still consults main.
+TEST_F(VectorEdgeIndexTest, ToBoltEdgeBranchArmOmitsVectorIndexedPropertyWhenFlagOn) {
+  const auto settings_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_vector_edge_index_branch_arm_omit";
+  std::filesystem::remove_all(settings_dir);
+  memgraph::utils::Settings settings(settings_dir);
+  memgraph::flags::run_time::Initialize(settings);
+  const auto set_omit = [&](bool enabled) {
+    settings.SetValue("storage.omit_vector_index_properties_on_return", enabled ? "true" : "false");
+  };
+  memgraph::utils::OnScopeExit reset_flag{[&] { set_omit(false); }};
+
+  this->CreateEdgeIndex(2, 10);
+  auto acc = this->storage->Access(memgraph::storage::WRITE);
+  PropertyValue property_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
+  auto [from, to, storage_edge] = this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
+  ASSERT_TRUE(storage_edge.SetProperty(acc->NameToProperty("weight"), PropertyValue(0.5)).has_value());
+  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(this->storage.get());
+  const auto fork_ts = mem_storage->RegisterForkPin();
+  memgraph::utils::OnScopeExit release_pin{[&] { mem_storage->ReleaseForkPin(fork_ts); }};
+  auto branch_core = memgraph::tests::versioning_core::CoreFromFork(*mem_storage, fork_ts);
+  ASSERT_TRUE(branch_core.has_value());
+  auto const branch_ctx = (*branch_core)->Access(memgraph::storage::READ);
+  acc->GetTransaction()->branch_ctx = branch_ctx.get();
+  memgraph::query::EdgeAccessor const query_edge(storage_edge, branch_ctx.get());
+
+  set_omit(false);
+  auto with_prop =
+      memgraph::glue::ToBoltValue(memgraph::query::TypedValue{query_edge}, this->storage.get(), View::NEW, nullptr);
+  ASSERT_TRUE(with_prop.has_value());
+  EXPECT_TRUE(with_prop->ValueEdge().properties.contains(test_property.data()));
+  EXPECT_TRUE(with_prop->ValueEdge().properties.contains("weight"));
+
+  set_omit(true);
+  auto without_prop =
+      memgraph::glue::ToBoltValue(memgraph::query::TypedValue{query_edge}, this->storage.get(), View::NEW, nullptr);
+  ASSERT_TRUE(without_prop.has_value());
+  EXPECT_FALSE(without_prop->ValueEdge().properties.contains(test_property.data()));
+  EXPECT_TRUE(without_prop->ValueEdge().properties.contains("weight"));
+}
+#endif
 
 TEST_F(VectorEdgeIndexTest, SimpleSearchTest) {
   this->CreateEdgeIndex(2, 10);
