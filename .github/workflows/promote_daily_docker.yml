@@ -240,10 +240,9 @@ jobs:
           fi
 
           manifest_args=""
-          [[ "$push_amd" == "true" ]] && manifest_args="$manifest_args --amend $RELEASE_IMAGE_AMD"
-          [[ "$push_arm" == "true" ]] && manifest_args="$manifest_args --amend $RELEASE_IMAGE_ARM"
-          docker manifest create "$RELEASE_IMAGE" $manifest_args
-          docker manifest push "$RELEASE_IMAGE"
+          [[ "$push_amd" == "true" ]] && manifest_args="$manifest_args $RELEASE_IMAGE_AMD"
+          [[ "$push_arm" == "true" ]] && manifest_args="$manifest_args $RELEASE_IMAGE_ARM"
+          docker buildx imagetools create -t "$RELEASE_IMAGE" $manifest_args
           echo "Successfully published $RELEASE_IMAGE to Docker Hub!"
 
       - name: Clean up temporary per-arch tags
@@ -372,10 +371,9 @@ jobs:
           fi
 
           manifest_args=""
-          [[ "$push_amd" == "true" ]] && manifest_args="$manifest_args --amend $RELEASE_IMAGE_AMD"
-          [[ "$push_arm" == "true" ]] && manifest_args="$manifest_args --amend $RELEASE_IMAGE_ARM"
-          docker manifest create "$RELEASE_IMAGE" $manifest_args
-          docker manifest push "$RELEASE_IMAGE"
+          [[ "$push_amd" == "true" ]] && manifest_args="$manifest_args $RELEASE_IMAGE_AMD"
+          [[ "$push_arm" == "true" ]] && manifest_args="$manifest_args $RELEASE_IMAGE_ARM"
+          docker buildx imagetools create -t "$RELEASE_IMAGE" $manifest_args
           echo "Successfully published $RELEASE_IMAGE to Docker Hub!"
 
       - name: Clean up temporary per-arch tags
