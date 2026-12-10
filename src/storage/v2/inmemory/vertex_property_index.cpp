@@ -348,7 +348,6 @@ InMemoryVertexPropertyIndex::Iterable::Iterable(
       lower_bound_(range.lower_),
       upper_bound_(range.upper_),
       value_predicate_(range.GetValuePredicate()),
-      // An empty range has no bounds; reading only those would scan the whole index.
       bounds_valid_(CloseRange(range, lower_bound_, upper_bound_)),
       view_(view),
       storage_(storage),

@@ -195,23 +195,8 @@ constexpr uint64_t kSkipListCountSampleRange = 1024;
 /// A layer walk, layer 0's included, aborts past this many range nodes: twice the stop, as the layer above held fewer.
 constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 
-/// A helper function for determining the skip list layer used for estimating
-/// the number of elements in, e.g. a database index. The lower layer we use,
-/// the better approximation we get (if we use the lowest layer, we get the
-/// exact numbers). However, lower skip list layers contain more elements so we
-/// must iterate through more items to get the estimate.
-///
-/// Our goal is to achieve balance between execution time and approximation
-/// precision. The expected number of elements at the k-th skip list layer is N
-/// * (1/2)^(k-1), where N is the skip-list size. We choose to iterate through
-/// no more than sqrt(N) items for large N when calculating the estimate, so we
-/// need to choose the skip-list layer such that N * (1/2)^(k-1) <= sqrt(N).
-/// That is equivalent to k >= 1 + 1/2 * log2(N), so we choose k to be 1 +
-/// ceil(log2(N) / 2).
-///
-/// For N small enough (arbitrarily chosen to be 500), we will just use the
-/// lowest layer to get the exact numbers. Mostly because this makes writing
-/// tests easier.
+/// The 1-indexed layer holding about sqrt(N) of N elements; layer 1 when N <= 500.
+/// create_chunks_ starts there; estimate_filtered_range_count walks a list of layer 1 exactly.
 constexpr uint8_t SkipListLayerForCountEstimation(const uint64_t N) {
   if (N <= 500) return 1;
   return static_cast<uint8_t>(std::min(1 + (utils::Log2(N) + 1) / 2, utils::kSkipListMaxHeight));

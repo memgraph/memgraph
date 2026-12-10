@@ -24,7 +24,6 @@
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/transaction.hpp"
 #include "storage/v2/vertex.hpp"
-#include "utils/skip_list.hpp"
 #include "utils/spin_lock.hpp"
 #include "utils/synchronized.hpp"
 
@@ -415,6 +414,7 @@ inline bool ValidateBounds(std::optional<utils::Bound<PropertyValue>> &lower_bou
 }
 
 // Closes `range`'s bounds as a single-property scan reads them; false when the scan reads nothing.
+// An INVALID range has no bounds, so a scan of only the bounds would read the whole index.
 inline bool CloseRange(PropertyValueRange const &range, std::optional<utils::Bound<PropertyValue>> &lower,
                        std::optional<utils::Bound<PropertyValue>> &upper) {
   return range.type_ != PropertyRangeType::INVALID && ValidateBounds(lower, upper, /*allow_whole_type_span=*/true);
@@ -422,7 +422,7 @@ inline bool CloseRange(PropertyValueRange const &range, std::optional<utils::Bou
 
 // The count of a single-property index's entries in `range`, closed as the scan closes it.
 template <typename SkipListAccessor>
-uint64_t EstimateRangeCount(SkipListAccessor &acc, PropertyValueRange const &range) {
+uint64_t EstimateRangeCount(SkipListAccessor const &acc, PropertyValueRange const &range) {
   // IS NOT NULL, or a list bound: the scan reads the whole index, and its size is exact.
   if (range.type_ != PropertyRangeType::INVALID && !range.lower_ && !range.upper_) return acc.size();
   auto lower = range.lower_;
