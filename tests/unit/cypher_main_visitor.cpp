@@ -419,6 +419,11 @@ std::string ThrownOnStackOf(size_t stack_bytes, std::function<void()> work) {
 constexpr size_t kAmpleStack = 64UL * 1024UL * 1024UL;
 constexpr size_t kTightStack = 512UL * 1024UL;
 
+/// What a thread serving a client is given, so that a depth chosen against a running server means
+/// the same thing here. Where a bound falls moves with the stack, so a test naming a depth has to
+/// name the stack it was measured on.
+constexpr size_t kTypicalStack = 8UL * 1024UL * 1024UL;
+
 std::string NestedParens(size_t depth) {
   return "RETURN " + std::string(depth, '(') + "1" + std::string(depth, ')') + " AS v";
 }
@@ -469,7 +474,7 @@ TEST(CypherMainVisitorStack, NestingOfClausesIsBoundedToo) {
   // A nested subquery is a clause rather than an expression, so it recurses through the clause
   // visitors without passing the expression chain. The parser takes this nesting, which leaves the
   // walk that builds the AST to refuse it.
-  auto const query = NestedCallSubquery(10000);
+  auto const query = NestedCallSubquery(100000);
 
   EXPECT_THAT(ThrownOnStackOf(kAmpleStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
 }
@@ -482,6 +487,68 @@ TEST(CypherMainVisitorStack, NestingThatCostsNoBracketsIsBoundedToo) {
 
   EXPECT_THAT(ThrownOnStackOf(kTightStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
   EXPECT_EQ(ThrownOnStackOf(kAmpleStack, [&] { ParseAndBuild(query); }), "");
+}
+
+TEST(CypherMainVisitorStack, AnUnaliasedReturnItemIsNamedWithoutRecursion) {
+  // An unaliased item is named after the text it was written as. Asking the parse tree for that
+  // text used to walk it one frame per level, below every check, so a query the walk above accepted
+  // exhausted the stack while naming the column. The names are what prove the text is still read
+  // the same way, and the nesting is what reaches the old crash.
+  EXPECT_EQ(ThrownOnStackOf(kAmpleStack,
+                            [&] {
+                              auto const query = "RETURN " + std::string(1500, '(') + "1" + std::string(1500, ')');
+                              ParseAndBuild(query);
+                            }),
+            "");
+
+  ::frontend::opencypher::Parser parser("RETURN (( 1 + 2 )), -3 AS x, 4");
+  AstStorage storage;
+  Parameters parameters;
+  ParsingContext context;
+  CypherMainVisitor visitor(context, &storage, &parameters);
+  visitor.visit(parser.tree());
+  auto *query = memgraph::utils::Downcast<CypherQuery>(visitor.query());
+  ASSERT_TRUE(query);
+  auto *ret = memgraph::utils::Downcast<Return>(query->single_query_->clauses_.back());
+  ASSERT_TRUE(ret);
+  ASSERT_EQ(ret->body_.named_expressions.size(), 3U);
+  EXPECT_EQ(ret->body_.named_expressions[0]->name_, "((1+2))");
+  EXPECT_EQ(ret->body_.named_expressions[1]->name_, "x");
+  EXPECT_EQ(ret->body_.named_expressions[2]->name_, "4");
+}
+
+TEST(CypherMainVisitorStack, LabelNegationIsBounded) {
+  // A label expression reaches its own walk through a node pattern, so neither the expression chain
+  // nor the clause walk passes through it. Each negation is one level there and few in the parse
+  // tree, so the parser hands it on long after a count of brackets would have stopped.
+  auto const query = "MATCH (n:" + std::string(80000, '!') + "A) RETURN n";
+
+  EXPECT_THAT(ThrownOnStackOf(kTypicalStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+}
+
+TEST(CypherMainVisitorStack, PredictingAnAlternativeHasRoomToWalkTheRulesBelowIt) {
+  // Deciding which alternative a rule takes can walk every rule context already on the stack, which
+  // happens inside the parser runtime where no check of ours sits. The reserve a parse keeps is a
+  // share of its stack so that this walk fits in what is left; a fixed reserve left a band that
+  // parsed far enough to predict and then ran out while predicting.
+  //
+  // The variable-length pattern is what makes the first parsing pass give up and the second, which
+  // is the one that predicts with the full context, run at all.
+  auto const query = "MATCH (x)-[*{p: 1}]->(m) RETURN " + std::string(5000, '(') + "CASE WHEN x:A THEN 1 ELSE 0 END" +
+                     std::string(5000, ')') + " AS v";
+
+  EXPECT_THAT(ThrownOnStackOf(kTypicalStack, [&] { ParseAndBuild(query); }), ::testing::HasSubstr("nested too deeply"));
+}
+
+TEST(CypherMainVisitorStack, TheWalkThatBuildsRefusesWhatTheParserAccepted) {
+  // Two stops answer for nesting, and which one answers depends on the depth: the parser refuses
+  // what it cannot parse, and the walk that builds the AST refuses what parsed but cannot be
+  // walked. Without a depth in the second band the walk's stop is never the one that fires, and
+  // removing it would leave every test here still passing.
+  auto const shallow_enough_to_parse = "RETURN " + std::string(2500, '(') + "1" + std::string(2500, ')') + " AS v";
+
+  EXPECT_THAT(ThrownOnStackOf(kTypicalStack, [&] { ParseAndBuild(shallow_enough_to_parse); }),
+              ::testing::HasSubstr("nested too deeply to build"));
 }
 
 TEST_P(CypherMainVisitorTest, NestingTooDeep) {

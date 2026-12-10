@@ -35,10 +35,23 @@ class BoundedMemgraphCypher : public antlropencypher::MemgraphCypher {
   using antlropencypher::MemgraphCypher::MemgraphCypher;
 
   void enterRule(antlr4::ParserRuleContext *localctx, size_t state, size_t ruleIndex) override {
-    if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    RefuseWithoutRoom();
+    antlropencypher::MemgraphCypher::enterRule(localctx, state, ruleIndex);
+  }
+
+  /// A left-recursive rule enters through here rather than through `enterRule`, so the two together
+  /// are what every rule passes.
+  void enterRecursionRule(antlr4::ParserRuleContext *localctx, size_t state, size_t ruleIndex,
+                          int precedence) override {
+    RefuseWithoutRoom();
+    antlropencypher::MemgraphCypher::enterRecursionRule(localctx, state, ruleIndex, precedence);
+  }
+
+ private:
+  static void RefuseWithoutRoom() {
+    if (utils::StackHeadroomBelow(utils::ParsingStackReserve())) {
       throw NestingTooDeepException("Query is nested too deeply to parse.");
     }
-    antlropencypher::MemgraphCypher::enterRule(localctx, state, ruleIndex);
   }
 };
 

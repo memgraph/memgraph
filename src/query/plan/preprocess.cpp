@@ -32,6 +32,7 @@
 #include "query/plan/rewrite/range.hpp"
 #include "utils/bound.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/typeinfo.hpp"
 
 using namespace std::string_view_literals;
@@ -1325,6 +1326,11 @@ namespace {
 // Note: Pattern comprehensions are now collected via SubqueryMatchingCollector
 void CollectForeachMergeMatchings(Foreach &foreach, SingleQueryPart &query_part, AstStorage &storage,
                                   SymbolTable &symbol_table) {
+  // One FOREACH inside another descends here, and this runs before the plan exists, so the stop in
+  // the rewriter is not yet in play.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to plan.");
+  }
   for (auto *clause : foreach.clauses_) {
     if (auto *merge = utils::Downcast<Merge>(clause)) {
       query_part.merge_matching.emplace_back(Matching{});

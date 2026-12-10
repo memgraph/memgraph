@@ -34,6 +34,7 @@
 
 #include "frontend/ast/ast.hpp"
 #include "frontend/ast/ast_storage.hpp"
+#include "query/exceptions.hpp"
 #include "query/plan/cost_constants.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
@@ -43,6 +44,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_properties_indices_info.hpp"
 #include "storage/v2/indices/label_property_index_stats.hpp"
+#include "utils/stack_headroom.hpp"
 
 import memgraph.utils.fnv;
 
@@ -1012,6 +1014,12 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Every branch gets a fresh rewriter, so what this one inherited has to be handed down explicitly or
   // a Union/Merge/Optional branch inside a subquery would lose the enclosing scope again.
   void RewriteBranch(std::shared_ptr<LogicalOperator> *branch, std::unordered_set<Symbol> inherited = {}) {
+    // An operator holding a branch is rewritten by descending into it, so a plan nested as deeply
+    // as the client wrote it is walked that deeply here. A FOREACH inside a FOREACH is the cheapest
+    // way to reach this, costing no brackets for the frontend's stops to measure.
+    if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+      throw NestingTooDeepException("Query is nested too deeply to plan.");
+    }
     inherited.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
     IndexLookupRewriter<TDbAccessor> rewriter(
         symbol_table_, ast_storage_, db_, index_hints_, parameters_, false, std::move(inherited));
