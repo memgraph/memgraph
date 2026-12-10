@@ -23,10 +23,10 @@ namespace memgraph::query {
 
 namespace {
 
-// UTF matches code points, as Neo4j does. The ALT_BSUX and ALLOW_EMPTY_CLASS options keep
-// ECMAScript's `\uHHHH`, `[]` and `[^]` working. A match covers the whole subject.
+// UTF matches code points, as Neo4j does. ALLOW_EMPTY_CLASS keeps ECMAScript's `[]` and `[^]`
+// working. A match covers the whole subject.
 constexpr uint32_t kOptions =
-    PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALT_BSUX | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
+    PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
 
 // `.` excludes `\r` as well as `\n`, as ECMAScript's does, and `(?m)` anchors treat `\r` and `\r\n`
 // as line ends, as Java's do. Compiling only reads the context, so threads share it.

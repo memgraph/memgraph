@@ -31,10 +31,10 @@ using memgraph::query::Regex;
 namespace {
 
 constexpr std::array kPatterns{
-    "abc",      "a.c",     "a.b",  "a*",     "a+b?",     "a{2,3}",  "a{2,}",   "[a-c]+",    "[^a-c]+",
-    "(ab|cd)+", "(?:ab)+", "a*?b", "(a)\\1", "(a)|b\\1", "a(?=b)b", "a(?!c)b", "^abc$",     ".*\\bfoo\\b.*",
-    "\\d+",     "\\D+",    "\\w+", "\\W+",   "\\s+",     "\\S+",    "\\x41",   "\\u0041",   "[]",
-    "[^]*",     "\\.",     "a|",   "()",     "\\t",      ".",       "..",      "[\\s\\S]+",
+    "abc",      "a.c",     "a.b",  "a*",     "a+b?",     "a{2,3}",  "a{2,}",     "[a-c]+", "[^a-c]+",
+    "(ab|cd)+", "(?:ab)+", "a*?b", "(a)\\1", "(a)|b\\1", "a(?=b)b", "a(?!c)b",   "^abc$",  ".*\\bfoo\\b.*",
+    "\\d+",     "\\D+",    "\\w+", "\\W+",   "\\s+",     "\\S+",    "\\x41",     "[]",     "[^]*",
+    "\\.",      "a|",      "()",   "\\t",    ".",        "..",      "[\\s\\S]+",
 };
 
 constexpr std::array kSubjects{
@@ -101,6 +101,23 @@ TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
     EXPECT_EQ(std::regex_match(std::string{subject}, std::regex{std::string{pattern}}), ecma) << pattern;
     EXPECT_EQ(Regex(pattern, Regex::Reuse::kOnce).Matches(subject), pcre2) << pattern;
   }
+}
+
+// ECMAScript `std::regex` reads these escapes as the letter itself. PCRE2 rejects them, as Java
+// rejects an escaped letter with no meaning.
+TEST(QueryRegex, RejectsEscapedLettersEcmaScriptReadsLiterally) {
+  for (std::string_view const pattern : {"\\F", "\\I", "\\J", "\\L", "\\M", "\\O", "\\P", "\\T", "\\U", "\\Y",
+                                         "\\g", "\\i", "\\j", "\\k", "\\l", "\\m", "\\o", "\\p", "\\q", "\\y"}) {
+    EXPECT_TRUE(std::regex_match(std::string{pattern.substr(1)}, std::regex{std::string{pattern}})) << pattern;
+    EXPECT_THROW(Regex(pattern, Regex::Reuse::kOnce), QueryRuntimeException) << pattern;
+  }
+  EXPECT_TRUE(std::regex_match("A", std::regex{"\\u0041"}));
+  EXPECT_THROW(Regex("\\u0041", Regex::Reuse::kOnce), QueryRuntimeException);
+}
+
+TEST(QueryRegex, MatchesBracedHexEscape) {
+  EXPECT_EQ(Regex("\\x{41}", Regex::Reuse::kOnce).Matches("A"), true);
+  EXPECT_EQ(Regex("\\x{1F600}", Regex::Reuse::kOnce).Matches("\xf0\x9f\x98\x80"), true);
 }
 
 TEST(QueryRegex, MultilineAnchorsTreatCrLfAsALineEnd) {
