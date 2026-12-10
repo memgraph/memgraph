@@ -32,6 +32,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_property_index.hpp"
 #include "storage/v2/indices/ordered_property_paths.hpp"
+#include "storage/v2/property_value.hpp"
 #include "utils/algorithm.hpp"
 #include "utils/bound.hpp"
 #include "utils/logging.hpp"
@@ -103,6 +104,10 @@ struct ExpressionRange {
   ExpressionRange(Type type, std::optional<utils::Bound<Expression *>> lower,
                   std::optional<utils::Bound<Expression *>> upper);
 };
+
+/// The value of a literal or a parameter; nullopt for any other expression, whose value is unknown at plan time.
+std::optional<storage::ExternalPropertyValue> ConstExternalPropertyValue(const Expression *expression,
+                                                                         Parameters const &parameters);
 
 /// Base class for iteration cursors of @c LogicalOperator classes.
 ///

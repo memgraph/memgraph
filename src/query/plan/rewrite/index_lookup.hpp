@@ -80,6 +80,19 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
   return sum;
 }
 
+// Sums `count` over the IN-list's elements resolved as equalities; nullopt when one is unknown at plan time.
+template <typename TCount>
+auto SumInListCounts(ListLiteral const &list, Parameters const &parameters, storage::NameIdMapper *mapper,
+                     TCount const &count) -> std::optional<double> {
+  double sum = 0.0;
+  for (auto *elem : list.elements_) {
+    auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
+    if (!resolved) return std::nullopt;
+    sum += static_cast<double>(count(*resolved));
+  }
+  return sum;
+}
+
 /// Holds a given query's index hints after sorting them by type
 struct IndexHints {
   IndexHints() = default;
@@ -1637,13 +1650,11 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         return static_cast<double>(db_->VerticesCount(scan_op->property_, *pvr));
       }
       if (auto *list = scan_op->expression_range_.membership_list_) {
-        double sum = 0.0;
-        for (auto *elem : list->elements_) {
-          auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters_, mapper);
-          if (!resolved) return static_cast<double>(db_->VerticesCount(scan_op->property_));
-          sum += static_cast<double>(db_->VerticesCount(scan_op->property_, *resolved));
-        }
-        return sum;
+        auto const count = [&](storage::PropertyValueRange const &range) {
+          return db_->VerticesCount(scan_op->property_, range);
+        };
+        return SumInListCounts(*list, parameters_, mapper, count)
+            .value_or(static_cast<double>(db_->VerticesCount(scan_op->property_)));
       }
       return static_cast<double>(db_->VerticesCount(scan_op->property_));
     }

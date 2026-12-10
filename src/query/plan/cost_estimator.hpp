@@ -566,17 +566,6 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
   }
 
-  // If the expression is a constant property value, it is returned. Otherwise,
-  // return nullopt.
-  std::optional<storage::ExternalPropertyValue> ConstPropertyValue(const Expression *expression) {
-    if (auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) {
-      return literal->value_;
-    } else if (auto *param_lookup = utils::Downcast<const ParameterLookup>(expression)) {
-      return parameters.AtTokenPosition(param_lookup->token_position_);
-    }
-    return std::nullopt;
-  }
-
   bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.name()); }
 
   // The cardinality of a single-property index scan. The three such indexes differ only in how they read their
@@ -595,29 +584,23 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         return static_cast<double>(size());
       case Type::IN:
         if (auto *list = range.membership_list_) {
-          double sum = 0.0;
-          for (auto *elem : list->elements_) {
-            auto const element_count = resolved_count(ExpressionRange::Equal(elem));
-            if (!element_count) return static_cast<double>(size()) * CardParam::kFilter;
-            sum += *element_count;
-          }
+          auto const sum = SumInListCounts(*list, parameters, mapper, count);
+          if (!sum) return static_cast<double>(size()) * CardParam::kFilter;
           auto const n = static_cast<double>(list->elements_.size());
-          return n > 0 ? sum / n : sum;
+          return n > 0 ? *sum / n : *sum;
         }
         [[fallthrough]];
       case Type::EQUAL:
       case Type::STARTS_WITH:
-        return resolved_count(range).value_or(static_cast<double>(size()) * CardParam::kFilter);
       case Type::REGEX_MATCH:
       case Type::CONTAINS:
       case Type::ENDS_WITH:
-        // The search term is not a bound: the scan reads the string band, which the resolved range describes.
-        return resolved_count(range).value_or(static_cast<double>(size()));
+        return resolved_count(range).value_or(static_cast<double>(size()) * CardParam::kFilter);
       case Type::RANGE: {
         if (auto const range_count = resolved_count(range)) return *range_count;
         // A bound unknown at plan time: count the known one alone, scaled by the filter selectivity.
         auto const known = [&](auto const &bound) -> std::optional<utils::Bound<Expression *>> {
-          if (bound && ConstPropertyValue(bound->value())) return bound;
+          if (bound && ConstExternalPropertyValue(bound->value(), parameters)) return bound;
           return std::nullopt;
         };
         auto const known_part = ExpressionRange::Range(known(range.lower_), known(range.upper_));

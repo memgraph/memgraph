@@ -18,8 +18,7 @@
 #include "query/db_accessor.hpp"
 #include "storage/v2/enum_store.hpp"
 #include "storage/v2/id_types.hpp"
-#include "storage/v2/property_value.hpp"
-#include "utils/bound.hpp"
+#include "storage/v2/indices/label_property_index.hpp"
 import memgraph.utils.fnv;
 
 namespace memgraph::query::plan {
