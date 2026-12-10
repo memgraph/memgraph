@@ -28,6 +28,7 @@
 
 #include <cmath>
 #include <compare>
+#include <cstdint>
 #include <optional>
 
 #include "query/relations/payload_order.hpp"
@@ -113,6 +114,21 @@ inline bool ValidFor(const TypedValue &value) {
  * fails, while the index still places it somewhere.
  */
 inline bool AnIndexCanFence(const TypedValue &bound) { return ValidFor(bound) && !bound.IsList(); }
+
+/// What an index range bounded by these values reads in place of the comparison filter.
+enum class RangeBoundFit : uint8_t {
+  kNone,        ///< A bound no comparison can place: the filter keeps no row.
+  kWholeIndex,  ///< A bound no range can fence: every entry is read and compared.
+  kFenced,      ///< The bounds fence exactly the rows the filter keeps.
+};
+
+/// The fit of a range's bounds, an absent bound being no constraint.
+inline RangeBoundFit FitOf(const std::optional<TypedValue> &lower, const std::optional<TypedValue> &upper) {
+  auto const both = [&](auto const &holds) { return (!lower || holds(*lower)) && (!upper || holds(*upper)); };
+  if (!both([](const TypedValue &value) { return ValidFor(value); })) return RangeBoundFit::kNone;
+  if (!both([](const TypedValue &value) { return AnIndexCanFence(value); })) return RangeBoundFit::kWholeIndex;
+  return RangeBoundFit::kFenced;
+}
 
 /// The same question where the type is already known at compile time.
 template <TypedValue::Type T>

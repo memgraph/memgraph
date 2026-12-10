@@ -124,6 +124,13 @@ class VertexCountCache {
     return bounds_edge_count.at(bounds);
   }
 
+  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                     storage::PropertyValueRange const &range) {
+    auto &range_count = edge_type_property_range_count_[std::make_pair(edge_type, property)];
+    if (auto it = range_count.find(range); it != range_count.end()) return it->second;
+    return range_count.emplace(range, db_->EdgesCount(edge_type, property, range)).first->second;
+  }
+
   int64_t EdgesCount(storage::PropertyId property) {
     if (!edge_property_edge_count_.contains(property)) edge_property_edge_count_[property] = db_->EdgesCount(property);
     return edge_property_edge_count_.at(property);
@@ -141,6 +148,12 @@ class VertexCountCache {
     BoundsKey bounds = std::make_pair(lower, upper);
     if (!bounds_edge_count.contains(bounds)) bounds_edge_count[bounds] = db_->EdgesCount(property, lower, upper);
     return bounds_edge_count.at(bounds);
+  }
+
+  int64_t EdgesCount(storage::PropertyId property, storage::PropertyValueRange const &range) {
+    auto &range_count = edge_property_range_count_[property];
+    if (auto it = range_count.find(range); it != range_count.end()) return it->second;
+    return range_count.emplace(range, db_->EdgesCount(property, range)).first->second;
   }
 
   bool LabelIndexReady(storage::LabelId label) { return db_->LabelIndexReady(label); }
@@ -182,6 +195,12 @@ class VertexCountCache {
     BoundsKey bounds = std::make_pair(lower, upper);
     if (!bounds_count.contains(bounds)) bounds_count[bounds] = db_->VerticesCount(property, lower, upper);
     return bounds_count.at(bounds);
+  }
+
+  int64_t VerticesCount(storage::PropertyId property, storage::PropertyValueRange const &range) {
+    auto &range_count = vertex_property_range_count_[property];
+    if (auto it = range_count.find(range); it != range_count.end()) return it->second;
+    return range_count.emplace(range, db_->VerticesCount(property, range)).first->second;
   }
 
   bool PointIndexExists(storage::LabelId label, storage::PropertyId prop) const {
@@ -304,6 +323,14 @@ class VertexCountCache {
       property_bounds_edge_count_;
   std::unordered_map<storage::PropertyId, std::unordered_map<BoundsKey, int64_t, BoundsHash>>
       global_property_bounds_edge_count_;
+  // Keyed by the whole range: its type and its bound types, not only the bound values.
+  std::unordered_map<storage::PropertyId, std::unordered_map<storage::PropertyValueRange, int64_t>>
+      vertex_property_range_count_;
+  std::unordered_map<EdgeTypePropertyKey, std::unordered_map<storage::PropertyValueRange, int64_t>,
+                     EdgeTypePropertyHash>
+      edge_type_property_range_count_;
+  std::unordered_map<storage::PropertyId, std::unordered_map<storage::PropertyValueRange, int64_t>>
+      edge_property_range_count_;
 };
 
 }  // namespace memgraph::query::plan

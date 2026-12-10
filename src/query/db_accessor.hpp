@@ -825,6 +825,10 @@ class DbAccessor final {
     return accessor_->ApproximateVertexCount(property, lower, upper);
   }
 
+  int64_t VerticesCount(storage::PropertyId property, storage::PropertyValueRange const &range) const {
+    return accessor_->ApproximateVertexCount(property, range);
+  }
+
   std::optional<uint64_t> VerticesPointCount(storage::LabelId label, storage::PropertyId property) const {
     return accessor_->ApproximateVerticesPointCount(label, property);
   }
@@ -860,6 +864,11 @@ class DbAccessor final {
     return accessor_->ApproximateEdgeCount(edge_type, property, lower, upper);
   }
 
+  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                     storage::PropertyValueRange const &range) const {
+    return accessor_->ApproximateEdgeCount(edge_type, property, range);
+  }
+
   int64_t EdgesCount(storage::PropertyId property) const { return accessor_->ApproximateEdgeCount(property); }
 
   int64_t EdgesCount(storage::PropertyId property, const storage::PropertyValue &value) const {
@@ -869,6 +878,10 @@ class DbAccessor final {
   int64_t EdgesCount(storage::PropertyId property, const std::optional<utils::Bound<storage::PropertyValue>> &lower,
                      const std::optional<utils::Bound<storage::PropertyValue>> &upper) const {
     return accessor_->ApproximateEdgeCount(property, lower, upper);
+  }
+
+  int64_t EdgesCount(storage::PropertyId property, storage::PropertyValueRange const &range) const {
+    return accessor_->ApproximateEdgeCount(property, range);
   }
 
   storage::IndicesInfo ListAllIndices() const { return accessor_->ListAllIndices(); }

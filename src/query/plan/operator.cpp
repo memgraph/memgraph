@@ -291,28 +291,26 @@ auto ExpressionRange::Evaluate(ExpressionEvaluator &evaluator) const -> storage:
       auto const lower_value = evaluated(lower_);
       auto const upper_value = evaluated(upper_);
 
-      // A bound comparability cannot place leaves every ordered comparison answering the same way
-      // for every row, so the filter this scan stands in for keeps none of them. The stored order
-      // places such a value all the same, by where its type sits or by where a NaN is put, and a
-      // band drawn around it would hand back rows no filter would pass.
-      auto const placed = [](auto const &value) { return !value || relations::comparability::ValidFor(*value); };
-      if (!placed(lower_value) || !placed(upper_value)) {
-        return storage::PropertyValueRange::Empty();
-      }
-
-      // A list bound: no index range matches the filter, so scan every row with
-      // the property and evaluate the comparison per row. Same work as the filter.
-      auto const fenceable = [](auto const &value) {
-        return !value || relations::comparability::AnIndexCanFence(*value);
-      };
-      if (!fenceable(lower_value) || !fenceable(upper_value)) {
-        auto unfenced = storage::PropertyValueRange::IsNotNull();
-        unfenced.SetValuePredicate(MakeComparisonPredicate(lower_value,
-                                                           lower_ ? std::optional{lower_->type()} : std::nullopt,
-                                                           upper_value,
-                                                           upper_ ? std::optional{upper_->type()} : std::nullopt,
-                                                           evaluator.GetNameIdMapper()));
-        return unfenced;
+      switch (relations::comparability::FitOf(lower_value, upper_value)) {
+        // A bound comparability cannot place leaves every ordered comparison answering the same way
+        // for every row, so the filter this scan stands in for keeps none of them. The stored order
+        // places such a value all the same, by where its type sits or by where a NaN is put, and a
+        // band drawn around it would hand back rows no filter would pass.
+        case relations::comparability::RangeBoundFit::kNone:
+          return storage::PropertyValueRange::Empty();
+        // A list bound: no index range matches the filter, so scan every row with
+        // the property and evaluate the comparison per row. Same work as the filter.
+        case relations::comparability::RangeBoundFit::kWholeIndex: {
+          auto unfenced = storage::PropertyValueRange::IsNotNull();
+          unfenced.SetValuePredicate(MakeComparisonPredicate(lower_value,
+                                                             lower_ ? std::optional{lower_->type()} : std::nullopt,
+                                                             upper_value,
+                                                             upper_ ? std::optional{upper_->type()} : std::nullopt,
+                                                             evaluator.GetNameIdMapper()));
+          return unfenced;
+        }
+        case relations::comparability::RangeBoundFit::kFenced:
+          break;
       }
 
       auto const to_bound = [&](std::optional<TypedValue> const &value,
