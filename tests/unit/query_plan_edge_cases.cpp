@@ -921,6 +921,31 @@ TYPED_TEST(QueryExecution, ALabelTestIsNoProofThatTheRecordIsRead) {
   EXPECT_EQ(answer(true), without_a_pass) << "a pass read a record the query never touched";
 }
 
+// Reading ahead must not reach a record the query itself never reads. Where every property a
+// predicate names sits behind a short circuit, the rows the first test decides read none of them,
+// so nothing says the record is touched and no pass may be planned. On a record this query has
+// already deleted, a pass would refuse where the query answers.
+TYPED_TEST(QueryExecution, NoPassReadsARecordOnlyAShortCircuitedPropertyWouldTouch) {
+  auto answer = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    this->Execute("MATCH (n) DETACH DELETE n");
+    this->Execute("CREATE (:L {a: 1, b: 2})");
+    // A plan is held under the query's text, so without this the second arm runs the first's plan.
+    this->db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    try {
+      return QueryExecutionFixture<TypeParam>::Spell(
+          this->Execute("MATCH (n:L) DETACH DELETE n RETURN true OR n.a AS x, true OR n.b AS y"));
+    } catch (const std::exception &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  auto const with_a_pass = answer(true);
+  auto const without_one = answer(false);
+  EXPECT_NE(with_a_pass, std::string{"refused"}) << "a pass reached a record the query never read";
+  EXPECT_EQ(with_a_pass, without_one) << "the pass changed what the query answered";
+}
+
 TYPED_TEST(QueryExecution, PrefetchPropertiesReachesTheRealPlan) {
   // Guards the results tests above from passing because the rewrite never fired.
   // The two runs must not share a plan cache entry, so they differ in the returned column names.
