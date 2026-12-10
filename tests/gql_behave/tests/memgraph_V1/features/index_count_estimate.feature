@@ -63,3 +63,24 @@ Feature: Index count estimate
             | ' * Unwind'                                |
             | ' * ScanAllByLabelProperties (a :A {id})'  |
             | ' * Once'                                  |
+
+    # `b.x >= 0` holds all 3000 entries, past the sample stop: the IN list is one sampled walk of that range.
+    Scenario: A shortest path to an endpoint in an IN list after a range slot searches from both ends
+        Given having executed:
+            """
+            UNWIND range(0, 2999) AS i CREATE (:U {x: i % 30, y: i})
+            """
+        And with new index :U(x, y)
+        When executing query:
+            """
+            EXPLAIN MATCH p = (a:A {id: 1})-[*BFS]->(b:U) WHERE b.x >= 0 AND b.y IN [5, 6] RETURN size(p)
+            """
+        Then the result should be:
+            | QUERY PLAN                                 |
+            | ' * Produce {size(p)}'                     |
+            | ' * ConstructNamedPath'                    |
+            | ' * STShortestPath (a)-[anon1]->(b)'       |
+            | ' * ScanAllByLabelProperties (b :U {x, y})' |
+            | ' * Unwind'                                |
+            | ' * ScanAllByLabelProperties (a :A {id})'  |
+            | ' * Once'                                  |

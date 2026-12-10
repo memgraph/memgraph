@@ -1309,6 +1309,14 @@ uint64_t EstimateCountWithinBounds(TIndex &index, std::span<PropertyValueRange c
   };
   return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
 }
+
+// Each range is one inclusive value, so the entries the ranges select form one contiguous run.
+bool AreAllPoints(std::span<PropertyValueRange const> ranges) {
+  return std::ranges::all_of(ranges, [](PropertyValueRange const &range) {
+    return range.type_ == PropertyRangeType::BOUNDED && range.lower_ && range.upper_ && range.lower_->IsInclusive() &&
+           range.upper_->IsInclusive() && range.lower_->value() == range.upper_->value();
+  });
+}
 }  // namespace
 
 uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
@@ -1326,14 +1334,22 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     std::span<PropertyValue const> in_values) const {
   if (in_values.empty()) return 0;
   std::vector<PropertyValueRange> ranges(bounds.begin(), bounds.end());
+  bool const is_point_prefix = AreAllPoints(bounds.first(in_slot));
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
-    uint64_t sum = 0;
-    for (auto const &value : in_values) {
-      auto const point = utils::MakeBoundInclusive(value);
-      ranges[in_slot] = PropertyValueRange::Bounded(point, point);
-      sum += EstimateCountWithinBounds(index, ranges, [](auto const & /*values*/) { return true; });
+    // Under a point on every earlier slot each value is its own contiguous run: count each, exact for a short run.
+    if (is_point_prefix) {
+      uint64_t sum = 0;
+      for (auto const &value : in_values) {
+        auto const point = utils::MakeBoundInclusive(value);
+        ranges[in_slot] = PropertyValueRange::Bounded(point, point);
+        sum += EstimateCountWithinBounds(index, ranges, [](auto const & /*values*/) { return true; });
+      }
+      return sum;
     }
-    return sum;
+    // Otherwise every value lies in the same range of the earlier slots: walk it once and test membership.
+    ranges[in_slot] = PropertyValueRange::IsNotNull();
+    return EstimateCountWithinBounds(
+        index, ranges, [&](auto const &values) { return std::ranges::binary_search(in_values, values[in_slot]); });
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));
