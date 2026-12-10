@@ -1998,29 +1998,41 @@ TEST_F(StorageV2GcMetricsTest, ForkPin_OldestActiveSkipsForkId) {
   EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
 }
 
+namespace {
 // Only unlinking waits for the pin. Deltas committed below it are freed while it is live (no transaction is active);
 // a commit above it stays retained until release.
-TEST_F(StorageV2GcMetricsTest, ForkPin_GarbageBelowPinFreedWhilePinned) {
-  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
-  auto older = storage->Access(memgraph::storage::READ);
+void ExpectGarbageBelowPinFreedWhilePinned(memgraph::storage::InMemoryStorage &mem_storage,
+                                           memgraph::metrics::DatabaseMetricHandles &handles) {
+  auto older = mem_storage.Access(memgraph::storage::READ);
   const auto commit_vertex = [&] {
-    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto acc = mem_storage.Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   };
   commit_vertex();
-  ASSERT_LT(0, handles().unreleased_delta_objects.Value()) << "the open reader must keep the committed deltas";
+  ASSERT_LT(0, handles.unreleased_delta_objects.Value()) << "the open reader must keep the committed deltas";
   older.reset();
-  const uint64_t fork_ts = mem_storage->RegisterForkPin();
-  RunGc(*storage);
-  EXPECT_EQ(0, handles().unreleased_delta_objects.Value()) << "garbage below the pin must be freed while pinned";
+  const uint64_t fork_ts = mem_storage.RegisterForkPin();
+  RunGc(mem_storage);
+  EXPECT_EQ(0, handles.unreleased_delta_objects.Value()) << "garbage below the pin must be freed while pinned";
 
   commit_vertex();
-  RunGc(*storage);
-  EXPECT_LT(0, handles().unreleased_delta_objects.Value()) << "a commit above the pin must stay retained";
-  mem_storage->ReleaseForkPin(fork_ts);
-  RunGc(*storage);
-  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+  RunGc(mem_storage);
+  EXPECT_LT(0, handles.unreleased_delta_objects.Value()) << "a commit above the pin must stay retained";
+  mem_storage.ReleaseForkPin(fork_ts);
+  RunGc(mem_storage);
+  EXPECT_EQ(0, handles.unreleased_delta_objects.Value());
+}
+}  // namespace
+
+TEST_F(StorageV2GcMetricsTest, ForkPin_GarbageBelowPinFreedWhilePinned) {
+  ExpectGarbageBelowPinFreedWhilePinned(*static_cast<memgraph::storage::InMemoryStorage *>(storage.get()), handles());
+}
+
+// Under narrowing the pin is watermark + 1, still below the GC mark timestamp.
+TEST_F(StorageV2GcMetricsTest, ForkPin_GarbageBelowPinFreedWhilePinned_Narrowing) {
+  InitStorage(std::chrono::seconds(3600), /*commit_lock_narrowing=*/true);
+  ExpectGarbageBelowPinFreedWhilePinned(*static_cast<memgraph::storage::InMemoryStorage *>(storage.get()), handles());
 }
 
 // Releasing the older of two pins frees the history only it needed, while the newer pin is still live.
