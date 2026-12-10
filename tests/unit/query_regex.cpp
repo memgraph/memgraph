@@ -103,6 +103,12 @@ TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
   }
 }
 
+TEST(QueryRegex, MatchesPastTheJitStack) {
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    EXPECT_EQ(Regex("(a|b)*", reuse).Matches(std::string(10'000, 'a')), true);
+  }
+}
+
 TEST(QueryRegex, InvalidUtf8SubjectDoesNotMatch) {
   for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
     EXPECT_EQ(Regex(".*", reuse).Matches("a\xff"), false);

@@ -49,8 +49,18 @@ Regex::Regex(std::string_view pattern, Reuse reuse) {
 std::optional<bool> Regex::Matches(std::string_view subject) const {
   auto const match_data = std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)>{
       pcre2_match_data_create(1, nullptr), pcre2_match_data_free};
-  auto const rc = pcre2_match(
-      code_.get(), reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, 0, match_data.get(), nullptr);
+  auto const match = [&](uint32_t options) {
+    return pcre2_match(code_.get(),
+                       reinterpret_cast<PCRE2_SPTR>(subject.data()),
+                       subject.size(),
+                       0,
+                       options,
+                       match_data.get(),
+                       nullptr);
+  };
+  auto rc = match(0);
+  // The interpreter keeps its backtracking state on the heap, so it goes past the JIT's stack.
+  if (rc == PCRE2_ERROR_JIT_STACKLIMIT) rc = match(PCRE2_NO_JIT);
   if (rc == PCRE2_ERROR_NOMATCH) return false;
   if (rc < 0) return std::nullopt;
   // The interpreter does not hold PCRE2_ANCHORED and PCRE2_ENDANCHORED across an invalid UTF-8
