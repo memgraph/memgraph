@@ -28,13 +28,29 @@ namespace {
 constexpr uint32_t kOptions =
     PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALT_BSUX | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
 
+// `.` excludes `\r` as well as `\n`, as ECMAScript's does, and `(?m)` anchors treat `\r` and `\r\n`
+// as line ends, as Java's do. Compiling only reads the context, so threads share it.
+pcre2_compile_context *CompileContext() {
+  static auto const context = [] {
+    auto context = std::unique_ptr<pcre2_compile_context, decltype(&pcre2_compile_context_free)>{
+        pcre2_compile_context_create(nullptr), pcre2_compile_context_free};
+    pcre2_set_newline(context.get(), PCRE2_NEWLINE_ANYCRLF);
+    return context;
+  }();
+  return context.get();
+}
+
 }  // namespace
 
 Regex::Regex(std::string_view pattern, Reuse reuse) {
   int error_code = 0;
   PCRE2_SIZE error_offset = 0;
-  auto *code = pcre2_compile(
-      reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), kOptions, &error_code, &error_offset, nullptr);
+  auto *code = pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()),
+                             pattern.size(),
+                             kOptions,
+                             &error_code,
+                             &error_offset,
+                             CompileContext());
   if (!code) {
     std::array<PCRE2_UCHAR, 256> message{};
     pcre2_get_error_message(error_code, message.data(), message.size());

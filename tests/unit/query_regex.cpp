@@ -42,9 +42,8 @@ constexpr std::array kSubjects{
     "A", "\t", "a\nb", "a\rb", "ac",  "ba", "aa",   ".",  "\xc3\xa9" /* é */, "b",
 };
 
-// UTF mode makes `.` one code point rather than one byte, and PCRE2's `.` excludes only `\n`.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDivergences{{
-    {"a.b", "a\rb"},
+// UTF mode makes `.` one code point rather than one byte.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDivergences{{
     {".", "\xc3\xa9"},
     {"..", "\xc3\xa9"},
 }};
@@ -102,6 +101,10 @@ TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
     EXPECT_EQ(std::regex_match(std::string{subject}, std::regex{std::string{pattern}}), ecma) << pattern;
     EXPECT_EQ(Regex(pattern, Regex::Reuse::kOnce).Matches(subject), pcre2) << pattern;
   }
+}
+
+TEST(QueryRegex, MultilineAnchorsTreatCrLfAsALineEnd) {
+  EXPECT_EQ(Regex("(?m)a$\\r\\n^b", Regex::Reuse::kOnce).Matches("a\r\nb"), true);
 }
 
 TEST(QueryRegex, MatchesPastTheJitStack) {
