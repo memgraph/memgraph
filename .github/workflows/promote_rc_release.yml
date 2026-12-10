@@ -500,10 +500,10 @@ jobs:
           sleep 5
           echo "Deleting temporary image ${IMAGE_TAG_AMD} ..."
           echo "https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_AMD}/"
-          curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_AMD}/
+          curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_AMD}/
           echo "Deleting temporary image ${IMAGE_TAG_ARM} ..."
           echo "https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_ARM}/"
-          curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_ARM}/
+          curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release}/tags/${IMAGE_TAG_ARM}/
 
   PromoteDockerMAGE:
     strategy:
@@ -820,7 +820,7 @@ jobs:
           if [ "${has_rc_package_amd}" = "true" ]; then
             echo "Deleting temporary image ${image_tag_amd} ..."
             echo "https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_amd}/"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_amd}/
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_amd}/
           else
             echo "Skipping deletion for amd64: image not promoted."
           fi
@@ -828,7 +828,7 @@ jobs:
           if [ "${has_rc_package_arm}" = "true" ]; then
             echo "Deleting temporary image ${image_tag_arm} ..."
             echo "https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_arm}/"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_arm}/
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" https://hub.docker.com/v2/repositories/${docker_repo_release_mage}/tags/${image_tag_arm}/
           else
             echo "Skipping deletion for arm64: image not promoted."
           fi

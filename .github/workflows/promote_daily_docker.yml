@@ -250,12 +250,12 @@ jobs:
           sleep 5
           if [[ "${{ inputs.arch }}" == "amd" || "${{ inputs.arch }}" == "both" ]]; then
             echo "Deleting temporary image $IMAGE_TAG_AMD"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DOCKER_REPO_MG}/tags/${IMAGE_TAG_AMD}/"
           fi
           if [[ "${{ inputs.arch }}" == "arm" || "${{ inputs.arch }}" == "both" ]]; then
             echo "Deleting temporary image $IMAGE_TAG_ARM"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DOCKER_REPO_MG}/tags/${IMAGE_TAG_ARM}/"
           fi
 
@@ -381,11 +381,11 @@ jobs:
           sleep 5
           if [[ "$push_amd" == "true" ]]; then
             echo "Deleting temporary image $IMAGE_TAG_AMD"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DOCKER_REPO_MAGE}/tags/${IMAGE_TAG_AMD}/"
           fi
           if [[ "$push_arm" == "true" ]]; then
             echo "Deleting temporary image $IMAGE_TAG_ARM"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DOCKER_REPO_MAGE}/tags/${IMAGE_TAG_ARM}/"
           fi
