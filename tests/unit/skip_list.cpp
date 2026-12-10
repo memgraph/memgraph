@@ -966,6 +966,73 @@ TEST(SkipList, EstimateFilteredRangeCountMatchesLayerModel) {
   EXPECT_GT(branches.abort_own, 0);
 }
 
+TEST(SkipList, SamplingLayerIsTheHighestThatMeetsTheTarget) {
+  using memgraph::utils::SkipListLayerForSampleCount;
+  // Layer L holds about N >> L items, so the layer chosen is the last one still holding `target` of them.
+  static_assert(SkipListLayerForSampleCount(128, 64) == 1);  // 128 >> 1 == 64, 128 >> 2 == 32
+  static_assert(SkipListLayerForSampleCount(1'000'000, 64) == 13);
+  static_assert(SkipListLayerForSampleCount(1'000'000, 1) == 19);
+  // A target the list cannot meet, and a target of none, both walk every item.
+  static_assert(SkipListLayerForSampleCount(64, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(10, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(0, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(1'000'000, 0) == 0);
+  // No layer above the list's height.
+  static_assert(SkipListLayerForSampleCount(std::numeric_limits<uint64_t>::max(), 1) ==
+                memgraph::utils::kSkipListMaxHeight - 1);
+}
+
+TEST(SkipList, SamplingRangeSpreadsOverTheListInOrder) {
+  constexpr int64_t kN = 100'000;
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < kN; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  for (uint64_t const target : {uint64_t{1}, uint64_t{8}, uint64_t{64}, uint64_t{1024}}) {
+    auto const sample = acc.sampling_range(target);
+    ASSERT_EQ(sample.level(), memgraph::utils::SkipListLayerForSampleCount(kN, target)) << "target " << target;
+    ASSERT_EQ(sample.items_per_sample(), uint64_t{1} << sample.level());
+
+    std::vector<int64_t> const seen(sample.begin(), sample.end());
+    EXPECT_TRUE(std::ranges::is_sorted(seen)) << "target " << target;
+    EXPECT_EQ(std::ranges::adjacent_find(seen), seen.end()) << "an item was sampled twice, target " << target;
+
+    // A 1-in-2^level sample of kN items. The bound is loose enough that no seed fails it and tight enough that a
+    // walk of the wrong layer does.
+    auto const expected = static_cast<double>(kN) / static_cast<double>(sample.items_per_sample());
+    EXPECT_GT(static_cast<double>(seen.size()), expected / 4.0) << "target " << target;
+    EXPECT_LT(static_cast<double>(seen.size()), expected * 4.0) << "target " << target;
+
+    // Heights are drawn independently of the values, so a sample reaches both ends of the key range. This is what
+    // makes the walk usable for fenceposts.
+    if (seen.size() >= 32) {
+      EXPECT_LT(seen.front(), kN / 10) << "target " << target;
+      EXPECT_GT(seen.back(), kN - kN / 10) << "target " << target;
+    }
+  }
+}
+
+TEST(SkipList, SamplingRangeOfAnEmptyAndATinyList) {
+  memgraph::utils::SkipList<int64_t> empty;
+  auto empty_acc = empty.access();
+  auto const none = empty_acc.sampling_range(64);
+  EXPECT_EQ(none.begin(), none.end());
+
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < 10; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  auto const sample = acc.sampling_range(64);
+  EXPECT_EQ(sample.level(), 0);
+  EXPECT_EQ(sample.items_per_sample(), 1);
+  std::vector<int64_t> const seen(sample.begin(), sample.end());
+  EXPECT_EQ(seen, (std::vector<int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
+}
+
 template <typename TElem, typename TCmp>
 void BenchmarkEstimateAverageNumberOfEquals(memgraph::utils::SkipList<TElem> *list, const TCmp &cmp) {
   std::cout << "List size: " << list->size() << std::endl;
