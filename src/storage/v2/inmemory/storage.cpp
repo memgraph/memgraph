@@ -528,8 +528,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
     }
 
-  } else if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
-             config_.durability.snapshot_on_exit) {
+  } else if (!config_.durability.keep_existing_files &&
+             (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
+              config_.durability.snapshot_on_exit)) {
     bool files_moved = false;
     auto backup_root = config_.durability.storage_directory / durability::kBackupDirectory;
     for (const auto &[path, dirname, what] :
@@ -5416,6 +5417,8 @@ void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
   SetTimestampQuiescent(target);
   commit_log_->MarkFinishedInRange(first_skipped, target - 1);
 }
+
+void InMemoryStorage::SetNextWalSeqNum(uint64_t seq_num) { wal_seq_num_ = seq_num; }
 #endif
 
 void InMemoryStorage::PrepareForNewEpoch() {

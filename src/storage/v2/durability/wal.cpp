@@ -1130,6 +1130,12 @@ WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHead
   return ScanWalDeltas(wal, version, std::move(header));
 }
 
+uint64_t OpenWalAtDeltas(Decoder &decoder, const std::filesystem::path &path, const WalInfo &info) {
+  const auto version = InitializeWalDecoder(decoder, path);
+  if (!decoder.SetPosition(info.offset_deltas)) throw RecoveryFailure("Couldn't seek to the deltas of the WAL!");
+  return version;
+}
+
 // Function used to read the WAL delta header. The function returns the delta
 // timestamp.
 uint64_t ReadWalDeltaHeader(BaseDecoder *decoder) {
