@@ -2071,6 +2071,13 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
     throw NestingTooDeepException("Query is nested too deeply to build.");
   }
+  // One clause becomes roughly one operator, and running the plan pulls through those one frame at a
+  // time. That pull is too late to refuse: it happens per row, on a thread whose stack says nothing
+  // about this one. A count of clauses is the measure available here, and a query nests barely at
+  // all however many of them it has, so the stop above never sees this coming.
+  if (ctx->clause().size() > utils::MaxClauseCount()) {
+    throw NestingTooDeepException("Query has too many clauses to execute.");
+  }
   auto *single_query = storage_->Create<SingleQuery>();
   // Parsed as `WITH *`; kept so that refusals name the clause.
   std::vector<Clause const *> order_skip_limit_clauses;
