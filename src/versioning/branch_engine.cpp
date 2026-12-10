@@ -1292,10 +1292,14 @@ void BranchContext::UnionVerticesIterable::Iterator::SeekNext() {
     return;
   }
 
-  if (branch_it_.has_value() && !(*branch_it_ == *branch_end_)) {
-    current_ = **branch_it_;
-    DMG_ASSERT(!ctx_->IsOverlay(*current_), "the branch storage's vertices_ holds only native vertices.");
+  while (branch_it_.has_value() && !(*branch_it_ == *branch_end_)) {
+    const storage::VertexAccessor native = **branch_it_;
+    DMG_ASSERT(!ctx_->IsOverlay(native), "the branch storage's vertices_ holds only native vertices.");
     ++(*branch_it_);
+    // The branch-storage iterator checked `native` when it stepped onto it, one emitted row ago: check again, as main's
+    // scan checks the vertex it steps onto.
+    if (!native.IsVisible(view_)) continue;
+    current_ = native;
     done_ = false;
     return;
   }
