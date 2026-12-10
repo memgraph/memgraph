@@ -414,6 +414,12 @@ inline bool ValidateBounds(std::optional<utils::Bound<PropertyValue>> &lower_bou
   return true;
 }
 
+// Closes `range`'s bounds as a single-property scan reads them; false when the scan reads nothing.
+inline bool CloseRange(PropertyValueRange const &range, std::optional<utils::Bound<PropertyValue>> &lower,
+                       std::optional<utils::Bound<PropertyValue>> &upper) {
+  return range.type_ != PropertyRangeType::INVALID && ValidateBounds(lower, upper, /*allow_whole_type_span=*/true);
+}
+
 // The count of a single-property index's entries in `range`.
 template <typename SkipListAccessor>
 uint64_t EstimateRangeCount(SkipListAccessor &acc, PropertyValueRange const &range) {

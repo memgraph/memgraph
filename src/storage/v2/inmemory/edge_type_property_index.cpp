@@ -478,8 +478,7 @@ InMemoryEdgeTypePropertyIndex::Iterable::Iterable(utils::SkipListDb<Entry>::Acce
       value_predicate_(range.GetValuePredicate()),
       // A range no value satisfies says so by its type, having no pair of bounds that would, so a
       // scan reading only the bounds would read the whole index.
-      bounds_valid_(range.type_ != PropertyRangeType::INVALID &&
-                    ValidateBounds(lower_bound_, upper_bound_, /*allow_whole_type_span=*/true)),
+      bounds_valid_(CloseRange(range, lower_bound_, upper_bound_)),
       view_(view),
       storage_(storage),
       transaction_(transaction),
@@ -690,8 +689,7 @@ InMemoryEdgeTypePropertyIndex::ChunkedIterable::ChunkedIterable(
       value_predicate_(range.GetValuePredicate()),
       // A range no value satisfies says so by its type, having no pair of bounds that would, so a
       // scan reading only the bounds would read the whole index.
-      bounds_valid_(range.type_ != PropertyRangeType::INVALID &&
-                    ValidateBounds(lower_bound_, upper_bound_, /*allow_whole_type_span=*/true)),
+      bounds_valid_(CloseRange(range, lower_bound_, upper_bound_)),
       view_(view),
       storage_(storage),
       transaction_(transaction),

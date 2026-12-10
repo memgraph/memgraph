@@ -374,8 +374,7 @@ InMemoryVertexPropertyIndex::Iterable::Iterable(
       upper_bound_(range.upper_),
       value_predicate_(range.GetValuePredicate()),
       // An empty range has no bounds; reading only those would scan the whole index.
-      bounds_valid_(range.type_ != PropertyRangeType::INVALID &&
-                    ValidateBounds(lower_bound_, upper_bound_, /*allow_whole_type_span=*/true)),
+      bounds_valid_(CloseRange(range, lower_bound_, upper_bound_)),
       view_(view),
       storage_(storage),
       transaction_(transaction),
@@ -518,8 +517,7 @@ InMemoryVertexPropertyIndex::ChunkedIterable::ChunkedIterable(
       lower_bound_(range.lower_),
       upper_bound_(range.upper_),
       value_predicate_(range.GetValuePredicate()),
-      bounds_valid_(range.type_ != PropertyRangeType::INVALID &&
-                    ValidateBounds(lower_bound_, upper_bound_, /*allow_whole_type_span=*/true)),
+      bounds_valid_(CloseRange(range, lower_bound_, upper_bound_)),
       view_(view),
       storage_(storage),
       transaction_(transaction),
