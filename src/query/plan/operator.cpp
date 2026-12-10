@@ -1263,7 +1263,6 @@ class ScanAllByEdgeCursor : public Cursor {
     auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
     auto output_expansion = [this, &frame_writer](const EdgeAccessor &edge, bool reverse) {
       frame_writer.Write(self_.common_.edge_symbol, edge);
-      frame_writer.Write(self_.common_.edge_symbol, edge);
       if (!reverse) {
         frame_writer.Write(self_.common_.node1_symbol, edge.From());
         frame_writer.Write(self_.common_.node2_symbol, edge.To());
@@ -1274,11 +1273,12 @@ class ScanAllByEdgeCursor : public Cursor {
     };
 
     const EdgeAccessor edge = *edges_it_.value();
-    frame_writer.Write(self_.common_.edge_symbol, edge);
-    if (self_.common_.direction == EdgeAtom::Direction::OUT) {
-      output_expansion(edge, false);
-    } else if (self_.common_.direction == EdgeAtom::Direction::IN) {
+    // A self-loop fills an undirected pattern one way, so it belongs in the answer once.
+    const bool undirected_self_loop = self_.common_.direction == EdgeAtom::Direction::BOTH && edge.IsCycle();
+    if (self_.common_.direction == EdgeAtom::Direction::IN) {
       output_expansion(edge, true);
+    } else if (self_.common_.direction == EdgeAtom::Direction::OUT || undirected_self_loop) {
+      output_expansion(edge, false);
     } else {
       // both, need to output the edge twice
       if (!do_reverse_output_) {

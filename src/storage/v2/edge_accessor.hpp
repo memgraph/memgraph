@@ -133,6 +133,9 @@ class EdgeAccessor final {
   /// does not change once the edge exists.
   [[gnu::pure]] Gid Gid() const noexcept;
 
+  /// Whether both ends of this edge are the one vertex, which the query layer calls a self-loop.
+  /// Such an edge is in both of that vertex's edge lists, so a reader of the two has to decide
+  /// what the second copy means to it.
   bool IsCycle() const { return from_vertex_ == to_vertex_; }
 
   bool operator==(const EdgeAccessor &other) const noexcept {

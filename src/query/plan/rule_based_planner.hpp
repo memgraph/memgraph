@@ -1394,8 +1394,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     const auto &node1_symbol = symbol_table.at(*expansion.node1->identifier_);
     const bool is_unseen_node = bound_symbols.insert(node1_symbol).second;
 
-    // Scan from a single-hop edge into a free node2 only; node1 is bound by now, so a self-loop's node2 is bound.
-    // TODO: a self-loop check in ScanAllByEdgeCursor would let (a)-[:T]->(a) keep the edge index.
+    // Scan from a single-hop edge into a free node2 only; node1 is bound by now, so a self-loop's node2 is
+    // bound. A pattern naming the one node at both ends therefore never reaches the edge index, and serving
+    // it would need a scan that binds both endpoints to that node. The cursor's self-loop check is a
+    // different rule: it collapses the duplicate an undirected match would emit, and does not bind anything.
     if (is_unseen_node && expansion.expand_from_edge && expansion.edge->type_ == EdgeAtom::Type::SINGLE &&
         !bound_symbols.contains(symbol_table.at(*expansion.node2->identifier_))) {
       const auto &node2_symbol = symbol_table.at(*expansion.node2->identifier_);
