@@ -420,19 +420,16 @@ inline bool CloseRange(PropertyValueRange const &range, std::optional<utils::Bou
   return range.type_ != PropertyRangeType::INVALID && ValidateBounds(lower, upper, /*allow_whole_type_span=*/true);
 }
 
-// The count of a single-property index's entries in `range`.
+// The count of a single-property index's entries in `range`, closed as the scan closes it.
 template <typename SkipListAccessor>
 uint64_t EstimateRangeCount(SkipListAccessor &acc, PropertyValueRange const &range) {
-  if (range.type_ == PropertyRangeType::INVALID) return 0;
-  if (!range.lower_ && !range.upper_) return acc.size();
-  auto const layer = utils::SkipListLayerForCountEstimation(acc.size());
-  if (range.lower_ && range.upper_ && range.lower_->IsInclusive() && range.upper_->IsInclusive() &&
-      !range.lower_->value().IsNull() && range.lower_->value() == range.upper_->value()) {
-    // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-    return acc.estimate_count(range.lower_->value(), layer);
-  }
-  // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-  return acc.estimate_range_count(range.lower_, range.upper_, layer);
+  // IS NOT NULL, or a list bound: the scan reads the whole index, and its size is exact.
+  if (range.type_ != PropertyRangeType::INVALID && !range.lower_ && !range.upper_) return acc.size();
+  auto lower = range.lower_;
+  auto upper = range.upper_;
+  // TODO: a Null bound dropped by ValidateBounds samples the whole index; no planner path builds one.
+  if (!CloseRange(range, lower, upper)) return 0;
+  return acc.estimate_filtered_range_count(lower, upper, [](auto const &) { return true; });
 }
 
 using LowerAndUpperBounds =
