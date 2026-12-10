@@ -10,7 +10,12 @@
 // licenses/APL.txt.
 
 #include <gtest/gtest.h>
+#include <array>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "query/db_accessor.hpp"
 #include "query/frontend/ast/ast.hpp"
@@ -18,6 +23,7 @@
 #include "query/plan/cost_estimator.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/rewrite/index_lookup.hpp"
+#include "query/plan/vertex_count_cache.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -904,6 +910,250 @@ TEST_F(QueryCostEstimatorStringPredicates, StartsWithStillNarrowsToItsPrefix) {
   // The prefix is a real bound on what matches, and STARTS_WITH already accepts that its plan is
   // settled by the term. This pins the line between the two: only the prefix seek reads it.
   EXPECT_LT(CostOf(ExpressionRange::StartsWith(Literal("a"))), CostOf(ExpressionRange::IsNotNull()));
+}
+
+/** Real storage behind the three single-property indexes, past the exact walk of small indexes: 10 000 vertices
+ * {p: i % 10, u: i}, 2000 string u, which sort below every number, and 2000 NaN u, which sort above it. Each int
+ * vertex has an :E edge {w: i % 10, v: i}; 2000 more edges hold a string v and 2000 a NaN v. */
+class QueryCostEstimatorPropertyIndexes : public ::testing::Test {
+ protected:
+  std::unique_ptr<ms::Storage> db = std::make_unique<ms::InMemoryStorage>();
+  std::optional<std::unique_ptr<ms::Storage::Accessor>> storage_dba;
+  std::optional<memgraph::query::DbAccessor> dba;
+  ms::LabelId label = db->NameToLabel("L");
+  ms::EdgeTypeId edge_type = db->NameToEdgeType("E");
+  ms::PropertyId p = db->NameToProperty("p");
+  ms::PropertyId u = db->NameToProperty("u");
+  ms::PropertyId w = db->NameToProperty("w");
+  ms::PropertyId v = db->NameToProperty("v");
+
+  AstStorage storage_;
+  SymbolTable symbol_table_;
+  Parameters parameters_;
+  int symbol_count = 0;
+
+  static constexpr int64_t kInts = 10'000;
+  static constexpr int64_t kStrings = 2'000;
+  static constexpr int64_t kNaNs = 2'000;
+
+  void SetUp() override {
+    {
+      auto acc = db->UniqueAccess();
+      ASSERT_TRUE(acc->CreateGlobalVertexIndex(p).has_value());
+      ASSERT_TRUE(acc->CreateGlobalVertexIndex(u).has_value());
+      ASSERT_TRUE(acc->CreateIndex(edge_type, w).has_value());
+      ASSERT_TRUE(acc->CreateIndex(edge_type, v).has_value());
+      ASSERT_TRUE(acc->CreateGlobalEdgeIndex(w).has_value());
+      ASSERT_TRUE(acc->CreateGlobalEdgeIndex(v).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    {
+      auto acc = db->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(label, {u}).has_value());
+      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    storage_dba.emplace(db->Access(memgraph::storage::WRITE));
+    dba.emplace(storage_dba->get());
+    memgraph::utils::detail::thread_local_mt19937().seed(1);
+    auto const add = [&](ms::PropertyValue const &vertex_u,
+                         std::optional<ms::PropertyValue>
+                             vertex_p,
+                         ms::PropertyValue const &edge_v,
+                         std::optional<ms::PropertyValue>
+                             edge_w) {
+      auto from = dba->InsertVertex();
+      ASSERT_TRUE(from.AddLabel(label).has_value());
+      ASSERT_TRUE(from.SetProperty(u, vertex_u).has_value());
+      if (vertex_p) ASSERT_TRUE(from.SetProperty(p, *vertex_p).has_value());
+      auto to = dba->InsertVertex();
+      auto edge = dba->InsertEdge(&from, &to, edge_type);
+      ASSERT_TRUE(edge.has_value());
+      ASSERT_TRUE(edge->SetProperty(v, edge_v).has_value());
+      if (edge_w) ASSERT_TRUE(edge->SetProperty(w, *edge_w).has_value());
+    };
+    for (int64_t i = 0; i < kInts; ++i) {
+      add(ms::PropertyValue(i), ms::PropertyValue(i % 10), ms::PropertyValue(i), ms::PropertyValue(i % 10));
+    }
+    for (int64_t i = 0; i < kStrings; ++i) {
+      auto const s = ms::PropertyValue("s" + std::to_string(i));
+      add(s, std::nullopt, s, std::nullopt);
+    }
+    auto const nan = ms::PropertyValue(std::numeric_limits<double>::quiet_NaN());
+    for (int64_t i = 0; i < kNaNs; ++i) add(nan, std::nullopt, nan, std::nullopt);
+    dba->AdvanceCommand();
+  }
+
+  Symbol NextSymbol() { return symbol_table_.CreateSymbol("Symbol" + std::to_string(symbol_count++), true); }
+
+  template <typename TValue>
+  Expression *Literal(TValue value) {
+    return storage_.Create<PrimitiveLiteral>(value);
+  }
+
+  template <typename TValue>
+  Expression *Parameter(TValue value) {
+    int token_position = parameters_.size();
+    parameters_.Add(token_position, ms::ExternalPropertyValue(value));
+    return storage_.Create<ParameterLookup>(token_position);
+  }
+
+  Expression *Null() { return Literal(ms::ExternalPropertyValue()); }
+
+  Expression *NaN() { return Parameter(std::numeric_limits<double>::quiet_NaN()); }
+
+  // A bound the planner cannot read: a property of another node.
+  Expression *Unknown() { return storage_.Create<Identifier>("x"); }
+
+  static auto Below(Expression *e) {
+    return ExpressionRange::Range(std::nullopt, memgraph::utils::MakeBoundExclusive(e));
+  }
+
+  static auto Above(Expression *e) {
+    return ExpressionRange::Range(memgraph::utils::MakeBoundExclusive(e), std::nullopt);
+  }
+
+  ExpressionRange In(std::vector<Expression *> elements) {
+    auto *list = storage_.Create<ListLiteral>(elements);
+    return ExpressionRange::In(Unknown(), list);
+  }
+
+  double Cardinality(std::shared_ptr<LogicalOperator> const &op) {
+    CostEstimator<memgraph::query::DbAccessor> cost_estimator(
+        &*dba, symbol_table_, parameters_, memgraph::query::plan::IndexHints());
+    op->Accept(cost_estimator);
+    return cost_estimator.cardinality();
+  }
+
+  double Vertex(ExpressionRange const &range, ms::PropertyId property) {
+    return Cardinality(std::make_shared<ScanAllByVertexProperty>(nullptr, NextSymbol(), property, range));
+  }
+
+  double Vertex(ExpressionRange const &range) { return Vertex(range, u); }
+
+  double EdgeType(ExpressionRange const &range, ms::PropertyId property) {
+    return Cardinality(std::make_shared<ScanAllByEdgeTypeProperty>(
+        nullptr, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, edge_type, property, range));
+  }
+
+  double EdgeType(ExpressionRange const &range) { return EdgeType(range, v); }
+
+  double Edge(ExpressionRange const &range, ms::PropertyId property) {
+    return Cardinality(std::make_shared<ScanAllByEdgeProperty>(
+        nullptr, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, property, range));
+  }
+
+  double Edge(ExpressionRange const &range) { return Edge(range, v); }
+
+  double LabelProperty(ExpressionRange const &range) {
+    return Cardinality(std::make_shared<ScanAllByLabelProperties>(
+        nullptr, NextSymbol(), label, std::vector{ms::PropertyPath{u}}, std::vector{range}));
+  }
+
+  // The three single-property paths on one range over u or v.
+  std::array<double, 3> AllPaths(ExpressionRange const &range) { return {Vertex(range), EdgeType(range), Edge(range)}; }
+};
+
+// Equality with a Null holds for no row, so the scan finds nothing.
+TEST_F(QueryCostEstimatorPropertyIndexes, NullEqualityCostsZero) {
+  for (auto *null : {Null(), Parameter(ms::ExternalPropertyValue())}) {
+    EXPECT_EQ(Vertex(ExpressionRange::Equal(null), p), 0);
+    EXPECT_EQ(EdgeType(ExpressionRange::Equal(null), w), 0);
+    EXPECT_EQ(Edge(ExpressionRange::Equal(null), w), 0);
+  }
+}
+
+// A NaN equals no value, itself included, so equality with one keeps no row although the index holds a NaN run.
+TEST_F(QueryCostEstimatorPropertyIndexes, NaNEqualityCostsZero) {
+  for (auto const card : AllPaths(ExpressionRange::Equal(NaN()))) EXPECT_EQ(card, 0);
+  EXPECT_EQ(Vertex(In({NaN()})), 0);
+  EXPECT_EQ(LabelProperty(ExpressionRange::Equal(NaN())), 0);
+}
+
+// A lower-only bound counts the numbers below the NaNs only, as the scan reads them.
+TEST_F(QueryCostEstimatorPropertyIndexes, LowerOnlyRangeClosedByType) {
+  for (auto const card : AllPaths(Above(Literal(8999)))) {
+    EXPECT_GE(card, 500);
+    EXPECT_LE(card, 2000);
+  }
+}
+
+// An upper-only bound counts the numbers above the strings only.
+TEST_F(QueryCostEstimatorPropertyIndexes, UpperOnlyRange) {
+  for (auto const card : AllPaths(Below(Literal(1000)))) {
+    EXPECT_GE(card, 500);
+    EXPECT_LE(card, 2000);
+  }
+}
+
+// A bound no comparison can place, a Null or a NaN, keeps no row.
+TEST_F(QueryCostEstimatorPropertyIndexes, UnplacedRangeBoundCostsZero) {
+  for (auto const card : AllPaths(Below(NaN()))) EXPECT_EQ(card, 0);
+  for (auto const card : AllPaths(Above(Null()))) EXPECT_EQ(card, 0);
+  EXPECT_EQ(LabelProperty(Above(Null())), 0);
+}
+
+// A list bound cannot be fenced by a range: the scan reads the whole index and compares each value.
+TEST_F(QueryCostEstimatorPropertyIndexes, ListRangeBoundCostsWholeIndex) {
+  auto const whole = static_cast<double>(kInts + kStrings + kNaNs);
+  for (auto const &list :
+       {std::vector<ms::ExternalPropertyValue>{ms::ExternalPropertyValue(1), {}},
+        std::vector<ms::ExternalPropertyValue>{ms::ExternalPropertyValue(2), ms::ExternalPropertyValue(0)}}) {
+    for (auto const card : AllPaths(Above(Parameter(list)))) EXPECT_EQ(card, whole);
+    // The label-property count of IS NOT NULL is sampled, not the exact size.
+    auto const label_property = LabelProperty(Above(Parameter(list)));
+    EXPECT_GE(label_property, whole / 2);
+    EXPECT_LE(label_property, whole * 2);
+  }
+}
+
+// With one bound unknown, the known bound is counted alone and scaled by the filter selectivity.
+TEST_F(QueryCostEstimatorPropertyIndexes, HalfConstantRangeKeepsKnownBound) {
+  auto const range = ExpressionRange::Range(memgraph::utils::MakeBoundExclusive(Unknown()),
+                                            memgraph::utils::MakeBoundExclusive(Literal(1000)));
+  for (auto const card : AllPaths(range)) {
+    EXPECT_GE(card, 500 * CardParam::kFilter);
+    EXPECT_LE(card, 2000 * CardParam::kFilter);
+  }
+}
+
+// A literal IN list on an edge index is counted element by element: each value here is unique.
+TEST_F(QueryCostEstimatorPropertyIndexes, EdgeInListCountsElements) {
+  auto const range = In({Literal(1), Literal(2), Literal(3)});
+  EXPECT_EQ(EdgeType(range), 1);
+  EXPECT_EQ(Edge(range), 1);
+}
+
+// A parallel scan reads the same count as its single-threaded twin.
+TEST_F(QueryCostEstimatorPropertyIndexes, ParallelScanCostsLikeTheSingleScan) {
+  auto const range = Below(Literal(1000));
+  auto const once = std::make_shared<Once>();
+  std::array const parallel{
+      Cardinality(std::make_shared<ScanParallelByVertexProperty>(once, ms::View::OLD, 4, NextSymbol(), u, range)),
+      Cardinality(
+          std::make_shared<ScanParallelByEdgeTypeProperty>(once, ms::View::OLD, 4, NextSymbol(), edge_type, v, range)),
+      Cardinality(std::make_shared<ScanParallelByEdgeProperty>(once, ms::View::OLD, 4, NextSymbol(), v, range))};
+  EXPECT_EQ(parallel, AllPaths(range));
+  for (auto const card : parallel) {
+    EXPECT_GE(card, 500);
+    EXPECT_LE(card, 2000);
+  }
+}
+
+// The cache keys a range by its bound types and by its property, not by its bound values alone.
+TEST_F(QueryCostEstimatorPropertyIndexes, VertexCountCacheKeysPropertyRanges) {
+  using memgraph::utils::MakeBoundExclusive;
+  using memgraph::utils::MakeBoundInclusive;
+  VertexCountCache cache(&*dba);
+  auto const closed = ms::PropertyValueRange::Bounded(MakeBoundInclusive(ms::PropertyValue(10)),
+                                                      MakeBoundInclusive(ms::PropertyValue(20)));
+  auto const open = ms::PropertyValueRange::Bounded(MakeBoundExclusive(ms::PropertyValue(10)),
+                                                    MakeBoundExclusive(ms::PropertyValue(20)));
+  EXPECT_EQ(cache.VerticesCount(u, closed), 11);
+  EXPECT_EQ(cache.VerticesCount(u, open), 9);
+  auto const point = ms::PropertyValueRange::Bounded(MakeBoundInclusive(ms::PropertyValue(3)),
+                                                     MakeBoundInclusive(ms::PropertyValue(3)));
+  EXPECT_EQ(cache.VerticesCount(u, point), 1);
+  EXPECT_GT(cache.VerticesCount(p, point), 100);
 }
 
 // TODO test cost when ScanAll, Expand, Accumulate, Limit
