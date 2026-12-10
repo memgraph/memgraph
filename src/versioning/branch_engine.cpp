@@ -37,6 +37,7 @@
 #include "utils/logging.hpp"
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/overlay_merge.hpp"
 #include "versioning/overlay_state.hpp"
 
@@ -141,7 +142,7 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   if (durable) {
     config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     config.durability.storage_directory =
-        main.config_.durability.storage_directory / "branches" / std::to_string(*branch_id);
+        main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(*branch_id);
     config.durability.root_data_directory = config.durability.storage_directory;
   }
   // The branch counts its own deltas, apart from main's gauge.

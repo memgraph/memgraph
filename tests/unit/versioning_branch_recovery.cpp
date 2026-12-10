@@ -12,6 +12,7 @@
 // A branch comes back after a restart by replaying its branch-storage WAL: a record on a base object is written again
 // through the BranchContext write resolver, a native one is the branch storage's stock operation. Each case runs a
 // workload, restarts, replays, and compares what a session reads and the branch's bookkeeping.
+#include <fmt/format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -25,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <set>
 #include <sstream>
 #include <string>
@@ -35,6 +37,7 @@
 #include "dbms/database.hpp"
 #include "kvstore/kvstore.hpp"
 #include "memory/db_arena.hpp"
+#include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
@@ -55,6 +58,27 @@ namespace mv = memgraph::versioning;
 namespace {
 using ::testing::HasSubstr;
 using namespace memgraph::tests::versioning_recovery;  // NOLINT(google-build-using-namespace)
+
+// Replays every WAL file in `wal_dir` into `core`, listed as RecoverBranches does.
+std::expected<void, std::string> ReplayDir(const std::shared_ptr<mv::BranchCore> &core,
+                                           const std::filesystem::path &wal_dir) {
+  const auto files = memgraph::storage::durability::GetWalFiles(wal_dir, "");
+  if (!files) return std::unexpected("cannot list the WAL files");
+  return mv::ReplayBranchWal(core, *files);
+}
+
+// The branch's WAL replayed into a standalone core built from its recorded fork, whose gid floors are moved by
+// `floor_shift` to feed the replay a misread log.
+std::expected<void, std::string> Replay(memgraph::dbms::Database &db, std::string_view name, int64_t floor_shift) {
+  const auto listing = db.version_store()->Get(name);
+  if (!listing) return std::unexpected("no such branch");
+  auto fork = listing->info.fork;
+  fork.vertex_gid_floor += floor_shift;
+  fork.edge_gid_floor += floor_shift;
+  auto built = mv::BranchCore::Build(*Mem(db), fork, listing->fork_ts, listing->info.id);
+  if (!built) return std::unexpected(built.error().message);
+  return ReplayDir(*built, BranchWalDir(listing->info.id));
+}
 
 class VersioningBranchRecoveryTest : public RecoveryTest {};
 
@@ -342,6 +366,78 @@ TEST_F(VersioningBranchRecoveryTest, DetachDeletingABaseVertexWithASelfLoopRepla
   EXPECT_THAT(r.replayed.bookkeeping, HasSubstr("deletes v=1\n"));
 }
 
+// The live DETACH claims and deletes each edge at both endpoints in one stock delete, replay one edge at a time, so the
+// recovered branch must expand every neighbour as the live one did, and leave main's hub and edges alone.
+TEST_F(VersioningBranchRecoveryTest, DetachDeletingAHubReplaysEveryNeighbourExpansion) {
+  constexpr int kEdges = 50;
+  using Expansions = std::vector<std::pair<std::vector<uint64_t>, std::vector<uint64_t>>>;
+  ms::Gid hub;
+  std::vector<ms::Gid> neighbours;
+  auto const expansions = [&](mv::BranchCore &core) {
+    Expansions out;
+    auto ctx_owner = core.Access(ms::READ);
+    auto &ctx = *ctx_owner;
+    for (auto const gid : neighbours) {
+      auto vertex = ctx.ResolveVertex(gid, ms::View::NEW);
+      EXPECT_TRUE(vertex.has_value());
+      if (!vertex) continue;
+      auto &sides = out.emplace_back();
+      for (auto const &e : *ctx.OutEdges(*vertex, ms::View::NEW)) sides.first.push_back(e.Gid().AsUint());
+      for (auto const &e : *ctx.InEdges(*vertex, ms::View::NEW)) sides.second.push_back(e.Gid().AsUint());
+      std::ranges::sort(sides.first);
+      std::ranges::sort(sides.second);
+    }
+    EXPECT_FALSE(ctx.ResolveVertex(hub, ms::View::NEW).has_value());
+    return out;
+  };
+  auto const main_edges_of_hub = [&](TestDatabase &db) {
+    auto acc = db.Access(ms::READ);
+    auto vertex = acc->FindVertex(hub, ms::View::OLD);
+    EXPECT_TRUE(vertex.has_value());
+    if (!vertex) return std::pair<size_t, size_t>{};
+    return std::pair<size_t, size_t>{vertex->OutDegree(ms::View::OLD).value_or(0),
+                                     vertex->InDegree(ms::View::OLD).value_or(0)};
+  };
+
+  Expansions live;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    {
+      auto acc = db.Access(ms::WRITE);
+      auto h = acc->CreateVertex();
+      hub = h.Gid();
+      for (int i = 0; i < kEdges; ++i) {
+        auto n = acc->CreateVertex();
+        neighbours.push_back(n.Gid());
+        auto edge = i % 2 == 0 ? acc->CreateEdge(&h, &n, db.storage()->NameToEdgeType("T"))
+                               : acc->CreateEdge(&n, &h, db.storage()->NameToEdgeType("T"));
+        ASSERT_TRUE(edge.has_value());
+      }
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, *ctx, Base{}};
+    env.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(hub, true)); });
+    live = expansions(*ctx);
+    ASSERT_EQ(live.size(), static_cast<size_t>(kEdges));
+    for (auto const &[outs, ins] : live) EXPECT_TRUE(outs.empty() && ins.empty()) << "no hub edge survives live";
+    EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_EQ(UnavailableReason(db, "b"), std::nullopt);
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(expansions(*ctx), live);
+  EXPECT_EQ(ctx->Access(ms::READ)->DeletedBaseVertexCount(ms::View::OLD), 1U);
+  auto const [out_degree, in_degree] = main_edges_of_hub(db);
+  EXPECT_EQ(out_degree + in_degree, static_cast<size_t>(kEdges)) << "main keeps the hub and all its edges";
+}
+
 // A removed base property stays removed, not the base's value again, after native writes around it.
 TEST_F(VersioningBranchRecoveryTest, ARemovedBasePropertyStaysRemovedAcrossLaterRestartWrites) {
   auto const r = RunRoundTrip([](Env &e) {
@@ -455,7 +551,6 @@ TEST_F(VersioningBranchRecoveryTest, WritesAcrossTwoRestartsReplayTheWholeChain)
   {
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    ASSERT_TRUE(Recover(db, "b").has_value());
     bool built = false;
     auto ctx = Checkout(db, "b", &built);
     ASSERT_NE(ctx, nullptr);
@@ -476,7 +571,6 @@ TEST_F(VersioningBranchRecoveryTest, WritesAcrossTwoRestartsReplayTheWholeChain)
 
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  ASSERT_TRUE(Recover(db, "b").has_value());
   auto ctx = Checkout(db, "b");
   ASSERT_NE(ctx, nullptr);
   EXPECT_EQ(Capture(db, *ctx, base).Render(), after_second.Render());
@@ -515,8 +609,6 @@ TEST_F(VersioningBranchRecoveryTest, TwoBranchesRecoverIndependently) {
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   ASSERT_EQ(db.version_store()->List().size(), 2u);
-  ASSERT_TRUE(Recover(db, "b").has_value());
-  ASSERT_TRUE(Recover(db, "c").has_value());
   auto b = Checkout(db, "b");
   auto c = Checkout(db, "c");
   ASSERT_NE(b, nullptr);
@@ -583,7 +675,6 @@ TEST_F(VersioningBranchRecoveryTest, AMissingWalFileFailsTheReplayAndKeepsTheOth
   {
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    ASSERT_TRUE(Recover(db, "b").has_value());
     auto ctx = Checkout(db, "b");
     ASSERT_NE(ctx, nullptr);
     Env env{db, *ctx, base};
@@ -600,9 +691,9 @@ TEST_F(VersioningBranchRecoveryTest, AMissingWalFileFailsTheReplayAndKeepsTheOth
 
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  ASSERT_FALSE(recovered.has_value());
-  EXPECT_THAT(recovered.error(), HasSubstr("missing prefix WAL files"));
+  const auto reason = UnavailableReason(db, "b");
+  ASSERT_TRUE(reason.has_value());
+  EXPECT_THAT(*reason, HasSubstr("missing prefix WAL files"));
   EXPECT_EQ(WalFiles(id), files) << "a failed replay leaves the branch's files as they are";
 }
 
@@ -640,7 +731,7 @@ TEST_F(VersioningBranchRecoveryTest, ABranchWhoseMainHistoryLacksABaseObjectIsRe
   ASSERT_TRUE(info.has_value());
   auto core = mv::BranchCore::Build(*Mem(other), fork_of_b, other.version_store()->Get("o")->fork_ts, info->id);
   ASSERT_TRUE(core.has_value());
-  const auto replayed = mv::ReplayBranchWal(*core, BranchWalDir(id));
+  const auto replayed = ReplayDir(*core, BranchWalDir(id));
   ASSERT_FALSE(replayed.has_value());
   EXPECT_THAT(replayed.error(), HasSubstr("is not in the branch"));
 }
@@ -705,7 +796,7 @@ TEST_F(VersioningBranchRecoveryTest, ACreateRecordBelowTheRecordedFloorIsRefused
     WriteBranch(workload);
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    const auto recovered = Recover(db, "b", /*floor_shift=*/1000);
+    const auto recovered = Replay(db, "b", /*floor_shift=*/1000);
     ASSERT_FALSE(recovered.has_value());
     EXPECT_THAT(recovered.error(), HasSubstr(std::string{expected} + " "));
     EXPECT_THAT(recovered.error(), HasSubstr("a gid of the base state"));
@@ -765,8 +856,8 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
     const auto id = listing->info.id;
     auto core = mv::BranchCore::Build(*Mem(db), listing->info.fork, listing->fork_ts, id);
     ASSERT_TRUE(core.has_value());
-    ASSERT_TRUE(mv::ReplayBranchWal(*core, BranchWalDir(id)).has_value());
-    const auto again = mv::ReplayBranchWal(*core, BranchWalDir(id));
+    ASSERT_TRUE(ReplayDir(*core, BranchWalDir(id)).has_value());
+    const auto again = ReplayDir(*core, BranchWalDir(id));
     ASSERT_FALSE(again.has_value());
     EXPECT_THAT(again.error(), HasSubstr(expected));
   }
@@ -813,8 +904,7 @@ TEST_F(VersioningBranchRecoveryTest, AnUnreadableWalFileIsSkipped) {
     std::filesystem::resize_file(file, 0);
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    const auto recovered = Recover(db, "b");
-    EXPECT_TRUE(recovered.has_value()) << recovered.error();
+    EXPECT_EQ(UnavailableReason(db, "b"), std::nullopt);
   }
 }
 
@@ -832,7 +922,362 @@ TEST_F(VersioningBranchRecoveryTest, ACommitFlagThatFailsItsTransactionCrcFailsT
             static_cast<char>(dur::Marker::VALUE_TRUE));
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  ASSERT_FALSE(recovered.has_value());
-  EXPECT_THAT(recovered.error(), HasSubstr("CRC"));
+  const auto reason = UnavailableReason(db, "b");
+  ASSERT_TRUE(reason.has_value());
+  EXPECT_THAT(*reason, HasSubstr(fmt::format("The branch WAL file '{}' is damaged: ", file.string())));
+  EXPECT_THAT(*reason, HasSubstr("CRC"));
+}
+
+namespace {
+// The id counters of main and of a branch's storage; a branch's is the floor until it holds a native.
+struct IdCounters {
+  uint64_t main_vertex{0};
+  uint64_t main_edge{0};
+  uint64_t branch_vertex{0};
+  uint64_t branch_edge{0};
+
+  bool operator==(const IdCounters &) const = default;
+
+  friend void PrintTo(const IdCounters &c, std::ostream *os) {
+    *os << "main v=" << c.main_vertex << " e=" << c.main_edge << ", branch v=" << c.branch_vertex
+        << " e=" << c.branch_edge;
+  }
+};
+
+IdCounters CountersOf(memgraph::dbms::Database &db, mv::BranchCore &core) {
+  const auto &branch = core.branch_storage();
+  return {.main_vertex = Mem(db)->vertex_id_.load(),
+          .main_edge = Mem(db)->edge_id_.load(),
+          .branch_vertex = branch.vertex_id_.load(),
+          .branch_edge = branch.edge_id_.load()};
+}
+
+// A native vertex and an edge off it, created in the branch of `env` and returned by gid.
+struct NativePair {
+  uint64_t vertex{0};
+  uint64_t edge{0};
+};
+
+NativePair CreateNativeLoop(Env &env) {
+  NativePair out;
+  env.Txn([&](mv::BranchContext &c) {
+    auto n = c.CreateVertex();
+    auto edge = c.CreateEdge(&n, &n, env.EdgeType("T"));
+    ASSERT_TRUE(edge.has_value());
+    out = {n.Gid().AsUint(), edge->Gid().AsUint()};
+  });
+  return out;
+}
+}  // namespace
+
+// ---- Startup recovery
+
+// Branch natives are gids main's counter handed out, which main's own recovery does not see: main must end above them,
+// also when the top native was deleted, and the branch's counters and floors must come back as they were.
+TEST_F(VersioningBranchRecoveryTest, MainsCountersEndAboveEveryNativeGidAfterARestart) {
+  uint64_t top_vertex = 0;
+  uint64_t top_edge = 0;
+  mv::ForkPoint fork{};
+  IdCounters before;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    fork = db.version_store()->Get("b")->info.fork;
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, *ctx, base};
+    env.Txn([&](mv::BranchContext &c) {
+      auto n1 = c.CreateVertex();
+      auto n2 = c.CreateVertex();
+      auto n3 = c.CreateVertex();
+      ASSERT_TRUE(c.CreateEdge(&n1, &n2, env.EdgeType("T")).has_value());
+      auto top = c.CreateEdge(&n2, &n3, env.EdgeType("T"));
+      ASSERT_TRUE(top.has_value());
+      top_vertex = n3.Gid().AsUint();
+      top_edge = top->Gid().AsUint();
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto edge = c.FindCreatedEdge(ms::Gid::FromUint(top_edge), ms::Gid::FromUint(top_vertex - 1), ms::View::NEW);
+      ASSERT_TRUE(edge.has_value());
+      ASSERT_TRUE(c.DeleteEdge(&*edge).has_value());
+      auto vertex = c.FindVertex(ms::Gid::FromUint(top_vertex), ms::View::NEW);
+      ASSERT_TRUE(vertex.has_value());
+      ASSERT_TRUE(c.DeleteVertex(&*vertex).has_value());
+    });
+    before = CountersOf(db, *ctx);
+    EXPECT_EQ(before.main_vertex, top_vertex + 1);
+    EXPECT_EQ(before.main_edge, top_edge + 1);
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_EQ(UnavailableReason(db, "b"), std::nullopt);
+  const auto recovered_fork = db.version_store()->Get("b")->info.fork;
+  EXPECT_EQ(recovered_fork.vertex_gid_floor, fork.vertex_gid_floor);
+  EXPECT_EQ(recovered_fork.edge_gid_floor, fork.edge_gid_floor);
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(CountersOf(db, *ctx), before) << "the deleted top natives still hold their gids";
+
+  Env env{db, *ctx, Base{}};
+  const auto created = CreateNativeLoop(env);
+  EXPECT_GT(created.vertex, top_vertex);
+  EXPECT_GE(created.vertex, fork.vertex_gid_floor);
+  EXPECT_GT(created.edge, top_edge);
+  EXPECT_GE(created.edge, fork.edge_gid_floor);
+
+  auto acc = db.Access(ms::WRITE);
+  auto v = acc->CreateVertex();
+  EXPECT_GT(v.Gid().AsUint(), created.vertex);
+  auto e = acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T"));
+  ASSERT_TRUE(e.has_value());
+  EXPECT_GT(e->Gid().AsUint(), created.edge);
+}
+
+// Each branch's floors are its own; main ends at the highest of every branch's natives and floors, and a native
+// created after the restart is above its own branch's.
+TEST_F(VersioningBranchRecoveryTest, MainsCountersEndAtTheHighestGidOfEveryBranchAfterARestart) {
+  struct Written {
+    mv::ForkPoint fork;
+    std::vector<NativePair> natives;
+    IdCounters before;
+  };
+
+  Written a;
+  Written c;
+  mv::ForkPoint never_fork{};
+  uint64_t main_vertex = 0;
+  uint64_t main_edge = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("a").has_value());
+    a.fork = db.version_store()->Get("a")->info.fork;
+    auto ctx_a = Checkout(db, "a");
+    ASSERT_NE(ctx_a, nullptr);
+    Env env_a{db, *ctx_a, base};
+    for (int i = 0; i < 2; ++i) a.natives.push_back(CreateNativeLoop(env_a));
+
+    {
+      auto acc = db.Access(ms::WRITE);
+      auto v = acc->CreateVertex();
+      ASSERT_TRUE(acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T")).has_value());
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("c").has_value());
+    c.fork = db.version_store()->Get("c")->info.fork;
+    auto ctx_c = Checkout(db, "c");
+    ASSERT_NE(ctx_c, nullptr);
+    Env env_c{db, *ctx_c, base};
+    for (int i = 0; i < 2; ++i) c.natives.push_back(CreateNativeLoop(env_c));
+
+    // Gids no branch and no commit of main holds: only the floors of the branch forked next carry them.
+    {
+      auto acc = db.Access(ms::WRITE);
+      auto v = acc->CreateVertex();
+      ASSERT_TRUE(acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T")).has_value());
+      acc->Abort();
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("never").has_value());
+    never_fork = db.version_store()->Get("never")->info.fork;
+    a.before = CountersOf(db, *ctx_a);
+    c.before = CountersOf(db, *ctx_c);
+    main_vertex = a.before.main_vertex;
+    main_edge = a.before.main_edge;
+  }
+  ASSERT_LT(a.fork.vertex_gid_floor, c.fork.vertex_gid_floor) << "main wrote between the two forks";
+  ASSERT_LT(a.fork.edge_gid_floor, c.fork.edge_gid_floor);
+  ASSERT_GT(never_fork.vertex_gid_floor, c.natives.back().vertex + 1) << "the floor is the highest";
+  ASSERT_GT(never_fork.edge_gid_floor, c.natives.back().edge + 1);
+  EXPECT_EQ(main_vertex, never_fork.vertex_gid_floor);
+  EXPECT_EQ(main_edge, never_fork.edge_gid_floor);
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const std::vector<std::pair<std::string, mv::ForkPoint>> forks{{"a", a.fork}, {"c", c.fork}, {"never", never_fork}};
+  for (const auto &[name, expected] : forks) {
+    EXPECT_EQ(UnavailableReason(db, name), std::nullopt) << name;
+    const auto recovered = db.version_store()->Get(name)->info.fork;
+    EXPECT_EQ(recovered.vertex_gid_floor, expected.vertex_gid_floor) << name;
+    EXPECT_EQ(recovered.edge_gid_floor, expected.edge_gid_floor) << name;
+  }
+  EXPECT_EQ(Mem(db)->vertex_id_.load(), main_vertex);
+  EXPECT_EQ(Mem(db)->edge_id_.load(), main_edge);
+
+  auto never = Checkout(db, "never");
+  ASSERT_NE(never, nullptr);
+  EXPECT_EQ(CountersOf(db, *never).branch_vertex, never_fork.vertex_gid_floor)
+      << "a branch without writes holds its floor";
+  EXPECT_EQ(CountersOf(db, *never).branch_edge, never_fork.edge_gid_floor);
+
+  uint64_t highest_vertex = 0;
+  uint64_t highest_edge = 0;
+  for (auto *written : {&a, &c}) {
+    auto ctx = Checkout(db, written == &a ? "a" : "c");
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(CountersOf(db, *ctx).branch_vertex, written->before.branch_vertex);
+    EXPECT_EQ(CountersOf(db, *ctx).branch_edge, written->before.branch_edge);
+    Env env{db, *ctx, Base{}};
+    const auto created = CreateNativeLoop(env);
+    EXPECT_GE(created.vertex, written->fork.vertex_gid_floor);
+    EXPECT_GE(created.edge, written->fork.edge_gid_floor);
+    for (const auto &native : written->natives) {
+      EXPECT_GT(created.vertex, native.vertex);
+      EXPECT_GT(created.edge, native.edge);
+    }
+    highest_vertex = std::max(highest_vertex, created.vertex);
+    highest_edge = std::max(highest_edge, created.edge);
+  }
+  auto acc = db.Access(ms::WRITE);
+  auto v = acc->CreateVertex();
+  EXPECT_GT(v.Gid().AsUint(), highest_vertex);
+  auto e = acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T"));
+  ASSERT_TRUE(e.has_value());
+  EXPECT_GT(e->Gid().AsUint(), highest_edge);
+}
+
+// Every restart continues what the earlier runs allocated: counters never go back, no gid is handed out twice, and the
+// WAL goes on in a new file.
+TEST_F(VersioningBranchRecoveryTest, GidsAndTheWalSequenceContinueAcrossRestartsWithWritesBetween) {
+  constexpr int kRuns = 3;
+  uint64_t id = 0;
+  std::vector<NativePair> natives;
+  std::vector<IdCounters> counters;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    auto info = db.version_store()->CreateBranch("b");
+    ASSERT_TRUE(info.has_value());
+    id = info->id;
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, *ctx, base};
+    natives.push_back(CreateNativeLoop(env));
+    counters.push_back(CountersOf(db, *ctx));
+  }
+  for (int run = 1; run < kRuns; ++run) {
+    SCOPED_TRACE(run);
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    ASSERT_EQ(UnavailableReason(db, "b"), std::nullopt);
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(CountersOf(db, *ctx), counters.back()) << "recovered as the run before left them";
+    Env env{db, *ctx, Base{}};
+    natives.push_back(CreateNativeLoop(env));
+    counters.push_back(CountersOf(db, *ctx));
+  }
+  for (size_t i = 1; i < natives.size(); ++i) {
+    EXPECT_GT(natives[i].vertex, natives[i - 1].vertex);
+    EXPECT_GT(natives[i].edge, natives[i - 1].edge);
+    EXPECT_GE(counters[i].main_vertex, counters[i - 1].main_vertex);
+    EXPECT_GE(counters[i].main_edge, counters[i - 1].main_edge);
+    EXPECT_GE(counters[i].branch_vertex, counters[i - 1].branch_vertex);
+    EXPECT_GE(counters[i].branch_edge, counters[i - 1].branch_edge);
+  }
+  std::vector<uint64_t> sequence;
+  for (const auto &file : WalFiles(id)) sequence.push_back(memgraph::storage::durability::ReadWalInfo(file).seq_num);
+  std::ranges::sort(sequence);
+  EXPECT_EQ(sequence, (std::vector<uint64_t>{0, 1, 2}));
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  ASSERT_EQ(UnavailableReason(db, "b"), std::nullopt);
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(CountersOf(db, *ctx), counters.back());
+  auto reader = ctx->Access(ms::READ);
+  for (const auto &native : natives) {
+    EXPECT_TRUE(reader->FindVertex(ms::Gid::FromUint(native.vertex), ms::View::NEW).has_value())
+        << "every run's native is back";
+  }
+}
+
+// Main recovers its counters from the gids it has, which can be below a branch's floors when the last gids before the
+// fork went to an aborted transaction; a native created after the restart must still be above the floor.
+TEST_F(VersioningBranchRecoveryTest, ANativeCreatedAfterARestartIsAboveTheFloorsWhenMainsLastGidsWereAborted) {
+  mv::ForkPoint fork{};
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateBase(db);
+    {
+      auto acc = db.Access(ms::WRITE);
+      auto v = acc->CreateVertex();
+      ASSERT_TRUE(acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T")).has_value());
+      acc->Abort();
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    fork = db.version_store()->Get("b")->info.fork;
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  ASSERT_EQ(UnavailableReason(db, "b"), std::nullopt);
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  Env env{db, *ctx, Base{}};
+  env.Txn([&](mv::BranchContext &c) {
+    auto n1 = c.CreateVertex();
+    EXPECT_GE(n1.Gid().AsUint(), fork.vertex_gid_floor);
+    EXPECT_FALSE(c.IsBaseVertexGid(n1.Gid()));
+    auto edge = c.CreateEdge(&n1, &n1, env.EdgeType("T"));
+    ASSERT_TRUE(edge.has_value());
+    EXPECT_GE(edge->Gid().AsUint(), fork.edge_gid_floor);
+    EXPECT_FALSE(c.IsBaseEdgeGid(edge->Gid()));
+  });
+}
+
+// CREATE BRANCH makes the branch's directory and its WAL directory, so one gone at the restart means lost writes, not a
+// branch that never wrote.
+TEST_F(VersioningBranchRecoveryTest, ABranchWhoseDirectoryOrWalDirectoryIsMissingIsUnavailable) {
+  uint64_t no_directory = 0;
+  uint64_t no_wal = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateBase(db);
+    for (const auto *name : {"no_directory", "no_wal", "never_wrote"}) {
+      auto info = db.version_store()->CreateBranch(name);
+      ASSERT_TRUE(info.has_value());
+      if (std::string_view{name} == "no_directory") no_directory = info->id;
+      if (std::string_view{name} == "no_wal") no_wal = info->id;
+    }
+  }
+  std::filesystem::remove_all(BranchWalDir(no_directory).parent_path());
+  std::filesystem::remove_all(BranchWalDir(no_wal));
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  for (const auto *name : {"no_directory", "no_wal"}) {
+    const auto reason = UnavailableReason(db, name);
+    ASSERT_TRUE(reason.has_value()) << name;
+    EXPECT_THAT(*reason, HasSubstr("is missing")) << name;
+  }
+  EXPECT_EQ(UnavailableReason(db, "never_wrote"), std::nullopt);
+}
+
+// A directory without a ledger entry (a crash before the ledger write, a drop's leftovers) is warned about and left
+// alone.
+TEST_F(VersioningBranchRecoveryTest, ABranchDirectoryWithoutALedgerEntryIsLeftUntouched) {
+  uint64_t id = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateBase(db);
+    auto info = db.version_store()->CreateBranch("real");
+    ASSERT_TRUE(info.has_value());
+    id = info->id;
+  }
+  const auto stray = BranchWalDir(id).parent_path().parent_path() / std::to_string(id + 1000);
+  std::filesystem::create_directories(stray / "wal");
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_EQ(UnavailableReason(db, "real"), std::nullopt);
+  EXPECT_TRUE(std::filesystem::is_directory(stray / "wal"));
 }

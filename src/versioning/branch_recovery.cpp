@@ -11,6 +11,8 @@
 
 #include "versioning/branch_recovery.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -18,7 +20,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+
+#include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
@@ -27,10 +33,14 @@
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
+#include "utils/atomic_utils.hpp"
 #include "utils/crc_accumulator.hpp"
 #include "utils/exceptions.hpp"
+#include "utils/file.hpp"
 #include "utils/variant_helpers.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_info.hpp"
+#include "versioning/version_store.hpp"
 
 namespace memgraph::versioning {
 
@@ -260,30 +270,112 @@ class BranchWalReplayer {
 }  // namespace
 
 std::expected<void, std::string> ReplayBranchWal(std::shared_ptr<BranchCore> core,
-                                                 const std::filesystem::path &wal_dir) {
+                                                 std::span<const storage::durability::WalDurabilityInfo> files) {
   const memory::DbArenaScope arena_scope{core->main().DbArenaPool()};
   try {
-    // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
-    const auto files = dur::GetWalFiles(wal_dir, "");
-    if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
-    if (files->empty()) return {};
+    if (files.empty()) return {};
     // Main's chain rules (RecoverData) with no snapshot. Run continues the numbering across runs, so a missing file
     // anywhere shows as a gap; a skipped newest file leaves none, as its number is reused.
-    if (files->front().seq_num != 0) {
+    if (files.front().seq_num != 0) {
       throw utils::BasicException("There are missing prefix WAL files: '{}' has sequence number {}, not 0.",
-                                  files->front().path.string(),
-                                  files->front().seq_num);
+                                  files.front().path.string(),
+                                  files.front().seq_num);
     }
     std::optional<uint64_t> previous_seq_num;
-    for (const auto &file : *files) {
+    for (const auto &file : files) {
       dur::CheckWalSeqNumFollows(previous_seq_num, file.seq_num);
       previous_seq_num = file.seq_num;
     }
-    BranchWalReplayer{*core}.Run(*files);
+    BranchWalReplayer{*core}.Run(files);
     return {};
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
   }
+}
+
+namespace {
+
+// Builds `name`'s core in the store with its WAL replayed, or returns the reason it cannot. A branch with no WAL file
+// gets a core with nothing replayed.
+std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionStore &store,
+                                                                      storage::InMemoryStorage &main,
+                                                                      const std::string &name) {
+  try {
+    auto branch = store.Checkout(name);
+    if (!branch) return std::unexpected(std::move(branch.error()));
+    // CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed,
+    // not that the branch never wrote.
+    const auto &directory = (*branch)->directory();
+    const auto wal_dir = directory / kBranchWalDirectory;
+    if (!utils::DirExists(directory)) {
+      throw utils::BasicException("The branch directory '{}' is missing, so the branch's committed writes are lost",
+                                  directory.string());
+    }
+    if (!utils::DirExists(wal_dir)) {
+      throw utils::BasicException("The WAL directory '{}' is missing, so the branch's committed writes are lost",
+                                  wal_dir.string());
+    }
+    // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
+    const auto files = dur::GetWalFiles(wal_dir, "");
+    if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
+    const auto &info = (*branch)->info();
+    return (*branch)->GetOrBuildCore([&]() -> CoreResult {
+      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+      if (!built) return std::unexpected(std::move(built.error().message));
+      auto replayed = ReplayBranchWal(*built, *files);
+      if (!replayed) return std::unexpected(std::move(replayed.error()));
+      return std::move(*built);
+    });
+  } catch (const std::exception &e) {
+    return std::unexpected(std::string{e.what()});
+  }
+}
+
+// A directory CREATE BRANCH left behind without a ledger entry (a crash before the ledger write) or a drop's leftovers.
+void WarnAboutOrphanBranchDirectories(const std::filesystem::path &branches_dir,
+                                      std::span<const VersionStore::Listing> listings) {
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it{branches_dir, ec}, end; !ec && it != end; it.increment(ec)) {
+    std::error_code type_ec;
+    if (!it->is_directory(type_ec)) continue;
+    const auto name = it->path().filename().string();
+    if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c) != 0; })) continue;
+    if (std::ranges::any_of(listings, [&](const auto &l) { return std::to_string(l.info.id) == name; })) continue;
+    spdlog::warn(
+        "Graph Versioning: branch directory {} has no ledger entry; it is ignored and will be replaced if a branch "
+        "with that id is created.",
+        it->path().string());
+  }
+}
+
+}  // namespace
+
+void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
+  const memory::DbArenaScope arena_scope{main.DbArenaPool()};
+  const auto listings = store.List();
+  for (const auto &listing : listings) {
+    auto vertex_gid = listing.info.fork.vertex_gid_floor;
+    auto edge_gid = listing.info.fork.edge_gid_floor;
+    if (!listing.unavailable_reason) {
+      auto recovered = RecoverBranch(store, main, listing.name);
+      if (recovered) {
+        // A built branch's counters hold its floors and every native gid it replayed. Main recovers its counters from
+        // the gids it holds, which can be below a floor when the last gids before a fork went to an aborted
+        // transaction; a native created later must still get a gid at or above its branch's floor.
+        vertex_gid = (*recovered)->branch_storage().vertex_id_.load(std::memory_order_acquire);
+        edge_gid = (*recovered)->branch_storage().edge_id_.load(std::memory_order_acquire);
+      } else {
+        store.MarkUnavailable(listing.info.id, recovered.error());
+        spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
+                     listing.name,
+                     main.config_.salient.name.str(),
+                     recovered.error());
+      }
+    }
+    atomic_fetch_max_explicit(&main.vertex_id_, vertex_gid, std::memory_order_acq_rel);
+    atomic_fetch_max_explicit(&main.edge_id_, edge_gid, std::memory_order_acq_rel);
+  }
+  WarnAboutOrphanBranchDirectories(store.branches_root(), listings);
 }
 
 }  // namespace memgraph::versioning

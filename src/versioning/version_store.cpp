@@ -45,8 +45,11 @@ std::expected<void, std::string> ResetBranchDirectory(const std::filesystem::pat
   std::error_code ec;
   std::filesystem::remove_all(directory, ec);
   if (ec) return std::unexpected(fmt::format("Cannot clear '{}': {}", directory.string(), ec.message()));
-  std::filesystem::create_directories(directory / "wal", ec);
-  if (ec) return std::unexpected(fmt::format("Cannot create '{}': {}", (directory / "wal").string(), ec.message()));
+  std::filesystem::create_directories(directory / kBranchWalDirectory, ec);
+  if (ec) {
+    return std::unexpected(
+        fmt::format("Cannot create '{}': {}", (directory / kBranchWalDirectory).string(), ec.message()));
+  }
   return {};
 }
 }  // namespace
