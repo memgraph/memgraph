@@ -298,6 +298,17 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
   return true;
 }
 
+// The row count a planner should work from, given what the descent measured.
+//
+// An exact count is the answer, zero included: the range really is empty. A sampled one cannot tell a few passing
+// entries from none, and reading an unresolved range as empty would zero a product of cardinalities and make every
+// plan cost the same, so it reports at least one row. That understates a range holding up to `resolution()` passing
+// entries, which is the cost of a sample this size rather than a choice this function can fix.
+uint64_t RowsFromCount(utils::FilteredRangeCount const &count) {
+  if (count.exact) return count.sampled;
+  return std::max<uint64_t>(count.estimate(), 1);
+}
+
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
 // exclusive: an entry equal to it up to that slot fails that slot's bound.
 std::optional<utils::Bound<std::vector<PropertyValue>>> SeekBound(
@@ -1298,12 +1309,12 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     if (!ValidateBounds(bounds, lower, upper)) return 0;
     // A DESC index runs from high to low values, so it starts at the upper bound.
     constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
-    auto const first = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
-    auto const last = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
+    auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
+    auto const end_bound = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
     // The scan's bound check; the estimate ignores value predicates and visibility.
     // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
-    return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
+    return RowsFromCount(index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts));
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

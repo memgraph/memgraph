@@ -18,6 +18,7 @@
 #include <boost/container/container_fwd.hpp>
 #include <cmath>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -202,6 +203,23 @@ constexpr uint64_t kSkipListCountSampleMatches = 64;
 constexpr uint64_t kSkipListCountSampleRange = 1024;
 /// A layer walk, layer 0's included, aborts past this many range nodes: twice the stop, as the layer above held fewer.
 constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
+
+/// What a filtered range count measured, rather than what a caller should believe. `sampled` items passed the filter
+/// on `layer`, which holds a 1-in-2^layer sample of the range, so the count is `estimate()` and nothing below
+/// `resolution()` can be told from nothing at all. A caller that must not read an unresolved range as empty applies
+/// its own floor; what that floor should be depends on the caller's cost of being wrong, which is not known here.
+struct FilteredRangeCount {
+  uint64_t sampled;
+  uint8_t layer;
+  /// Every item in the range was visited, so `sampled` is the count itself and a zero means the range really is empty.
+  bool exact;
+
+  uint64_t estimate() const { return sampled << layer; }
+
+  uint64_t resolution() const { return uint64_t{1} << layer; }
+
+  friend bool operator==(FilteredRangeCount const &, FilteredRangeCount const &) = default;
+};
 
 /// A helper function for determining the skip list layer used for estimating
 /// the number of elements in, e.g. a database index. The lower layer we use,
@@ -1012,14 +1030,24 @@ class SkipList final : detail::SkipListNode_base {
       return skiplist_->estimate_range_count(lower, upper, max_layer_for_estimation);
     }
 
-    /// Estimates how many items from `first` to `last` (list order; absent = open end) pass `filter`.
+    /// Counts how many items from `begin_bound` to `end_bound` (list order; absent = open end) pass `filter`.
     /// Exact on small lists, and whenever every layer above 0 holds under kSkipListCountSampleRange range nodes and
-    /// under kSkipListCountSampleMatches passing ones. Otherwise sampled, and a sample resolves no fewer than 2^layer
-    /// passing items.
+    /// under kSkipListCountSampleMatches passing ones. Otherwise sampled; see FilteredRangeCount for what the
+    /// sample does and does not establish.
     template <typename TKey, typename TFilter>
-    uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
-                                           const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
-      return skiplist_->estimate_filtered_range_count(first, last, filter);
+      requires std::predicate<TFilter const &, TObj const &>
+    FilteredRangeCount estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &begin_bound,
+                                                     const std::optional<utils::Bound<TKey>> &end_bound,
+                                                     const TFilter &filter) const {
+      return skiplist_->estimate_filtered_range_count(begin_bound, end_bound, filter);
+    }
+
+    /// The whole list, for which no key type can be deduced from an absent bound.
+    template <typename TFilter>
+      requires std::predicate<TFilter const &, TObj const &>
+    FilteredRangeCount estimate_filtered_count(const TFilter &filter) const {
+      auto const unbounded = std::optional<utils::Bound<TObj>>{};
+      return skiplist_->estimate_filtered_range_count(unbounded, unbounded, filter);
     }
 
     /// Estimates the average number of objects in the list that have the same
@@ -1601,18 +1629,20 @@ class SkipList final : detail::SkipListNode_base {
     return count;
   }
 
-  // Descends from the top layer, stops on the first layer with enough matches or range nodes and scales its
-  // filtered count by 2^layer.
+  // Descends from the top layer and stops on the first layer with enough matches or range nodes, reporting that
+  // layer's filtered count and the layer it was taken on.
   template <typename TKey, typename TFilter>
-  uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
-                                         const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
+    requires std::predicate<TFilter const &, TObj const &>
+  FilteredRangeCount estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &begin_bound,
+                                                   const std::optional<utils::Bound<TKey>> &end_bound,
+                                                   const TFilter &filter) const {
     std::array<TNode *, kSkipListMaxHeight> preds{};
-    if (first) {
+    if (begin_bound) {
       std::array<TNode *, kSkipListMaxHeight> succs{};
-      if (first->IsExclusive()) {
-        find_node_strict_greater(first->value(), preds, succs);
+      if (begin_bound->IsExclusive()) {
+        find_node_strict_greater(begin_bound->value(), preds, succs);
       } else {
-        find_node<GCPolicy::DoNotRun>(first->value(), preds, succs);
+        find_node<GCPolicy::DoNotRun>(begin_bound->value(), preds, succs);
       }
     } else {
       preds.fill(head_);
@@ -1623,9 +1653,9 @@ class SkipList final : detail::SkipListNode_base {
       } while (node != nullptr && node->marked.load(std::memory_order_acquire));
       return node;
     };
-    auto const before_last = [&](TObj const &obj) {
-      if (!last) return true;
-      return last->IsExclusive() ? obj < last->value() : obj <= last->value();
+    auto const before_end = [&](TObj const &obj) {
+      if (!end_bound) return true;
+      return end_bound->IsExclusive() ? obj < end_bound->value() : obj <= end_bound->value();
     };
     // A list small enough for layer 1 is walked exactly on layer 0.
     int const top_layer = SkipListLayerForCountEstimation(size()) == 1 ? 0 : static_cast<int>(kSkipListMaxHeight) - 1;
@@ -1633,20 +1663,23 @@ class SkipList final : detail::SkipListNode_base {
     for (int layer = top_layer;; --layer) {  // Layer 0 always returns.
       uint64_t in_range = 0;
       uint64_t filtered = 0;
-      for (TNode *curr = next_unmarked(preds[layer], layer); curr != nullptr && before_last(curr->obj);
+      for (TNode *curr = next_unmarked(preds[layer], layer); curr != nullptr && before_end(curr->obj);
            curr = next_unmarked(curr, layer)) {
         ++in_range;
         if (filter(curr->obj)) ++filtered;
         if (in_range > kSkipListCountMaxLayerWalk) break;
       }
+      auto const above = static_cast<uint8_t>(layer + 1);
       if (in_range > kSkipListCountMaxLayerWalk) {
         // The layer above is the finest complete sample, low by selection; this layer's partial count also bounds it.
-        return std::max<uint64_t>({filtered_above << (layer + 1), filtered << layer, 1});
+        if ((filtered << layer) > (filtered_above << above)) {
+          return {.sampled = filtered, .layer = static_cast<uint8_t>(layer), .exact = false};
+        }
+        return {.sampled = filtered_above, .layer = above, .exact = false};
       }
-      if (layer == 0) return filtered;
-      // A sampled layer cannot tell a few passing items from none, so the floor stands in for "fewer than 2^layer".
+      if (layer == 0) return {.sampled = filtered, .layer = 0, .exact = true};
       if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
-        return std::max<uint64_t>(filtered << layer, 1);
+        return {.sampled = filtered, .layer = static_cast<uint8_t>(layer), .exact = false};
       }
       filtered_above = filtered;
     }

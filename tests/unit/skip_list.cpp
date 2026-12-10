@@ -808,16 +808,17 @@ struct Branches {
   int walked = 0;
   int sampled = 0;
   int aborted = 0;
-  int floored = 0;
+  int unresolved = 0;  // a sampled layer saw no match, so the range holds under one sample's worth
   int at_matches = 0;  // a layer stopped with exactly kSkipListCountSampleMatches matches
   int at_range = 0;    // a layer stopped with exactly kSkipListCountSampleRange range nodes
   int at_limit = 0;    // a layer walk ended with exactly kSkipListCountMaxLayerWalk range nodes, one short of an abort
   int abort_own = 0;   // an aborted layer's own count beat the layer above
-  int abort_floored = 0;  // an aborted layer and the layer above sampled no match
+  int abort_unresolved = 0;  // an aborted layer and the layer above sampled no match
 };
 
 // The layer descent over node heights in list order: entries at positions [lo, hi] that pass `pass`.
-uint64_t Model(std::vector<int> const &heights, int64_t lo, int64_t hi, auto const &pass, Branches &branches) {
+memgraph::utils::FilteredRangeCount Model(std::vector<int> const &heights, int64_t lo, int64_t hi, auto const &pass,
+                                          Branches &branches) {
   using memgraph::utils::kSkipListCountSampleMatches, memgraph::utils::kSkipListCountSampleRange;
   auto const layers = memgraph::utils::SkipListLayerForCountEstimation(heights.size());
   auto count_on = [&](int layer, uint64_t cap, uint64_t &c, uint64_t &f) {
@@ -835,38 +836,39 @@ uint64_t Model(std::vector<int> const &heights, int64_t lo, int64_t hi, auto con
   if (layers == 1) {
     count_on(0, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
     ++branches.walked;
-    return f;
+    return {.sampled = f, .layer = 0, .exact = true};
   }
   uint64_t f_above = 0;
   // Layers above the tallest node hold nothing in the range.
   for (int layer = *std::ranges::max_element(heights) - 1; layer >= 0; --layer) {
     auto const aborted = count_on(layer, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
     if (!aborted && c == memgraph::utils::kSkipListCountMaxLayerWalk) ++branches.at_limit;
-    uint64_t estimate = 0;
+    auto const above = static_cast<uint8_t>(layer + 1);
+    memgraph::utils::FilteredRangeCount got{};
     if (aborted) {
       ++branches.aborted;
-      if ((f << layer) > (f_above << (layer + 1))) ++branches.abort_own;
-      estimate = std::max(f_above << (layer + 1), f << layer);
+      auto const own = (f << layer) > (f_above << above);
+      if (own) ++branches.abort_own;
+      got =
+          own ? memgraph::utils::FilteredRangeCount{.sampled = f, .layer = static_cast<uint8_t>(layer), .exact = false}
+              : memgraph::utils::FilteredRangeCount{.sampled = f_above, .layer = above, .exact = false};
+      if (got.sampled == 0) ++branches.abort_unresolved;
     } else if (layer == 0) {
       ++branches.walked;
-      return f;
+      return {.sampled = f, .layer = 0, .exact = true};
     } else if (f >= kSkipListCountSampleMatches || c >= kSkipListCountSampleRange) {
       ++branches.sampled;
       if (f == kSkipListCountSampleMatches) ++branches.at_matches;
       if (c == kSkipListCountSampleRange) ++branches.at_range;
-      estimate = f << layer;
+      got = {.sampled = f, .layer = static_cast<uint8_t>(layer), .exact = false};
     } else {
       f_above = f;
       continue;
     }
-    if (estimate == 0) {
-      ++branches.floored;
-      if (aborted) ++branches.abort_floored;
-      return 1;
-    }
-    return estimate;
+    if (got.sampled == 0) ++branches.unresolved;
+    return got;
   }
-  return 0;
+  return {.sampled = 0, .layer = 0, .exact = true};
 }
 
 // Inserts keys 0..n-1 in order and returns each key's height.
@@ -885,6 +887,11 @@ std::vector<int> InsertSequential(memgraph::utils::SkipList<int64_t> &list, int6
 template <typename T>
 std::optional<memgraph::utils::Bound<T>> Incl(T key) {
   return memgraph::utils::MakeBoundInclusive(key);
+}
+
+// Compares and prints readably: gtest would show a uint8_t layer as a character.
+auto Fields(memgraph::utils::FilteredRangeCount const &c) {
+  return std::tuple{c.sampled, static_cast<int>(c.layer), c.exact};
 }
 
 }  // namespace filtered_count
@@ -910,9 +917,10 @@ TEST(SkipList, EstimateFilteredRangeCountMatchesLayerModel) {
         auto const pass = [&](int64_t key) { return key % modulus == 3 % modulus; };
         auto const expected = filtered_count::Model(heights, lo, hi, pass, branches);
         auto const got =
-            open ? acc.estimate_filtered_range_count<int64_t>(std::nullopt, std::nullopt, pass)
+            open ? acc.estimate_filtered_count(pass)
                  : acc.estimate_filtered_range_count(filtered_count::Incl(lo), filtered_count::Incl(hi), pass);
-        ASSERT_EQ(got, expected) << fmt::format("n {} seed {} [{}, {}] % {}", n, seed, lo, hi, modulus);
+        ASSERT_EQ(filtered_count::Fields(got), filtered_count::Fields(expected))
+            << fmt::format("n {} seed {} [{}, {}] % {}", n, seed, lo, hi, modulus);
       }
     }
   }
@@ -942,15 +950,16 @@ TEST(SkipList, EstimateFilteredRangeCountMatchesLayerModel) {
       auto const expected = filtered_count::Model(heights, 0, hi, pass, branches);
       auto const got =
           acc.estimate_filtered_range_count(filtered_count::Incl(int64_t{0}), filtered_count::Incl(hi), pass);
-      ASSERT_EQ(got, expected) << fmt::format("seed {} [0, {}] % {}", seed, hi, modulus);
+      ASSERT_EQ(filtered_count::Fields(got), filtered_count::Fields(expected))
+          << fmt::format("seed {} [0, {}] % {}", seed, hi, modulus);
     }
   }
   // Every branch of the descent ran, and each threshold was met exactly at least once.
   EXPECT_GT(branches.walked, 0);
   EXPECT_GT(branches.sampled, 0);
   EXPECT_GT(branches.aborted, 0);
-  EXPECT_GT(branches.floored, 0);
-  EXPECT_GT(branches.abort_floored, 0);
+  EXPECT_GT(branches.unresolved, 0);
+  EXPECT_GT(branches.abort_unresolved, 0);
   EXPECT_GT(branches.at_matches, 0);
   EXPECT_GT(branches.at_range, 0);
   EXPECT_GT(branches.at_limit, 0);
