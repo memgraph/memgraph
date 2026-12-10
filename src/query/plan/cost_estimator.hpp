@@ -566,22 +566,6 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
   }
 
-  // converts an optional ScanAll range bound into a property value
-  // if the bound is present and is a constant expression convertible to
-  // a property value. otherwise returns nullopt
-  template <typename BoundType>
-  std::optional<utils::Bound<storage::PropertyValue>> BoundToPropertyValue(std::optional<BoundType> bound) {
-    if (bound) {
-      auto intermediate_property_value = ConstPropertyValue(bound->value());
-      if (intermediate_property_value)
-        return utils::Bound<storage::PropertyValue>(
-            storage::ToPropertyValue(*intermediate_property_value,
-                                     db_accessor_->GetStorageAccessor()->GetNameIdMapper()),
-            bound->type());
-    }
-    return std::nullopt;
-  }
-
   // If the expression is a constant property value, it is returned. Otherwise,
   // return nullopt.
   std::optional<storage::ExternalPropertyValue> ConstPropertyValue(const Expression *expression) {
@@ -594,70 +578,6 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.name()); }
-
-  // Helper function to estimate cardinality for edge property range queries.
-  // Used by both single-threaded and parallel scan operators.
-  double EstimateEdgePropertyRangeCardinality(storage::EdgeTypeId edge_type, storage::PropertyId property,
-                                              std::optional<utils::Bound<Expression *>> lower_bound,
-                                              std::optional<utils::Bound<Expression *>> upper_bound) {
-    auto lower = BoundToPropertyValue(lower_bound);
-    auto upper = BoundToPropertyValue(upper_bound);
-
-    int64_t factor = 1;
-    if (upper || lower) {
-      factor = db_accessor_->EdgesCount(edge_type, property, lower, upper);
-    } else {
-      factor = db_accessor_->EdgesCount(edge_type, property);
-    }
-
-    if ((upper_bound && !upper) || (lower_bound && !lower)) {
-      factor *= CardParam::kFilter;
-    }
-
-    return factor;
-  }
-
-  // Helper function to estimate cardinality for edge property range queries (without edge type).
-  // Used by both single-threaded and parallel scan operators.
-  double EstimateEdgePropertyRangeCardinality(storage::PropertyId property,
-                                              std::optional<utils::Bound<Expression *>> lower_bound,
-                                              std::optional<utils::Bound<Expression *>> upper_bound) {
-    auto lower = BoundToPropertyValue(lower_bound);
-    auto upper = BoundToPropertyValue(upper_bound);
-
-    int64_t factor = 1;
-    if (upper || lower) {
-      factor = db_accessor_->EdgesCount(property, lower, upper);
-    } else {
-      factor = db_accessor_->EdgesCount(property);
-    }
-
-    if ((upper_bound && !upper) || (lower_bound && !lower)) {
-      factor *= CardParam::kFilter;
-    }
-
-    return factor;
-  }
-
-  double EstimateVertexPropertyRangeCardinality(storage::PropertyId property,
-                                                std::optional<utils::Bound<Expression *>> lower_bound,
-                                                std::optional<utils::Bound<Expression *>> upper_bound) {
-    auto lower = BoundToPropertyValue(lower_bound);
-    auto upper = BoundToPropertyValue(upper_bound);
-
-    double factor = 1.0;
-    if (upper || lower) {
-      factor = db_accessor_->VerticesCount(property, lower, upper);
-    } else {
-      factor = db_accessor_->VerticesCount(property);
-    }
-
-    if ((upper_bound && !upper) || (lower_bound && !lower)) {
-      factor *= CardParam::kFilter;
-    }
-
-    return factor;
-  }
 
   // The cardinality of a single-property index scan. The three such indexes differ only in how they read their
   // size and the count of a resolved range.

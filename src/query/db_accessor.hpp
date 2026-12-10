@@ -803,11 +803,6 @@ class DbAccessor final {
     return accessor_->ApproximateVertexCount(label, properties);
   }
 
-  int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
-                        std::span<storage::PropertyValue const> values) const {
-    return accessor_->ApproximateVertexCount(label, properties, values);
-  }
-
   // TODO: rename to ApproximateVertexCount?
   int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
                         std::span<storage::PropertyValueRange const> bounds) const {
@@ -815,15 +810,6 @@ class DbAccessor final {
   }
 
   int64_t VerticesCount(storage::PropertyId property) const { return accessor_->ApproximateVertexCount(property); }
-
-  int64_t VerticesCount(storage::PropertyId property, storage::PropertyValue const &value) const {
-    return accessor_->ApproximateVertexCount(property, value);
-  }
-
-  int64_t VerticesCount(storage::PropertyId property, std::optional<utils::Bound<storage::PropertyValue>> const &lower,
-                        std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
-    return accessor_->ApproximateVertexCount(property, lower, upper);
-  }
 
   int64_t VerticesCount(storage::PropertyId property, storage::PropertyValueRange const &range) const {
     return accessor_->ApproximateVertexCount(property, range);
@@ -854,31 +840,11 @@ class DbAccessor final {
   }
 
   int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
-                     const storage::PropertyValue &value) const {
-    return accessor_->ApproximateEdgeCount(edge_type, property, value);
-  }
-
-  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &lower,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &upper) const {
-    return accessor_->ApproximateEdgeCount(edge_type, property, lower, upper);
-  }
-
-  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
                      storage::PropertyValueRange const &range) const {
     return accessor_->ApproximateEdgeCount(edge_type, property, range);
   }
 
   int64_t EdgesCount(storage::PropertyId property) const { return accessor_->ApproximateEdgeCount(property); }
-
-  int64_t EdgesCount(storage::PropertyId property, const storage::PropertyValue &value) const {
-    return accessor_->ApproximateEdgeCount(property, value);
-  }
-
-  int64_t EdgesCount(storage::PropertyId property, const std::optional<utils::Bound<storage::PropertyValue>> &lower,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &upper) const {
-    return accessor_->ApproximateEdgeCount(property, lower, upper);
-  }
 
   int64_t EdgesCount(storage::PropertyId property, storage::PropertyValueRange const &range) const {
     return accessor_->ApproximateEdgeCount(property, range);

@@ -447,13 +447,6 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
 
     auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties) const -> uint64_t override;
 
-    /// Supplying a specific value into the count estimation function will return
-    /// an estimated count of nodes which have their property's value set to
-    /// `value`. If the `values` specified are all `Null`, then an average number
-    /// equal elements is returned.
-    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                std::span<PropertyValue const> values) const -> uint64_t override;
-
     auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                 std::span<PropertyValueRange const> bounds) const -> uint64_t override;
 

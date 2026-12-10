@@ -319,14 +319,6 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties);
     }
 
-    /// Return approximate number of vertices with the given label and the given
-    /// value for the given property. Note that this is always an over-estimate
-    /// and never an under-estimate.
-    uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                    std::span<PropertyValue const> values) const override {
-      return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, values);
-    }
-
     /// Return approximate number of vertices with the given label and value for
     /// the given properties in the range defined by provided upper and lower
     /// bounds.
@@ -337,15 +329,6 @@ class InMemoryStorage final : public Storage {
 
     uint64_t ApproximateVertexCount(PropertyId property) const override {
       return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property);
-    }
-
-    uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const override {
-      return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property, value);
-    }
-
-    uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
-                                    std::optional<utils::Bound<PropertyValue>> const &upper) const override {
-      return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property, lower, upper);
     }
 
     uint64_t ApproximateVertexCount(PropertyId property, PropertyValueRange const &range) const override {
@@ -363,33 +346,12 @@ class InMemoryStorage final : public Storage {
     }
 
     uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                  const PropertyValue &value) const override {
-      return transaction_.active_indices_->edge_type_properties_->ApproximateEdgeCount(edge_type, property, value);
-    }
-
-    uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                  const std::optional<utils::Bound<PropertyValue>> &lower,
-                                  const std::optional<utils::Bound<PropertyValue>> &upper) const override {
-      return transaction_.active_indices_->edge_type_properties_->ApproximateEdgeCount(
-          edge_type, property, lower, upper);
-    }
-
-    uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
                                   PropertyValueRange const &range) const override {
       return transaction_.active_indices_->edge_type_properties_->ApproximateEdgeCount(edge_type, property, range);
     }
 
     uint64_t ApproximateEdgeCount(PropertyId property) const override {
       return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property);
-    }
-
-    uint64_t ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const override {
-      return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property, value);
-    }
-
-    uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
-                                  const std::optional<utils::Bound<PropertyValue>> &upper) const override {
-      return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property, lower, upper);
     }
 
     uint64_t ApproximateEdgeCount(PropertyId property, PropertyValueRange const &range) const override {

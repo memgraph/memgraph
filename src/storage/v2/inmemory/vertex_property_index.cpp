@@ -265,31 +265,6 @@ uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(Prop
 }
 
 uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(PropertyId property,
-                                                                            PropertyValue const &value) const {
-  auto it = index_container_->indices_.find(property);
-  MG_ASSERT(it != index_container_->indices_.end(), "Index for vertex property {} doesn't exist", property.AsUint());
-  auto acc = it->second->skip_list_.access();
-  if (!value.IsNull()) {
-    // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-    return acc.estimate_count(value, utils::SkipListLayerForCountEstimation(acc.size()));
-  }
-  return acc.estimate_average_number_of_equals(
-      [](auto const &first, auto const &second) { return first.value == second.value; },
-      // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-      utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
-}
-
-uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(
-    PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
-    std::optional<utils::Bound<PropertyValue>> const &upper) const {
-  auto it = index_container_->indices_.find(property);
-  MG_ASSERT(it != index_container_->indices_.end(), "Index for vertex property {} doesn't exist", property.AsUint());
-  auto acc = it->second->skip_list_.access();
-  // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-  return acc.estimate_range_count(lower, upper, utils::SkipListLayerForCountEstimation(acc.size()));
-}
-
-uint64_t InMemoryVertexPropertyIndex::ActiveIndices::ApproximateVertexCount(PropertyId property,
                                                                             PropertyValueRange const &range) const {
   auto it = index_container_->indices_.find(property);
   MG_ASSERT(it != index_container_->indices_.end(), "Index for vertex property {} doesn't exist", property.AsUint());

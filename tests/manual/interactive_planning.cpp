@@ -296,27 +296,9 @@ class InteractiveDbAccessor {
   }
 
   int64_t EdgesCount(memgraph::storage::EdgeTypeId edge_type_id, memgraph::storage::PropertyId property_id,
-                     const memgraph::storage::PropertyValue &value) {
-    auto edge_type = dba_->EdgeTypeToName(edge_type_id);
-    auto property = dba_->PropertyToName(property_id);
-    auto key = std::make_pair(edge_type, property);
-    if (label_property_index_.find(key) == label_property_index_.end()) {
-      return 0;
-    }
-    auto &value_edge_count = property_value_edge_count_[key];
-    if (value_edge_count.find(value) == value_edge_count.end()) {
-      std::stringstream ss;
-      ss << value;
-      int64_t count =
-          ReadVertexCount("edge type '" + edge_type + "' and property '" + property + "' value '" + ss.str() + "'");
-      value_edge_count[value] = count;
-    }
-    return value_edge_count.at(value);
-  }
-
-  int64_t EdgesCount(memgraph::storage::EdgeTypeId edge_type_id, memgraph::storage::PropertyId property_id,
-                     const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> lower,
-                     const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> upper) {
+                     memgraph::storage::PropertyValueRange const &range) {
+    auto const &lower = range.lower_;
+    auto const &upper = range.upper_;
     auto edge_type = dba_->EdgeTypeToName(edge_type_id);
     auto property = dba_->PropertyToName(property_id);
     std::stringstream range_string;
@@ -332,22 +314,7 @@ class InteractiveDbAccessor {
                            range_string.str());
   }
 
-  int64_t EdgesCount(memgraph::storage::EdgeTypeId edge_type_id, memgraph::storage::PropertyId property_id,
-                     memgraph::storage::PropertyValueRange const &range) {
-    return EdgesCount(edge_type_id, property_id, range.lower_, range.upper_);
-  }
-
   int64_t EdgesCount(memgraph::storage::PropertyId property_id) { return 0; }
-
-  int64_t EdgesCount(memgraph::storage::PropertyId property_id, const memgraph::storage::PropertyValue &value) {
-    return 0;
-  }
-
-  int64_t EdgesCount(memgraph::storage::PropertyId property_id,
-                     const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> lower,
-                     const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> upper) {
-    return 0;
-  }
 
   int64_t EdgesCount(memgraph::storage::PropertyId /*property_id*/,
                      memgraph::storage::PropertyValueRange const & /*range*/) {
@@ -394,17 +361,6 @@ class InteractiveDbAccessor {
   bool VertexPropertyIndexReady(memgraph::storage::PropertyId /*property_id*/) { return false; }
 
   int64_t VerticesCount(memgraph::storage::PropertyId /*property_id*/) { return 0; }
-
-  int64_t VerticesCount(memgraph::storage::PropertyId /*property_id*/,
-                        const memgraph::storage::PropertyValue & /*value*/) {
-    return 0;
-  }
-
-  int64_t VerticesCount(memgraph::storage::PropertyId /*property_id*/,
-                        const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> /*lower*/,
-                        const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> /*upper*/) {
-    return 0;
-  }
 
   int64_t VerticesCount(memgraph::storage::PropertyId /*property_id*/,
                         memgraph::storage::PropertyValueRange const & /*range*/) {

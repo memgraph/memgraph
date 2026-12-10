@@ -233,12 +233,6 @@ class InMemoryEdgeTypePropertyIndex : public storage::EdgeTypePropertyIndex {
 
     uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property) const override;
 
-    uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property, const PropertyValue &value) const override;
-
-    uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                  const std::optional<utils::Bound<PropertyValue>> &lower,
-                                  const std::optional<utils::Bound<PropertyValue>> &upper) const override;
-
     uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
                                   PropertyValueRange const &range) const override;
 

@@ -384,35 +384,6 @@ uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(Property
 }
 
 uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(PropertyId property,
-                                                                        const PropertyValue &value) const {
-  auto it = index_container_->indices_.find(property);
-  MG_ASSERT(it != index_container_->indices_.end(), "Index for edge property {} doesn't exist", property.AsUint());
-  auto acc = it->second->skip_list_.access();
-  if (!value.IsNull()) {
-    // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-    return acc.estimate_count(value, utils::SkipListLayerForCountEstimation(acc.size()));
-  }
-  // The value `Null` won't ever appear in the index because it indicates that
-  // the property shouldn't exist. Instead, this value is used as an indicator
-  // to estimate the average number of equal elements in the list (for any
-  // given value).
-  return acc.estimate_average_number_of_equals(
-      [](const auto &first, const auto &second) { return first.value == second.value; },
-      // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-      utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
-}
-
-uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(
-    PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
-    const std::optional<utils::Bound<PropertyValue>> &upper) const {
-  auto it = index_container_->indices_.find(property);
-  MG_ASSERT(it != index_container_->indices_.end(), "Index for edge property {} doesn't exist", property.AsUint());
-  auto acc = it->second->skip_list_.access();
-  // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-  return acc.estimate_range_count(lower, upper, utils::SkipListLayerForCountEstimation(acc.size()));
-}
-
-uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(PropertyId property,
                                                                         PropertyValueRange const &range) const {
   auto it = index_container_->indices_.find(property);
   MG_ASSERT(it != index_container_->indices_.end(), "Index for edge property {} doesn't exist", property.AsUint());

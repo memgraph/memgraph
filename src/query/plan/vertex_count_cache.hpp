@@ -106,24 +106,6 @@ class VertexCountCache {
     return edge_type_property_edge_count_.at(key);
   }
 
-  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property, const storage::PropertyValue &value) {
-    auto edge_type_prop = std::make_pair(edge_type, property);
-    auto &value_edge_count = property_value_edge_count_[edge_type_prop];
-    if (!value_edge_count.contains(value)) value_edge_count[value] = db_->EdgesCount(edge_type, property, value);
-    return value_edge_count.at(value);
-  }
-
-  int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &lower,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &upper) {
-    auto edge_type_prop = std::make_pair(edge_type, property);
-    auto &bounds_edge_count = property_bounds_edge_count_[edge_type_prop];
-    BoundsKey bounds = std::make_pair(lower, upper);
-    if (!bounds_edge_count.contains(bounds))
-      bounds_edge_count[bounds] = db_->EdgesCount(edge_type, property, lower, upper);
-    return bounds_edge_count.at(bounds);
-  }
-
   int64_t EdgesCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
                      storage::PropertyValueRange const &range) {
     auto &range_count = edge_type_property_range_count_[std::make_pair(edge_type, property)];
@@ -134,20 +116,6 @@ class VertexCountCache {
   int64_t EdgesCount(storage::PropertyId property) {
     if (!edge_property_edge_count_.contains(property)) edge_property_edge_count_[property] = db_->EdgesCount(property);
     return edge_property_edge_count_.at(property);
-  }
-
-  int64_t EdgesCount(storage::PropertyId property, const storage::PropertyValue &value) {
-    auto &value_edge_count = edge_property_value_edge_count_[property];
-    if (!value_edge_count.contains(value)) value_edge_count[value] = db_->EdgesCount(property, value);
-    return value_edge_count.at(value);
-  }
-
-  int64_t EdgesCount(storage::PropertyId property, const std::optional<utils::Bound<storage::PropertyValue>> &lower,
-                     const std::optional<utils::Bound<storage::PropertyValue>> &upper) {
-    auto &bounds_edge_count = global_property_bounds_edge_count_[property];
-    BoundsKey bounds = std::make_pair(lower, upper);
-    if (!bounds_edge_count.contains(bounds)) bounds_edge_count[bounds] = db_->EdgesCount(property, lower, upper);
-    return bounds_edge_count.at(bounds);
   }
 
   int64_t EdgesCount(storage::PropertyId property, storage::PropertyValueRange const &range) {
@@ -181,20 +149,6 @@ class VertexCountCache {
   int64_t VerticesCount(storage::PropertyId property) {
     if (!vertex_property_count_.contains(property)) vertex_property_count_[property] = db_->VerticesCount(property);
     return vertex_property_count_.at(property);
-  }
-
-  int64_t VerticesCount(storage::PropertyId property, storage::PropertyValue const &value) {
-    auto &value_count = vertex_property_value_count_[property];
-    if (!value_count.contains(value)) value_count[value] = db_->VerticesCount(property, value);
-    return value_count.at(value);
-  }
-
-  int64_t VerticesCount(storage::PropertyId property, std::optional<utils::Bound<storage::PropertyValue>> const &lower,
-                        std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
-    auto &bounds_count = vertex_property_bounds_count_[property];
-    BoundsKey bounds = std::make_pair(lower, upper);
-    if (!bounds_count.contains(bounds)) bounds_count[bounds] = db_->VerticesCount(property, lower, upper);
-    return bounds_count.at(bounds);
   }
 
   int64_t VerticesCount(storage::PropertyId property, storage::PropertyValueRange const &range) {
@@ -278,24 +232,6 @@ class VertexCountCache {
     }
   };
 
-  using BoundsKey = std::pair<std::optional<utils::Bound<storage::PropertyValue>>,
-                              std::optional<utils::Bound<storage::PropertyValue>>>;
-
-  struct BoundsHash {
-    size_t operator()(const BoundsKey &key) const {
-      auto const &[maybe_lower, maybe_upper] = key;
-
-      auto const lower = maybe_lower ? maybe_lower->value() : storage::PropertyValue{};
-      auto const upper = maybe_upper ? maybe_upper->value() : storage::PropertyValue{};
-      std::hash<storage::PropertyValue> hasher;
-
-      std::size_t seed = 0;
-      boost::hash_combine(seed, hasher(lower));
-      boost::hash_combine(seed, hasher(upper));
-      return seed;
-    }
-  };
-
   DbAccessor *db_;
   std::optional<int64_t> vertices_count_;
   std::unordered_map<storage::LabelId, int64_t> label_vertex_count_;
@@ -308,21 +244,7 @@ class VertexCountCache {
   std::optional<int64_t> edges_count_;
   std::unordered_map<EdgeTypePropertyKey, int64_t, EdgeTypePropertyHash> edge_type_property_edge_count_;
   std::unordered_map<storage::PropertyId, int64_t> vertex_property_count_;
-  std::unordered_map<storage::PropertyId, std::unordered_map<storage::PropertyValue, int64_t>>
-      vertex_property_value_count_;
-  std::unordered_map<storage::PropertyId, std::unordered_map<BoundsKey, int64_t, BoundsHash>>
-      vertex_property_bounds_count_;
   std::unordered_map<storage::PropertyId, int64_t> edge_property_edge_count_;
-  std::unordered_map<EdgeTypePropertyKey, std::unordered_map<storage::PropertyValue, int64_t>, EdgeTypePropertyHash>
-      property_value_edge_count_;
-  std::unordered_map<storage::PropertyId, std::unordered_map<storage::PropertyValue, int64_t>>
-      edge_property_value_edge_count_;
-  std::unordered_map<LabelPropertyKey, std::unordered_map<BoundsKey, int64_t, BoundsHash>, LabelPropertyHash>
-      property_bounds_vertex_count_;
-  std::unordered_map<EdgeTypePropertyKey, std::unordered_map<BoundsKey, int64_t, BoundsHash>, EdgeTypePropertyHash>
-      property_bounds_edge_count_;
-  std::unordered_map<storage::PropertyId, std::unordered_map<BoundsKey, int64_t, BoundsHash>>
-      global_property_bounds_edge_count_;
   // Keyed by the whole range: its type and its bound types, not only the bound values.
   std::unordered_map<storage::PropertyId, std::unordered_map<storage::PropertyValueRange, int64_t>>
       vertex_property_range_count_;

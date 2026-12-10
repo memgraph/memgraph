@@ -1168,18 +1168,6 @@ class FakeDbAccessor {
   }
 
   int64_t VerticesCount(memgraph::storage::PropertyId /*property*/,
-                        const memgraph::storage::PropertyValue & /*value*/) const {
-    return 0;
-  }
-
-  int64_t VerticesCount(
-      memgraph::storage::PropertyId /*property*/,
-      const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> & /*lower*/,
-      const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> & /*upper*/) const {
-    return 0;
-  }
-
-  int64_t VerticesCount(memgraph::storage::PropertyId /*property*/,
                         memgraph::storage::PropertyValueRange const & /*range*/) const {
     return 0;
   }

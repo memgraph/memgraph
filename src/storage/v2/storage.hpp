@@ -719,17 +719,9 @@ class Accessor {
   virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties) const = 0;
 
   virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                          std::span<PropertyValue const> values) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                           std::span<PropertyValueRange const> bounds) const = 0;
 
   virtual uint64_t ApproximateVertexCount(PropertyId property) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
-                                          std::optional<utils::Bound<PropertyValue>> const &upper) const = 0;
 
   virtual uint64_t ApproximateVertexCount(PropertyId property, PropertyValueRange const &range) const = 0;
 
@@ -740,21 +732,9 @@ class Accessor {
   virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property) const = 0;
 
   virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                        const PropertyValue &value) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                        const std::optional<utils::Bound<PropertyValue>> &lower,
-                                        const std::optional<utils::Bound<PropertyValue>> &upper) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
                                         PropertyValueRange const &range) const = 0;
 
   virtual uint64_t ApproximateEdgeCount(PropertyId property) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
-                                        const std::optional<utils::Bound<PropertyValue>> &upper) const = 0;
 
   virtual uint64_t ApproximateEdgeCount(PropertyId property, PropertyValueRange const &range) const = 0;
 

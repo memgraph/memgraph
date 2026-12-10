@@ -235,11 +235,6 @@ class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
 
     uint64_t ApproximateEdgeCount(PropertyId property) const override;
 
-    uint64_t ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const override;
-
-    uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
-                                  const std::optional<utils::Bound<PropertyValue>> &upper) const override;
-
     uint64_t ApproximateEdgeCount(PropertyId property, PropertyValueRange const &range) const override;
 
     bool IndexExists(PropertyId property) const override;

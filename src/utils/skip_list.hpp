@@ -16,7 +16,6 @@
 #include <array>
 #include <atomic>
 #include <boost/container/container_fwd.hpp>
-#include <cmath>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -75,13 +74,6 @@ constexpr uint64_t kClearProgressMask = (1UL << 12) - 1;
 /// level is determined empirically using benchmarks. A smaller height means
 /// that the garbage collection will be triggered more often.
 constexpr uint64_t kSkipListGcHeightTrigger = 16;
-
-/// This is the highest layer that will be used by default for item count
-/// estimation. It was determined empirically using benchmarks to have an
-/// optimal trade-off between performance and accuracy. The function will have
-/// an expected maximum error of less than 20% when the key matches 100k
-/// elements.
-constexpr int kSkipListCountEstimateDefaultLayer = 10;
 
 /// These variables define the storage sizes for the SkipListGc. The internal
 /// storage of the GC and the Stack storage used within the GC are all
@@ -223,15 +215,6 @@ constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 constexpr uint8_t SkipListLayerForCountEstimation(const uint64_t N) {
   if (N <= 500) return 1;
   return static_cast<uint8_t>(std::min(1 + (utils::Log2(N) + 1) / 2, utils::kSkipListMaxHeight));
-}
-
-/// This function is written with the same intent as the function above except
-/// that it uses slightly higher layers for estimation because the
-/// `average_number_of_equals` estimate has a larger time complexity than the
-/// `*count` estimates.
-constexpr uint8_t SkipListLayerForAverageEqualsEstimation(const uint64_t N) {
-  if (N <= 500) return 1;
-  return static_cast<uint8_t>(std::min(1 + ((utils::Log2(N) * 2) / 3 + 1), utils::kSkipListMaxHeight));
 }
 
 /// Returns the expected number of elements at the k-th layer of a skip list.
@@ -984,34 +967,6 @@ class SkipList final : detail::SkipListNode_base {
       return skiplist_->find_greater(key);
     }
 
-    /// Estimates the number of items that are contained in the list that are
-    /// identical to the key determined using the equality operator. The default
-    /// layer is chosen to optimize duration vs. precision. The lower the layer
-    /// used for estimation the higher the duration of the count operation. If
-    /// you set the maximum layer for estimation to 1 you will get an exact
-    /// count.
-    ///
-    /// @return uint64_t estimated count of identical items in the list
-    template <typename TKey>
-    uint64_t estimate_count(const TKey &key, int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_count(key, max_layer_for_estimation);
-    }
-
-    /// Estimates the number of items that are contained in the list that are
-    /// between the lower and upper bounds using the less and equality operator.
-    /// The default layer is chosen to optimize duration vs. precision. The
-    /// lower the layer used for estimation the higher the duration of the count
-    /// operation. If you set the maximum layer for estimation to 1 you will get
-    /// an exact count.
-    ///
-    /// @return uint64_t estimated count of items in the range in the list
-    template <typename TKey>
-    uint64_t estimate_range_count(const std::optional<utils::Bound<TKey>> &lower,
-                                  const std::optional<utils::Bound<TKey>> &upper,
-                                  int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_range_count(lower, upper, max_layer_for_estimation);
-    }
-
     /// Estimates how many items from `first` to `last` (list order; absent = open end) pass `filter`.
     /// Exact on small lists, and whenever every layer above 0 holds under kSkipListCountSampleRange range nodes and
     /// under kSkipListCountSampleMatches passing ones. Otherwise sampled, and a sample resolves no fewer than 2^layer
@@ -1020,23 +975,6 @@ class SkipList final : detail::SkipListNode_base {
     uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
                                            const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
       return skiplist_->estimate_filtered_range_count(first, last, filter);
-    }
-
-    /// Estimates the average number of objects in the list that have the same
-    /// value using the provided equality operator. E.g., if the objects are:
-    /// 1, 2, 2, 3, 3, 3; the average number of equals is 2.
-    ///
-    /// The items in the list must already be ordered by the field that is used
-    /// in the equality operator. The default layer is chosen to optimize
-    /// duration vs. precision. The lower the layer used for estimation the
-    /// higher the duration of the count operation. If you set the maximum layer
-    /// for estimation to 1 you will get an exact average number.
-    ///
-    /// @return uint64_t estimated average number of equal items in the list
-    template <typename TCallable>
-    uint64_t estimate_average_number_of_equals(
-        const TCallable &equal_cmp, int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_average_number_of_equals(equal_cmp, max_layer_for_estimation);
     }
 
     /// Removes the key from the list.
@@ -1139,24 +1077,6 @@ class SkipList final : detail::SkipListNode_base {
     template <typename TKey>
     ConstIterator find_greater(const TKey &key) const {
       return skiplist_->find_greater(key);
-    }
-
-    template <typename TKey>
-    uint64_t estimate_count(const TKey &key, int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_count(key, max_layer_for_estimation);
-    }
-
-    template <typename TKey>
-    uint64_t estimate_range_count(const std::optional<utils::Bound<TKey>> &lower,
-                                  const std::optional<utils::Bound<TKey>> &upper,
-                                  int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_range_count(lower, upper, max_layer_for_estimation);
-    }
-
-    template <typename TCallable>
-    uint64_t estimate_average_number_of_equals(
-        const TCallable &equal_cmp, int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
-      return skiplist_->estimate_average_number_of_equals(equal_cmp, max_layer_for_estimation);
     }
 
     uint64_t size() const { return skiplist_->size(); }
@@ -1497,110 +1417,6 @@ class SkipList final : detail::SkipListNode_base {
     return ConstIterator{find_greater_(key)};
   }
 
-  template <typename TKey>
-  uint64_t estimate_count(const TKey &key, int max_layer_for_estimation) const {
-    MG_ASSERT(max_layer_for_estimation >= 1 && max_layer_for_estimation <= kSkipListMaxHeight,
-              "Invalid layer for SkipList count estimation!");
-
-    std::array<TNode *, kSkipListMaxHeight> preds{};
-    std::array<TNode *, kSkipListMaxHeight> succs{};
-    int layer_found = find_node(key, preds, succs);
-    if (layer_found == -1) {
-      return 0;
-    }
-
-    uint64_t count = 0;
-    TNode *pred = preds[layer_found];
-    for (int layer = std::min(layer_found, max_layer_for_estimation - 1); layer >= 0; --layer) {
-      uint64_t nodes_traversed = 0;
-      TNode *curr = pred->nexts[layer].load(std::memory_order_acquire);
-      while (curr != nullptr && curr->obj < key) {
-        pred = curr;
-        curr = pred->nexts[layer].load(std::memory_order_acquire);
-      }
-      while (curr != nullptr && curr->obj == key) {
-        pred = curr;
-        curr = pred->nexts[layer].load(std::memory_order_acquire);
-        ++nodes_traversed;
-      }
-      // Here we assume that the list is perfectly balanced and that each upper
-      // layer will have two times less items than the layer below it.
-      count += (1ULL << layer) * nodes_traversed;
-    }
-
-    return count;
-  }
-
-  template <typename TKey>
-  uint64_t estimate_range_count(const std::optional<utils::Bound<TKey>> &lower,
-                                const std::optional<utils::Bound<TKey>> &upper, int max_layer_for_estimation) const {
-    MG_ASSERT(max_layer_for_estimation >= 1 && max_layer_for_estimation <= kSkipListMaxHeight,
-              "Invalid layer for SkipList count estimation!");
-
-    std::array<TNode *, kSkipListMaxHeight> preds{};
-    std::array<TNode *, kSkipListMaxHeight> succs{};
-    int layer_found = -1;
-    if (lower) {
-      // find_node reports the layer holding the key, or -1 when the list has no such key. It fills
-      // the predecessors either way, and those -- the last node before the bound at each layer --
-      // are all the walk below needs. A range is described by where its bounds fall between the
-      // keys, so a bound matching no element still has elements above it to count.
-      layer_found = find_node(lower->value(), preds, succs);
-      if (layer_found == -1) {
-        layer_found = kSkipListMaxHeight - 1;
-      }
-    } else {
-      for (auto &pred : preds) {
-        pred = head_;
-      }
-      layer_found = kSkipListMaxHeight - 1;
-    }
-
-    uint64_t count = 0;
-    TNode *pred = preds[layer_found];
-    for (int layer = std::min(layer_found, max_layer_for_estimation - 1); layer >= 0; --layer) {
-      uint64_t nodes_traversed = 0;
-      TNode *curr = pred->nexts[layer].load(std::memory_order_acquire);
-      if (lower) {
-        while (curr != nullptr && curr->obj < lower->value()) {
-          pred = curr;
-          curr = pred->nexts[layer].load(std::memory_order_acquire);
-        }
-        if (lower->IsExclusive()) {
-          while (curr != nullptr && curr->obj == lower->value()) {
-            pred = curr;
-            curr = pred->nexts[layer].load(std::memory_order_acquire);
-          }
-        }
-      }
-      if (upper) {
-        while (curr != nullptr && curr->obj < upper->value()) {
-          pred = curr;
-          curr = pred->nexts[layer].load(std::memory_order_acquire);
-          ++nodes_traversed;
-        }
-        if (upper->IsInclusive()) {
-          while (curr != nullptr && curr->obj == upper->value()) {
-            pred = curr;
-            curr = pred->nexts[layer].load(std::memory_order_acquire);
-            ++nodes_traversed;
-          }
-        }
-      } else {
-        while (curr != nullptr) {
-          pred = curr;
-          curr = pred->nexts[layer].load(std::memory_order_acquire);
-          ++nodes_traversed;
-        }
-      }
-      // Here we assume that the list is perfectly balanced and that each upper
-      // layer will have two times less items than the layer below it.
-      count += (1ULL << layer) * nodes_traversed;
-    }
-
-    return count;
-  }
-
   // Descends from the top layer, stops on the first layer with enough matches or range nodes and scales its
   // filtered count by 2^layer.
   template <typename TKey, typename TFilter>
@@ -1650,80 +1466,6 @@ class SkipList final : detail::SkipListNode_base {
       }
       filtered_above = filtered;
     }
-  }
-
-  template <typename TCallable>
-  uint64_t estimate_average_number_of_equals(const TCallable &equal_cmp, int max_layer_for_estimation) const {
-    MG_ASSERT(max_layer_for_estimation >= 1 && max_layer_for_estimation <= kSkipListMaxHeight,
-              "Invalid layer for SkipList count estimation!");
-
-    // We need to traverse some nodes to make the calculation correct, so find
-    // the first layer that has some nodes, starting from the hinted layer.
-    TNode *curr = nullptr;
-    int layer = max_layer_for_estimation;
-    while (curr == nullptr && layer > 0) {
-      layer -= 1;
-      curr = head_->nexts[layer].load(std::memory_order_acquire);
-    }
-    if (curr == nullptr) {
-      // There are no elements in the list.
-      return 0;
-    }
-
-    // Traverse the chain of nodes and count how many of them are unique and how
-    // many have been visited in total. The traversal is initiated from the
-    // determined layer. Then, equality is checked using layer 1 and a return to
-    // the desired layer is performed. The traversal over layers looks as
-    // follows ("+" are counted nodes, "*" are visited nodes):
-    //
-    //  10: *              *--*     *-- ...
-    //   9: |              |  |     |
-    //   8: |           *--*  |     |
-    //   7: |           |     |     |
-    //   6: |           |     |  *--*
-    //   5: |     *--*--*     |  |
-    //   4: |     |           |  |
-    //   3: |     |           |  |
-    //   2: |     |           |  |
-    //   1: +--+--+           +--+
-    uint64_t unique_count = 0;
-    uint64_t nodes_traversed = 0;
-    uint64_t traversal_limit = size_.load(std::memory_order_acquire);
-    if (layer != 0) {
-      // If the layer isn't 0 we don't want to traverse all of the equal items
-      // because the whole list can be the same item. That is why we limit the
-      // traversal to at most `sqrt(list_size)` items which is a good balance
-      // between general correctness and time complexity.
-      traversal_limit = static_cast<uint64_t>(std::sqrt(size_.load(std::memory_order_acquire)));
-    }
-    while (curr != nullptr) {
-      // First, traverse the bottom layer to count the items.
-      ++unique_count;
-      TNode *pred = nullptr;
-      uint64_t current_traversed = 0;
-      while (curr != nullptr && current_traversed < traversal_limit) {
-        if (pred) {
-          const auto &pred_obj = pred->obj;
-          const auto &curr_obj = curr->obj;
-          if (!equal_cmp(pred_obj, curr_obj)) {
-            break;
-          }
-        }
-        pred = curr;
-        curr = pred->nexts[0].load(std::memory_order_acquire);
-        ++current_traversed;
-      }
-      nodes_traversed += current_traversed;
-      // Second, find a node that has the necessary hight to return to the
-      // desired layer.
-      while (curr != nullptr && curr->height - 1 < layer) {
-        curr = curr->nexts[curr->height - 1].load(std::memory_order_acquire);
-      }
-    }
-
-    MG_ASSERT(unique_count > 0);
-
-    return nodes_traversed / unique_count;
   }
 
   bool ok_to_delete(TNode *candidate, int layer_found) {

@@ -1503,7 +1503,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
   EXPECT_EQ(acc->ApproximateVertexCount(this->label1, std::array{PropertyPath{this->prop_val}}), 55);
   for (int i = 1; i <= 10; ++i) {
     EXPECT_EQ(acc->ApproximateVertexCount(
-                  this->label1, std::array{PropertyPath{this->prop_val}}, std::array{PropertyValue(i)}),
+                  this->label1, std::array{PropertyPath{this->prop_val}}, std::array{pvr::Equal(PropertyValue(i))}),
               i);
   }
 
@@ -1540,7 +1540,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
   for (int i = 1; i <= 10; ++i) {
     EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
                                           std::array{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}},
-                                          std::array{PropertyValue{i}, PropertyValue{i * 2}}),
+                                          std::array{pvr::Equal(PropertyValue{i}), pvr::Equal(PropertyValue{i * 2})}),
               i);
   }
 
@@ -1576,8 +1576,9 @@ TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
 
   EXPECT_EQ(acc->ApproximateVertexCount(this->label1, std::array{PropertyPath{this->prop_a, this->prop_b}}), 55);
   for (int i = 1; i <= 10; ++i) {
-    EXPECT_EQ(acc->ApproximateVertexCount(
-                  this->label1, std::array{PropertyPath{this->prop_a, this->prop_b}}, std::array{PropertyValue(i)}),
+    EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
+                                          std::array{PropertyPath{this->prop_a, this->prop_b}},
+                                          std::array{pvr::Equal(PropertyValue(i))}),
               i);
   }
 
@@ -3156,7 +3157,9 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexOverNestedPaths) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     EXPECT_TRUE(acc->LabelPropertyIndexReady(this->label1, paths));
     // Each step of each path reaches its own value, so the record is found by both together.
-    EXPECT_EQ(acc->ApproximateVertexCount(this->label1, paths, std::array{PropertyValue(1), PropertyValue(2)}), 1);
+    EXPECT_EQ(acc->ApproximateVertexCount(
+                  this->label1, paths, std::array{pvr::Equal(PropertyValue(1)), pvr::Equal(PropertyValue(2))}),
+              1);
   }
 }
 
