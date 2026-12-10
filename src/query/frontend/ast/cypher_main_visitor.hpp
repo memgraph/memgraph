@@ -17,11 +17,13 @@
 #include "query/frontend/opencypher/generated/MemgraphCypherBaseVisitor.h"
 #pragma pop_macro("EOF")  // bring EOF back
 
+#include "query/exceptions.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query/frontend/ast/query/subquery_expression.hpp"  // BuildSubqueryFold names SubqueryExpression::Fold
 #include "query/parameters.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 
 #include <cstdint>
 #include <string>
@@ -76,6 +78,13 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
                                                 std::vector<antlr4::tree::ParseTree *> all_children,
                                                 const std::vector<size_t> &allowed_operators) {
     DMG_ASSERT(_expressions.size(), "can't happen");
+    // The loop below turns N operands into a tree N deep without recursing once, so every stop that
+    // reads the stack sees a chain of any length as costing nothing. Each walk that comes later pays
+    // a frame per level, and the one that evaluates it pays that per row. The length is known here
+    // and nowhere else cheaply.
+    if (_expressions.size() > utils::MaxOperatorChainLength()) {
+      throw NestingTooDeepException("Query has too long a chain of operators to evaluate.");
+    }
     std::vector<Expression *> expressions;
     auto operators = ExtractOperators(all_children, allowed_operators);
 
