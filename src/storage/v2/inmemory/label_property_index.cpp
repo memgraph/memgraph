@@ -9,9 +9,11 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <range/v3/all.hpp>
@@ -283,12 +285,16 @@ bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
 }
 
-// The seek key of one end of a range: absent slots take `absent`.
+// The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
+// exclusive: an entry equal to it up to that slot fails that slot's bound.
 std::optional<utils::Bound<std::vector<PropertyValue>>> SeekBound(
     std::vector<std::optional<utils::Bound<PropertyValue>>> const &slots, PropertyValue const &absent) {
   auto values = GenerateBounds(slots, absent);
   if (!values) return std::nullopt;
-  return utils::MakeBoundInclusive(std::move(*values));
+  auto const exclusive = std::ranges::find_if(slots, [](auto const &bound) { return bound && bound->IsExclusive(); });
+  if (exclusive == slots.end()) return utils::MakeBoundInclusive(std::move(*values));
+  values->resize(static_cast<std::size_t>(std::distance(slots.begin(), exclusive)) + 1);
+  return utils::MakeBoundExclusive(std::move(*values));
 }
 
 /// Why AdvanceUntilValid_ stopped. On Rejected, `rejected_at` is the position of
@@ -1229,7 +1235,8 @@ typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPro
   auto const start = EntryT::kOrder == IndexOrder::DESC ? SeekBound(upper_bound_, kLargestProperty)
                                                         : SeekBound(lower_bound_, kSmallestProperty);
   if (start) {
-    index_iterator = index_accessor_.find_equal_or_greater(start->value());
+    index_iterator = start->IsExclusive() ? index_accessor_.find_greater(start->value())
+                                          : index_accessor_.find_equal_or_greater(start->value());
   }
   return {this, index_iterator};
 }
