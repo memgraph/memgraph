@@ -348,6 +348,10 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property, lower, upper);
     }
 
+    uint64_t ApproximateVertexCount(PropertyId property, PropertyValueRange const &range) const override {
+      return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property, range);
+    }
+
     uint64_t ApproximateEdgeCount() const override { return storage_->edge_count_.load(std::memory_order_acquire); }
 
     uint64_t ApproximateEdgeCount(EdgeTypeId edge_type) const override {
@@ -370,6 +374,11 @@ class InMemoryStorage final : public Storage {
           edge_type, property, lower, upper);
     }
 
+    uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
+                                  PropertyValueRange const &range) const override {
+      return transaction_.active_indices_->edge_type_properties_->ApproximateEdgeCount(edge_type, property, range);
+    }
+
     uint64_t ApproximateEdgeCount(PropertyId property) const override {
       return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property);
     }
@@ -381,6 +390,10 @@ class InMemoryStorage final : public Storage {
     uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
                                   const std::optional<utils::Bound<PropertyValue>> &upper) const override {
       return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property, lower, upper);
+    }
+
+    uint64_t ApproximateEdgeCount(PropertyId property, PropertyValueRange const &range) const override {
+      return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property, range);
     }
 
     std::optional<uint64_t> ApproximateVerticesPointCount(LabelId label, PropertyId property) const override {

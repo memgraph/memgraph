@@ -22,6 +22,7 @@
 namespace memgraph::storage {
 
 struct ActiveIndicesUpdater;
+struct PropertyValueRange;
 struct Transaction;
 struct Vertex;
 
@@ -74,6 +75,8 @@ struct VertexPropertyIndexActiveIndices {
 
   virtual uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
                                           std::optional<utils::Bound<PropertyValue>> const &upper) const = 0;
+
+  virtual uint64_t ApproximateVertexCount(PropertyId property, PropertyValueRange const &range) const = 0;
 
   virtual bool IndexExists(PropertyId property) const = 0;
 

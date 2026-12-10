@@ -412,6 +412,14 @@ uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(
   return acc.estimate_range_count(lower, upper, utils::SkipListLayerForCountEstimation(acc.size()));
 }
 
+uint64_t InMemoryEdgePropertyIndex::ActiveIndices::ApproximateEdgeCount(PropertyId property,
+                                                                        PropertyValueRange const &range) const {
+  auto it = index_container_->indices_.find(property);
+  MG_ASSERT(it != index_container_->indices_.end(), "Index for edge property {} doesn't exist", property.AsUint());
+  auto acc = it->second->skip_list_.access();
+  return EstimateRangeCount(acc, range);
+}
+
 void InMemoryEdgePropertyIndex::DropGraphClearIndices() {
   index_.WithLock([](std::shared_ptr<IndicesContainer const> &index) { index = std::make_shared<IndicesContainer>(); });
   all_indices_.WithLock([](std::shared_ptr<std::vector<AllIndicesEntry> const> &all_indices) {

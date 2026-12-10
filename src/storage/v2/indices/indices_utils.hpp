@@ -24,6 +24,7 @@
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/transaction.hpp"
 #include "storage/v2/vertex.hpp"
+#include "utils/skip_list.hpp"
 #include "utils/spin_lock.hpp"
 #include "utils/synchronized.hpp"
 
@@ -411,6 +412,21 @@ inline bool ValidateBounds(std::optional<utils::Bound<PropertyValue>> &lower_bou
     lower_bound = LowerBoundComparableWith(upper_bound->value());
   }
   return true;
+}
+
+// The count of a single-property index's entries in `range`.
+template <typename SkipListAccessor>
+uint64_t EstimateRangeCount(SkipListAccessor &acc, PropertyValueRange const &range) {
+  if (range.type_ == PropertyRangeType::INVALID) return 0;
+  if (!range.lower_ && !range.upper_) return acc.size();
+  auto const layer = utils::SkipListLayerForCountEstimation(acc.size());
+  if (range.lower_ && range.upper_ && range.lower_->IsInclusive() && range.upper_->IsInclusive() &&
+      !range.lower_->value().IsNull() && range.lower_->value() == range.upper_->value()) {
+    // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
+    return acc.estimate_count(range.lower_->value(), layer);
+  }
+  // NOLINTNEXTLINE(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
+  return acc.estimate_range_count(range.lower_, range.upper_, layer);
 }
 
 using LowerAndUpperBounds =

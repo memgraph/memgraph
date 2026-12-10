@@ -219,6 +219,8 @@ class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
     uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
                                     std::optional<utils::Bound<PropertyValue>> const &upper) const override;
 
+    uint64_t ApproximateVertexCount(PropertyId property, PropertyValueRange const &range) const override;
+
     bool IndexExists(PropertyId property) const override;
 
     bool IndexReady(PropertyId property) const override;

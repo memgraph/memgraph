@@ -22,6 +22,7 @@
 namespace memgraph::storage {
 
 struct ActiveIndicesUpdater;
+struct PropertyValueRange;
 struct Transaction;
 struct Vertex;
 struct Edge;
@@ -82,6 +83,8 @@ struct EdgePropertyIndexActiveIndices {
 
   virtual uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
                                         const std::optional<utils::Bound<PropertyValue>> &upper) const = 0;
+
+  virtual uint64_t ApproximateEdgeCount(PropertyId property, PropertyValueRange const &range) const = 0;
 
   virtual bool IndexExists(PropertyId property) const = 0;
 
