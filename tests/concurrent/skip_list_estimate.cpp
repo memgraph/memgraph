@@ -25,12 +25,17 @@
 #include "utils/logging.hpp"
 #include "utils/skip_list.hpp"
 
+using memgraph::utils::BoundType;
+
 const int kNumThreadsInsert = 4;
 const int kNumThreadsRemove = 2;
 const int kNumThreadsEstimate = 4;
 
 // Only even keys are ever inserted, so every odd bound falls between two keys and matches nothing.
 const uint64_t kMaxNum = 200000;
+
+// Counts every key in the range.
+constexpr auto kAll = [](uint64_t) { return true; };
 
 int main() {
   memgraph::utils::SkipList<uint64_t> list;
@@ -69,21 +74,20 @@ int main() {
         auto const absent_upper = dist(gen) | 1U;
 
         auto const open_above =
-            acc.estimate_range_count<uint64_t>({{absent_lower, memgraph::utils::BoundType::INCLUSIVE}}, std::nullopt);
+            acc.estimate_filtered_range_count<uint64_t>({{absent_lower, BoundType::INCLUSIVE}}, std::nullopt, kAll);
         MG_ASSERT(open_above <= ceiling, "Range count {} exceeds every key the list can hold", open_above);
 
         auto const exclusive =
-            acc.estimate_range_count<uint64_t>({{absent_lower, memgraph::utils::BoundType::EXCLUSIVE}}, std::nullopt);
+            acc.estimate_filtered_range_count<uint64_t>({{absent_lower, BoundType::EXCLUSIVE}}, std::nullopt, kAll);
         MG_ASSERT(exclusive <= ceiling, "Range count {} exceeds every key the list can hold", exclusive);
 
         if (absent_lower <= absent_upper) {
-          auto const bounded =
-              acc.estimate_range_count<uint64_t>({{absent_lower, memgraph::utils::BoundType::INCLUSIVE}},
-                                                 {{absent_upper, memgraph::utils::BoundType::INCLUSIVE}});
+          auto const bounded = acc.estimate_filtered_range_count<uint64_t>(
+              {{absent_lower, BoundType::INCLUSIVE}}, {{absent_upper, BoundType::INCLUSIVE}}, kAll);
           MG_ASSERT(bounded <= ceiling, "Range count {} exceeds every key the list can hold", bounded);
         }
 
-        auto const whole = acc.estimate_range_count<uint64_t>(std::nullopt, std::nullopt);
+        auto const whole = acc.estimate_filtered_range_count<uint64_t>(std::nullopt, std::nullopt, kAll);
         MG_ASSERT(whole <= ceiling, "Range count {} exceeds every key the list can hold", whole);
       }
     });
@@ -97,16 +101,19 @@ int main() {
     thread.join();
   }
 
-  // With the writers done the count at the exact layer is not an estimate any more. Key 1 is odd,
-  // so it is in no list state this run can reach, and every key except 0 sits above it.
+  // With the writers done, a bound that matches no key seeks to the same place as the first key above it, so both
+  // count the same keys. Key 1 is odd, so it is in no list state this run can reach.
   auto acc = list.access();
-  auto const expected = acc.size() - (acc.contains(uint64_t{0}) ? 1 : 0);
+  auto const first_above = acc.find_equal_or_greater(uint64_t{1});
+  MG_ASSERT(first_above != acc.end(), "The inserters left no key above 1");
   auto const from_absent_bound =
-      acc.estimate_range_count<uint64_t>({{uint64_t{1}, memgraph::utils::BoundType::INCLUSIVE}}, std::nullopt, 1);
-  MG_ASSERT(from_absent_bound == expected,
-            "Counting from a bound that matches no key gave {}, {} keys sit above it",
+      acc.estimate_filtered_range_count<uint64_t>({{uint64_t{1}, BoundType::INCLUSIVE}}, std::nullopt, kAll);
+  auto const from_present_bound =
+      acc.estimate_filtered_range_count<uint64_t>({{*first_above, BoundType::INCLUSIVE}}, std::nullopt, kAll);
+  MG_ASSERT(from_absent_bound == from_present_bound,
+            "Counting from a bound that matches no key gave {}, from the first key above it {}",
             from_absent_bound,
-            expected);
+            from_present_bound);
 
   return 0;
 }

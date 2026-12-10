@@ -18,9 +18,13 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <random>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -1875,6 +1879,310 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
   EXPECT_LE(contiguous.out, contiguous.n / 20) << "of " << contiguous.n;
   EXPECT_NEAR(contiguous.ratio_sum / contiguous.n, 1.0, 0.3);
   EXPECT_NEAR(filtered.ratio_sum / filtered.n, 1.0, 0.3);
+}
+
+namespace property_count {
+using count_estimate::Above;
+using count_estimate::Below;
+using count_estimate::Between;
+using count_estimate::Counts;
+using count_estimate::Eq;
+using count_estimate::Seed;
+using memgraph::utils::MakeBoundExclusive;
+using memgraph::utils::MakeBoundInclusive;
+
+// The three single-property indexes: global vertex, edge-type and global edge.
+enum class Kind : uint8_t { kVertex, kEdgeType, kEdge };
+constexpr std::array kKinds{Kind::kVertex, Kind::kEdgeType, Kind::kEdge};
+
+std::string_view Name(Kind kind) {
+  switch (kind) {
+    case Kind::kVertex:
+      return "vertex property";
+    case Kind::kEdgeType:
+      return "edge-type property";
+    case Kind::kEdge:
+      return "edge property";
+  }
+  return "";
+}
+
+struct Target {
+  Kind kind;
+  EdgeTypeId edge_type;
+  PropertyId property;
+};
+
+void CreateIndex(Storage *storage, Target const &t) {
+  auto acc = storage->ReadOnlyAccess();
+  switch (t.kind) {
+    case Kind::kVertex:
+      MG_ASSERT(acc->CreateGlobalVertexIndex(t.property).has_value());
+      break;
+    case Kind::kEdgeType:
+      MG_ASSERT(acc->CreateIndex(t.edge_type, t.property).has_value());
+      break;
+    case Kind::kEdge:
+      MG_ASSERT(acc->CreateGlobalEdgeIndex(t.property).has_value());
+      break;
+  }
+  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
+// Adds n vertices, or n edges each between two new vertices, holding value(i) on the target property.
+void AddEntries(Storage *storage, Target const &t, int64_t n, std::function<PropertyValue(int64_t)> const &value) {
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  for (int64_t i = 0; i < n; ++i) {
+    auto from = acc->CreateVertex();
+    if (t.kind == Kind::kVertex) {
+      MG_ASSERT(from.SetProperty(t.property, value(i)).has_value());
+      continue;
+    }
+    auto to = acc->CreateVertex();
+    auto edge = acc->CreateEdge(&from, &to, t.edge_type);
+    MG_ASSERT(edge.has_value());
+    MG_ASSERT(edge->SetProperty(t.property, value(i)).has_value());
+  }
+  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
+// The estimate next to the row count of the scan the planner costs.
+Counts Count(Storage *storage, Target const &t, PropertyValueRange const &range) {
+  auto acc = storage->Access(memgraph::storage::READ);
+  uint64_t exact = 0;
+  switch (t.kind) {
+    case Kind::kVertex:
+      for ([[maybe_unused]] auto const &v : acc->Vertices(t.property, range, View::OLD)) ++exact;
+      return {.estimate = acc->ApproximateVertexCount(t.property, range), .exact = exact};
+    case Kind::kEdgeType:
+      for ([[maybe_unused]] auto const &e : acc->Edges(t.edge_type, t.property, range, View::OLD)) ++exact;
+      return {.estimate = acc->ApproximateEdgeCount(t.edge_type, t.property, range), .exact = exact};
+    case Kind::kEdge:
+      for ([[maybe_unused]] auto const &e : acc->Edges(t.property, range, View::OLD)) ++exact;
+      return {.estimate = acc->ApproximateEdgeCount(t.property, range), .exact = exact};
+  }
+  return {};
+}
+
+PropertyValue NaN() { return PropertyValue(std::numeric_limits<double>::quiet_NaN()); }
+
+// 10 000 ints 0..9999 between 2000 strings, which sort below every number, and 2000 NaNs, which sort above it.
+Target FillIntsBetweenTypes(Storage *storage, Kind kind, EdgeTypeId edge_type, PropertyId property, uint32_t seed) {
+  Target const t{.kind = kind, .edge_type = edge_type, .property = property};
+  CreateIndex(storage, t);
+  Seed(seed);
+  AddEntries(storage, t, 10'000, [](int64_t i) { return PropertyValue(i); });
+  AddEntries(storage, t, 2'000, [](int64_t i) { return PropertyValue(fmt::format("s{:04}", i)); });
+  AddEntries(storage, t, 2'000, [](int64_t) { return NaN(); });
+  return t;
+}
+}  // namespace property_count
+
+// A point on a unique key is a run of one entry, so it is counted exactly.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateUniquePointExact) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    for (int64_t v = 17; v < 10'000; v += 333) {
+      auto const c = Count(this->storage.get(), t, Eq(v));
+      ASSERT_EQ(c.exact, 1);
+      EXPECT_EQ(c.estimate, 1) << "u = " << v;
+    }
+  }
+}
+
+// A lower-only bound counts the numbers below the NaNs only, as the scan reads it: the 2000 NaNs are left out.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateLowerOnlyRangeClosedByType) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const c = Count(this->storage.get(), t, Above(8999));
+    ASSERT_EQ(c.exact, 1000);
+    EXPECT_GE(c.estimate, 500);
+    EXPECT_LE(c.estimate, 2000);
+  }
+}
+
+// An upper-only bound counts its own type only: the 2000 strings below the ints are left out.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateUpperOnlyRange) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const c = Count(this->storage.get(), t, Below(1000));
+    ASSERT_EQ(c.exact, 1000);
+    EXPECT_GE(c.estimate, 500);
+    EXPECT_LE(c.estimate, 2000);
+  }
+}
+
+// CONTAINS resolves to the range that spans every string.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateWholeStringBand) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  auto const strings = PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue("")),
+                                                   memgraph::storage::UpperBoundForType(PropertyValueType::String));
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const c = Count(this->storage.get(), t, strings);
+    ASSERT_EQ(c.exact, 2000);
+    EXPECT_GE(c.estimate, 1000);
+    EXPECT_LE(c.estimate, 4000);
+  }
+}
+
+// IS NOT NULL reads the whole index, and the index size is exact.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateIsNotNullIsSize) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const c = Count(this->storage.get(), t, PropertyValueRange::IsNotNull());
+    ASSERT_EQ(c.exact, 14'000);
+    EXPECT_EQ(c.estimate, 14'000);
+  }
+}
+
+// A range no value can match estimates 0, as the scan returns no row.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateEmptyAndIncomparableAreZero) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  auto const int_to_string =
+      PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue(1)), MakeBoundInclusive(PropertyValue("a")));
+  auto const string_to_int =
+      PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue("a")), MakeBoundInclusive(PropertyValue(1)));
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    for (auto const &range : {PropertyValueRange::Empty(), int_to_string, string_to_int}) {
+      auto const c = Count(this->storage.get(), t, range);
+      ASSERT_EQ(c.exact, 0);
+      EXPECT_EQ(c.estimate, 0);
+    }
+  }
+}
+
+// Up to 500 entries the count walks every entry, so every shape is exact; a one-sided bound stops at its own type.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateSmallIndexExact) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    Target const t{.kind = kind, .edge_type = this->edge_type_id1, .property = this->prop_a};
+    CreateIndex(this->storage.get(), t);
+    AddEntries(this->storage.get(), t, 400, [](int64_t i) { return PropertyValue(i); });
+    AddEntries(this->storage.get(), t, 50, [](int64_t i) { return PropertyValue(fmt::format("s{}", i)); });
+    AddEntries(this->storage.get(), t, 50, [](int64_t) { return NaN(); });
+    for (auto const &[range, expected] : std::vector<std::pair<PropertyValueRange, uint64_t>>{
+             {Eq(123), 1}, {Between(100, 299), 200}, {Below(50), 50}, {Above(349), 50}}) {
+      auto const c = Count(this->storage.get(), t, range);
+      ASSERT_EQ(c.exact, expected);
+      EXPECT_EQ(c.estimate, expected);
+    }
+  }
+}
+
+// A lower-only temporal bound counts its own temporal kind only: the LocalDateTimes and the ints above the dates are
+// left out.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateTemporalLowerOnlyRangeClosedByKind) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  using memgraph::storage::TemporalData;
+  using memgraph::storage::TemporalType;
+  constexpr int64_t kDay = 86'400'000'000;
+  for (auto const kind : kKinds) {
+    this->SetUp();
+    SCOPED_TRACE(Name(kind));
+    Target const t{.kind = kind, .edge_type = this->edge_type_id1, .property = this->prop_a};
+    CreateIndex(this->storage.get(), t);
+    Seed(1);
+    AddEntries(this->storage.get(), t, 1'000, [&](int64_t i) {
+      return PropertyValue(TemporalData{TemporalType::Date, i * kDay});
+    });
+    AddEntries(this->storage.get(), t, 1'000, [&](int64_t i) {
+      return PropertyValue(TemporalData{TemporalType::LocalDateTime, i * kDay});
+    });
+    AddEntries(this->storage.get(), t, 2'000, [](int64_t i) { return PropertyValue(i); });
+    auto const c =
+        Count(this->storage.get(),
+              t,
+              PropertyValueRange::Bounded(
+                  MakeBoundExclusive(PropertyValue(TemporalData{TemporalType::Date, 899 * kDay})), std::nullopt));
+    ASSERT_EQ(c.exact, 100);
+    EXPECT_GE(c.estimate, 50);
+    EXPECT_LE(c.estimate, 200);
+  }
+}
+
+// The estimate against the scan's row count over random shapes, sizes, value types and the three indexes.
+TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateProperty) {
+  using namespace property_count;  // NOLINT(google-build-using-namespace)
+  double ratio_sum = 0;
+  int sampled = 0;
+  int out = 0;
+  int exact_checked = 0;
+  for (uint32_t seed = 0; seed < 30; ++seed) {
+    this->SetUp();  // a fresh storage; it resolves the names again
+    auto const kind = kKinds[seed % kKinds.size()];
+    Target const t{.kind = kind, .edge_type = this->edge_type_id1, .property = this->prop_a};
+    std::mt19937 rng{seed};
+    auto const n = static_cast<int64_t>(100.0 * std::pow(500.0, std::uniform_real_distribution<>{0, 1}(rng)));
+    auto const domain = std::max<int64_t>(1, seed % 2 == 0 ? n : n / 10);  // unique or ~10 duplicates
+    auto const strings = seed % 4 < 2 ? n / 3 : 0;                         // below the numbers
+    auto const nans = seed % 4 == 0 || seed % 4 == 3 ? n / 5 : 0;          // above them
+    CreateIndex(this->storage.get(), t);
+    Seed(seed);
+    AddEntries(this->storage.get(), t, n, [&](int64_t) {
+      return PropertyValue(std::uniform_int_distribution<int64_t>{0, domain - 1}(rng));
+    });
+    AddEntries(this->storage.get(), t, strings, [](int64_t i) { return PropertyValue(fmt::format("s{}", i)); });
+    AddEntries(this->storage.get(), t, nans, [](int64_t) { return NaN(); });
+    auto const bound = [&](int64_t v) {
+      return std::uniform_int_distribution<int>{0, 1}(rng) == 0 ? MakeBoundInclusive(PropertyValue(v))
+                                                                : MakeBoundExclusive(PropertyValue(v));
+    };
+    for (int q = 0; q < 30; ++q) {
+      auto const x = std::uniform_int_distribution<int64_t>{0, domain - 1}(rng);
+      auto const y = std::min(domain - 1, x + std::uniform_int_distribution<int64_t>{0, domain / 2}(rng));
+      auto const shape = std::uniform_int_distribution<int>{0, 4}(rng);
+      std::array const ranges{Eq(x),
+                              PropertyValueRange::Bounded(bound(x), bound(y)),
+                              PropertyValueRange::Bounded(std::nullopt, bound(y)),
+                              PropertyValueRange::Bounded(bound(x), std::nullopt),
+                              PropertyValueRange::IsNotNull()};
+      auto const c = Count(this->storage.get(), t, ranges[shape]);
+      SCOPED_TRACE(fmt::format("seed {} {} n {} strings {} nans {} shape {} exact {} estimate {}",
+                               seed,
+                               Name(kind),
+                               n,
+                               strings,
+                               nans,
+                               shape,
+                               c.exact,
+                               c.estimate));
+      if (c.exact == 0) continue;
+      EXPECT_GE(c.estimate, 1);
+      if (n + strings + nans <= 500 || c.exact < memgraph::utils::kSkipListCountSampleMatches) {
+        EXPECT_EQ(c.estimate, c.exact);
+        ++exact_checked;
+        continue;
+      }
+      auto const r = static_cast<double>(c.estimate) / static_cast<double>(c.exact);
+      ratio_sum += r;
+      ++sampled;
+      out += r < 0.5 || r > 2.0;
+    }
+  }
+  ASSERT_GT(exact_checked, 0);
+  ASSERT_GT(sampled, 0);
+  EXPECT_LE(out, sampled / 20) << "of " << sampled;
+  EXPECT_NEAR(ratio_sum / sampled, 1.0, 0.3);
 }
 
 TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
