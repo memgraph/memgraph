@@ -10,6 +10,11 @@
 // licenses/APL.txt.
 
 #include "query/db_accessor.hpp"
+#ifdef MG_ENTERPRISE
+#include <algorithm>
+#include <iterator>
+#include <unordered_set>
+#endif
 #include <cppitertools/filter.hpp>
 #include <cppitertools/imap.hpp>
 #include "query/graph.hpp"

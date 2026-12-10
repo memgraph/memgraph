@@ -520,6 +520,7 @@ class DbAccessor final {
     }
     return static_cast<int64_t>(count(historical)) + static_cast<int64_t>(count(*accessor_));
   }
+
 #endif
 
  public:
