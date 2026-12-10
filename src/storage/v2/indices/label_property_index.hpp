@@ -422,6 +422,10 @@ struct LabelPropertyIndexActiveIndices {
   virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                       std::span<PropertyValueRange const> bounds) const -> uint64_t = 0;
 
+  virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
+                                      std::span<PropertyValueRange const> bounds, size_t in_slot,
+                                      std::span<PropertyValue const> in_values) const -> uint64_t = 0;
+
   virtual auto GetAbortProcessor() const -> LabelPropertyIndexAbortProcessor = 0;
 
   virtual void AbortEntries(LabelPropertyIndexAbortableInfo const &info, uint64_t start_timestamp) = 0;

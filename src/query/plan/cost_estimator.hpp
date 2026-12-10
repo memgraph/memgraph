@@ -822,14 +822,6 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     std::unreachable();
   }
 
-  auto EstimateInListCardinality(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                                 ListLiteral const &list, size_t slot,
-                                 std::vector<std::optional<storage::PropertyValueRange>> const &resolved_ranges)
-      -> std::optional<double> {
-    auto pvrs = resolved_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
-    return EstimateInListSum(db_accessor_, label, properties, list, slot, pvrs, parameters);
-  }
-
   // Helper function to estimate cardinality for label properties queries.
   // Used by both single-threaded and parallel scan operators.
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
@@ -857,7 +849,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
     }
 
-    // Temporarily set all IN slots to IsNotNull so each can be estimated independently
+    // Every IN slot reads IsNotNull: the total and each marginal ignore the other slots' lists.
     for (auto slot : in_slots) {
       maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
     }
@@ -876,24 +868,27 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     }
     if (unwind_factor == 0) return 0.0;
 
+    auto const pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
     if (in_slots.size() == 1) {
-      auto sum = EstimateInListCardinality(
-          label, properties, *expression_ranges[in_slots[0]].membership_list_, in_slots[0], maybe_ranges);
+      auto sum = EstimateInListSum(db_accessor_,
+                                   label,
+                                   properties,
+                                   *expression_ranges[in_slots[0]].membership_list_,
+                                   in_slots[0],
+                                   pvrs,
+                                   parameters);
       auto total = sum.value_or(db_accessor_->VerticesCount(label, properties) * CardParam::kFilter);
       return total / unwind_factor;
     }
 
     // Multiple IN slots: independence assumption. S_0 * S_1 * ... / T^(k-1)
-    auto const total =
-        db_accessor_->VerticesCount(label, properties, maybe_ranges | ranges::views::transform([](auto const &opt) {
-                                                         return *opt;
-                                                       }) | ranges::to_vector);
+    auto const total = db_accessor_->VerticesCount(label, properties, pvrs);
     if (total == 0) return 0.0;
 
     double result = 1.0;
     for (auto slot : in_slots) {
-      auto marginal =
-          EstimateInListCardinality(label, properties, *expression_ranges[slot].membership_list_, slot, maybe_ranges);
+      auto marginal = EstimateInListSum(
+          db_accessor_, label, properties, *expression_ranges[slot].membership_list_, slot, pvrs, parameters);
       if (!marginal) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
       result *= *marginal;
     }

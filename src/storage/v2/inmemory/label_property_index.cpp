@@ -1290,20 +1290,50 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
   return *result;
 }
 
+namespace {
+// The estimated count of the entries within `bounds` whose values pass `accepts_values`.
+template <typename TIndex>
+uint64_t EstimateCountWithinBounds(TIndex &index, std::span<PropertyValueRange const> bounds,
+                                   auto const &accepts_values) {
+  std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
+  std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
+  if (!ValidateBounds(bounds, lower, upper)) return 0;
+  // A DESC index runs from high to low values, so it starts at the upper bound.
+  constexpr bool kDesc = TIndex::EntryType::kOrder == IndexOrder::DESC;
+  auto const first = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
+  auto const last = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
+  // The scan's bound check; the estimate ignores value predicates and visibility.
+  // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
+  auto const accepts = [&](auto const &entry) {
+    return IsEntryWithinBounds(lower, upper, entry.values) && accepts_values(entry.values);
+  };
+  return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
+}
+}  // namespace
+
 uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds) const {
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
-    std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
-    std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
-    if (!ValidateBounds(bounds, lower, upper)) return 0;
-    // A DESC index runs from high to low values, so it starts at the upper bound.
-    constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
-    auto const first = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
-    auto const last = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
-    // The scan's bound check; the estimate ignores value predicates and visibility.
-    // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
-    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
-    return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
+    return EstimateCountWithinBounds(index, bounds, [](auto const & /*values*/) { return true; });
+  });
+  DMG_ASSERT(
+      result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));
+  return *result;
+}
+
+uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
+    LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds, size_t in_slot,
+    std::span<PropertyValue const> in_values) const {
+  if (in_values.empty()) return 0;
+  std::vector<PropertyValueRange> ranges(bounds.begin(), bounds.end());
+  auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
+    uint64_t sum = 0;
+    for (auto const &value : in_values) {
+      auto const point = utils::MakeBoundInclusive(value);
+      ranges[in_slot] = PropertyValueRange::Bounded(point, point);
+      sum += EstimateCountWithinBounds(index, ranges, [](auto const & /*values*/) { return true; });
+    }
+    return sum;
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

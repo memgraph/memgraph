@@ -814,6 +814,12 @@ class DbAccessor final {
     return accessor_->ApproximateVertexCount(label, properties, bounds);
   }
 
+  int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                        std::span<storage::PropertyValueRange const> bounds, size_t in_slot,
+                        std::span<storage::PropertyValue const> in_values) const {
+    return accessor_->ApproximateVertexCount(label, properties, bounds, in_slot, in_values);
+  }
+
   int64_t VerticesCount(storage::PropertyId property) const { return accessor_->ApproximateVertexCount(property); }
 
   int64_t VerticesCount(storage::PropertyId property, storage::PropertyValue const &value) const {

@@ -1058,6 +1058,12 @@ class FakeDbAccessor {
     return 0;
   }
 
+  int64_t VerticesCount(memgraph::storage::LabelId label, std::span<memgraph::storage::PropertyPath const> properties,
+                        std::span<memgraph::storage::PropertyValueRange const> bounds, size_t in_slot,
+                        std::span<memgraph::storage::PropertyValue const> in_values) const {
+    return 0;
+  }
+
   bool PointIndexExists(memgraph::storage::LabelId label, memgraph::storage::PropertyId property) const {
     return false;
   }

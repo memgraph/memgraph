@@ -457,6 +457,10 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
     auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                 std::span<PropertyValueRange const> bounds) const -> uint64_t override;
 
+    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
+                                std::span<PropertyValueRange const> bounds, size_t in_slot,
+                                std::span<PropertyValue const> in_values) const -> uint64_t override;
+
     // Type-erased query entry points. They pick the entry type from the index's
     // composite arity and sort direction internally and hand back the variant
     // wrapper the executor consumes, so callers never name a per-arity type.

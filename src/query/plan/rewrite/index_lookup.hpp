@@ -61,23 +61,23 @@ auto property_path_converter(TDbAccessor *db) {
 }
 }  // namespace
 
-// Sum the estimated vertex count for each element in an IN-list on a single
-// index slot. Resolves each element at plan time and calls VerticesCount with
-// pvrs[slot] set to that element's value. All other entries in pvrs must
-// already be resolved.
+// The estimated vertex count of an IN list on one index slot: one VerticesCount call with the elements resolved at
+// plan time. Storage ignores pvrs[slot]; every other entry is resolved. nullopt: an element is unknown.
 template <typename TDbAccessor>
 auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                       ListLiteral const &list, size_t slot, std::vector<storage::PropertyValueRange> &pvrs,
+                       ListLiteral const &list, size_t slot, std::vector<storage::PropertyValueRange> const &pvrs,
                        Parameters const &parameters) -> std::optional<double> {
   auto *mapper = db->GetStorageAccessor()->GetNameIdMapper();
-  double sum = 0.0;
+  std::vector<storage::PropertyValue> values;
+  values.reserve(list.elements_.size());
   for (auto *elem : list.elements_) {
     auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
     if (!resolved) return std::nullopt;
-    pvrs[slot] = *resolved;
-    sum += db->VerticesCount(label, properties, pvrs);
+    // An element that holds a null equals nothing.
+    if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
+    values.push_back(resolved->lower_->value());
   }
-  return sum;
+  return db->VerticesCount(label, properties, pvrs, slot, values);
 }
 
 /// Holds a given query's index hints after sorting them by type
@@ -1622,7 +1622,6 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
                                             parameters_);
           if (!marginal) return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
           result *= *marginal;
-          pvrs[slot] = storage::PropertyValueRange::IsNotNull();
         }
         result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
         return std::min(result, static_cast<double>(total));

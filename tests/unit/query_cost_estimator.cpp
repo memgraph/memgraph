@@ -18,6 +18,7 @@
 #include "query/plan/cost_estimator.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/rewrite/index_lookup.hpp"
+#include "query/plan/vertex_count_cache.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -717,6 +718,29 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
   auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
   EXPECT_GE(scan_rows, 2);
   EXPECT_LE(scan_rows, 8);
+}
+
+// The cache keeps one count per IN slot and value list.
+TEST_F(QueryCostEstimator, VertexCountCacheKeysInListValues) {
+  for (int i = 0; i < 100; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 10)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  VertexCountCache cache{&*dba};
+  std::vector const properties{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}};
+  auto const zero = memgraph::utils::MakeBoundInclusive(ms::PropertyValue(0));
+  std::vector const bounds{ms::PropertyValueRange::Bounded(zero, zero),
+                           ms::PropertyValueRange::IsNotNull(),
+                           ms::PropertyValueRange::IsNotNull()};
+  std::vector const one{ms::PropertyValue(5)};
+  std::vector const two{ms::PropertyValue(5), ms::PropertyValue(6)};
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 1, one), 10);
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 1, two), 20);
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 2, two), 2);
 }
 
 #undef TEST_OP
