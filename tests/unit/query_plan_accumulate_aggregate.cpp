@@ -1798,6 +1798,91 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
+// The pass owes the answer its lookups would have given, and a relationship lands elsewhere than a
+// node does. Which of a relationship's properties may be read is settled by its type, which a
+// removed relationship still answers, so the allowed property is refused the record rather than
+// refused permission and the query reports the deletion. A node reaches the same point by the other
+// road: its permissions come from labels a removed node cannot answer, so the lookup is denied and
+// returns Null. Both arms of this pair have to say the same thing as each other.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesOfADeletedEdgeAnswersAsItsLookupsDo) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto edge_type = dba.NameToEdgeType("Pays");
+  auto prop_account = dba.NameToProperty("account");
+  auto prop_amount = dba.NameToProperty("amount");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, edge_type).value();
+  ASSERT_TRUE(edge.SetProperty(prop_account, memgraph::storage::PropertyValue("secret")).has_value());
+  ASSERT_TRUE(edge.SetProperty(prop_amount, memgraph::storage::PropertyValue(5)).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the expansion's own view still finds it while reading
+  // it refuses.
+  ASSERT_TRUE(dba.RemoveEdge(&edge).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto account_slot = symbol_table.CreateSymbol("cached_account", true);
+  auto amount_slot = symbol_table.CreateSymbol("cached_amount", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      r_m.op_,
+      r_m.edge_sym_,
+      std::vector<PrefetchedProperty>{{prop_account, account_slot}, {prop_amount, amount_slot}},
+      memgraph::storage::View::NEW);
+  auto amount_ne =
+      NEXPR("amount", IDENT("cached_amount")->MapTo(amount_slot))->MapTo(symbol_table.CreateSymbol("amount_ne", true));
+  auto produce = MakeProduce(prefetch, amount_ne);
+
+  // Only the account is denied, so the amount is a read every row still makes of this relationship.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
+
+  auto outcome_of = [&](auto const &plan) {
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    context.auth_checker = &checker;
+    try {
+      auto rows = CollectProduce(*plan, &context);
+      if (rows.empty()) return std::string{"<no rows>"};
+      return rows[0][0].IsNull() ? std::string{"null"} : std::to_string(rows[0][0].ValueInt());
+    } catch (QueryRuntimeException const &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  // The same read, made one lookup at a time, is what the pass has to answer as.
+  auto by_lookup_from = MakeScanAll(this->storage, symbol_table, "p");
+  auto by_lookup = MakeExpand(this->storage,
+                              symbol_table,
+                              by_lookup_from.op_,
+                              by_lookup_from.sym_,
+                              "s",
+                              EdgeAtom::Direction::OUT,
+                              {},
+                              "q",
+                              false,
+                              memgraph::storage::View::OLD);
+  auto *amount_lookup = PROPERTY_LOOKUP(dba, IDENT("s")->MapTo(by_lookup.edge_sym_), prop_amount);
+  auto lookup_produce =
+      MakeProduce(by_lookup.op_, NEXPR("amount", amount_lookup)->MapTo(symbol_table.CreateSymbol("lookup_ne", true)));
+
+  auto const by_pass = outcome_of(produce);
+  EXPECT_EQ(by_pass, outcome_of(lookup_produce));
+  // Without this the pair agrees on a row neither plan produced, and the relationship is never read.
+  EXPECT_NE(by_pass, std::string{"<no rows>"});
+}
+
 TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

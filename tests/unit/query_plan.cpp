@@ -9263,11 +9263,18 @@ TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
 }
 
 // Every shape of up to three properties, each read up to three times with every number of those
-// reads a row is certain to make, against what a pass would actually save. A record some lookup
-// reads on every row is read whatever the rows go on to do, so a pass of it costs no read: it pays
-// wherever it removes one of the lookups' reads, or wherever a second property shares the one read
-// it makes. A record no row is certain to read is one a pass must not touch at all.
-TEST(PrefetchPropertiesDecision, PaysWhenTheRecordIsReadAnywayAndAReadIsRemovedOrShared) {
+// reads a row is certain to make, against what a pass would save and what it would touch. The
+// answer is worked out here by counting reads of the record rather than by asking the same
+// questions the decision asks, so a decision narrowed or widened in any one of these shapes shows
+// up as a count that no longer matches.
+//
+// Counting a row that makes every lookup it could: without a pass that row reads the record once
+// per lookup, and with one it reads it once for the pass plus once per lookup of a property the
+// pass left behind. So a pass pays exactly where the properties it carries hold two lookups or
+// more between them. That saving is only available to spend where some lookup reads the record on
+// every row, since otherwise there are rows that read nothing and a pass would reach a record the
+// query never asked about.
+TEST(PrefetchPropertiesDecision, PaysWhereTheReadsItCarriesOutnumberTheOneItMakes) {
   auto variants = std::vector<Reads>{};
   for (auto lookups = size_t{1}; lookups <= 3; ++lookups) {
     for (auto on_every_row = size_t{0}; on_every_row <= lookups; ++on_every_row) {
@@ -9290,29 +9297,42 @@ TEST(PrefetchPropertiesDecision, PaysWhenTheRecordIsReadAnywayAndAReadIsRemovedO
   }
   ASSERT_EQ(shapes.size(), 1U + 9U + 81U + 729U);
 
-  for (auto const &shape : shapes) {
-    auto read_anyway = false;
-    auto removes_a_read = false;
-    auto all = std::vector<size_t>{};
-    for (auto property = size_t{0}; property < shape.size(); ++property) {
-      all.push_back(property);
-      if (shape[property].on_every_row > 0) read_anyway = true;
-      if (shape[property].lookups > 1) removes_a_read = true;
+  using Type = memgraph::query::Symbol::Type;
+  for (auto const type : {Type::VERTEX, Type::EDGE}) {
+    // A relationship's property permissions are settled by its type, so a denied lookup answers
+    // Null without reaching the record and says nothing about the record being touched. Only a
+    // property some lookup reads on every row can ride a relationship's pass. A node's permissions
+    // come from its labels, which the pass reads first, so a node's pass carries whatever it
+    // gathered.
+    auto const carried = [type](Reads const &reads) { return type != Type::EDGE || reads.on_every_row > 0; };
+
+    for (auto const &shape : shapes) {
+      auto read_anyway = false;
+      auto lookups_carried = size_t{0};
+      auto expected = std::vector<size_t>{};
+      for (auto property = size_t{0}; property < shape.size(); ++property) {
+        if (shape[property].on_every_row > 0) read_anyway = true;
+        if (!carried(shape[property])) continue;
+        lookups_carried += shape[property].lookups;
+        expected.push_back(property);
+      }
+
+      auto const pass = GatheredFor(type, shape).PropertiesWorthOnePass();
+      EXPECT_EQ(pass.has_value(), read_anyway && lookups_carried >= 2)
+          << "a pass pays where the lookups it carries outnumber the one read it makes";
+
+      if (!pass) continue;
+      auto read_ahead = std::vector<size_t>{};
+      for (auto const &property : pass->properties) read_ahead.push_back(property.Position());
+      EXPECT_EQ(read_ahead, expected);
+
+      // The soundness the counting above rests on, asserted rather than inferred: nothing a pass
+      // reads ahead on a relationship may be a property the rows can miss.
+      if (type != Type::EDGE) continue;
+      for (auto const position : read_ahead) {
+        EXPECT_GT(shape[position].on_every_row, 0U) << "a relationship was read ahead for a lookup the rows may miss";
+      }
     }
-
-    auto const gathered = GatheredWith(shape);
-    auto const pass = gathered.PropertiesWorthOnePass();
-
-    auto const shares_a_read = read_anyway && shape.size() >= 2;
-    EXPECT_EQ(pass.has_value(), read_anyway && (removes_a_read || shares_a_read))
-        << "a pass pays once the record is read anyway and a read is either removed or shared";
-
-    // Every gathered property rides the one read, including one the rows may never ask for: the
-    // record is being read regardless, and that read is what the saving is.
-    if (!pass) continue;
-    auto read_ahead = std::vector<size_t>{};
-    for (auto const &property : pass->properties) read_ahead.push_back(property.Position());
-    EXPECT_EQ(read_ahead, all);
   }
 }
 
