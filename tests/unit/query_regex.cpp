@@ -31,21 +31,23 @@ using memgraph::query::Regex;
 namespace {
 
 constexpr std::array kPatterns{
-    "abc",      "a.c",     "a.b",  "a*",     "a+b?",     "a{2,3}",  "a{2,}",     "[a-c]+", "[^a-c]+",
-    "(ab|cd)+", "(?:ab)+", "a*?b", "(a)\\1", "(a)|b\\1", "a(?=b)b", "a(?!c)b",   "^abc$",  ".*\\bfoo\\b.*",
-    "\\d+",     "\\D+",    "\\w+", "\\W+",   "\\s+",     "\\S+",    "\\x41",     "[]",     "[^]*",
-    "\\.",      "a|",      "()",   "\\t",    ".",        "..",      "[\\s\\S]+",
+    "abc",      "a.c",     "a.b",  "a*",     "a+b?",     "a{2,3}",  "a{2,}",   "[a-c]+",    "[^a-c]+",
+    "(ab|cd)+", "(?:ab)+", "a*?b", "(a)\\1", "(a)|b\\1", "a(?=b)b", "a(?!c)b", "^abc$",     ".*\\bfoo\\b.*",
+    "\\d+",     "\\D+",    "\\w+", "\\W+",   "\\s+",     "\\S+",    "\\x41",   "a$\\s*",    "[]",
+    "[^]*",     "\\.",     "a|",   "()",     "\\t",      ".",       "..",      "[\\s\\S]+",
 };
 
 constexpr std::array kSubjects{
     "",  "a",  "abc",  "aab",  "aaa", "ab", "abab", "cd", "foo bar",          "x foo y", "123",
-    "A", "\t", "a\nb", "a\rb", "ac",  "ba", "aa",   ".",  "\xc3\xa9" /* é */, "b",
+    "A", "\t", "a\nb", "a\rb", "ac",  "ba", "aa",   ".",  "\xc3\xa9" /* é */, "b",       "a\n",
 };
 
-// UTF mode makes `.` one code point rather than one byte.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDivergences{{
+// UTF mode makes `.` one code point rather than one byte, and PCRE2's `$` also matches before a
+// final newline, as Java's does.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDivergences{{
     {".", "\xc3\xa9"},
     {"..", "\xc3\xa9"},
+    {"a$\\s*", "a\n"},
 }};
 
 bool Diverges(std::string_view pattern, std::string_view subject) {
@@ -95,6 +97,8 @@ TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
            Case{"\\Z", "Z", true, false},
            Case{"\\K", "K", true, false},
            Case{"\\Q", "Q", true, false},
+           Case{"\\G", "G", true, false},
+           Case{"\\E", "E", true, false},
            Case{"\\v", "\n", false, true},
            Case{"\\cJ", "\n", false, true},
        }) {
