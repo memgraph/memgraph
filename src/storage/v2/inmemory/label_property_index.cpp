@@ -18,6 +18,7 @@
 #include <span>
 #include <tuple>
 #include <variant>
+#include <vector>
 
 #include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/id_types.hpp"
@@ -280,6 +281,14 @@ InBoundResult ClassifyAgainstBounds(std::optional<utils::Bound<PropertyValue>> c
 bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   if (prefix_size == 0) return false;
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
+}
+
+// The seek key of one end of a range: absent slots take `absent`.
+std::optional<utils::Bound<std::vector<PropertyValue>>> SeekBound(
+    std::vector<std::optional<utils::Bound<PropertyValue>>> const &slots, PropertyValue const &absent) {
+  auto values = GenerateBounds(slots, absent);
+  if (!values) return std::nullopt;
+  return utils::MakeBoundInclusive(std::move(*values));
 }
 
 /// Why AdvanceUntilValid_ stopped. On Rejected, `rejected_at` is the position of
@@ -1216,16 +1225,11 @@ template <typename EntryT>
 typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPropertyIndex::Iterable<EntryT>::begin() {
   if (!bounds_valid_) return {this, index_accessor_.end()};
   auto index_iterator = index_accessor_.begin();
-  if constexpr (EntryT::kOrder == IndexOrder::DESC) {
-    // For DESC index, we seek to the upper bound (highest value), because forward
-    // iteration in DESC goes from high to low values.
-    if (const auto upper_bound = GenerateBounds(upper_bound_, kLargestProperty); upper_bound) {
-      index_iterator = index_accessor_.find_equal_or_greater(*upper_bound);
-    }
-  } else {
-    if (const auto lower_bound = GenerateBounds(lower_bound_, kSmallestProperty); lower_bound) {
-      index_iterator = index_accessor_.find_equal_or_greater(*lower_bound);
-    }
+  // A DESC index runs from high to low values, so it starts at the upper bound.
+  auto const start = EntryT::kOrder == IndexOrder::DESC ? SeekBound(upper_bound_, kLargestProperty)
+                                                        : SeekBound(lower_bound_, kSmallestProperty);
+  if (start) {
+    index_iterator = index_accessor_.find_equal_or_greater(start->value());
   }
   return {this, index_iterator};
 }
