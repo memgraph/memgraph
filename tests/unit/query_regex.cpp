@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
@@ -106,6 +107,12 @@ TEST(QueryRegex, EscapedLettersDivergeFromEcmaScript) {
 TEST(QueryRegex, MatchesPastTheJitStack) {
   for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
     EXPECT_EQ(Regex("(a|b)*", reuse).Matches(std::string(10'000, 'a')), true);
+  }
+}
+
+TEST(QueryRegex, GivesUpAtTheMatchLimit) {
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    EXPECT_EQ(Regex("(a|a)+\\d", reuse).Matches(std::string(30, 'a') + "x"), std::nullopt);
   }
 }
 

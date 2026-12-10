@@ -2027,6 +2027,12 @@ TYPED_TEST(ExpressionEvaluatorTest, RegexMatchRejectsUnicodeCaseFlag) {
                QueryRuntimeException);
 }
 
+TYPED_TEST(ExpressionEvaluatorTest, RegexMatchRaisesAtTheMatchLimit) {
+  EXPECT_THROW(
+      this->Eval(this->storage.template Create<RegexMatch>(LITERAL(std::string(30, 'a') + "x"), LITERAL("(a|a)+\\d"))),
+      QueryRuntimeException);
+}
+
 template <typename StorageType>
 class ExpressionEvaluatorPropertyLookup : public ExpressionEvaluatorTest<StorageType> {
  protected:
