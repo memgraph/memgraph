@@ -1301,6 +1301,7 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     auto const first = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
     auto const last = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
     // The scan's bound check; the estimate ignores value predicates and visibility.
+    // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
     return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
   });
