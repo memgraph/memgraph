@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -53,6 +54,16 @@ namespace memgraph::metrics {
 struct DatabaseMetricHandles;
 }  // namespace memgraph::metrics
 
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class VersionStore;
+}  // namespace memgraph::versioning
+#endif
+
+namespace memgraph::kvstore {
+class KVStore;
+}
+
 namespace memgraph::dbms {
 
 struct DatabaseInfo;
@@ -68,7 +79,10 @@ class Database {
    *
    * @param config storage configuration
    */
-  explicit Database(storage::Config config);
+  /// `durability` is the DBMS durability KVStore holding the branch ledger (enterprise only), keyed by `rel_dir`, the
+  /// database's directory relative to the DBMS root; the store must outlive the Database. Both may be left out only
+  /// with Graph Versioning off: with it on, a null store or an empty `rel_dir` asserts.
+  explicit Database(storage::Config config, kvstore::KVStore *durability = nullptr, std::filesystem::path rel_dir = {});
   ~Database();
 
   /**
@@ -125,6 +139,9 @@ class Database {
    */
   const utils::UUID &uuid() const;
 
+  /// The directory relative to the DBMS root that the database was built with; keys its branch ledger.
+  const std::filesystem::path &rel_dir() const { return rel_dir_; }
+
   /**
    * @brief Returns the storage configuration
    *
@@ -160,6 +177,11 @@ class Database {
    * @return query::stream::Streams*
    */
   query::stream::Streams *streams() { return streams_.get(); }
+
+#ifdef MG_ENTERPRISE
+  /// Branch registry; null unless versioning is enabled and the database is IN_MEMORY_TRANSACTIONAL.
+  versioning::VersionStore *version_store() { return version_store_.get(); }
+#endif
 
   /**
    * @brief Returns the raw ThreadPool pointer (used for after commit triggers)
@@ -249,6 +271,8 @@ class Database {
   // until it is joined, which happens while the storage is being destroyed.
   metrics::PrometheusMetrics::Registration metrics_;
 
+  std::filesystem::path rel_dir_;  //!< directory relative to the DBMS root, as stored in the durable entry
+
   // Enforcement-only: caps total per-DB memory (tenant profile limit).
   // No parent — does not roll up to any global. Per-DB domain trackers list this
   // as their second parent so every allocation is counted here AND in the domain global.
@@ -268,6 +292,11 @@ class Database {
   std::atomic<utils::Gatekeeper<Database>::Ref> gatekeeper_ref_{};
   std::unique_ptr<storage::Storage> storage_;           //!< Underlying storage
   std::unique_ptr<query::TriggerStore> trigger_store_;  //!< Triggers associated with the storage
+#ifdef MG_ENTERPRISE
+  // Declared after storage_ so it is destroyed first: its GC-pin callbacks capture a raw InMemoryStorage*
+  // and its BranchCores reference storage_.
+  std::unique_ptr<versioning::VersionStore> version_store_;
+#endif
   // One-way latch: transitions ACTIVE → TERMINATED exactly once (during force-drop teardown) and is
   // never reset. After-commit triggers run on after_commit_trigger_pool_ outside the interpreter's
   // transaction registry, so they cannot be aborted through the normal transaction-status path; this

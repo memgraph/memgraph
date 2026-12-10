@@ -38,6 +38,9 @@
 #include "utils/on_scope_exit.hpp"
 #include "utils/synchronized.hpp"
 #include "utils/uuid.hpp"
+#ifdef MG_ENTERPRISE
+#include "versioning/branch_ledger.hpp"
+#endif
 
 #include <mutex>
 
@@ -523,6 +526,14 @@ DbmsHandler::DeleteResult DbmsHandler::TryDelete(std::string db_name, system::Tr
   const auto &storage_path = conf->durability.storage_directory;
   const auto &uuid = conf->salient.uuid;
 
+  // The ledger key comes from the live database, so read it before TryDelete takes the database away.
+  std::filesystem::path rel_dir;
+  {
+    auto db = db_handler_.Get(db_name);
+    if (!db) return std::unexpected{DeleteError::USING};
+    rel_dir = db->get()->rel_dir();
+  }
+
   // Check if db exists
   try {
     // Low level handlers
@@ -533,7 +544,7 @@ DbmsHandler::DeleteResult DbmsHandler::TryDelete(std::string db_name, system::Tr
     return std::unexpected{DeleteError::NON_EXISTENT};
   }
 
-  DetachProfileAndRetireDurabilityKey_(db_name);
+  DetachProfileAndRetireDurabilityKey_(db_name, rel_dir);
 
   // Delete disk storage
   std::error_code ec;
@@ -827,14 +838,15 @@ std::expected<void, TenantProfiles::DetachError> DbmsHandler::RemoveTenantProfil
   return {};
 }
 
-DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, system::Transaction *txn) {
-  auto new_db = db_handler_.New(storage_config);
+DbmsHandler::NewResultT DbmsHandler::New_(storage::Config storage_config, const std::filesystem::path &rel_dir,
+                                          system::Transaction *txn) {
+  auto new_db = db_handler_.New(storage_config, durability_.get(), rel_dir);
 
   if (new_db) {  // Success
     if (ttl_user_check_) (*new_db)->storage()->ttl_.SetUserCheck(ttl_user_check_);
     RefreshSnapshotSchedule(*new_db);
     // Save delta
-    UpdateDurability(storage_config);
+    UpdateDurability(storage_config, rel_dir);
     if (txn) {
       txn->AddAction<CreateDatabase>(storage_config.salient, new_db.value());
     }
@@ -861,13 +873,14 @@ std::expected<utils::UUID, DeleteError> DbmsHandler::DeleteCold_(std::string_vie
   }
 
   const auto uuid = it->second.salient.uuid;
-  const auto data_dir = default_config_.durability.storage_directory / it->second.rel_dir;
+  const auto rel_dir = it->second.rel_dir;
+  const auto data_dir = default_config_.durability.storage_directory / rel_dir;
   // `name` may be a view into it->first (the Delete(uuid) path passes the map key directly). Own it
   // before erase() frees the node, or the reads below dangle (heap-UAF).
   const std::string name_copy{name};
   suspended_.erase(it);
   db_handler_.EraseColdShell(name_copy);  // guaranteed to succeed: we just verified state==COLD above
-  DetachProfileAndRetireDurabilityKey_(name_copy);
+  DetachProfileAndRetireDurabilityKey_(name_copy, rel_dir);
   std::error_code ec;
   (void)std::filesystem::remove_all(data_dir, ec);
   if (ec) {
@@ -891,6 +904,7 @@ DbmsHandler::DeleteResult DbmsHandler::Delete_(std::string db_name) {
   // Database::uuid() is const and does not re-acquire lock_ — safe to call while lock_ is held.
   // Reused below both to announce the retired uuid (uuid-keyed stores) and to key the dropping_ row.
   std::optional<utils::UUID> db_uuid;
+  std::filesystem::path rel_dir;
   {
     auto db = db_handler_.Get(db_name);
     if (!db) {
@@ -902,6 +916,7 @@ DbmsHandler::DeleteResult DbmsHandler::Delete_(std::string db_name) {
       return std::unexpected{DeleteError::NON_EXISTENT};
     }
     db_uuid = db->get()->uuid();
+    rel_dir = db->get()->rel_dir();
     // No early seal here (late-seal model). The seal happens after all fallible work has succeeded so
     // that an exception leaves the gatekeeper fully HOT in items_ — the tenant is intact and no
     // rollback of any kind is ever needed.
@@ -909,7 +924,7 @@ DbmsHandler::DeleteResult DbmsHandler::Delete_(std::string db_name) {
 
   // Fallible, point-of-no-return. If it throws, nothing is sealed and the gatekeeper is still HOT in
   // items_ — the tenant is fully intact; because the seal has not happened yet, no rollback is needed.
-  DetachProfileAndRetireDurabilityKey_(db_name);
+  DetachProfileAndRetireDurabilityKey_(db_name, rel_dir);
 
   // Build the deferred-worker arguments BEFORE the advisory seal so the post-seal suffix is genuinely
   // non-throwing: an allocation failure while building them leaves the tenant HOT and unsealed
@@ -919,7 +934,13 @@ DbmsHandler::DeleteResult DbmsHandler::Delete_(std::string db_name) {
     db.StopAllBackgroundTasks();
     db.streams()->DropAll();
   };
-  std::move_only_function<void()> post_delete_step = [storage_path = *storage_path, db_name = db_name]() {
+  // A versioning query already past the drop can still write the branch ledger through an accessor it holds, so the
+  // key is retired once more after the database is gone.
+  std::move_only_function<void()> post_delete_step = [storage_path = *storage_path,
+                                                      db_name = db_name,
+                                                      durability = durability_.get(),
+                                                      ledger_key = versioning::BranchLedgerKey(rel_dir)]() {
+    if (durability) durability->Delete(ledger_key);
     std::error_code ec;
     (void)std::filesystem::remove_all(storage_path, ec);
     if (ec) {
@@ -944,23 +965,21 @@ DbmsHandler::DeleteResult DbmsHandler::Delete_(std::string db_name) {
   return {};  // Success
 }
 
-void DbmsHandler::DetachProfileAndRetireDurabilityKey_(std::string_view db_name) {
+void DbmsHandler::DetachProfileAndRetireDurabilityKey_(std::string_view db_name, const std::filesystem::path &rel_dir) {
+  // The database's branch ledger goes in the same batch.
+  const std::vector<std::string> keys{Durability::GenKey(db_name), versioning::BranchLedgerKey(rel_dir)};
   bool retired_with_detach = false;
   if (tenant_profiles_) {
-    retired_with_detach = tenant_profiles_->DetachFromDatabase(db_name, {Durability::GenKey(db_name)}).has_value();
+    retired_with_detach = tenant_profiles_->DetachFromDatabase(db_name, keys).has_value();
   }
-  if (!retired_with_detach && durability_) durability_->Delete(Durability::GenKey(db_name));
+  if (!retired_with_detach && durability_) durability_->DeleteMultiple(keys);
 }
 
-void DbmsHandler::UpdateDurability(const storage::Config &config, std::optional<std::filesystem::path> rel_dir) {
+void DbmsHandler::UpdateDurability(const storage::Config &config, const std::filesystem::path &rel_dir) {
   if (!durability_) return;
   // Save database in a list of active databases
   const auto &key = Durability::GenKey(*config.salient.name.str_view());
-  if (rel_dir == std::nullopt) {
-    rel_dir =
-        std::filesystem::relative(config.durability.storage_directory, default_config_.durability.storage_directory);
-  }
-  const auto &val = Durability::GenVal(config.salient.uuid, *rel_dir);
+  const auto &val = Durability::GenVal(config.salient.uuid, rel_dir);
   durability_->Put(key, val);
 }
 
@@ -1188,8 +1207,7 @@ DbmsHandler::SuspendResult DbmsHandler::Suspend_(std::string_view name, system::
     // storage clients live on MAIN), so the path is identical there.
 
     entry.salient = db->config().salient;
-    entry.rel_dir = std::filesystem::relative(db->config().durability.storage_directory,
-                                              default_config_.durability.storage_directory);
+    entry.rel_dir = db->rel_dir();
 
     gk = db_handler_.GetGatekeeper(name);  // stable pointer to the in-map gatekeeper
     acc = std::move(*a);                   // hold the accessor across phases (count includes it)
@@ -1482,8 +1500,8 @@ DbmsHandler::ResumeResult DbmsHandler::Resume_(std::string_view name, system::Tr
       cfg.salient = salient;
       cfg.durability.recover_on_startup = true;
       storage::UpdatePaths(cfg, default_config_.durability.storage_directory / rel_dir);
-      auto fresh = db_handler_.BuildDetached(std::move(cfg));  // Database ctor recovers from disk
-      DatabaseAccess acc = fresh.access().value();             // fresh gk is HOT => has_value
+      auto fresh = db_handler_.BuildDetached(std::move(cfg), durability_.get(), rel_dir);  // ctor recovers from disk
+      DatabaseAccess acc = fresh.access().value();  // fresh gk is HOT => has_value
       RefreshSnapshotSchedule(acc);
       // Roll a failed pre-publish rebuild back to COLD (retriable). CRITICAL ORDERING: fully tear down
       // `fresh` (its InMemoryStorage closes WAL/snapshot fds; ~Database -> RemoveDatabase deregisters the
