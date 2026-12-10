@@ -196,6 +196,13 @@ size_t SkipListNodeSize(const SkipListNode<TObj> &node) {
   return sizeof(node) + node.height * sizeof(std::atomic<SkipListNode<TObj> *>);
 }
 
+/// The filtered range count stops on the first layer that samples this many matches (q99 error about 1.37x)...
+constexpr uint64_t kSkipListCountSampleMatches = 64;
+/// ...or this many range nodes, so a sparse filter's walk stays bounded.
+constexpr uint64_t kSkipListCountSampleRange = 1024;
+/// A layer walk, layer 0's included, aborts past this many range nodes: twice the stop, as the layer above held fewer.
+constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
+
 /// A helper function for determining the skip list layer used for estimating
 /// the number of elements in, e.g. a database index. The lower layer we use,
 /// the better approximation we get (if we use the lowest layer, we get the
@@ -1068,6 +1075,15 @@ class SkipList final : detail::SkipListNode_base {
       return skiplist_->estimate_range_count(lower, upper, max_layer_for_estimation);
     }
 
+    /// Estimates how many items from `first` to `last` (list order; absent = open end) pass `filter`.
+    /// Exact on small lists and on ranges under kSkipListCountSampleRange nodes with under kSkipListCountSampleMatches
+    /// passing; otherwise sampled.
+    template <typename TKey, typename TFilter>
+    uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
+                                           const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
+      return skiplist_->estimate_filtered_range_count(first, last, filter);
+    }
+
     /// Estimates the average number of objects in the list that have the same
     /// value using the provided equality operator. E.g., if the objects are:
     /// 1, 2, 2, 3, 3, 3; the average number of equals is 2.
@@ -1652,6 +1668,57 @@ class SkipList final : detail::SkipListNode_base {
     }
 
     return count;
+  }
+
+  // Descends from the top layer, stops on the first layer with enough matches or range nodes and scales its
+  // filtered count by 2^layer.
+  template <typename TKey, typename TFilter>
+  uint64_t estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &first,
+                                         const std::optional<utils::Bound<TKey>> &last, const TFilter &filter) const {
+    std::array<TNode *, kSkipListMaxHeight> preds{};
+    if (first) {
+      std::array<TNode *, kSkipListMaxHeight> succs{};
+      if (first->IsExclusive()) {
+        find_node_strict_greater(first->value(), preds, succs);
+      } else {
+        find_node<GCPolicy::DoNotRun>(first->value(), preds, succs);
+      }
+    } else {
+      preds.fill(head_);
+    }
+    auto const next_unmarked = [](TNode *node, int layer) {
+      do {
+        node = node->nexts[layer].load(std::memory_order_acquire);
+      } while (node != nullptr && node->marked.load(std::memory_order_acquire));
+      return node;
+    };
+    auto const before_last = [&](TObj const &obj) {
+      if (!last) return true;
+      return last->IsExclusive() ? obj < last->value() : obj <= last->value();
+    };
+    // A list small enough for layer 1 is walked exactly on layer 0.
+    int const top_layer = SkipListLayerForCountEstimation(size()) == 1 ? 0 : static_cast<int>(kSkipListMaxHeight) - 1;
+    uint64_t filtered_above = 0;
+    for (int layer = top_layer;; --layer) {  // Layer 0 always returns.
+      uint64_t in_range = 0;
+      uint64_t filtered = 0;
+      for (TNode *curr = next_unmarked(preds[layer], layer); curr != nullptr && before_last(curr->obj);
+           curr = next_unmarked(curr, layer)) {
+        ++in_range;
+        if (filter(curr->obj)) ++filtered;
+        if (in_range > kSkipListCountMaxLayerWalk) break;
+      }
+      if (in_range > kSkipListCountMaxLayerWalk) {
+        // The layer above is the finest complete sample, low by selection; this layer's partial count also bounds it.
+        return std::max<uint64_t>({filtered_above << (layer + 1), filtered << layer, 1});
+      }
+      if (layer == 0) return filtered;
+      // A range that holds nodes never reads as empty.
+      if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
+        return std::max<uint64_t>(filtered << layer, 1);
+      }
+      filtered_above = filtered;
+    }
   }
 
   template <typename TCallable>
