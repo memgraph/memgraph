@@ -239,28 +239,7 @@ class InteractiveDbAccessor {
     };
     auto property_names = memgraph::utils::Join(property_paths | ranges::views::transform(path_to_name), ", ");
 
-    auto to_range_str = [&](memgraph::storage::PropertyValueRange rng) -> std::string {
-      switch (rng.type_) {
-        case memgraph::storage::PropertyRangeType::BOUNDED: {
-          std::stringstream range_string;
-          if (rng.lower_) {
-            range_string << (rng.lower_->IsInclusive() ? "[" : "(") << rng.lower_->value()
-                         << (rng.upper_ ? "," : ", inf)");
-          } else {
-            range_string << "(-inf, ";
-          }
-          if (rng.upper_) {
-            range_string << rng.upper_->value() << (rng.upper_->IsInclusive() ? "]" : ")");
-          }
-          return range_string.str();
-        }
-        case memgraph::storage::PropertyRangeType::IS_NOT_NULL:
-          return "NOT_NULL";
-        case memgraph::storage::PropertyRangeType::INVALID:
-          return "INVALID";
-      }
-    };
-    auto ranges_str = memgraph::utils::Join(prop_val_ranges | ranges::views::transform(to_range_str), ", ");
+    auto ranges_str = memgraph::utils::Join(prop_val_ranges | ranges::views::transform(RangeString), ", ");
 
     return ReadVertexCount("label '" + label + "' and property '" + property_names + "' in range(s) " + ranges_str);
   }
@@ -297,21 +276,10 @@ class InteractiveDbAccessor {
 
   int64_t EdgesCount(memgraph::storage::EdgeTypeId edge_type_id, memgraph::storage::PropertyId property_id,
                      memgraph::storage::PropertyValueRange const &range) {
-    auto const &lower = range.lower_;
-    auto const &upper = range.upper_;
     auto edge_type = dba_->EdgeTypeToName(edge_type_id);
     auto property = dba_->PropertyToName(property_id);
-    std::stringstream range_string;
-    if (lower) {
-      range_string << (lower->IsInclusive() ? "[" : "(") << lower->value() << (upper ? "," : ", inf)");
-    } else {
-      range_string << "(-inf, ";
-    }
-    if (upper) {
-      range_string << upper->value() << (upper->IsInclusive() ? "]" : ")");
-    }
     return ReadVertexCount("edge type '" + edge_type + "' and property '" + property + "' in range " +
-                           range_string.str());
+                           RangeString(range));
   }
 
   int64_t EdgesCount(memgraph::storage::PropertyId property_id) { return 0; }
@@ -408,15 +376,6 @@ class InteractiveDbAccessor {
         out << "    " << value.type() << " " << value << " " << value_count.second << std::endl;
       }
     }
-    out << "edge-type-property-value-index-count " << property_value_edge_count_.size() << std::endl;
-    for (const auto &prop_value_count : property_value_edge_count_) {
-      out << "  " << prop_value_count.first.first << " " << prop_value_count.first.second << " "
-          << prop_value_count.second.size() << std::endl;
-      for (const auto &value_count : prop_value_count.second) {
-        const auto &value = value_count.first;
-        out << "    " << value.type() << " " << value << " " << value_count.second << std::endl;
-      }
-    }
   }
 
   // Load the cached vertex counts from a stream.
@@ -482,31 +441,32 @@ class InteractiveDbAccessor {
         property_value_vertex_count_[std::make_pair(label, property)][value] = count;
       }
     }
-    int edge_type_property_value_index_size = load_named_size("edge-type-property-value-index-count");
-    for (int i = 0; i < edge_type_property_value_index_size; ++i) {
-      std::string edge_type;
-      std::string property;
-      int64_t value_count;
-      in >> edge_type >> property >> value_count;
-      if (in.fail()) {
-        throw memgraph::utils::BasicException("Unable to load label property value");
-      }
-      SPDLOG_INFO("Load {} {} {}", edge_type, property, value_count);
-      for (int v = 0; v < value_count; ++v) {
-        auto value = LoadPropertyValue(in);
-        int64_t count;
-        in >> count;
-        if (in.fail()) {
-          throw memgraph::utils::BasicException("Unable to load label property value");
-        }
-        SPDLOG_INFO("Load {} {} {}", value.type(), value, count);
-        property_value_edge_count_[std::make_pair(edge_type, property)][value] = count;
-      }
-    }
   }
 
  private:
   typedef std::pair<std::string, std::string> LabelPropertyKey;
+
+  static std::string RangeString(memgraph::storage::PropertyValueRange const &rng) {
+    switch (rng.type_) {
+      case memgraph::storage::PropertyRangeType::BOUNDED: {
+        std::stringstream range_string;
+        if (rng.lower_) {
+          range_string << (rng.lower_->IsInclusive() ? "[" : "(") << rng.lower_->value()
+                       << (rng.upper_ ? "," : ", inf)");
+        } else {
+          range_string << "(-inf, ";
+        }
+        if (rng.upper_) {
+          range_string << rng.upper_->value() << (rng.upper_->IsInclusive() ? "]" : ")");
+        }
+        return range_string.str();
+      }
+      case memgraph::storage::PropertyRangeType::IS_NOT_NULL:
+        return "NOT_NULL";
+      case memgraph::storage::PropertyRangeType::INVALID:
+        return "INVALID";
+    }
+  }
 
   memgraph::query::DbAccessor *dba_;
   int64_t vertices_count_;

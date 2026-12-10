@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1968,10 +1969,10 @@ Counts Count(Storage *storage, Target const &t, PropertyValueRange const &range)
 PropertyValue NaN() { return PropertyValue(std::numeric_limits<double>::quiet_NaN()); }
 
 // 10 000 ints 0..9999 between 2000 strings, which sort below every number, and 2000 NaNs, which sort above it.
-Target FillIntsBetweenTypes(Storage *storage, Kind kind, EdgeTypeId edge_type, PropertyId property, uint32_t seed) {
+Target FillIntsBetweenTypes(Storage *storage, Kind kind, EdgeTypeId edge_type, PropertyId property) {
   Target const t{.kind = kind, .edge_type = edge_type, .property = property};
   CreateIndex(storage, t);
-  Seed(seed);
+  Seed(1);  // the seed each per-kind red was recorded with
   AddEntries(storage, t, 10'000, [](int64_t i) { return PropertyValue(i); });
   AddEntries(storage, t, 2'000, [](int64_t i) { return PropertyValue(fmt::format("s{:04}", i)); });
   AddEntries(storage, t, 2'000, [](int64_t) { return NaN(); });
@@ -1985,7 +1986,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateUniquePointExact) {
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     for (int64_t v = 17; v < 10'000; v += 333) {
       auto const c = Count(this->storage.get(), t, Eq(v));
       ASSERT_EQ(c.exact, 1);
@@ -2000,7 +2001,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateLowerOnlyRangeClosedByType
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     auto const c = Count(this->storage.get(), t, Above(8999));
     ASSERT_EQ(c.exact, 1000);
     EXPECT_GE(c.estimate, 500);
@@ -2014,7 +2015,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateUpperOnlyRange) {
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     auto const c = Count(this->storage.get(), t, Below(1000));
     ASSERT_EQ(c.exact, 1000);
     EXPECT_GE(c.estimate, 500);
@@ -2030,7 +2031,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateWholeStringBand) {
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     auto const c = Count(this->storage.get(), t, strings);
     ASSERT_EQ(c.exact, 2000);
     EXPECT_GE(c.estimate, 1000);
@@ -2044,7 +2045,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateIsNotNullIsSize) {
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     auto const c = Count(this->storage.get(), t, PropertyValueRange::IsNotNull());
     ASSERT_EQ(c.exact, 14'000);
     EXPECT_EQ(c.estimate, 14'000);
@@ -2061,7 +2062,7 @@ TYPED_TEST(IndexTest, SinglePropertyIndexCountEstimateEmptyAndIncomparableAreZer
   for (auto const kind : kKinds) {
     this->SetUp();
     SCOPED_TRACE(Name(kind));
-    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a, 1);
+    auto const t = FillIntsBetweenTypes(this->storage.get(), kind, this->edge_type_id1, this->prop_a);
     for (auto const &range : {PropertyValueRange::Empty(), int_to_string, string_to_int}) {
       auto const c = Count(this->storage.get(), t, range);
       ASSERT_EQ(c.exact, 0);

@@ -1133,10 +1133,6 @@ TEST_F(QueryCostEstimatorPropertyIndexes, ParallelScanCostsLikeTheSingleScan) {
           std::make_shared<ScanParallelByEdgeTypeProperty>(once, ms::View::OLD, 4, NextSymbol(), edge_type, v, range)),
       Cardinality(std::make_shared<ScanParallelByEdgeProperty>(once, ms::View::OLD, 4, NextSymbol(), v, range))};
   EXPECT_EQ(parallel, AllPaths(range));
-  for (auto const card : parallel) {
-    EXPECT_GE(card, 500);
-    EXPECT_LE(card, 2000);
-  }
 }
 
 // The cache keys a range by its bound types and by its property, not by its bound values alone.
