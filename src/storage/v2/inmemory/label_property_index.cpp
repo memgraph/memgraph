@@ -253,6 +253,35 @@ inline bool AnyVersionHasLabelProperties(const Vertex &vertex, LabelId label, st
 
 enum class AdvanceOutcome : uint8_t { Found, AtEnd, Rejected };
 
+enum class InBoundResult : uint8_t { UNDER, IN_BOUNDS, IN_BOUNDS_AT_UB, OVER };
+
+InBoundResult ClassifyAgainstBounds(std::optional<utils::Bound<PropertyValue>> const &lb,
+                                    std::optional<utils::Bound<PropertyValue>> const &ub,
+                                    PropertyValue const &cmp_value) {
+  if (lb) {
+    auto const lb_cmp_res = cmp_value <=> lb->value();
+    if (is_lt(lb_cmp_res) || (lb->IsExclusive() && is_eq(lb_cmp_res))) {
+      return InBoundResult::UNDER;
+    }
+  }
+  if (ub) {
+    auto const ub_cmp_res = cmp_value <=> ub->value();
+    if (is_gt(ub_cmp_res)) {
+      return InBoundResult::OVER;
+    }
+    if (is_eq(ub_cmp_res)) {
+      return ub->IsExclusive() ? InBoundResult::OVER : InBoundResult::IN_BOUNDS_AT_UB;
+    }
+  }
+  return InBoundResult::IN_BOUNDS;
+}
+
+// An entry whose bounded prefix is all null has none of the properties; the scan never returns it.
+bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
+  if (prefix_size == 0) return false;
+  return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
+}
+
 /// Why AdvanceUntilValid_ stopped. On Rejected, `rejected_at` is the position of
 /// the property whose predicate failed. Every entry with the same values at
 /// positions 0..rejected_at fails too, and the index keeps those entries
@@ -278,40 +307,7 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
       continue;
     }
 
-    // Check the prefix has at least one non-null value
-    if (!lower_bound.empty()) {
-      auto const prefix_values_only = index_iterator->values | ranges::views::take(lower_bound.size());
-      auto const all_null = ranges::all_of(prefix_values_only, [](PropertyValue const &pv) { return pv.IsNull(); });
-      if (all_null) continue;
-    }
-
-    enum class InBoundResult : uint8_t { UNDER, IN_BOUNDS, IN_BOUNDS_AT_UB, OVER };
-
-    auto const value_within_upper_bounds = [](std::optional<utils::Bound<PropertyValue>> const &ub,
-                                              PropertyValue const &cmp_value) -> InBoundResult {
-      if (ub) {
-        auto ub_cmp_res = cmp_value <=> ub->value();
-        if (is_gt(ub_cmp_res)) {
-          return InBoundResult::OVER;
-        }
-        if (is_eq(ub_cmp_res)) {
-          return ub->IsExclusive() ? InBoundResult::OVER : InBoundResult::IN_BOUNDS_AT_UB;
-        }
-      }
-      return InBoundResult::IN_BOUNDS;
-    };
-
-    auto const value_within_bounds = [&](std::optional<utils::Bound<PropertyValue>> const &lb,
-                                         std::optional<utils::Bound<PropertyValue>> const &ub,
-                                         PropertyValue const &cmp_value) -> InBoundResult {
-      if (lb) {
-        auto lb_cmp_res = cmp_value <=> lb->value();
-        if (is_lt(lb_cmp_res) || (lb->IsExclusive() && is_eq(lb_cmp_res))) {
-          return InBoundResult::UNDER;
-        }
-      }
-      return value_within_upper_bounds(ub, cmp_value);
-    };
+    if (IsPrefixAllNull(index_iterator->values, lower_bound.size())) continue;
 
     enum class Result : uint8_t { Skip, NoMoreValidEntries, WithAllBounds };
 
@@ -324,7 +320,7 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
     auto bounds_checker = [&]() {
       auto at_boundary_counter = 0;
       for (auto level = 0U; level < lower_bound.size(); ++level) {
-        switch (value_within_bounds(lower_bound[level], upper_bound[level], index_iterator->values[level])) {
+        switch (ClassifyAgainstBounds(lower_bound[level], upper_bound[level], index_iterator->values[level])) {
           case InBoundResult::UNDER: {
             // At level 0, out_of_range_below is direction-dependent: ASC→Skip, DESC→NoMoreValidEntries.
             // At level >= 1, a secondary property below range doesn't mean all remaining entries are invalid
