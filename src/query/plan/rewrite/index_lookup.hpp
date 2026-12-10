@@ -1632,28 +1632,16 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     if (type_info == ScanAllByVertexProperty::kType) {
       auto *scan_op = dynamic_cast<ScanAllByVertexProperty *>(op);
       auto *mapper = db_->GetStorageAccessor()->GetNameIdMapper();
+      // Storage counts every resolved range as the scan reads it: an empty one as 0, IS NOT NULL as the size.
       if (auto pvr = scan_op->expression_range_.ResolveAtPlantime(parameters_, mapper)) {
-        // An empty range carries no bounds, which counted as unbounded would estimate the whole
-        // property rather than the nothing it matches.
-        if (pvr->type_ == storage::PropertyRangeType::INVALID) return 0.0;
-        if (pvr->type_ == storage::PropertyRangeType::IS_NOT_NULL) {
-          return static_cast<double>(db_->VerticesCount(scan_op->property_));
-        }
-        if (pvr->type_ == storage::PropertyRangeType::BOUNDED && pvr->lower_ && pvr->upper_ &&
-            pvr->lower_->value() == pvr->upper_->value()) {
-          return static_cast<double>(db_->VerticesCount(scan_op->property_, pvr->lower_->value()));
-        }
-        return static_cast<double>(db_->VerticesCount(scan_op->property_, pvr->lower_, pvr->upper_));
+        return static_cast<double>(db_->VerticesCount(scan_op->property_, *pvr));
       }
       if (auto *list = scan_op->expression_range_.membership_list_) {
         double sum = 0.0;
         for (auto *elem : list->elements_) {
           auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters_, mapper);
           if (!resolved) return static_cast<double>(db_->VerticesCount(scan_op->property_));
-          // The same rule the single-value path above follows: an empty range carries no bounds,
-          // and it counts for nothing rather than being read as one.
-          if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
-          sum += db_->VerticesCount(scan_op->property_, resolved->lower_->value());
+          sum += static_cast<double>(db_->VerticesCount(scan_op->property_, *resolved));
         }
         return sum;
       }

@@ -429,32 +429,42 @@ auto ExpressionRange::ResolveAtPlantime(Parameters const &params, storage::NameI
   struct UnknownAtPlanTime {};
 
   using obpv = std::optional<utils::Bound<storage::PropertyValue>>;
+  using KnownValue = std::optional<storage::ExternalPropertyValue>;
 
-  auto const to_bounded_property_value = [&](auto &value) -> std::variant<UnknownAtPlanTime, obpv> {
-    if (value == std::nullopt) {
-      return std::nullopt;
-    } else {
-      auto intermediate_property_value = ConstExternalPropertyValue(value->value(), params);
-      if (intermediate_property_value) {
-        auto property_value = storage::ToPropertyValue(*intermediate_property_value, name_id_mapper);
-        return utils::Bound{std::move(property_value), value->type()};
-      } else {
-        return UnknownAtPlanTime{};
-      }
-    }
+  // An absent bound is known to be absent; a bound that is neither a literal nor a parameter is unknown.
+  auto const known_value = [&](auto const &bound) -> std::variant<UnknownAtPlanTime, KnownValue> {
+    if (bound == std::nullopt) return KnownValue{};
+    auto value = ConstExternalPropertyValue(bound->value(), params);
+    if (!value) return UnknownAtPlanTime{};
+    return value;
+  };
+  auto const to_bound = [&](KnownValue const &value, auto const &bound) -> obpv {
+    if (!value) return std::nullopt;
+    return utils::Bound{storage::ToPropertyValue(*value, name_id_mapper), bound->type()};
+  };
+  // The value Evaluate would read, for the rules it applies before it converts one.
+  auto const typed = [](KnownValue const &value) -> std::optional<TypedValue> {
+    if (!value) return std::nullopt;
+    return TypedValue(*value);
+  };
+  auto const to_bounded_property_value = [&](auto const &bound) -> std::variant<UnknownAtPlanTime, obpv> {
+    auto value = known_value(bound);
+    if (std::holds_alternative<UnknownAtPlanTime>(value)) return UnknownAtPlanTime{};
+    return to_bound(std::get<KnownValue>(value), bound);
   };
 
   switch (type_) {
     case Type::EQUAL:
     case Type::IN: {
-      auto bounded_property_value = to_bounded_property_value(lower_);
-      if (std::holds_alternative<UnknownAtPlanTime>(bounded_property_value)) return std::nullopt;
-      auto const &bound = std::get<obpv>(bounded_property_value);
-      // The same rule the evaluated form follows: nothing equals a value holding
-      // a Null, so the scan finds nothing and its cost is estimated on that.
-      if (bound && storage::HoldsANull(bound->value())) {
+      auto value = known_value(lower_);
+      if (std::holds_alternative<UnknownAtPlanTime>(value)) return std::nullopt;
+      auto const &known = std::get<KnownValue>(value);
+      // The rule Evaluate follows: a value not equal to itself (a Null, a NaN, a list holding one)
+      // equals no row, so the scan finds nothing and its cost is estimated on that.
+      if (known && !relations::equality::EqualsItself(*typed(known))) {
         return storage::PropertyValueRange::Empty();
       }
+      auto bound = to_bound(known, lower_);
       return storage::PropertyValueRange::Bounded(bound, bound);
     }
 
@@ -485,13 +495,25 @@ auto ExpressionRange::ResolveAtPlantime(Parameters const &params, storage::NameI
     }
 
     case Type::RANGE: {
-      auto maybe_lower_bound = to_bounded_property_value(lower_);
-      if (std::holds_alternative<UnknownAtPlanTime>(maybe_lower_bound)) return std::nullopt;
-      auto maybe_upper_bound = to_bounded_property_value(upper_);
-      if (std::holds_alternative<UnknownAtPlanTime>(maybe_upper_bound)) return std::nullopt;
+      auto maybe_lower = known_value(lower_);
+      if (std::holds_alternative<UnknownAtPlanTime>(maybe_lower)) return std::nullopt;
+      auto maybe_upper = known_value(upper_);
+      if (std::holds_alternative<UnknownAtPlanTime>(maybe_upper)) return std::nullopt;
+      auto const &lower_value = std::get<KnownValue>(maybe_lower);
+      auto const &upper_value = std::get<KnownValue>(maybe_upper);
 
-      auto lower_bound = std::move(std::get<obpv>(maybe_lower_bound));
-      auto upper_bound = std::move(std::get<obpv>(maybe_upper_bound));
+      // Classified as Evaluate classifies them, so the estimate counts what the scan reads.
+      switch (relations::comparability::FitOf(typed(lower_value), typed(upper_value))) {
+        case relations::comparability::RangeBoundFit::kNone:
+          return storage::PropertyValueRange::Empty();
+        case relations::comparability::RangeBoundFit::kWholeIndex:
+          return storage::PropertyValueRange::IsNotNull();
+        case relations::comparability::RangeBoundFit::kFenced:
+          break;
+      }
+
+      auto lower_bound = to_bound(lower_value, lower_);
+      auto upper_bound = to_bound(upper_value, upper_);
 
       if (lower_bound && upper_bound && !storage::AreComparable(lower_bound->value(), upper_bound->value())) {
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);

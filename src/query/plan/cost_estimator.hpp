@@ -659,167 +659,77 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return factor;
   }
 
-  double EstimateVertexPropertyCardinality(storage::PropertyId property, ExpressionRange const &range) {
+  // The cardinality of a single-property index scan. The three such indexes differ only in how they read their
+  // size and the count of a resolved range.
+  template <typename TSize, typename TCount>
+  double EstimatePropertyCardinality(ExpressionRange const &range, TSize const &size, TCount const &count) {
     using Type = ExpressionRange::Type;
+    auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
+    auto const resolved_count = [&](ExpressionRange const &resolvable) -> std::optional<double> {
+      if (auto resolved = resolvable.ResolveAtPlantime(parameters, mapper))
+        return static_cast<double>(count(*resolved));
+      return std::nullopt;
+    };
     switch (range.type_) {
       case Type::IS_NOT_NULL:
-        return db_accessor_->VerticesCount(property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->VerticesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-      }
-      case Type::IN: {
+        return static_cast<double>(size());
+      case Type::IN:
         if (auto *list = range.membership_list_) {
-          auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
           double sum = 0.0;
           for (auto *elem : list->elements_) {
-            auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
-            if (!resolved) return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-            // An element holding a Null matches nothing, and an empty range says so by carrying no
-            // bounds at all. It contributes nothing to the sum, and reading a bound it never set
-            // would read one that was never there.
-            if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
-            sum += db_accessor_->VerticesCount(property, resolved->lower_->value());
+            auto const element_count = resolved_count(ExpressionRange::Equal(elem));
+            if (!element_count) return static_cast<double>(size()) * CardParam::kFilter;
+            sum += *element_count;
           }
-          auto n = static_cast<double>(list->elements_.size());
+          auto const n = static_cast<double>(list->elements_.size());
           return n > 0 ? sum / n : sum;
         }
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->VerticesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-      }
-      case Type::STARTS_WITH: {
-        // The prefix upper bound only materialises once the range is resolved, so estimating from
-        // the raw bounds would count every value >= the prefix instead of just the prefix span.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        if (auto resolved = range.ResolveAtPlantime(parameters, mapper)) {
-          // An empty range carries no bounds, which counted as unbounded would estimate the whole
-          // property rather than the nothing it matches.
-          if (resolved->type_ == storage::PropertyRangeType::INVALID) return 0.0;
-          return db_accessor_->VerticesCount(property, resolved->lower_, resolved->upper_);
-        }
-        return EstimateVertexPropertyRangeCardinality(property, range.lower_, range.upper_);
-      }
+        [[fallthrough]];
+      case Type::EQUAL:
+      case Type::STARTS_WITH:
+        return resolved_count(range).value_or(static_cast<double>(size()) * CardParam::kFilter);
       case Type::REGEX_MATCH:
       case Type::CONTAINS:
-      case Type::ENDS_WITH: {
-        // The raw lower bound holds the search term, which is not a bound on what matches, so it
-        // cannot be counted as one. What the scan reads is the band the property's string values
-        // occupy, which the resolved range describes and which is the same for every term -- as it
-        // has to be, since the plan outlives the term that was current when it was costed.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        auto const resolved = range.ResolveAtPlantime(parameters, mapper);
-        if (!resolved) return db_accessor_->VerticesCount(property);
-        return db_accessor_->VerticesCount(property, resolved->lower_, resolved->upper_);
+      case Type::ENDS_WITH:
+        // The search term is not a bound: the scan reads the string band, which the resolved range describes.
+        return resolved_count(range).value_or(static_cast<double>(size()));
+      case Type::RANGE: {
+        if (auto const range_count = resolved_count(range)) return *range_count;
+        // A bound unknown at plan time: count the known one alone, scaled by the filter selectivity.
+        auto const known = [&](auto const &bound) -> std::optional<utils::Bound<Expression *>> {
+          if (bound && ConstPropertyValue(bound->value())) return bound;
+          return std::nullopt;
+        };
+        auto const known_part = ExpressionRange::Range(known(range.lower_), known(range.upper_));
+        if (!known_part.lower_ && !known_part.upper_) return static_cast<double>(size()) * CardParam::kFilter;
+        return resolved_count(known_part).value_or(static_cast<double>(size())) * CardParam::kFilter;
       }
-      case Type::RANGE:
-        return EstimateVertexPropertyRangeCardinality(property, range.lower_, range.upper_);
     }
     std::unreachable();
+  }
+
+  double EstimateVertexPropertyCardinality(storage::PropertyId property, ExpressionRange const &range) {
+    return EstimatePropertyCardinality(
+        range,
+        [&] { return db_accessor_->VerticesCount(property); },
+        [&](storage::PropertyValueRange const &resolved) { return db_accessor_->VerticesCount(property, resolved); });
   }
 
   double EstimateEdgeTypePropertyCardinality(storage::EdgeTypeId edge_type, storage::PropertyId property,
                                              ExpressionRange const &range) {
-    using Type = ExpressionRange::Type;
-    switch (range.type_) {
-      case Type::IS_NOT_NULL:
-        return db_accessor_->EdgesCount(edge_type, property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              edge_type,
-              property,
-              storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(edge_type, property) * CardParam::kFilter;
-      }
-      case Type::IN:
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              edge_type,
-              property,
-              storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(edge_type, property) * CardParam::kFilter;
-      case Type::STARTS_WITH: {
-        // The prefix upper bound only materialises once the range is resolved, so estimating from
-        // the raw bounds would count every value >= the prefix instead of just the prefix span.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        if (auto resolved = range.ResolveAtPlantime(parameters, mapper)) {
-          // An empty range carries no bounds, which counted as unbounded would estimate the whole
-          // property rather than the nothing it matches.
-          if (resolved->type_ == storage::PropertyRangeType::INVALID) return 0.0;
-          return db_accessor_->EdgesCount(edge_type, property, resolved->lower_, resolved->upper_);
-        }
-        return EstimateEdgePropertyRangeCardinality(edge_type, property, range.lower_, range.upper_);
-      }
-      case Type::REGEX_MATCH:
-      case Type::CONTAINS:
-      case Type::ENDS_WITH: {
-        // The raw lower bound holds the search term, which is not a bound on what matches, so it
-        // cannot be counted as one. What the scan reads is the band the property's string values
-        // occupy, which the resolved range describes and which is the same for every term -- as it
-        // has to be, since the plan outlives the term that was current when it was costed.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        auto const resolved = range.ResolveAtPlantime(parameters, mapper);
-        return db_accessor_->EdgesCount(edge_type, property, resolved->lower_, resolved->upper_);
-      }
-      case Type::RANGE:
-        return EstimateEdgePropertyRangeCardinality(edge_type, property, range.lower_, range.upper_);
-    }
-    std::unreachable();
+    return EstimatePropertyCardinality(
+        range,
+        [&] { return db_accessor_->EdgesCount(edge_type, property); },
+        [&](storage::PropertyValueRange const &resolved) {
+          return db_accessor_->EdgesCount(edge_type, property, resolved);
+        });
   }
 
   double EstimateEdgePropertyCardinality(storage::PropertyId property, ExpressionRange const &range) {
-    using Type = ExpressionRange::Type;
-    switch (range.type_) {
-      case Type::IS_NOT_NULL:
-        return db_accessor_->EdgesCount(property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(property) * CardParam::kFilter;
-      }
-      case Type::IN:
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(property) * CardParam::kFilter;
-      case Type::STARTS_WITH: {
-        // The prefix upper bound only materialises once the range is resolved, so estimating from
-        // the raw bounds would count every value >= the prefix instead of just the prefix span.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        if (auto resolved = range.ResolveAtPlantime(parameters, mapper)) {
-          // An empty range carries no bounds, which counted as unbounded would estimate the whole
-          // property rather than the nothing it matches.
-          if (resolved->type_ == storage::PropertyRangeType::INVALID) return 0.0;
-          return db_accessor_->EdgesCount(property, resolved->lower_, resolved->upper_);
-        }
-        return EstimateEdgePropertyRangeCardinality(property, range.lower_, range.upper_);
-      }
-      case Type::REGEX_MATCH:
-      case Type::CONTAINS:
-      case Type::ENDS_WITH: {
-        // The raw lower bound holds the search term, which is not a bound on what matches, so it
-        // cannot be counted as one. What the scan reads is the band the property's string values
-        // occupy, which the resolved range describes and which is the same for every term -- as it
-        // has to be, since the plan outlives the term that was current when it was costed.
-        auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-        auto const resolved = range.ResolveAtPlantime(parameters, mapper);
-        return db_accessor_->EdgesCount(property, resolved->lower_, resolved->upper_);
-      }
-      case Type::RANGE:
-        return EstimateEdgePropertyRangeCardinality(property, range.lower_, range.upper_);
-    }
-    std::unreachable();
+    return EstimatePropertyCardinality(
+        range,
+        [&] { return db_accessor_->EdgesCount(property); },
+        [&](storage::PropertyValueRange const &resolved) { return db_accessor_->EdgesCount(property, resolved); });
   }
 
   auto EstimateInListCardinality(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
