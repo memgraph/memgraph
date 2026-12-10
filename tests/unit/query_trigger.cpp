@@ -11,11 +11,14 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <pthread.h>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <utility>
 
 #include <fmt/format.h>
@@ -1238,6 +1241,83 @@ TYPED_TEST(TriggerStoreTest, Restore) {
   reset_store();
 
   check_empty();
+}
+
+namespace {
+/// Runs `work` on a thread with the given stack, and hands back what it threw.
+std::string OnAStackOf(size_t stack_bytes, const std::function<void()> &work) {
+  struct Job {
+    const std::function<void()> *work;
+    std::string thrown;
+  } job{&work, {}};
+
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, stack_bytes);
+
+  pthread_t tid{};
+  auto *entry = +[](void *arg) -> void * {
+    auto *j = static_cast<Job *>(arg);
+    try {
+      (*j->work)();
+    } catch (const std::exception &e) {
+      j->thrown = e.what();
+    }
+    return nullptr;
+  };
+  if (pthread_create(&tid, &attr, entry, &job) != 0) {
+    pthread_attr_destroy(&attr);
+    ADD_FAILURE() << "could not start a thread with a stack of " << stack_bytes << " bytes";
+    return "<no thread>";
+  }
+  pthread_join(tid, nullptr);
+  pthread_attr_destroy(&attr);
+  return job.thrown;
+}
+}  // namespace
+
+TYPED_TEST(TriggerStoreTest, RestoringDoesNotDependOnTheCallersStack) {
+  // A trigger's statement is parsed when it is created, and again whenever it is restored. The two
+  // happen on different threads: creation on one serving a client, restore on whichever thread the
+  // server restores from. A statement deep enough to need most of a stack would then be accepted
+  // once and refused ever after, and the trigger would stop firing at the first restart while
+  // staying on disk, invisible to SHOW TRIGGERS.
+  //
+  // The depth is one a whole stack takes and a small one does not, so a restore that reads the
+  // caller's remaining stack fails here and a restore with a stack of its own does not.
+  auto const deep_statement = "RETURN " + std::string(1000, '(') + "1" + std::string(1000, ')') + " AS v";
+
+  std::optional<memgraph::query::TriggerStore> store;
+  store.emplace(this->testing_directory);
+  ASSERT_NO_THROW(store->AddTrigger("deep",
+                                    deep_statement,
+                                    memgraph::storage::ExternalPropertyValue::map_t{},
+                                    memgraph::query::TriggerEventType::VERTEX_CREATE,
+                                    memgraph::query::TriggerPhase::BEFORE_COMMIT,
+                                    &this->ast_cache,
+                                    &*this->dba,
+                                    memgraph::query::InterpreterConfig::Query{},
+                                    this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                    memgraph::dbms::kDefaultDB,
+                                    memgraph::query::TriggerPrivilegeContext::DEFINER,
+                                    nullptr))
+      << "the statement has to be one creation accepts, or the restore below proves nothing";
+
+  // A restart starts with nothing cached, so restore parses the statement again rather than finding
+  // the tree creation left behind. Sharing the cache here would ask nothing of the parse.
+  memgraph::query::AstCache cold_cache{1000};
+  store.emplace(this->testing_directory);
+  auto const thrown = OnAStackOf(512UL * 1024UL, [&] {
+    store->RestoreTriggers(&cold_cache,
+                           &*this->dba,
+                           memgraph::query::InterpreterConfig::Query{},
+                           &this->auth_checker,
+                           "memgraph",
+                           nullptr);
+  });
+
+  EXPECT_EQ(thrown, "");
+  EXPECT_EQ(store->GetTriggerInfo().size(), 1U) << "a trigger that was created no longer restores";
 }
 
 TYPED_TEST(TriggerStoreTest, AddTrigger) {

@@ -24,6 +24,7 @@
 #include <boost/unordered/unordered_flat_map.hpp>
 
 #include "query/common.hpp"
+#include "query/exceptions.hpp"
 #include "query/frontend/semantic/symbol.hpp"
 #include "query/parameters.hpp"
 #include "query/plan/point_distance_condition.hpp"
@@ -37,6 +38,7 @@
 #include "utils/logging.hpp"
 #include "utils/memory.hpp"
 #include "utils/shared_quota.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/synchronized.hpp"
 #include "utils/visitor.hpp"
 
@@ -145,6 +147,18 @@ using UniqueCursorPtr = std::unique_ptr<Cursor, std::move_only_function<void(Cur
 
 template <class TCursor, class... TArgs>
 UniqueCursorPtr MakeUniqueCursorPtr(utils::Allocator<TCursor> allocator, TArgs &&...args) {
+  // A cursor builds the cursor below it while it is being built, so this descends once per operator
+  // in the plan, and a plan long enough to exhaust the stack is reached by a query with very many
+  // clauses rather than a deeply nested one.
+  //
+  // This does not establish that pulling through the chain will fit. A cursor that writes builds an
+  // evaluator in its own frame, which makes its pull frame several times the one that built it, so a
+  // chain can be built and then be too deep to run. What keeps the pull inside the stack is the bound
+  // on how many clauses a query may have; this covers the building, which is cheaper and happens
+  // first.
+  if (utils::StackHeadroomBelow(utils::CursorStackReserve())) {
+    throw NestingTooDeepException("Query has too many clauses to execute.");
+  }
   auto *cursor = allocator.template new_object<TCursor>(std::forward<TArgs>(args)...);
   auto dtr = [allocator](Cursor *base_ptr) mutable {
     auto *p = static_cast<TCursor *>(base_ptr);
