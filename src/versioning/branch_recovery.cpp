@@ -318,10 +318,9 @@ std::expected<std::shared_ptr<BranchCore>, std::string> RecoverBranch(VersionSto
     // An empty uuid takes every file: the branch storage's uuid is fresh on each build.
     const auto files = dur::GetWalFiles(wal_dir, "");
     if (!files) throw utils::BasicException("Cannot list the WAL files in '{}'.", wal_dir.string());
-    const auto &info = (*branch)->info();
     return (*branch)->GetOrBuildCore([&]() -> CoreResult {
-      auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, name);
-      if (!built) return std::unexpected(std::move(built.error().message));
+      auto built = BuildCore(main, **branch);
+      if (!built) return built;
       auto replayed = ReplayBranchWal(*built, *files);
       if (!replayed) return std::unexpected(std::move(replayed.error()));
       return std::move(*built);
