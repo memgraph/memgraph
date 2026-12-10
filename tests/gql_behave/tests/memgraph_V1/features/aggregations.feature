@@ -1363,3 +1363,43 @@ Feature: Aggregations
             MATCH (n:Node) RETURN n.value + $x AS v, COUNT(*) AS c ORDER BY n.value + $y
             """
         Then an error should be raised
+
+    Scenario: Aggregation with a compound constant expression on an empty graph 01:
+        Given an empty graph
+        When executing query:
+            """
+            MATCH (a) RETURN count(a) + (1 + 1) AS agg
+            """
+        Then the result should be:
+            | agg |
+            | 2 |
+
+    Scenario: Aggregation with a compound constant expression on an empty graph 02:
+        Given an empty graph
+        When executing query:
+            """
+            MATCH (a) RETURN count(a) > {k: 0}.k AS res
+            """
+        Then the result should be:
+            | res |
+            | false |
+
+    Scenario: Aggregation with a compound constant expression on an empty graph 03:
+        Given an empty graph
+        When executing query:
+            """
+            MATCH (a) RETURN count(a) + [1][0] AS agg
+            """
+        Then the result should be:
+            | agg |
+            | 1 |
+
+    Scenario: Aggregation with a compound constant expression on an empty graph 04:
+        Given an empty graph
+        When executing query:
+            """
+            MATCH (p) WITH 38 + avg(p.age) - (((1000) + 1) - 1) AS agg RETURN agg
+            """
+        Then the result should be:
+            | agg |
+            | null |
