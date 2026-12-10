@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <random>
+#include <set>
 #include <tuple>
 
 #include <fmt/format.h>
@@ -1637,6 +1638,25 @@ PropertyValueRange Above(int64_t lo) {
 }
 
 PropertyValueRange Eq(int64_t v) { return Between(v, v); }
+
+PropertyValueRange Point(PropertyValue const &v) {
+  return PropertyValueRange::Bounded(MakeBoundInclusive(v), MakeBoundInclusive(v));
+}
+
+// The estimate of an IN list on `in_slot` next to the rows of the scans it stands for, one scan per value.
+Counts CountIn(Storage *storage, LabelId label, std::vector<PropertyPath> const &properties,
+               std::vector<PropertyValueRange> ranges, size_t in_slot, std::vector<PropertyValue> values,
+               IndexOrder order = IndexOrder::ASC) {
+  std::ranges::sort(values);
+  auto acc = storage->Access(memgraph::storage::READ);
+  auto const estimate = acc->ApproximateVertexCount(label, properties, ranges, in_slot, values);
+  uint64_t exact = 0;
+  for (auto const &value : values) {
+    ranges[in_slot] = Point(value);
+    for ([[maybe_unused]] auto const &vertex : acc->Vertices(label, properties, ranges, View::OLD, order)) ++exact;
+  }
+  return {.estimate = estimate, .exact = exact};
+}
 }  // namespace count_estimate
 
 // An exclusive leading slot skips its whole run, whatever the later slots hold: 9900 entries on (5, 0..9).
@@ -1782,6 +1802,116 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSparseLaterSlot) {
   EXPECT_GE(within_twice, 16);
 }
 
+// An IN list under a range or IS NOT NULL is one walk of that range: the values no entry holds share one floor and
+// the values some entry holds are sampled together. a = i % 100, b = i / 100: `a > 10` holds 89 entries per b.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInListAbsentElements) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  std::vector const cab{PropertyPath{this->prop_c}, PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  auto *s = this->storage.get();
+  CreateLabelPropertyIndex(s, this->label1, ab);
+  CreateLabelPropertyIndex(s, this->label1, cab);
+  CreateLabelPropertyIndex(s, this->label2, ab, IndexOrder::DESC);
+  Seed(31);
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 100)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 100)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_c, PropertyValue(0)).has_value());
+  };
+  AddVertices(s, this->label1, 10'000, set);
+  AddVertices(s, this->label2, 10'000, set);
+  auto const any = PropertyValueRange::IsNotNull();
+  std::vector<PropertyValue> absent;
+  for (int64_t b = 1000; b < 1900; ++b) absent.emplace_back(b);
+  // 3, 5 and 7 are below the range on a, so a membership test on the wrong slot finds nothing.
+  auto mixed = absent;
+  for (auto const b : {3, 5, 7}) mixed.emplace_back(b);
+
+  auto const none = CountIn(s, this->label1, ab, {Above(10), any}, 1, absent);
+  EXPECT_EQ(none.exact, 0);
+  EXPECT_LE(none.estimate, 2);
+  // A list with no value counts nothing, not the floor of a sampled walk.
+  EXPECT_EQ(CountIn(s, this->label1, ab, {Above(10), any}, 1, {}).estimate, 0);
+
+  // The three values some entry holds, among the 900; with this seed the estimates are 272, 296, 264 and 336.
+  for (auto const &[c, exact] : std::vector<std::pair<Counts, uint64_t>>{
+           {CountIn(s, this->label1, ab, {Above(10), any}, 1, mixed), 267},
+           {CountIn(s, this->label1, ab, {any, any}, 1, mixed), 300},
+           {CountIn(s, this->label2, ab, {Above(10), any}, 1, mixed, IndexOrder::DESC), 267},
+           {CountIn(s, this->label1, cab, {Eq(0), Above(10), any}, 2, mixed), 267}}) {
+    EXPECT_EQ(c.exact, exact);
+    EXPECT_GE(c.estimate, exact / 2);
+    EXPECT_LE(c.estimate, exact * 2);
+  }
+}
+
+// Under a point on every earlier slot each value is one contiguous run, counted on its own: exact for a short run.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInListPointPrefix) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  std::vector const c{PropertyPath{this->prop_c}};
+  std::vector const dc{PropertyPath{this->prop_d}, PropertyPath{this->prop_c}};
+  auto *s = this->storage.get();
+  CreateLabelPropertyIndex(s, this->label1, ab);
+  CreateLabelPropertyIndex(s, this->label1, c);
+  CreateLabelPropertyIndex(s, this->label1, dc);
+  Seed(31);
+  AddVertices(s, this->label1, 10'000, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 100)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 100)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_c, PropertyValue(i)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_d, PropertyValue(i % 3)).has_value());
+  });
+  auto const any = PropertyValueRange::IsNotNull();
+
+  // `d = 1` holds 3334 entries: one walk of that run samples it and scales by a power of 2, so it never gives 3.
+  auto const later =
+      CountIn(s, this->label1, dc, {Eq(1), any}, 1, {PropertyValue(1), PropertyValue(4), PropertyValue(7)});
+  EXPECT_EQ(later.exact, 3);
+  EXPECT_EQ(later.estimate, 3);
+
+  // An IN list on slot 0 has no earlier slot; the range on the later slot stays inside each value's run.
+  auto const leading =
+      CountIn(s, this->label1, ab, {any, Between(10, 19)}, 0, {PropertyValue(3), PropertyValue(4), PropertyValue(200)});
+  EXPECT_EQ(leading.exact, 20);
+  EXPECT_EQ(leading.estimate, 20);
+
+  // Two 1-row values of a unique index: a walk of all 10 000 entries would sample them, not count them.
+  auto const unique = CountIn(s, this->label1, c, {any}, 0, {PropertyValue(5), PropertyValue(9'999)});
+  EXPECT_EQ(unique.exact, 2);
+  EXPECT_EQ(unique.estimate, 2);
+}
+
+// Up to 500 entries the IN walk reads every entry: exact, with values of several types in one list.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInListSmallIndexExact) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  auto *s = this->storage.get();
+  CreateLabelPropertyIndex(s, this->label1, ab);
+  // b: an int below 300, then 50 strings, then 50 doubles.
+  AddVertices(s, this->label1, 400, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+    auto const b = i < 300   ? PropertyValue(i)
+                   : i < 350 ? PropertyValue(fmt::format("s{}", i))
+                             : PropertyValue(static_cast<double>(i) + 0.5);
+    MG_ASSERT(v.SetProperty(this->prop_b, b).has_value());
+  });
+  // 8.0 equals the int 8; 5000 is absent; the entry with b = 9 has a = 9.
+  std::vector const values{PropertyValue(7),
+                           PropertyValue(9),
+                           PropertyValue(8.0),
+                           PropertyValue("s312"),
+                           PropertyValue(365.5),
+                           PropertyValue(5000)};
+  auto const any = PropertyValueRange::IsNotNull();
+  auto const ranged = CountIn(s, this->label1, ab, {Between(2, 8), any}, 1, values);
+  EXPECT_EQ(ranged.exact, 4);
+  EXPECT_EQ(ranged.estimate, 4);
+  auto const not_null = CountIn(s, this->label1, ab, {any, any}, 1, values);
+  EXPECT_EQ(not_null.exact, 5);
+  EXPECT_EQ(not_null.estimate, 5);
+}
+
 // The estimate against the scan's row count over random shapes, sizes and index kinds.
 // Every non-empty shape estimates at least 1.
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
@@ -1802,6 +1932,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
 
   Bucket contiguous;
   Bucket filtered;
+  Bucket in_list;
   int exact_checked = 0;
   for (uint32_t seed = 0; seed < 20; ++seed) {
     this->SetUp();  // a fresh storage; it resolves the names again
@@ -1868,10 +1999,46 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
         filtered.Add(c);
       }
     }
+    if (kind != 2) continue;
+    // An IN list on the later slot under a range or IS NOT NULL; half of the value domain is absent from the index.
+    std::mt19937 in_rng{seed + 1000};
+    for (int q = 0; q < 30; ++q) {
+      auto const x = std::uniform_int_distribution<int64_t>{0, domain - 1}(in_rng);
+      auto const y = std::min(domain - 1, x + std::uniform_int_distribution<int64_t>{0, domain / 2}(in_rng));
+      std::set<int64_t> picked;
+      for (auto k = std::uniform_int_distribution<int>{1, 300}(in_rng); k > 0; --k) {
+        picked.insert(std::uniform_int_distribution<int64_t>{0, 2 * b_domain - 1}(in_rng));
+      }
+      std::vector<PropertyValue> values;
+      for (auto const v : picked) values.emplace_back(v);
+      std::vector const ranges{q % 2 == 0 ? PropertyValueRange::IsNotNull() : Between(x, y),
+                               PropertyValueRange::IsNotNull()};
+      auto acc = this->storage->Access(memgraph::storage::READ);
+      Counts c{.estimate = acc->ApproximateVertexCount(label, properties, ranges, 1, values), .exact = 0};
+      for (auto const &vertex : acc->Vertices(label, properties, ranges, View::OLD, order)) {
+        c.exact += picked.contains(vertex.GetProperty(pb, View::OLD)->ValueInt());
+      }
+      SCOPED_TRACE(fmt::format("seed {} n {} IN shape {} of {} values, exact {} estimate {}",
+                               seed,
+                               n,
+                               q % 2,
+                               values.size(),
+                               c.exact,
+                               c.estimate));
+      if (c.exact == 0) continue;
+      EXPECT_GE(c.estimate, 1);
+      if (n <= 500) {
+        EXPECT_EQ(c.estimate, c.exact);
+      } else if (c.exact >= 16 * memgraph::utils::kSkipListCountSampleMatches) {
+        in_list.Add(c);
+      }
+    }
   }
   ASSERT_GT(exact_checked, 0);
   ASSERT_GT(contiguous.n, 0);
   ASSERT_GT(filtered.n, 0);
+  ASSERT_GT(in_list.n, 0);
+  EXPECT_NEAR(in_list.ratio_sum / in_list.n, 1.0, 0.3);
   EXPECT_LE(contiguous.out, contiguous.n / 20) << "of " << contiguous.n;
   EXPECT_NEAR(contiguous.ratio_sum / contiguous.n, 1.0, 0.3);
   EXPECT_NEAR(filtered.ratio_sum / filtered.n, 1.0, 0.3);

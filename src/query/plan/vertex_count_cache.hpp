@@ -78,6 +78,21 @@ class VertexCountCache {
     }
   }
 
+  int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                        std::span<storage::PropertyValueRange const> bounds, size_t in_slot,
+                        std::span<storage::PropertyValue const> in_values) {
+    auto key = std::make_tuple(label,
+                               std::vector(properties.begin(), properties.end()),
+                               std::vector(bounds.begin(), bounds.end()),
+                               in_slot,
+                               std::vector(in_values.begin(), in_values.end()));
+    auto it = label_properties_in_list_vertex_count_.find(key);
+    if (it != label_properties_in_list_vertex_count_.end()) return it->second;
+    auto const count = db_->VerticesCount(label, properties, bounds, in_slot, in_values);
+    label_properties_in_list_vertex_count_.emplace(std::move(key), count);
+    return count;
+  }
+
   std::optional<int64_t> VerticesPointCount(storage::LabelId label, storage::PropertyId property) {
     auto key = std::make_pair(label, property);
     auto it = label_property_vertex_point_count_.find(key);
@@ -206,6 +221,9 @@ class VertexCountCache {
   using LabelPropertiesKey = std::pair<storage::LabelId, std::vector<storage::PropertyPath>>;
   using LabelPropertiesRangesKey =
       std::tuple<storage::LabelId, std::vector<storage::PropertyPath>, std::vector<storage::PropertyValueRange>>;
+  using LabelPropertiesInListKey =
+      std::tuple<storage::LabelId, std::vector<storage::PropertyPath>, std::vector<storage::PropertyValueRange>, size_t,
+                 std::vector<storage::PropertyValue>>;
   using EdgeTypePropertyKey = std::pair<storage::EdgeTypeId, storage::PropertyId>;
 
   struct LabelPropertyHash {
@@ -239,6 +257,23 @@ class VertexCountCache {
       boost::hash_combine(seed,
                           utils::FnvCollection<std::vector<storage::PropertyValueRange>, storage::PropertyValueRange>{}(
                               property_ranges));
+      return seed;
+    }
+  };
+
+  struct LabelPropertiesInListHash {
+    size_t operator()(LabelPropertiesInListKey const &key) const noexcept {
+      auto const &[label_id, property_ids, property_ranges, in_slot, in_values] = key;
+      std::size_t seed = 0;
+      boost::hash_combine(seed, std::hash<storage::LabelId>{}(label_id));
+      boost::hash_combine(
+          seed, utils::FnvCollection<std::vector<storage::PropertyPath>, storage::PropertyPath>{}(property_ids));
+      boost::hash_combine(seed,
+                          utils::FnvCollection<std::vector<storage::PropertyValueRange>, storage::PropertyValueRange>{}(
+                              property_ranges));
+      boost::hash_combine(seed, in_slot);
+      boost::hash_combine(
+          seed, utils::FnvCollection<std::vector<storage::PropertyValue>, storage::PropertyValue>{}(in_values));
       return seed;
     }
   };
@@ -284,6 +319,8 @@ class VertexCountCache {
   std::unordered_map<LabelPropertiesKey, int64_t, LabelPropertiesHash> label_properties_vertex_count_;
   std::unordered_map<LabelPropertiesRangesKey, int64_t, LabelPropertiesRangesHash, LabelPropertiesRangesEqual>
       label_properties_ranges_vertex_count_;
+  std::unordered_map<LabelPropertiesInListKey, int64_t, LabelPropertiesInListHash>
+      label_properties_in_list_vertex_count_;
   std::unordered_map<LabelPropertyKey, std::optional<int64_t>, LabelPropertyHash> label_property_vertex_point_count_;
 
   std::optional<int64_t> edges_count_;

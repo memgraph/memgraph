@@ -335,6 +335,13 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, bounds);
     }
 
+    uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
+                                    std::span<PropertyValueRange const> bounds, size_t in_slot,
+                                    std::span<PropertyValue const> in_values) const override {
+      return transaction_.active_indices_->label_properties_->ApproximateVertexCount(
+          label, properties, bounds, in_slot, in_values);
+    }
+
     uint64_t ApproximateVertexCount(PropertyId property) const override {
       return transaction_.active_indices_->vertex_property_->ApproximateVertexCount(property);
     }

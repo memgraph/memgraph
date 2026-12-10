@@ -18,6 +18,7 @@
 #include "query/plan/cost_estimator.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/rewrite/index_lookup.hpp"
+#include "query/plan/vertex_count_cache.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -717,6 +718,125 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
   auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
   EXPECT_GE(scan_rows, 2);
   EXPECT_LE(scan_rows, 8);
+}
+
+// An IN list after a range slot is counted in one walk of the range: 490 elements that no entry holds add nothing.
+// c = 0, a = b = i: `a >= 100` holds 2900 entries, past the sample stop, and 10 of them are in the list.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesLaterInSlotAbsentElements) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  for (int i = 0; i < 3000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  std::vector<Expression *> elements;
+  for (int i = 0; i < 10; ++i) elements.push_back(Literal(200 + 150 * i));
+  for (int i = 0; i < 490; ++i) elements.push_back(Literal(5000 + i));
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindExpression(storage_, elements), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{ExpressionRange::Equal(Literal(0)),
+                  ExpressionRange::Range(InclusiveBound(Literal(100)), std::nullopt),
+                  ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
+  auto const rows_per_element = (Cost() - CostParam::kUnwind) / CostParam::kScanAllByLabelProperties / 500;
+  EXPECT_LT(rows_per_element, 0.5);
+  // The 10 rows are sampled, not lost: with this seed the scan estimates 10.
+  EXPECT_GE(rows_per_element * 500, 5);
+}
+
+// Two IN slots: c = 0 AND a IN [1, 2] AND b IN [3, 4, and 490 absent values] holds 4 rows of 4000 (a = i % 40,
+// b = i / 40). The later slot's marginal is one walk, so the absent values do not raise it.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsAbsentElements) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  for (int i = 0; i < 4000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 40)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 40)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  std::vector<Expression *> b_elements{Literal(3), Literal(4)};
+  for (int i = 0; i < 490; ++i) b_elements.push_back(Literal(1000 + i));
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindExpression(storage_, {Literal(1), Literal(2)}), NextSymbol());
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindExpression(storage_, b_elements), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{
+          ExpressionRange::Equal(Literal(0)),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_a"),
+                              storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2)})),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_b"), storage_.Create<ListLiteral>(b_elements))});
+  auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  EXPECT_GE(scan_rows, 2);
+  EXPECT_LE(scan_rows, 8);
+}
+
+// The cache keeps one count per IN slot and value list.
+TEST_F(QueryCostEstimator, VertexCountCacheKeysInListValues) {
+  for (int i = 0; i < 100; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 10)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  VertexCountCache cache{&*dba};
+  std::vector const properties{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}};
+  auto const zero = memgraph::utils::MakeBoundInclusive(ms::PropertyValue(0));
+  std::vector const bounds{ms::PropertyValueRange::Bounded(zero, zero),
+                           ms::PropertyValueRange::IsNotNull(),
+                           ms::PropertyValueRange::IsNotNull()};
+  std::vector const one{ms::PropertyValue(5)};
+  std::vector const two{ms::PropertyValue(5), ms::PropertyValue(6)};
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 1, one), 10);
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 1, two), 20);
+  EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 2, two), 2);
+}
+
+// The scan unwinds the distinct values of a list, so the estimate counts an element once: the count of the distinct
+// values over the list length per unwound row. 400 entries (exact): c = 0, a = i % 20, b = i / 20.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListDuplicateElements) {
+  for (int i = 0; i < 400; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 20)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 20)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  auto const scan_rows = [&](ExpressionRange a_range, std::vector<Expression *> const &elements) {
+    MakeOp<memgraph::query::plan::Unwind>(
+        std::make_shared<Once>(), MakeInUnwindExpression(storage_, elements), NextSymbol());
+    MakeOp<ScanAllByLabelProperties>(
+        last_op_,
+        NextSymbol(),
+        label,
+        std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+        std::vector{ExpressionRange::Equal(Literal(0)),
+                    std::move(a_range),
+                    ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
+    return (Cost() - CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  };
+  auto const above_four = [&] {
+    return ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundExclusive(Literal(4))), std::nullopt);
+  };
+  // `a > 4 AND b = 7` holds 15 rows; a range prefix is one walk, which a repeated element cannot raise.
+  EXPECT_FLOAT_EQ(scan_rows(above_four(), {Literal(7), Literal(7)}), 15);
+  // `a = 5 AND b = 7` holds 1 row; each value is counted on its own, so only the dedup keeps it at 1.
+  EXPECT_FLOAT_EQ(scan_rows(ExpressionRange::Equal(Literal(5)), {Literal(7), Literal(7)}), 1);
+  EXPECT_FLOAT_EQ(scan_rows(ExpressionRange::Equal(Literal(5)), {Literal(7), Literal(7.0)}), 1);
 }
 
 #undef TEST_OP

@@ -265,6 +265,21 @@ class InteractiveDbAccessor {
     return ReadVertexCount("label '" + label + "' and property '" + property_names + "' in range(s) " + ranges_str);
   }
 
+  // An IN list on slot `in_slot`: asks for the count of each value.
+  int64_t VerticesCount(memgraph::storage::LabelId label_id,
+                        std::span<memgraph::storage::PropertyPath const> property_paths,
+                        std::span<memgraph::storage::PropertyValueRange const> prop_val_ranges, size_t in_slot,
+                        std::span<memgraph::storage::PropertyValue const> in_values) {
+    std::vector ranges(prop_val_ranges.begin(), prop_val_ranges.end());
+    int64_t sum = 0;
+    for (auto const &value : in_values) {
+      auto const point = memgraph::utils::MakeBoundInclusive(value);
+      ranges[in_slot] = memgraph::storage::PropertyValueRange::Bounded(point, point);
+      sum += VerticesCount(label_id, property_paths, ranges);
+    }
+    return sum;
+  }
+
   bool PointIndexExists(memgraph::storage::LabelId label, memgraph::storage::PropertyId property) const {
     return false;
   }
