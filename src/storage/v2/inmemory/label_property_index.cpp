@@ -19,6 +19,7 @@
 #include <range/v3/all.hpp>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -283,6 +284,18 @@ InBoundResult ClassifyAgainstBounds(std::optional<utils::Bound<PropertyValue>> c
 bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   if (prefix_size == 0) return false;
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
+}
+
+// The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step.
+bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
+                         std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound,
+                         auto const &values) {
+  if (IsPrefixAllNull(values, lower_bound.size())) return false;
+  for (auto level = 0U; level < lower_bound.size(); ++level) {
+    auto const res = ClassifyAgainstBounds(lower_bound[level], upper_bound[level], values[level]);
+    if (res == InBoundResult::UNDER || res == InBoundResult::OVER) return false;
+  }
+  return true;
 }
 
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
@@ -1280,15 +1293,16 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
 uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds) const {
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
-    auto acc = index.skiplist.access();
-    auto in_bounds_for_all_prefix = [&](auto const &entry) {
-      constexpr auto within_bounds = [](PropertyValue const &value, PropertyValueRange const &bounds) -> bool {
-        return bounds.IsValueInRange(value);
-      };
-      auto value_within_bounds = [&](auto &&p) { return std::apply(within_bounds, p); };
-      return std::ranges::all_of(std::ranges::views::zip(entry.values, bounds), value_within_bounds);
-    };
-    return std::ranges::count_if(acc.sampling_range(), in_bounds_for_all_prefix);
+    std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
+    std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
+    if (!ValidateBounds(bounds, lower, upper)) return 0;
+    // A DESC index runs from high to low values, so it starts at the upper bound.
+    constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
+    auto const first = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
+    auto const last = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
+    // The scan's bound check; the estimate ignores value predicates and visibility.
+    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
+    return index.skiplist.access().estimate_filtered_range_count(first, last, accepts);
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));
