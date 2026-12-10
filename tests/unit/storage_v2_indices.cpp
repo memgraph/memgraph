@@ -1872,7 +1872,10 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
   ASSERT_GT(exact_checked, 0);
   ASSERT_GT(contiguous.n, 0);
   ASSERT_GT(filtered.n, 0);
+  // A scaled sample is unbiased, so the mean ratio sits at 1 however widely the estimates scatter. Each bucket
+  // bounds the scatter too.
   EXPECT_LE(contiguous.out, contiguous.n / 20) << "of " << contiguous.n;
+  EXPECT_LE(filtered.out, filtered.n / 20) << "of " << filtered.n;
   EXPECT_NEAR(contiguous.ratio_sum / contiguous.n, 1.0, 0.3);
   EXPECT_NEAR(filtered.ratio_sum / filtered.n, 1.0, 0.3);
 }
