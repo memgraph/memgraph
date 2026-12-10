@@ -77,6 +77,10 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
     if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
     values.push_back(resolved->lower_->value());
   }
+  // The scan unwinds the distinct values, so a repeated element counts once (1 and 1.0 are one value).
+  std::ranges::sort(values);
+  auto const repeated = std::ranges::unique(values);
+  values.erase(repeated.begin(), repeated.end());
   return db->VerticesCount(label, properties, pvrs, slot, values);
 }
 

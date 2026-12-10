@@ -725,7 +725,7 @@ class Accessor {
                                           std::span<PropertyValueRange const> bounds) const = 0;
 
   /// The sum, over `in_values`, of the count with `bounds[in_slot]` set to that one value.
-  /// `in_values` holds no null; `bounds[in_slot]` itself is not read.
+  /// `in_values` is sorted, unique and holds no null; `bounds[in_slot]` itself is not read.
   virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                           std::span<PropertyValueRange const> bounds, size_t in_slot,
                                           std::span<PropertyValue const> in_values) const = 0;

@@ -743,6 +743,40 @@ TEST_F(QueryCostEstimator, VertexCountCacheKeysInListValues) {
   EXPECT_EQ(cache.VerticesCount(label, properties, bounds, 2, two), 2);
 }
 
+// The scan unwinds the distinct values of a list, so the estimate counts an element once: the count of the distinct
+// values over the list length per unwound row. 400 entries (exact): c = 0, a = i % 20, b = i / 20.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListDuplicateElements) {
+  for (int i = 0; i < 400; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 20)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 20)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());  // last: one index entry per vertex
+  }
+  dba->AdvanceCommand();
+  auto const scan_rows = [&](ExpressionRange a_range, std::vector<Expression *> const &elements) {
+    MakeOp<memgraph::query::plan::Unwind>(
+        std::make_shared<Once>(), MakeInUnwindExpression(storage_, elements), NextSymbol());
+    MakeOp<ScanAllByLabelProperties>(
+        last_op_,
+        NextSymbol(),
+        label,
+        std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+        std::vector{ExpressionRange::Equal(Literal(0)),
+                    std::move(a_range),
+                    ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
+    return (Cost() - CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  };
+  auto const above_four = [&] {
+    return ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundExclusive(Literal(4))), std::nullopt);
+  };
+  // `a > 4 AND b = 7` holds 15 rows; a range prefix is one walk, which a repeated element cannot raise.
+  EXPECT_FLOAT_EQ(scan_rows(above_four(), {Literal(7), Literal(7)}), 15);
+  // `a = 5 AND b = 7` holds 1 row; each value is counted on its own, so only the dedup keeps it at 1.
+  EXPECT_FLOAT_EQ(scan_rows(ExpressionRange::Equal(Literal(5)), {Literal(7), Literal(7)}), 1);
+  EXPECT_FLOAT_EQ(scan_rows(ExpressionRange::Equal(Literal(5)), {Literal(7), Literal(7.0)}), 1);
+}
+
 #undef TEST_OP
 #undef EXPECT_COST
 
