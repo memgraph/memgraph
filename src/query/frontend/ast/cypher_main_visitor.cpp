@@ -67,6 +67,32 @@ namespace srv = std::ranges::views;
 const std::string CypherMainVisitor::kAnonPrefix = "anon";
 
 namespace {
+/// The text a parse tree was built from, as `RuleContext::getText` gives it: the text of every
+/// terminal below it, in order, with nothing between.
+///
+/// `getText` recurses once per level of the tree, which a client controls, so asking a deeply
+/// nested tree for its text exhausts the stack inside the ANTLR runtime where no check can reach.
+/// This keeps its own stack of what is left to visit, so the depth costs heap rather than frames.
+std::string TreeText(antlr4::tree::ParseTree *tree) {
+  auto text = std::string{};
+  auto pending = std::vector<antlr4::tree::ParseTree *>{tree};
+  while (!pending.empty()) {
+    auto *node = pending.back();
+    pending.pop_back();
+    if (node == nullptr) continue;
+    if (auto *terminal = dynamic_cast<antlr4::tree::TerminalNode *>(node)) {
+      text += terminal->getText();
+      continue;
+    }
+    // Reversed, because the stack hands back what went on last and the children are wanted in the
+    // order they were written.
+    for (auto child = node->children.rbegin(); child != node->children.rend(); ++child) {
+      pending.push_back(*child);
+    }
+  }
+  return text;
+}
+
 template <typename TVisitor>
 std::optional<std::pair<memgraph::query::Expression *, size_t>> VisitMemoryLimit(
     MemgraphCypher::MemoryLimitContext *memory_limit_ctx, TVisitor *visitor) {
@@ -3178,7 +3204,7 @@ antlrcpp::Any CypherMainVisitor::visitReturnItem(MemgraphCypher::ReturnItemConte
     if (in_with_ && !utils::IsSubtype(*named_expr->expression_, Identifier::kType)) {
       throw SemanticException("Only variables can be non-aliased in WITH.");
     }
-    named_expr->name_ = std::string(ctx->getText());
+    named_expr->name_ = TreeText(ctx);
     named_expr->token_position_ = ctx->expression()->getStart()->getTokenIndex();
   }
   return named_expr;
@@ -3418,6 +3444,11 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermAndContext *
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermNotContext *ctx) {
+  // A label expression descends here once per negation, and reaches this walk through a node
+  // pattern rather than through an expression or a clause, so neither of the other stops covers it.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   if (ctx->labelTermNot() == nullptr) return LabelTermFrom(ctx->labelTermAtom());
   return LabelTerm{LabelTerm::Not{LabelTermFrom(ctx->labelTermNot())}};
 }

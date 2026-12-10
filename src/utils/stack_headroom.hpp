@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <pthread.h>
@@ -39,18 +40,21 @@ constexpr std::size_t kAssumedUsableStack = 8UL << 20U;
 /// Always answers, and never with more than it can account for: where the thread's own bounds are
 /// unreadable or implausible, what is left is counted from the first frame that asked.
 inline auto StackHeadroom() -> std::size_t {
+  // Addresses of separate frames are not in one object, so subtracting or ordering them as pointers
+  // is undefined. They are held and compared as integers throughout for that reason.
+  //
   // Not the address of a local: a sanitizer may place an address-taken local in its own shadow
   // stack, off the real one, and the difference then says nothing about the stack.
-  auto const *here = static_cast<char const *>(__builtin_frame_address(0));
+  auto const here = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
 
   // Where this thread first asked, which bounds the descent even when nothing else does.
-  static thread_local char const *base = here;
+  static thread_local std::uintptr_t const base = here;
   auto const used_since_base = here < base ? static_cast<std::size_t>(base - here) : 0UL;
   auto const from_base = used_since_base < kAssumedUsableStack ? kAssumedUsableStack - used_since_base : 0UL;
 
 #if defined(__linux__) || defined(__FreeBSD__)
   struct Bounds {
-    char const *lowest{nullptr};
+    std::uintptr_t lowest{0};
     std::size_t size{0};
     bool known{false};
   };
@@ -69,14 +73,19 @@ inline auto StackHeadroom() -> std::size_t {
     auto const got = read && pthread_attr_getstack(&attr, &addr, &size) == 0;
     pthread_attr_destroy(&attr);
     if (!got || addr == nullptr || size == 0 || size > kPlausibleMaxStack) return Bounds{};
-    return Bounds{.lowest = static_cast<char const *>(addr), .size = size, .known = true};
+    return Bounds{.lowest = reinterpret_cast<std::uintptr_t>(addr), .size = size, .known = true};
   }();
 
   // The stack grows down on every platform this runs on, so a frame sits above the lowest address
   // the thread may use. A frame outside the reported range means the two are not describing the
   // same stack, and the range is no use whatever it says.
-  if (bounds.known && here > bounds.lowest && here <= bounds.lowest + bounds.size) {
-    return std::min(static_cast<std::size_t>(here - bounds.lowest), from_base);
+  //
+  // What the thread reports about itself is the answer where it is available, rather than the
+  // smaller of that and the guess below. Taking the smaller held every thread to the guess, so a
+  // thread given a large stack could not use it and a query's fate stopped depending on the stack
+  // it actually ran on.
+  if (bounds.known && here > bounds.lowest && here - bounds.lowest <= bounds.size) {
+    return static_cast<std::size_t>(here - bounds.lowest);
   }
 #endif
 
@@ -86,9 +95,53 @@ inline auto StackHeadroom() -> std::size_t {
 /// Whether fewer than `reserve` bytes of stack are left.
 inline bool StackHeadroomBelow(std::size_t reserve) { return StackHeadroom() < reserve; }
 
+/// How much stack this thread has in total, or what is assumed where that cannot be read.
+inline auto StackSize() -> std::size_t {
+#if defined(__linux__) || defined(__FreeBSD__)
+  static thread_local std::size_t const size = [] {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+#if defined(__linux__)
+    auto const read = pthread_getattr_np(pthread_self(), &attr) == 0;
+#else
+    auto const read = pthread_attr_get_np(pthread_self(), &attr) == 0;
+#endif
+    void *addr = nullptr;
+    std::size_t bytes = 0;
+    auto const got = read && pthread_attr_getstack(&attr, &addr, &bytes) == 0;
+    pthread_attr_destroy(&attr);
+    if (!got || bytes == 0 || bytes > kPlausibleMaxStack) return kAssumedUsableStack;
+    return bytes;
+  }();
+  return size;
+#else
+  return kAssumedUsableStack;
+#endif
+}
+
 /// What to keep in hand when stopping a recursive descent over something a client sent. It has to
 /// cover the work still owed below the point the check refuses at, which for a descent that checks
 /// once per level is one level of that descent, and leave room to report the refusal.
 constexpr std::size_t kRecursionStackReserve = 256UL * 1024UL;
+
+/// The share of a thread's stack a parse keeps in hand.
+///
+/// Predicting at some depth costs a frame per rule context already on the stack, and reaching that
+/// depth cost a frame per level too, so what prediction needs is a share of what the parse spent
+/// rather than an amount. Measured, a prediction frame is about half a parse frame, which makes
+/// half the stack the smallest share that covers it; a smaller share leaves a depth that parses and
+/// then overflows while predicting.
+constexpr std::size_t kParsingReserveShare = 2;
+
+/// What a parse has to keep in hand, which is a share of the stack rather than a fixed amount.
+///
+/// Choosing which alternative a rule takes can walk every rule context already on the stack, in one
+/// recursion inside the parser runtime that no check of ours sits in. That walk costs a frame per
+/// level the parse has reached, so what it needs grows with the depth already reached, and any
+/// constant is too small at some depth. A share leaves the untouched part of the stack in
+/// proportion to the part a parse was allowed to use.
+inline auto ParsingStackReserve() -> std::size_t {
+  return std::max(kRecursionStackReserve, StackSize() / kParsingReserveShare);
+}
 
 }  // namespace memgraph::utils
