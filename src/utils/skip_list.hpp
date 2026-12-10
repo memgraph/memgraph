@@ -840,62 +840,6 @@ class SkipList final : detail::SkipListNode_base {
   /// Provides access to all chunks and allows iteration over them.
   using ChunkCollection = std::vector<Chunk>;
 
-  class SamplingIterator final {
-   private:
-    friend class SkipList;
-
-    explicit SamplingIterator(TNode *node, uint32_t level) : node_{node}, level_{level} {}
-
-   public:
-    using value_type = TObj const;
-    using difference_type = std::ptrdiff_t;
-
-    SamplingIterator() = default;
-    SamplingIterator(SamplingIterator const &) = default;
-    SamplingIterator(SamplingIterator &&) = default;
-    SamplingIterator &operator=(SamplingIterator const &) = default;
-    SamplingIterator &operator=(SamplingIterator &&) = default;
-
-    value_type &operator*() const { return node_->obj; }
-
-    value_type *operator->() const { return &node_->obj; }
-
-    friend bool operator==(SamplingIterator const &lhs, SamplingIterator const &rhs) { return lhs.node_ == rhs.node_; }
-
-    SamplingIterator &operator++() {
-      while (true) {
-        node_ = node_->nexts[level_].load(std::memory_order_acquire);
-        if (node_ != nullptr && node_->marked.load(std::memory_order_acquire)) [[unlikely]] {
-          continue;
-        } else {
-          return *this;
-        }
-      }
-    }
-
-    SamplingIterator operator++(int) {
-      SamplingIterator old = *this;
-      ++(*this);
-      return old;
-    }
-
-   private:
-    TNode *node_{};
-    uint32_t level_{};
-  };
-
-  struct SamplingRange {
-    SamplingRange(SamplingIterator begin, SamplingIterator end) : begin_(begin), end_(end) {}
-
-    auto begin() const -> SamplingIterator { return begin_; }
-
-    auto end() const -> SamplingIterator { return end_; }
-
-   private:
-    SamplingIterator begin_;
-    SamplingIterator end_;
-  };
-
   class Accessor final {
    private:
     friend class SkipList;
@@ -949,13 +893,6 @@ class SkipList final : detail::SkipListNode_base {
     ConstIterator end() const { return ConstIterator{nullptr}; }
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
-
-    auto sampling_range() const {
-      auto const level = static_cast<uint8_t>(SkipListLayerForCountEstimation(size()) - 1);
-      auto const b = SamplingIterator{skiplist_->head_->nexts[level].load(std::memory_order_acquire), level};
-      auto const e = SamplingIterator{};
-      return SamplingRange{b, e};
-    };
 
     /// Creates chunks for parallel processing of the skip list.
     /// Each chunk contains approximately equal number of elements.
@@ -1160,13 +1097,6 @@ class SkipList final : detail::SkipListNode_base {
     ConstIterator end() const { return ConstIterator{nullptr}; }
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
-
-    auto sampling_range() const {
-      auto const level = static_cast<uint8_t>(SkipListLayerForCountEstimation(size()) - 1);
-      auto const b = SamplingIterator{skiplist_->head_->nexts[level].load(std::memory_order_acquire), level};
-      auto const e = SamplingIterator{};
-      return SamplingRange{b, e};
-    };
 
     /// Creates chunks for parallel processing of the skip list.
     /// Each chunk contains approximately equal number of elements.

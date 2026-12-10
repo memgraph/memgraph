@@ -78,27 +78,6 @@ struct PropertyValueRange {
 
   ValuePredicate const &GetValuePredicate() const { return value_predicate_; }
 
-  bool IsValueInRange(PropertyValue const &value) const {
-    // A range nothing can match admits nothing, whatever its bounds happen to be: an empty one
-    // carries none at all, and reading those as unbounded would admit every value.
-    if (type_ == Type::INVALID) return false;
-    if (lower_) {
-      if (lower_->IsInclusive()) {
-        if (value < lower_->value()) return false;
-      } else {
-        if (value <= lower_->value()) return false;
-      }
-    }
-    if (upper_) {
-      if (upper_->IsInclusive()) {
-        if (upper_->value() < value) return false;
-      } else {
-        if (upper_->value() <= value) return false;
-      }
-    }
-    return true;
-  }
-
   size_t hash() const noexcept;
 
   friend bool operator==(PropertyValueRange const &lhs, PropertyValueRange const &rhs) noexcept {
