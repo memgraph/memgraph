@@ -23,11 +23,10 @@ namespace memgraph::query {
 
 namespace {
 
-// UTF matches code points, as Neo4j does. The ALT_BSUX, ALLOW_EMPTY_CLASS and MATCH_UNSET_BACKREF
-// options keep ECMAScript's `\uHHHH`, `[]`, `[^]` and unset backreferences working. A match covers
-// the whole subject.
-constexpr uint32_t kOptions = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALT_BSUX | PCRE2_ALLOW_EMPTY_CLASS |
-                              PCRE2_MATCH_UNSET_BACKREF | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
+// UTF matches code points, as Neo4j does. The ALT_BSUX and ALLOW_EMPTY_CLASS options keep
+// ECMAScript's `\uHHHH`, `[]` and `[^]` working. A match covers the whole subject.
+constexpr uint32_t kOptions =
+    PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALT_BSUX | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
 
 }  // namespace
 

@@ -37,8 +37,8 @@ constexpr std::array kPatterns{
 };
 
 constexpr std::array kSubjects{
-    "",    "a", "abc", "aab",  "aaa",  "ab", "abab", "cd", "foo bar", "x foo y",
-    "123", "A", "\t",  "a\nb", "a\rb", "ac", "ba",   "aa", ".",       "\xc3\xa9" /* é */,
+    "",  "a",  "abc",  "aab",  "aaa", "ab", "abab", "cd", "foo bar",          "x foo y", "123",
+    "A", "\t", "a\nb", "a\rb", "ac",  "ba", "aa",   ".",  "\xc3\xa9" /* é */, "b",
 };
 
 // UTF mode makes `.` one code point rather than one byte, and PCRE2's `.` excludes only `\n`.
