@@ -430,8 +430,7 @@ std::function<TypedValue(int64_t)> CreateColumnConverter(const std::shared_ptr<a
       auto fixed_binary = std::static_pointer_cast<arrow::FixedSizeBinaryArray>(column);
       return [fixed_binary, resource](int64_t const i) -> TypedValue {
         if (fixed_binary->IsNull(i)) return TypedValue(resource);
-        const uint8_t *data = fixed_binary->GetValue(i);
-        return TypedValue(data, resource);
+        return TypedValue(fixed_binary->GetView(i), resource);
       };
     }
     case arrow::Type::LIST: {
