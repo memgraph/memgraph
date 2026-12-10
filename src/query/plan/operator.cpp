@@ -1273,12 +1273,11 @@ class ScanAllByEdgeCursor : public Cursor {
     };
 
     const EdgeAccessor edge = *edges_it_.value();
-    if (self_.common_.direction == EdgeAtom::Direction::OUT) {
-      output_expansion(edge, false);
-    } else if (self_.common_.direction == EdgeAtom::Direction::IN) {
+    // A self-loop fills an undirected pattern one way, so it belongs in the answer once.
+    const bool undirected_self_loop = self_.common_.direction == EdgeAtom::Direction::BOTH && edge.IsCycle();
+    if (self_.common_.direction == EdgeAtom::Direction::IN) {
       output_expansion(edge, true);
-    } else if (edge.IsCycle()) {
-      // A self-loop fills an undirected pattern one way, so it belongs in the answer once.
+    } else if (self_.common_.direction == EdgeAtom::Direction::OUT || undirected_self_loop) {
       output_expansion(edge, false);
     } else {
       // both, need to output the edge twice
