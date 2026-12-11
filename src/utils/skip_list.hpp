@@ -211,11 +211,16 @@ constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 /// its own floor; what that floor should be depends on the caller's cost of being wrong, which is not known here.
 struct FilteredRangeCount {
   uint64_t sampled;
+  /// Items on `layer` between the bounds, whether they passed the filter or not. A walk reaching them is work a
+  /// caller pays for, and it is resolved better than `sampled`, since the range can never be sparser than itself.
+  uint64_t visited;
   uint8_t layer;
   /// Every item in the range was visited, so `sampled` is the count itself and a zero means the range really is empty.
   bool exact;
 
   uint64_t estimate() const { return sampled << layer; }
+
+  uint64_t range_estimate() const { return visited << layer; }
 
   uint64_t resolution() const { return uint64_t{1} << layer; }
 
@@ -1744,6 +1749,7 @@ class SkipList final : detail::SkipListNode_base {
     // A list small enough for layer 1 is walked exactly on layer 0.
     int const top_layer = SkipListLayerForCountEstimation(size()) == 1 ? 0 : static_cast<int>(kSkipListMaxHeight) - 1;
     uint64_t filtered_above = 0;
+    uint64_t in_range_above = 0;
     for (int layer = top_layer;; --layer) {  // Layer 0 always returns.
       uint64_t in_range = 0;
       uint64_t filtered = 0;
@@ -1757,15 +1763,16 @@ class SkipList final : detail::SkipListNode_base {
       if (in_range > kSkipListCountMaxLayerWalk) {
         // The layer above is the finest complete sample, low by selection; this layer's partial count also bounds it.
         if ((filtered << layer) > (filtered_above << above)) {
-          return {.sampled = filtered, .layer = static_cast<uint8_t>(layer), .exact = false};
+          return {.sampled = filtered, .visited = in_range, .layer = static_cast<uint8_t>(layer), .exact = false};
         }
-        return {.sampled = filtered_above, .layer = above, .exact = false};
+        return {.sampled = filtered_above, .visited = in_range_above, .layer = above, .exact = false};
       }
-      if (layer == 0) return {.sampled = filtered, .layer = 0, .exact = true};
+      if (layer == 0) return {.sampled = filtered, .visited = in_range, .layer = 0, .exact = true};
       if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
-        return {.sampled = filtered, .layer = static_cast<uint8_t>(layer), .exact = false};
+        return {.sampled = filtered, .visited = in_range, .layer = static_cast<uint8_t>(layer), .exact = false};
       }
       filtered_above = filtered;
+      in_range_above = in_range;
     }
   }
 

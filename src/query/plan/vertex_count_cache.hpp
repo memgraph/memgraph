@@ -66,16 +66,22 @@ class VertexCountCache {
 
   int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
                         std::span<storage::PropertyValueRange const> bounds) {
+    return static_cast<int64_t>(EstimateIndexScan(label, properties, bounds).rows);
+  }
+
+  /// One walk answers both questions, so both are memoized together under the one key.
+  storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) {
     auto key = std::make_tuple(
         label, std::vector(properties.begin(), properties.end()), std::vector(bounds.begin(), bounds.end()));
-    auto it = label_properties_ranges_vertex_count_.find(key);
-    if (it != label_properties_ranges_vertex_count_.end()) {
+    auto it = label_properties_ranges_scan_.find(key);
+    if (it != label_properties_ranges_scan_.end()) {
       return it->second;
-    } else {
-      auto const count = db_->VerticesCount(label, properties, bounds);
-      label_properties_ranges_vertex_count_[key] = count;
-      return count;
     }
+    auto const scan = db_->EstimateIndexScan(label, properties, bounds);
+    label_properties_ranges_scan_[key] = scan;
+    return scan;
   }
 
   std::optional<int64_t> VerticesPointCount(storage::LabelId label, storage::PropertyId property) {
@@ -282,8 +288,9 @@ class VertexCountCache {
   std::unordered_map<storage::LabelId, int64_t> label_vertex_count_;
   std::unordered_map<storage::EdgeTypeId, int64_t> edge_type_edge_count_;
   std::unordered_map<LabelPropertiesKey, int64_t, LabelPropertiesHash> label_properties_vertex_count_;
-  std::unordered_map<LabelPropertiesRangesKey, int64_t, LabelPropertiesRangesHash, LabelPropertiesRangesEqual>
-      label_properties_ranges_vertex_count_;
+  std::unordered_map<LabelPropertiesRangesKey, storage::IndexScanEstimate, LabelPropertiesRangesHash,
+                     LabelPropertiesRangesEqual>
+      label_properties_ranges_scan_;
   std::unordered_map<LabelPropertyKey, std::optional<int64_t>, LabelPropertyHash> label_property_vertex_point_count_;
 
   std::optional<int64_t> edges_count_;
