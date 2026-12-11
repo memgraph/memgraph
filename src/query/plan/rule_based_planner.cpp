@@ -11,6 +11,8 @@
 
 #include "query/plan/rule_based_planner.hpp"
 
+#include "query/plan/read_write_type_checker.hpp"
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -865,8 +867,12 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
     if (it == pending.end()) {
       return;
     }
-    auto op = subquery_ctx_->planner->Plan(
-        it->second, SubqueryView(it->second, subquery_ctx_->write_occurred), BranchBoundSymbols());
+    // A returning or closing body ends in the accumulation its own clause builds, so the boundary such a
+    // comprehension needs is already below it whenever this part wrote.
+    auto op = subquery_ctx_->planner->Plan(it->second,
+                                           SubqueryView(it->second, subquery_ctx_->write_occurred),
+                                           BranchBoundSymbols(),
+                                           /*a_boundary_can_be_given=*/true);
     Bucket(position_).comprehensions.emplace_back(std::move(op), result_sym, it->second.expansion_symbols);
     pending.erase(it);
   }
@@ -1033,6 +1039,18 @@ std::unique_ptr<LogicalOperator> PlanProjectionAndOrdering(std::unique_ptr<Logic
   return last_op;
 }
 
+namespace {
+
+/// Whether this body evaluates a branch at all. A branch scans rather than following its own row, so it owes an
+/// answer about the state every row of the clauses before it left; a projection of the row's own symbols does not.
+bool ABodyHoldsABranch(const ReturnBodyContext &body) {
+  using BodyPosition = ReturnBodyContext::BodyPosition;
+  auto const positions = {BodyPosition::kProjection, BodyPosition::kOrderBy, BodyPosition::kWhere};
+  return std::ranges::any_of(positions, [&](auto const position) { return !body.branches_at(position).empty(); });
+}
+
+}  // namespace
+
 std::unique_ptr<LogicalOperator> GenReturnBody(std::unique_ptr<LogicalOperator> input_op, bool advance_command,
                                                const ReturnBodyContext &body, bool accumulate,
                                                Expression *commit_frequency) {
@@ -1181,19 +1199,32 @@ std::unordered_set<Symbol> CollectPatternComprehensionSymbols(const std::vector<
   return symbols;
 }
 
-storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
-                                       const std::unordered_set<Symbol> &bound_symbols,
-                                       const std::unordered_set<Symbol> &write_bound_symbols) {
-  if (!HasVariableLengthExpansion(pc)) return preferred;
-  // View::OLD cannot see a node a write clause of this query part bound, and View::NEW is not available here.
-  auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
+bool ExpandsFromAWriteOfThisPart(const PatternComprehensionMatching &pc,
+                                 const std::unordered_set<Symbol> &bound_symbols,
+                                 const std::unordered_set<Symbol> &write_bound_symbols) {
+  if (!OnlyServesTheOlderView(pc)) return false;
+  return std::ranges::any_of(pc.expansion_symbols, [&](const Symbol &sym) {
     return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
   });
-  if (unseeable != pc.expansion_symbols.end()) {
-    throw QueryException(
-        "A variable-length pattern cannot expand from '{}', which a write clause of this query part binds. Close that "
-        "clause with a WITH before the pattern.",
-        unseeable->name());
+}
+
+storage::View PatternComprehensionView(const PatternComprehensionMatching &pc, storage::View preferred,
+                                       const std::unordered_set<Symbol> &bound_symbols,
+                                       const std::unordered_set<Symbol> &write_bound_symbols,
+                                       bool a_boundary_can_be_given) {
+  if (!OnlyServesTheOlderView(pc)) return preferred;
+  // Only the older view serves this pattern, and it holds a node this part's write bound only once the command has
+  // moved on. A chain that can close with a boundary is given one; a branch chain cannot, so there it is refused.
+  if (!a_boundary_can_be_given) {
+    auto const unseeable = std::ranges::find_if(pc.expansion_symbols, [&](const Symbol &sym) {
+      return bound_symbols.contains(sym) && write_bound_symbols.contains(sym);
+    });
+    if (unseeable != pc.expansion_symbols.end()) {
+      throw QueryException(
+          "A variable-length pattern cannot expand from '{}', which a write clause of this query part binds. Close "
+          "that clause with a WITH before the pattern.",
+          unseeable->name());
+    }
   }
   return storage::View::OLD;
 }
@@ -1291,9 +1322,13 @@ std::unique_ptr<LogicalOperator> GenReturn(Return &ret, std::unique_ptr<LogicalO
   // times, we want to return 'k' results where the property value is the same,
   // final result of 'k' increments.
   bool const has_periodic_commit = commit_frequency != nullptr;
-  bool const accumulate = is_write && !has_periodic_commit;
-  bool advance_command = false;
+  // Returning closes the part as WITH does: the rows below are through, and their writes are in range of a read
+  // taken here, which a branch of this body reading at the older view needs.
+  bool const advance_command = is_write;
   const ReturnBodyContext body(ret.body_, symbol_table, bound_symbols, storage, &subquery_ctx);
+  // Batching bounds how much uncommitted writing one transaction holds, which is what dropping the gathering
+  // buys. A body holding a branch keeps it anyway: the branch reads what every row before it wrote.
+  bool const accumulate = is_write && (!has_periodic_commit || ABodyHoldsABranch(body));
   return GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 }
 
@@ -1349,13 +1384,29 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
   return last_op;
 }
 
+namespace {
+
+/// Whether a plan may write, so whether the branch after it has anything to be shown.
+bool MayWrite(LogicalOperator &op) {
+  auto checker = ReadWriteTypeChecker{};
+  checker.InferRWType(op);
+  return checker.type == ReadWriteTypeChecker::RWType::W || checker.type == ReadWriteTypeChecker::RWType::RW;
+}
+
+}  // namespace
+
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table) {
-  return std::make_unique<Union>(left_op,
-                                 right_op,
-                                 cypher_union.union_symbols_,
-                                 left_op->OutputSymbols(symbol_table),
-                                 right_op->OutputSymbols(symbol_table));
+  auto const left_symbols = left_op->OutputSymbols(symbol_table);
+  auto const right_symbols = right_op->OutputSymbols(symbol_table);
+
+  // The branches of a union are ordered: the second sees what the first wrote and the first sees nothing of the
+  // second, so a writing first branch has to finish and leave its writes behind before the second reads.
+  if (MayWrite(*left_op)) {
+    left_op = std::make_shared<Accumulate>(left_op, left_symbols, /*advance_command=*/true);
+  }
+
+  return std::make_unique<Union>(left_op, right_op, cypher_union.union_symbols_, left_symbols, right_symbols);
 }
 
 Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
