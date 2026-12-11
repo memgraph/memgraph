@@ -149,9 +149,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(
-        1.0,
-        CostParam::kScanAllByLabelPropertiesEntry * scan.entries + CostParam::kScanAllByLabelPropertiesRow * scan.rows);
+    IncrementCostForWork(1.0, ScanWorkCost(scan, logical_op.properties_.size()));
     cardinality_ *= scan.rows;
     return true;
   }
@@ -271,9 +269,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(
-        1.0,
-        CostParam::kScanAllByLabelPropertiesEntry * scan.entries + CostParam::kScanAllByLabelPropertiesRow * scan.rows);
+    IncrementCostForWork(1.0, ScanWorkCost(scan, op.properties_.size()));
     cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
@@ -876,6 +872,14 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     double rows;
     double entries;
   };
+
+  /// Walking an entry and turning it into a row are separate charges, and the second grows with how many
+  /// properties the index holds, since a wider entry is more to read and to re-check.
+  static double ScanWorkCost(ScanWork const &scan, std::size_t index_arity) {
+    auto const per_row = CostParam::kScanAllByLabelPropertiesRow +
+                         CostParam::kScanAllByLabelPropertiesRowPerSlot * static_cast<double>(index_arity);
+    return CostParam::kScanAllByLabelPropertiesEntry * scan.entries + per_row * scan.rows;
+  }
 
   ScanWork EstimateLabelPropertiesScan(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                                        std::vector<ExpressionRange> const &expression_ranges) {

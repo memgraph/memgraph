@@ -24,10 +24,15 @@ inline constexpr double kScanAllByLabel{1.1};
 // the current version. The two are separate because a range that rejects most of what it walks
 // pays the first and not the second. Measured against a labelled vertex scan on the same machine.
 inline constexpr double kScanAllByLabelPropertiesEntry{0.67};
-inline constexpr double kScanAllByLabelPropertiesRow{2.4};
-/// What a scan costs per entry when every entry it walks becomes a row, which is every scan of a
-/// single-slot index, since one bound makes the walk and the result the same set.
-inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow};
+// Yielding costs more on a wider index, by a measured constant for each property the entry carries.
+// The two numbers come from one label per arity, every slot bound and every entry yielded; the slope
+// taken from arities one and three predicts arity two to within a percent.
+inline constexpr double kScanAllByLabelPropertiesRow{0.74};
+inline constexpr double kScanAllByLabelPropertiesRowPerSlot{1.35};
+/// What a scan of a single-slot index costs per entry. One bound makes the walk and the result the
+/// same set, so every entry it steps becomes a row and both terms are paid on each.
+inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow +
+                                                  kScanAllByLabelPropertiesRowPerSlot};
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};
