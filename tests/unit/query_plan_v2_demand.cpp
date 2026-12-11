@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <compare>
 
 #include "query/plan_v2/egraph/egraph.hpp"
 #include "query/plan_v2/test_support/cost.hpp"
@@ -144,6 +145,24 @@ TEST(OutputDemand, IntroducesEachNamedOutputSym) {
   ASSERT_FALSE(alts.empty());
   EXPECT_TRUE(std::ranges::all_of(alts, [r_bit](Alternative const &a) { return a.introduces.test(r_bit); }))
       << "Output introduces every sym its NamedOutput children bind";
+}
+
+TEST(OutputDemand, FrontierStaysPrunedWhenOwnSymsJoinIntroduces) {
+  // The Bind offers an alive Alt introducing x and a cheaper dead one that
+  // does not, a trade-off. Output's NamedOutput binds x too, so once x joins
+  // every Alt's introduces the dead Alt is better on cost and no worse
+  // elsewhere: no two Alts left in the frontier may be comparable.
+  egraph eg;
+  auto once = eg.MakeOnce();
+  auto x = eg.MakeSymbol(0, "x");
+  eg.MakeIdentifier(x);
+  auto bind = eg.MakeBind(once, x, IntLit(eg, 1));
+  auto named = eg.MakeNamedOutput("x", x, IntLit(eg, 1));
+  auto out = eg.MakeOutput(bind, {named});
+
+  test::CostHarness h{eg, out};
+  ASSERT_FALSE(h.alts(out).empty());
+  EXPECT_TRUE(h.frontier(out).is_antichain()) << "a dominated Alt survived";
 }
 
 // ===========================================================================
