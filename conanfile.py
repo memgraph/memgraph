@@ -96,6 +96,8 @@ class Memgraph(ConanFile):
         # Only prometheus-cpp core is used; with_pull drags in civetweb, which lacks OpenSSL 4 support.
         "prometheus-cpp/*:with_pull": False,
         "openssl/*:shared": True,
+        # The recipe's default is /ssl; the bundled copy must read the system's config and CA store.
+        "openssl/*:extra_build_opts": "--openssldir=/etc/ssl",
         "zlib/*:shared": True,
     }
 
@@ -228,6 +230,11 @@ class Memgraph(ConanFile):
             tc.cache_variables["MG_BUILD_MAGE"] = "ON"
 
         tc.cache_variables["MG_BUNDLED_TOOLCHAIN"] = "ON" if self.options.bundled_toolchain else "OFF"
+
+        # A shared OpenSSL is shipped next to the binary, so CMake needs to know where it lives.
+        openssl = self.dependencies["openssl"]
+        if openssl.options.shared:
+            tc.cache_variables["MG_OPENSSL_RUNTIME_DIR"] = os.path.join(openssl.package_folder, "lib")
 
         tc.generate()
 

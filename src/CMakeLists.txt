@@ -208,6 +208,24 @@ install(FILES
 )
 endif ()
 
+# Ship the OpenSSL the binary was linked against. RUNPATH $ORIGIN finds it first; if the
+# files are removed, the loader falls back to the system's libssl.so/libcrypto.so of that major.
+# Not under MG_FIPS: there the crypto has to come from the system's validated OpenSSL.
+if (MG_OPENSSL_RUNTIME_DIR AND NOT MG_FIPS)
+    file(GLOB MG_OPENSSL_RUNTIME_LIBS
+        "${MG_OPENSSL_RUNTIME_DIR}/libssl.so.[0-9]*"
+        "${MG_OPENSSL_RUNTIME_DIR}/libcrypto.so.[0-9]*")
+    if (NOT MG_OPENSSL_RUNTIME_LIBS)
+        message(FATAL_ERROR "No shared OpenSSL libraries found in ${MG_OPENSSL_RUNTIME_DIR}")
+    endif()
+    message(STATUS "Installing OpenSSL runtime libraries: ${MG_OPENSSL_RUNTIME_LIBS}")
+    install(FILES ${MG_OPENSSL_RUNTIME_LIBS}
+        DESTINATION lib/memgraph
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                    GROUP_READ GROUP_EXECUTE
+                    WORLD_READ WORLD_EXECUTE)
+endif()
+
 install(TARGETS mg-module-support
     LIBRARY DESTINATION lib/memgraph)
 
