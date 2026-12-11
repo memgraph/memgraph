@@ -2861,6 +2861,80 @@ TYPED_TEST(InterpreterTest, ExecutionStatsValues) {
   }
 }
 
+// A name a node already carries adds no label, so it is not counted. A dynamic list is the only way to
+// name one twice: the static spelling `:X:X` is folded before the count is reached.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:$(['X', 'X']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["nodes-created"].ValueInt(), 1);
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 1);
+    AssertAllValuesAreZero(stats, {"nodes-created", "labels-added"});
+  }
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:Y:$(['Y', 'Z']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+  {
+    auto [stream, qid] = this->Prepare("CREATE (n:$(['A', 'B']));");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    ASSERT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+}
+
+// SET reports an added label on the same terms CREATE does: a name the node already carries adds nothing.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelSetAdds) {
+  this->Interpret("CREATE (:A)");
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:A) SET n:Added:AlsoAdded;");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-added"].ValueInt(), 2);
+  }
+  {
+    // Already carried, so nothing is added and the summary carries no stats at all.
+    auto [stream, qid] = this->Prepare("MATCH (n:A) SET n:Added;");
+    this->Pull(&stream);
+
+    EXPECT_EQ(stream.GetSummary().count("stats"), 0);
+  }
+}
+
+// A label the node does not carry is removed by nobody, so it is not counted. The static spelling reaches this
+// with a name no node carries; a dynamic list reaches it with a name written twice.
+TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsRemoved) {
+  this->Interpret("CREATE (:A:B)");
+  {
+    // Counting nothing leaves every counter at zero, and the summary carries no stats at all.
+    auto [stream, qid] = this->Prepare("MATCH (n:A) REMOVE n:NeverStored;");
+    this->Pull(&stream);
+
+    EXPECT_EQ(stream.GetSummary().count("stats"), 0);
+  }
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:A) REMOVE n:$(['A', 'A']);");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-removed"].ValueInt(), 1);
+  }
+  {
+    auto [stream, qid] = this->Prepare("MATCH (n:B) REMOVE n:B;");
+    this->Pull(&stream);
+
+    auto stats = stream.GetSummary().at("stats").ValueMap();
+    EXPECT_EQ(stats["labels-removed"].ValueInt(), 1);
+  }
+}
+
 #if defined(MG_ENTERPRISE) && USE_JEMALLOC
 TYPED_TEST(InterpreterTest, UserTransactionMemoryLimitWithoutExplicitQueryLimitIsEnforced) {
   memgraph::utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_enabler;
@@ -3620,6 +3694,144 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredKeyBlocksALaterWriter) {
         << remove;
     remover.Interpret("ROLLBACK");
   }
+}
+
+namespace {
+constexpr std::string_view kDynamicLabelReadRefusal =
+    "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, SET and "
+    "REMOVE.";
+constexpr std::string_view kPropertyLookupLabelRefusal =
+    "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label whose "
+    "name contains a dot, put the name in backticks.";
+}  // namespace
+
+TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
+  this->Interpret("CREATE (:A {l: '', i: 1, xs: [1]})");
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::query::QueryException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  const std::string not_a_name = "A dynamic label must be a STRING or a LIST of STRINGs, got ";
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, null AS k SET n:$(k)"), not_a_name + "null.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, ['X', 1] AS k SET n:$(k)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, '' AS k SET n:$(k)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("MATCH (n:A) WITH n, ['X', ''] AS k REMOVE n:$(k)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("WITH 42 AS k CREATE (:$(k))"), not_a_name + "int.");
+  EXPECT_EQ(error_of("WITH '' AS k CREATE (:$(k))"), "A dynamic label must not be empty.");
+  // The first name that names no label decides the text.
+  EXPECT_EQ(error_of("MATCH (n:A) SET n:$(null):$('')"), not_a_name + "null.");
+  // A node's labels cannot read the node CREATE is making, directly or through a pattern comprehension.
+  // MERGE never reaches this: a dynamic label in MERGE is refused as a read before the node is reached.
+  const std::string reads_created_node =
+      "A dynamic label in CREATE cannot read the node being created ('m'). Compute the label first: WITH "
+      "... AS l CREATE (m:$(l)).";
+  EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:a.l:m.l)"), reads_created_node);
+  // A labelled node inside the comprehension does not end the rule.
+  EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(q:A)-->(m) | m.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:$([(a:L)-->(x) | x.l] + [(m)-->(x) | x.l]))"), reads_created_node);
+  // The rule is on the node's symbol: a comprehension variable of the same name is another symbol.
+  EXPECT_EQ(error_of("CREATE (m:$([m IN ['A'] | m]))"), "<no error>");
+  EXPECT_EQ(error_of("CREATE (m:$([x IN [1] | m.l]))"), reads_created_node);
+  EXPECT_EQ(error_of("CREATE (m:$([(x:A)-->(y) WHERE m.l = 'P' | 'Q']))"), reads_created_node);
+  // An earlier node of the pattern is written before this one, as for properties.
+  EXPECT_EQ(error_of("CREATE (m:$('A') {l: 'B'})-[:R]->(k:$(m.l))"), "<no error>");
+  // On a null node a value that cannot name a label still raises; null and '' name nothing to write.
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, 42 AS k SET n:$(k)"), not_a_name + "int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [42] AS k REMOVE n:$(k)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, [null] AS k SET n:$(k)"), not_a_name + "a LIST holding null.");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n:$(k)"), "<no error>");
+  EXPECT_EQ(error_of("OPTIONAL MATCH (n:Nope) WITH n, '' AS k REMOVE n:$(k)"), "<no error>");
+  // The property-lookup `m.k` spelling shares the validator.
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l)"), "A dynamic label must not be empty.");
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.xs)"), not_a_name + "a LIST holding int.");
+  EXPECT_EQ(error_of("MATCH (m:A) SET m:m.i"), not_a_name + "int.");
+  // An edge subject reports the subject's error, as the static spelling does.
+  this->Interpret("MATCH (a:A) CREATE (a)-[:R]->(:B)");
+  EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
+  // `$any` names one of several labels, which leaves nothing to write.
+  EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+  // Reading through a dynamic label comes later; every read position says so.
+  for (const auto *query : {"WITH 'A' AS x MATCH (n:$(x)) RETURN n",
+                            "WITH 'A' AS x MATCH (n) WHERE n:$(x) RETURN n",
+                            "WITH 'A' AS x MATCH (n:A&$(x)) RETURN n",
+                            "WITH 'A' AS x MATCH (n:$(x)|B) RETURN n",
+                            "WITH 'A' AS x MATCH (n) RETURN n:!$(x) AS t",
+                            "WITH 'A' AS x MERGE (n:$(x))",
+                            "MATCH (n) RETURN n:$any(undefinedVar) AS t",
+                            "WITH 'A' AS x RETURN [(n:$(x))-->(m) | m] AS ms"}) {
+    EXPECT_EQ(error_of(query), kDynamicLabelReadRefusal) << query;
+  }
+  EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+  EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+  for (const auto *query : {"MATCH (m) MATCH (n:m.l) RETURN n",
+                            "MATCH (n) WHERE n:x.y RETURN n",
+                            "MATCH (n) RETURN n:x.y AS v",
+                            "MATCH (m) MERGE (n:m.l)"}) {
+    EXPECT_EQ(error_of(query), kPropertyLookupLabelRefusal) << query;
+  }
+}
+
+// The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
+// syntax error. So each quantifier spelling the stripper does not hold back is named `$<word>` by the user,
+// and loses its syntax error to `Parameter $<word> not provided.`.
+TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReportsSyntax) {
+  for (const auto *query :
+       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) SET n:$all(['X'])"}) {
+    EXPECT_THROW(this->Interpret(query), memgraph::query::SyntaxException) << query;
+  }
+  // `$any(` parses, so it reaches the refusal that explains it: the stripper let the text through as written.
+  EXPECT_THROW(this->Interpret("MATCH (n) RETURN n:$any(['A']) AS t"), memgraph::query::SemanticException);
+  // Both words stay parameter names where no `(` follows.
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  auto stream = this->Interpret("RETURN $any AS a, $all AS b", {{"any", EPV(int64_t{1})}, {"all", EPV(int64_t{2})}});
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueInt(), 1);
+  EXPECT_EQ(stream.GetResults()[0][1].ValueInt(), 2);
+}
+
+// A REMOVE of a never-stored label writes nothing, but raises the errors the static spelling raises.
+TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelOnADeletedNodeErrors) {
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::utils::BasicException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+  this->Interpret("CREATE (:A)");
+  const auto static_error = error_of("MATCH (n:A) DELETE n WITH n REMOVE n:NeverStoredStatic");
+  EXPECT_EQ(static_error, "Trying to remove labels from a deleted node.");
+  EXPECT_EQ(error_of("MATCH (n:A) DELETE n WITH n REMOVE n:$('NeverStoredDynamic')"), static_error);
+}
+
+TYPED_TEST(InterpreterTest, DynamicLabelWritesReachTriggers) {
+  this->Interpret("CREATE (:A:Gone)");
+  this->Interpret(
+      "CREATE TRIGGER setLabelLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexLabels AS e CREATE "
+      "(:SetLabelLog {label: e.label})");
+  this->Interpret(
+      "CREATE TRIGGER removeLabelLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND removedVertexLabels AS e CREATE "
+      "(:RemoveLabelLog {label: e.label})");
+  this->Interpret("MATCH (n:A) WITH n, 'Written' AS w, 'Gone' AS g SET n:$(w) REMOVE n:$(g)");
+  {
+    auto stream = this->Interpret("MATCH (l:SetLabelLog) RETURN l.label AS label");
+    ASSERT_EQ(stream.GetResults().size(), 1U);
+    EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "Written");
+  }
+  auto stream = this->Interpret("MATCH (l:RemoveLabelLog) RETURN l.label AS label");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][0].ValueString(), "Gone");
 }
 
 TEST(AstCacheBounded, EvictsBeyondMaxSize) {

@@ -646,19 +646,58 @@ def test_repeated_label_name_matches_exactly_deny():
     static_create = error_of(cursor, "CREATE (n:A);")
     assert "missing CREATE permission" in static_create
     assert error_of(cursor, "WITH {k: ['A', 'A']} AS m CREATE (n:m.k);") == static_create
+    assert error_of(cursor, "CREATE (n:A:$('A'));") == static_create
+    assert error_of(cursor, "CREATE (n:$(['A', 'A']));") == static_create
+    assert error_of(cursor, "CREATE (n:$(['A', 'B']));") == "<no error>"
 
     static_set = error_of(cursor, "MATCH (n:test_delete) SET n:A;")
     assert "missing CREATE permission" in static_set
     assert error_of(cursor, "MATCH (n:test_delete) SET n:A:A;") == static_set
     assert error_of(cursor, "MATCH (n:test_delete) WITH n, {k: ['A', 'A']} AS m SET n:m.k;") == static_set
+    assert error_of(cursor, "MATCH (n:test_delete) SET n:$(['A', 'A']);") == static_set
 
     common.execute_and_fetch_all(admin, "MATCH (n:test_delete) SET n:A;")
     static_remove = error_of(cursor, "MATCH (n:test_delete) REMOVE n:A;")
     assert "missing DELETE permission" in static_remove
     assert error_of(cursor, "MATCH (n:test_delete) REMOVE n:A:A;") == static_remove
     assert error_of(cursor, "MATCH (n:test_delete) WITH n, {k: ['A', 'A']} AS m REMOVE n:m.k;") == static_remove
-    labels = common.execute_and_fetch_all(admin, "MATCH (n:A) RETURN labels(n);")
+    assert error_of(cursor, "MATCH (n:test_delete) REMOVE n:$(['A', 'A']);") == static_remove
+    labels = common.execute_and_fetch_all(admin, "MATCH (n:A) WHERE NOT n:B RETURN labels(n);")
     assert [sorted(row[0]) for row in labels] == [["A", "test_delete"]]
+
+
+def user_updating_test_delete_nodes(switch):
+    admin_connection = common.connect(username="admin", password="test")
+    reset_and_prepare(admin_connection.cursor())
+    common.create_multi_db(admin_connection.cursor(), switch, reset_and_prepare)
+    common.execute_and_fetch_all(
+        admin_connection.cursor(), "GRANT READ, UPDATE ON NODES CONTAINING LABELS :test_delete TO user;"
+    )
+    user_connection = common.connect(username="user", password="test")
+    if switch:
+        common.switch_db(user_connection.cursor())
+    return admin_connection, user_connection
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_set_dynamic_label_denied_like_static(switch):
+    _, user_connection = user_updating_test_delete_nodes(switch)
+    cursor = user_connection.cursor()
+    static_error = error_of(cursor, "MATCH (n:test_delete) SET n:Forbidden;")
+    assert "missing CREATE permission" in static_error
+    assert error_of(cursor, "MATCH (n:test_delete) WITH n, 'Forbidden' AS l SET n:$(l);") == static_error
+    # A null node does not skip the label check, for either spelling.
+    assert error_of(cursor, "OPTIONAL MATCH (n:Nope) SET n:Forbidden;") == static_error
+    assert error_of(cursor, "OPTIONAL MATCH (n:Nope) WITH n, 'Forbidden' AS l SET n:$(l);") == static_error
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_remove_never_stored_dynamic_label_denied_like_static(switch):
+    _, user_connection = user_updating_test_delete_nodes(switch)
+    cursor = user_connection.cursor()
+    static_error = error_of(cursor, "MATCH (n:test_delete) REMOVE n:NeverStoredStatic;")
+    assert "missing DELETE permission" in static_error
+    assert error_of(cursor, "MATCH (n:test_delete) REMOVE n:$('NeverStoredDynamic');") == static_error
 
 
 if __name__ == "__main__":

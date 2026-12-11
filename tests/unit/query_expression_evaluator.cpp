@@ -1346,6 +1346,40 @@ TYPED_TEST(ExpressionEvaluatorTest, LabelsTestWholeTerm) {
   EXPECT_TRUE(eval_on(TypedValue(bare), test_of(empty_conjunction)).ValueBool());
 }
 
+// Symbol generation refuses a dynamic leaf in every read position, so the evaluator never meets one from a
+// query. It is reachable by construction, and says what the refusal says rather than naming an internal rule.
+TYPED_TEST(ExpressionEvaluatorTest, LabelsTestDynamicLeafRefusesTheRead) {
+  auto vertex = this->dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(this->dba.NameToLabel("ANIMAL")).has_value());
+  this->dba.AdvanceCommand();
+
+  auto *identifier = this->storage.template Create<Identifier>("n");
+  auto node_symbol = this->symbol_table.CreateSymbol("n", true);
+  identifier->MapTo(node_symbol);
+
+  auto error_of = [&](LabelTerm term) -> std::string {
+    auto frame_writer = FrameWriter(this->frame, nullptr, this->ctx.memory);
+    frame_writer.Write(node_symbol, TypedValue(vertex));
+    try {
+      this->Eval(LabelsTest::Make(this->storage, identifier, std::move(term)));
+    } catch (const QueryRuntimeException &e) {
+      return e.what();
+    }
+    return "<no error>";
+  };
+
+  auto *name = this->storage.template Create<PrimitiveLiteral>("ANIMAL");
+  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::All(name)}),
+            "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
+            "SET and REMOVE.");
+  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::Any(name)}),
+            "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
+            "SET and REMOVE.");
+  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::PropertyLookup(name)}),
+            "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
+            "whose name contains a dot, put the name in backticks.");
+}
+
 TYPED_TEST(ExpressionEvaluatorTest, EdgeTypesTest) {
   // Setup: Create edge with TYPE_A
   auto from_vertex = this->dba.InsertVertex();

@@ -1373,14 +1373,14 @@ std::vector<SingleQueryPart> CollectSingleQueryParts(SymbolTable &symbol_table, 
 
       // Collect pattern comprehensions from ALL non-MATCH clauses using HierarchicalTreeVisitor.
       // This automatically traverses all expressions in all clause types including:
-      // - CREATE/MERGE pattern properties (NodeAtom/EdgeAtom)
+      // - CREATE/MERGE pattern labels and properties (NodeAtom/EdgeAtom)
       // - SET/DELETE expressions
       // - FOREACH list expression and nested clauses
       // - WITH/RETURN named_expressions, order_by, skip, limit, where
       // - UNWIND expression
       // - EdgeAtom lower_bound, upper_bound, total_weight, limit
       // Not traversed, so a comprehension there is collected by nobody and fails loudly at evaluation: EdgeAtom's
-      // filter/weight lambdas, dynamic label expressions, and LOAD CSV/PARQUET/JSONL file and config expressions.
+      // filter/weight lambdas, and LOAD CSV/PARQUET/JSONL file and config expressions.
       SubqueryMatchingCollector collector(symbol_table, storage);
       clause->Accept(collector);
       // Record the originating clause, so a drain can tell "can this be planned yet?" from "should it be?".

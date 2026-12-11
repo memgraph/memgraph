@@ -35,7 +35,11 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
   };
   return std::visit(utils::Overloaded{
                         [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
-                        [&](const Dynamic &leaf) { return LabelTerm{Dynamic{leaf.expression->Clone(storage)}}; },
+                        [&](const Dynamic &leaf) {
+                          return LabelTerm{Dynamic{.expression = leaf.expression->Clone(storage),
+                                                   .quantifier = leaf.quantifier,
+                                                   .property_lookup = leaf.property_lookup}};
+                        },
                         [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
                         [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
                         [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
@@ -47,7 +51,10 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
 std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   auto leaf = [](const LabelTerm &term) -> std::optional<QueryLabelType> {
     if (const auto *label = term.As<Label>()) return label->label;
-    if (const auto *dynamic = term.As<Dynamic>()) return dynamic->expression;
+    // `$any` needs only one of its names, so a term that holds it is not a conjunction.
+    if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->quantifier == Dynamic::Quantifier::kAll) {
+      return dynamic->expression;
+    }
     return std::nullopt;
   };
   if (auto single = leaf(*this)) return std::vector{*single};
@@ -104,7 +111,15 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 }  // namespace
 
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
-  if (auto labels = term.Conjunction()) return storage.Create<LabelsTest>(subject, *labels);
+  // A label named by an expression is evaluated per row, so the term is held whole.
+  if (term.AnyDynamic([](const LabelTerm::Dynamic &) { return true; })) {
+    return storage.Create<LabelsTest>(subject, std::move(term));
+  }
+  if (auto labels = term.Conjunction()) {
+    auto plain = *labels | std::views::transform([](const auto &label) { return std::get<LabelIx>(label); }) |
+                 std::ranges::to<std::vector>();
+    return storage.Create<LabelsTest>(subject, std::move(plain));
+  }
   if (IsLabelChoice(term)) {
     const auto &operands = term.As<LabelTerm::Or>()->operands;
     auto labels = std::vector<LabelIx>{};

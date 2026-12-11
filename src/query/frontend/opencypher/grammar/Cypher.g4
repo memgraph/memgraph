@@ -215,7 +215,9 @@ relationshipTypes : ':' relTypeName ( '|' ':'? relTypeName )* ;
 
 nodeLabels : nodeLabel ( nodeLabel )* ;
 
-nodeLabel : ':' labelName ;
+nodeLabel : ':' labelName
+          | ':' '$' '(' expression ')'
+          ;
 
 // Either one ':' term with any operators (':A&!B|C'), or the openCypher chain ':A:B:C' of
 // plain labels. The visitor rejects a mix of the two (':A|B:C').
@@ -229,18 +231,18 @@ patternLabelSegment : patternLabelTerm ;
 patternLabelTerm : patternLabelAnd ( '|' patternLabelAnd )* ;
 
 patternLabelAnd : patternLabelConjunct ( '&' patternLabelConjunct )* ;
-patternLabelConjunct : dynamicLabel | labelTermNot ;
+patternLabelConjunct : propertyLookupLabel | labelTermNot ;
 
-labelSegment : dynamicLabel
+labelSegment : propertyLookupLabel
              | labelTerm
              ;
 
-// A label named by an expression. A node pattern takes one as a conjunct, so ':' and '&' join it to a
-// plain label alike, and only a conjunction may hold one. An expression takes it as a whole segment
+// A label named by a property lookup (`m.k`). A node pattern takes one as a conjunct, so ':' and '&'
+// join it to a plain label alike, and only a conjunction may hold one. An expression takes it as a whole segment
 // only: after '|' it would compete with the projection in '[x IN xs WHERE x:A | x.v]', and that
 // ambiguity costs a full-context prediction per comprehension.
-dynamicLabel : variable ( propertyLookup )+
-             | '(' dynamicLabel ')'
+propertyLookupLabel : variable ( propertyLookup )+
+             | '(' propertyLookupLabel ')'
              ;
 
 // Non-greedy, so '[x IN xs WHERE x:A | x]' keeps '| x' as the projection, as before label expressions.
@@ -262,8 +264,12 @@ labelTermAtom : labelLeaf
 parenLabelTerm : labelTermAnd ( '|' labelTermAnd )* ;
 
 labelLeaf : symbolicName
+          | dynamicLabelLeaf
           | parameter
           ;
+
+// A label named at runtime: `$(x)` requires every name `x` holds, `$any(x)` one of them.
+dynamicLabelLeaf : '$' ANY? '(' expression ')' ;
 
 labelName : symbolicName
           | parameter

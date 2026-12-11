@@ -56,11 +56,7 @@ bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAn
   return std::visit(
       utils::Overloaded{
           [&](const LabelTerm::Label &leaf) -> bool { return has_label(leaf.label); },
-          [](const LabelTerm::Dynamic &) -> bool {
-            throw QueryRuntimeException(
-                "A label named by an expression can only be written by CREATE, not matched or tested. For a "
-                "label whose name contains a dot, put the name in backticks.");
-          },
+          [](const LabelTerm::Dynamic &leaf) -> bool { throw QueryRuntimeException(leaf.ReadRefusal()); },
           [&](const LabelTerm::Wildcard &) -> bool { return has_any_label(); },
           [&](const LabelTerm::Not &negation) -> bool { return !holds(*negation.operand); },
           [&](const LabelTerm::And &conjunction) -> bool { return std::ranges::all_of(conjunction.operands, holds); },

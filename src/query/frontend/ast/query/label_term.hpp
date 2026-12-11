@@ -11,12 +11,16 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "query/frontend/ast/ast_storage.hpp"
+#include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
 
@@ -35,9 +39,30 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// The `variable.prop` that names a label, which only CREATE reads.
+  /// A label named at runtime: `$(expr)`, `$any(expr)`, or a property lookup `variable.prop`, which only
+  /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
+    enum class Quantifier : uint8_t { kAll, kAny };
+
+    static Dynamic All(Expression *expression) { return {expression, Quantifier::kAll, false}; }
+
+    static Dynamic Any(Expression *expression) { return {expression, Quantifier::kAny, false}; }
+
+    static Dynamic PropertyLookup(Expression *expression) { return {expression, Quantifier::kAll, true}; }
+
+    /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
+    /// it for a term built after symbol generation, which no query produces.
+    constexpr std::string_view ReadRefusal() const {
+      return property_lookup
+                 ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
+                   "For a label whose name contains a dot, put the name in backticks."
+                 : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
+                   "CREATE, SET and REMOVE.";
+    }
+
     Expression *expression{nullptr};
+    Quantifier quantifier{Quantifier::kAll};
+    bool property_lookup{false};
   };
 
   /// `%`: the node carries any label.
@@ -83,8 +108,16 @@ struct LabelTerm {
   LabelTerm Clone(AstStorage *storage) const;
 
   /// The leaves of a plain conjunction -- one leaf, or an `And` of leaves -- or nullopt for any other shape.
-  /// Only a conjunction holds a `Dynamic` leaf: the grammar keeps it away from the operators.
+  /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
+
+  /// Calls `fn` on every `Dynamic` leaf, in written order.
+  template <typename Fn>
+  void ForEachDynamic(const Fn &fn) const;
+
+  /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one.
+  template <typename Pred>
+  bool AnyDynamic(const Pred &pred) const;
 
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
@@ -96,5 +129,37 @@ struct LabelCnf {
 
   bool operator==(LabelCnf const &) const = default;
 };
+
+template <typename Pred>
+bool LabelTerm::AnyDynamic(const Pred &pred) const {
+  auto any_operand = [&](const std::vector<LabelTerm> &operands) {
+    return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
+  };
+  return std::visit(utils::Overloaded{
+                        [&](const Dynamic &leaf) -> bool { return pred(leaf); },
+                        [&](const And &conjunction) { return any_operand(conjunction.operands); },
+                        [&](const Or &disjunction) { return any_operand(disjunction.operands); },
+                        [&](const Not &negation) { return negation.operand->AnyDynamic(pred); },
+                        [](const Label &) { return false; },
+                        [](const Wildcard &) { return false; },
+                    },
+                    node);
+}
+
+template <typename Fn>
+void LabelTerm::ForEachDynamic(const Fn &fn) const {
+  auto each_operand = [&](const std::vector<LabelTerm> &operands) {
+    for (const auto &operand : operands) operand.ForEachDynamic(fn);
+  };
+  std::visit(utils::Overloaded{
+                 [&](const Dynamic &leaf) { fn(leaf); },
+                 [&](const And &conjunction) { each_operand(conjunction.operands); },
+                 [&](const Or &disjunction) { each_operand(disjunction.operands); },
+                 [&](const Not &negation) { negation.operand->ForEachDynamic(fn); },
+                 [](const Label &) {},
+                 [](const Wildcard &) {},
+             },
+             node);
+}
 
 }  // namespace memgraph::query

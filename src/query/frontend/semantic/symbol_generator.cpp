@@ -20,6 +20,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -683,6 +684,13 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
     symbol = GetOrCreateSymbol(ident.name_, ident.user_declared_, Symbol::Type::ANY);
   }
 
+  if (labelled_node_symbol_ == symbol) {
+    throw SemanticException(
+        "A dynamic label in CREATE cannot read the node being created ('{}'). Compute the label first: "
+        "WITH ... AS l CREATE ({}:$(l)).",
+        ident.name_,
+        ident.name_);
+  }
   // The operator that binds the symbol is the one that reads the comprehension's result, so no placement works.
   if (scope.in_pattern_comprehension && create_clause_symbols_.contains(symbol)) {
     throw SemanticException(
@@ -937,44 +945,6 @@ bool SymbolGenerator::PostVisit(RemoveProperty &remove_property) {
   return true;
 }
 
-bool SymbolGenerator::PreVisit(SetLabels &set_labels) {
-  auto &scope = scopes_.back();
-  scope.in_set_labels = true;
-  for (auto &label : set_labels.labels_) {
-    if (auto *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-    }
-  }
-
-  return true;
-}
-
-bool SymbolGenerator::PostVisit(SetLabels & /*set_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_set_labels = false;
-
-  return true;
-}
-
-bool SymbolGenerator::PreVisit(RemoveLabels &remove_labels) {
-  auto &scope = scopes_.back();
-  scope.in_remove_labels = true;
-  for (auto &label : remove_labels.labels_) {
-    if (auto *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-    }
-  }
-
-  return true;
-}
-
-bool SymbolGenerator::PostVisit(RemoveLabels & /*remove_labels*/) {
-  auto &scope = scopes_.back();
-  scope.in_remove_labels = false;
-
-  return true;
-}
-
 bool SymbolGenerator::PreVisit(Delete & /*delete*/) {
   global_scope_.has_delete = true;
   return true;
@@ -1000,41 +970,53 @@ bool SymbolGenerator::PostVisit(Pattern &) {
   return true;
 }
 
+namespace {
+
+[[noreturn]] void RefuseLabelRead(const LabelTerm::Dynamic &leaf) { throw SemanticException(leaf.ReadRefusal()); }
+
+}  // namespace
+
+bool SymbolGenerator::PreVisit(LabelsTest &labels_test) {
+  if (const auto *term = labels_test.Term()) term->ForEachDynamic(RefuseLabelRead);
+  return true;
+}
+
 bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
-  auto &scope = scopes_.back();
+  // Not a `Scope &` past the first `Accept`: a label leaf can push onto `scopes_`, reallocating it.
+  auto const scope_idx = scopes_.size() - 1;
+  auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
-  if ((scope.in_create || scope.in_merge) && !labels) {
+  const bool writes_node = scope.in_create || scope.in_merge;
+  if (writes_node && node_atom.label_term_ && node_atom.label_term_->AnyDynamic([](const LabelTerm::Dynamic &leaf) {
+        return leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny;
+      })) {
+    throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+  }
+  if (writes_node && !labels) {
     throw SemanticException(
         "Only label conjunctions are allowed when creating or merging a node; '|', '!' and '%' are for MATCH and "
         "expressions.");
   }
-  auto check_node_semantic = [&node_atom, &scope, this]() {
-    const auto &node_name = node_atom.identifier_->name_;
-    if ((scope.in_create || scope.in_merge) && node_atom.HasLabelsOrProperties() && HasSymbol(node_name)) {
-      throw SemanticException("Cannot create node '" + node_name +
-                              "' with labels or properties, because it is already declared.");
-    }
-    scope.in_pattern_atom_identifier = true;
-    node_atom.identifier_->Accept(*this);
-    scope.in_pattern_atom_identifier = false;
-  };
-
+  const auto &node_name = node_atom.identifier_->name_;
+  if (writes_node && node_atom.HasLabelsOrProperties() && HasSymbol(node_name)) {
+    throw SemanticException("Cannot create node '" + node_name +
+                            "' with labels or properties, because it is already declared.");
+  }
   scope.in_node_atom = true;
+  scope.in_pattern_atom_identifier = true;
+  node_atom.identifier_->Accept(*this);
+  scope.in_pattern_atom_identifier = false;
 
-  bool has_expressions = false;
-  for (const auto &label : labels.value_or(std::vector<QueryLabelType>{})) {
-    if (auto *const *expression = std::get_if<Expression *>(&label)) {
-      (*expression)->Accept(*this);
-      has_expressions = true;
-    }
+  // Like the properties, after the node's symbol: a read of the node resolves to it and is refused by symbol.
+  if (node_atom.label_term_) {
+    const bool in_create = scopes_[scope_idx].in_create;
+    if (in_create) labelled_node_symbol_ = symbol_table_->at(*node_atom.identifier_);
+    node_atom.label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
+      if (!in_create) RefuseLabelRead(leaf);
+      leaf.expression->Accept(*this);
+    });
+    if (in_create) labelled_node_symbol_.reset();
   }
-  if (!scope.in_create && has_expressions) {
-    throw SemanticException(
-        "A label named by an expression can only be written by CREATE, not matched or tested. For a label "
-        "whose name contains a dot, put the name in backticks.");
-  }
-
-  check_node_semantic();
 
   if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&node_atom.properties_)) {
     for (auto kv : *properties) {

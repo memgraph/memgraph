@@ -3226,13 +3226,6 @@ std::vector<QueryLabelType> CypherMainVisitor::LabelsFromLabelName(MemgraphCyphe
   return {PropertyLookupLabel(ctx->variable(), ctx->propertyLookup())};
 }
 
-std::vector<LabelIx> CypherMainVisitor::LabelsFromLabelLeaf(MemgraphCypher::LabelLeafContext *ctx) {
-  if (ctx->symbolicName()) {
-    return {AddLabel(std::any_cast<std::string>(ctx->symbolicName()->accept(this)))};
-  }
-  return LabelsFromParameter(ctx->parameter());
-}
-
 std::vector<LabelIx> CypherMainVisitor::LabelsFromParameter(MemgraphCypher::ParameterContext *ctx) {
   const auto *param_lookup = std::any_cast<ParameterLookup *>(ctx->accept(this));
   const auto &param_property = parameters_->AtTokenPosition(param_lookup->token_position_);
@@ -3271,14 +3264,23 @@ Expression *CypherMainVisitor::PropertyLookupLabel(
   return expression;
 }
 
-Expression *CypherMainVisitor::DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx) {
-  if (ctx->dynamicLabel() != nullptr) return DynamicLabelFrom(ctx->dynamicLabel());
+Expression *CypherMainVisitor::PropertyLookupLabelFrom(MemgraphCypher::PropertyLookupLabelContext *ctx) {
+  if (ctx->propertyLookupLabel() != nullptr) return PropertyLookupLabelFrom(ctx->propertyLookupLabel());
   return PropertyLookupLabel(ctx->variable(), ctx->propertyLookup());
+}
+
+LabelTerm CypherMainVisitor::RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx) {
+  auto *expression = std::any_cast<Expression *>(ctx->expression()->accept(this));
+  return LabelTerm{ctx->ANY() ? LabelTerm::Dynamic::Any(expression) : LabelTerm::Dynamic::All(expression)};
 }
 
 antlrcpp::Any CypherMainVisitor::visitNodeLabels(MemgraphCypher::NodeLabelsContext *ctx) {
   std::vector<QueryLabelType> labels;
   for (auto *node_label : ctx->nodeLabel()) {
+    if (node_label->expression() != nullptr) {
+      labels.emplace_back(std::any_cast<Expression *>(node_label->expression()->accept(this)));
+      continue;
+    }
     auto leaf_labels = LabelsFromLabelName(node_label->labelName());
     labels.insert(labels.end(), leaf_labels.begin(), leaf_labels.end());
   }
@@ -3323,11 +3325,11 @@ MemgraphCypher::LabelLeafContext *PlainLabelLeaf(TTerm *term) {
 }
 
 /// The `variable.prop` a pattern's term names, when that is all it names.
-MemgraphCypher::DynamicLabelContext *PlainDynamicLabel(MemgraphCypher::PatternLabelTermContext *term) {
+MemgraphCypher::PropertyLookupLabelContext *PlainPropertyLookupLabel(MemgraphCypher::PatternLabelTermContext *term) {
   if (term->patternLabelAnd().size() != 1U) return nullptr;
   auto *conjunction = term->patternLabelAnd().front();
   if (conjunction->patternLabelConjunct().size() != 1U) return nullptr;
-  return conjunction->patternLabelConjunct().front()->dynamicLabel();
+  return conjunction->patternLabelConjunct().front()->propertyLookupLabel();
 }
 
 /// `A|(B|C)` and `A|B|C` name the same disjunction, so the tree is kept flat. Nothing else is folded:
@@ -3348,29 +3350,21 @@ LabelTerm Combine(std::vector<LabelTerm> operands) {
   return LabelTerm{Op{std::move(operands)}};
 }
 
-bool NamesALabelByExpression(const LabelTerm &term) {
-  return std::visit(memgraph::utils::Overloaded{
-                        [](const LabelTerm::Dynamic &) { return true; },
-                        [](const LabelTerm::Label &) { return false; },
-                        [](const LabelTerm::Wildcard &) { return false; },
-                        [](const LabelTerm::Not &negation) { return NamesALabelByExpression(*negation.operand); },
-                        [](const LabelTerm::And &conjunction) {
-                          return std::ranges::any_of(conjunction.operands, NamesALabelByExpression);
-                        },
-                        [](const LabelTerm::Or &disjunction) {
-                          return std::ranges::any_of(disjunction.operands, NamesALabelByExpression);
-                        },
-                    },
-                    term.node);
+bool NamesALabelByPropertyLookup(const LabelTerm &term) {
+  return term.AnyDynamic([](const LabelTerm::Dynamic &leaf) { return leaf.property_lookup; });
 }
 
-/// A label named by an expression names one label of one node, so only a conjunction can hold one: an
-/// alternative leaves no one set of labels to write, and no label to test for.
-LabelTerm OnlyConjoined(LabelTerm term) {
-  if (NamesALabelByExpression(term) && !term.Conjunction()) {
+bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
+
+/// A label named by a property lookup (`m.k`) is written only, so only a conjunction can hold one: an
+/// alternative leaves no one set of labels to write.
+LabelTerm PropertyLookupOnlyConjoined(LabelTerm term) {
+  const auto *conjunction = term.As<LabelTerm::And>();
+  const bool leaf_conjunction = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
+  if (NamesALabelByPropertyLookup(term) && !leaf_conjunction) {
     throw SyntaxException(
-        "A label named by an expression can only be joined by ':' or '&'. For a label whose name contains a "
-        "dot, put the name in backticks.");
+        "A label named by a property lookup ('m.k') can only be joined by ':' or '&'. For a label whose name "
+        "contains a dot, put the name in backticks.");
   }
   return term;
 }
@@ -3393,6 +3387,18 @@ LabelTerm WithoutRepeatedLabels(LabelTerm term) {
 }
 
 }  // namespace
+
+LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelLeafContext *ctx) {
+  if (auto *runtime = ctx->dynamicLabelLeaf()) return RuntimeLabelFrom(runtime);
+  if (ctx->symbolicName()) {
+    return LabelTerm{LabelTerm::Label{AddLabel(std::any_cast<std::string>(ctx->symbolicName()->accept(this)))}};
+  }
+  // A `$param` bound to a list names several labels at once, which is a conjunction here just as it is
+  // in a colon chain.
+  std::vector<LabelTerm> leaves;
+  for (const auto &label : LabelsFromParameter(ctx->parameter())) leaves.push_back(LabelTerm{LabelTerm::Label{label}});
+  return Combine<LabelTerm::And>(std::move(leaves));
+}
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermContext *ctx) {
   std::vector<LabelTerm> operands;
@@ -3432,7 +3438,9 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContex
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctContext *ctx) {
-  if (auto *dynamic = ctx->dynamicLabel()) return LabelTerm{LabelTerm::Dynamic{DynamicLabelFrom(dynamic)}};
+  if (auto *dynamic = ctx->propertyLookupLabel()) {
+    return LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))};
+  }
   return LabelTermFrom(ctx->labelTermNot());
 }
 
@@ -3447,14 +3455,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::ParenLabelTermContext
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermAtomContext *ctx) {
   if (ctx->parenLabelTerm() != nullptr) return LabelTermFrom(ctx->parenLabelTerm());
   if (ctx->labelLeaf() == nullptr) return LabelTerm{LabelTerm::Wildcard{}};
-
-  std::vector<LabelTerm> leaves;
-  for (const auto &label : LabelsFromLabelLeaf(ctx->labelLeaf())) {
-    leaves.push_back(LabelTerm{LabelTerm::Label{label}});
-  }
-  // A `$param` bound to a list names several labels at once, which is a conjunction here just as it is
-  // in a colon chain.
-  return Combine<LabelTerm::And>(std::move(leaves));
+  return LabelTermFrom(ctx->labelLeaf());
 }
 
 template <typename TSegment>
@@ -3469,25 +3470,25 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   };
 
   // A pattern names a `variable.prop` label through its term; an expression has it as a whole segment.
-  auto dynamic_of = [&](TSegment *segment) -> MemgraphCypher::DynamicLabelContext * {
-    if constexpr (requires { segment->dynamicLabel(); }) {
-      return segment->dynamicLabel();
+  auto property_lookup_of = [&](TSegment *segment) -> MemgraphCypher::PropertyLookupLabelContext * {
+    if constexpr (requires { segment->propertyLookupLabel(); }) {
+      return segment->propertyLookupLabel();
     } else {
-      return PlainDynamicLabel(term_of(segment));
+      return PlainPropertyLookupLabel(term_of(segment));
     }
   };
 
   if (segments.size() == 1U && term_of(segments.front()) != nullptr &&
       PlainLabelLeaf(term_of(segments.front())) == nullptr) {
-    return OnlyConjoined(WithoutRepeatedLabels(LabelTermFrom(term_of(segments.front()))));
+    return PropertyLookupOnlyConjoined(WithoutRepeatedLabels(LabelTermFrom(term_of(segments.front()))));
   }
 
   // A bare label, or the legacy ':A:B' chain of them, including the `variable.prop` leaf only CREATE
   // accepts. That a chain takes bare labels only is also the rule against mixing ':' with the operators.
   std::vector<LabelTerm> leaves;
   for (auto *segment : segments) {
-    if (auto *dynamic = dynamic_of(segment)) {
-      leaves.push_back(LabelTerm{LabelTerm::Dynamic{DynamicLabelFrom(dynamic)}});
+    if (auto *dynamic = property_lookup_of(segment)) {
+      leaves.push_back(LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))});
       continue;
     }
     auto *leaf = PlainLabelLeaf(term_of(segment));
@@ -3496,9 +3497,7 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
           "Labels separated by ':' can't be combined with label operators ('&', '|', '!', '%'). Use ':A:B' or "
           "':A&B'.");
     }
-    for (const auto &label : LabelsFromLabelLeaf(leaf)) {
-      leaves.push_back(LabelTerm{LabelTerm::Label{label}});
-    }
+    AppendFlattened<LabelTerm::And>(LabelTermFrom(leaf), leaves);
   }
   return WithoutRepeatedLabels(Combine<LabelTerm::And>(std::move(leaves)));
 }

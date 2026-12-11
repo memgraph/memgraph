@@ -610,29 +610,70 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
   return [stopping_context = context.stopping_context]() { ThrowIfAborting(stopping_context); };
 }
 
-std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  std::vector<storage::LabelId> result;
-  result.reserve(labels.size());
-  for (const auto &label : labels) {
-    if (const auto *label_atom = std::get_if<storage::LabelId>(&label)) {
-      result.emplace_back(*label_atom);
-    } else {
-      const auto value = std::get<Expression *>(label)->Accept(evaluator);
-      if (value.IsString()) {
-        result.emplace_back(dba->NameToLabel(value.ValueString()));
-      } else if (value.IsList()) {
-        for (const auto &label : value.ValueList()) {
-          result.emplace_back(dba->NameToLabel(label.ValueString()));
-        }
-      } else {
-        throw QueryRuntimeException(
-            fmt::format("Expected to evaluate labels of String or List[String] type, got {}.", value.type()));
+namespace {
+
+constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
+constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
+/// cannot name a label raises at once.
+template <typename Fn>
+void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
+  if (value.IsNull()) {
+    fn(std::optional<std::string_view>{});
+  } else if (value.IsString()) {
+    fn(std::optional<std::string_view>{value.ValueString()});
+  } else if (value.IsList()) {
+    for (const auto &item : value.ValueList()) {
+      if (!item.IsString()) {
+        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
       }
+      fn(std::optional<std::string_view>{item.ValueString()});
     }
+  } else {
+    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
   }
-  return result;
 }
+
+/// The label ids a CREATE, SET or REMOVE writes on one row, every name interned like the static spelling, REMOVE
+/// too. A wrong type always raises; a null or empty name raises for a node subject and names nothing otherwise.
+std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
+                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
+  std::vector<storage::LabelId> ids;
+  ids.reserve(labels.size());
+  auto add_name = [&](std::optional<std::string_view> name) {
+    if (name && !name->empty()) {
+      ids.emplace_back(dba->NameToLabel(*name));
+    } else if (node_subject) {
+      throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
+    }
+  };
+  for (const auto &label : labels) {
+    std::visit(utils::Overloaded{
+                   [&](storage::LabelId id) { ids.emplace_back(id); },
+                   [&](Expression *expression) { ForEachDynamicLabelName(expression->Accept(evaluator), add_name); },
+               },
+               label);
+  }
+  return ids;
+}
+
+/// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
+/// removing one it never had, is no error and no change. A write that changed nothing counts for nothing and
+/// notifies nobody, so both records are made here and cannot drift apart.
+template <typename RegisterTrigger>
+void RecordLabelWrite(ExecutionContext &context, bool changed, ExecutionStats::Key counter,
+                      const RegisterTrigger &register_trigger) {
+  if (!changed) return;
+  context.execution_stats[counter] += 1;
+  if (context.trigger_context_collector) register_trigger(*context.trigger_context_collector);
+}
+
+/// The trigger for a label a CREATE writes: a new vertex is reported whole, not label by label.
+constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
+
+}  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
                                      DbAccessor *dba) {
@@ -831,7 +872,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   auto new_node = dba.InsertVertex();
   context.execution_stats[ExecutionStats::Key::CREATED_NODES] += 1;
   for (const auto &label : labels) {
-    auto maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
+    auto const maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
     if (!maybe_error) {
       switch (maybe_error.error()) {
         case storage::Error::SERIALIZATION_ERROR:
@@ -845,7 +886,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
           throw QueryRuntimeException("Unexpected error when setting a label.");
       }
     }
-    context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
+    RecordLabelWrite(context, *maybe_error, ExecutionStats::Key::CREATED_LABELS, kNoLabelTrigger);
   }
   // TODO: PropsSetChecked allocates a PropertyValue, make it use context.memory
   // when we update PropertyValue with custom allocator.
@@ -926,7 +967,7 @@ bool CreateNode::CreateNodeCursor::Pull(Frame &frame, ExecutionContext &context)
 
   if (input_cursor_->Pull(frame, context)) {
     // we have to resolve the labels before we can check for permissions
-    auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
+    auto labels = EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
     if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
@@ -1074,7 +1115,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
+  auto labels = EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor);
   auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
@@ -7035,7 +7076,8 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
+  const auto labels =
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsVertex(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check CREATE on the labels being added (target check)
@@ -7076,9 +7118,10 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
         }
       }
 
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterSetVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::CREATED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterSetVertexLabel(vertex, label);
+          });
     }
     return true;
   };
@@ -7405,7 +7448,8 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
+  const auto labels =
+      EvaluateLabels(self_.labels_, frame[self_.input_symbol_].IsVertex(), evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
   // Check DELETE on the target labels being removed
@@ -7432,7 +7476,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 #endif
 
     for (auto label : labels) {
-      auto maybe_value = vertex.RemoveLabel(label);
+      auto const maybe_value = vertex.RemoveLabel(label);
       if (!maybe_value) {
         switch (maybe_value.error()) {
           case storage::Error::SERIALIZATION_ERROR:
@@ -7447,10 +7491,10 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
         }
       }
 
-      context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterRemovedVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::DELETED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterRemovedVertexLabel(vertex, label);
+          });
     }
     return true;
   };
