@@ -836,9 +836,10 @@ memgraph::utils::FilteredRangeCount Model(std::vector<int> const &heights, int64
   if (layers == 1) {
     count_on(0, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
     ++branches.walked;
-    return {.sampled = f, .layer = 0, .exact = true};
+    return {.sampled = f, .visited = c, .layer = 0, .exact = true};
   }
   uint64_t f_above = 0;
+  uint64_t c_above = 0;
   // Layers above the tallest node hold nothing in the range.
   for (int layer = *std::ranges::max_element(heights) - 1; layer >= 0; --layer) {
     auto const aborted = count_on(layer, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
@@ -849,26 +850,30 @@ memgraph::utils::FilteredRangeCount Model(std::vector<int> const &heights, int64
       ++branches.aborted;
       auto const own = (f << layer) > (f_above << above);
       if (own) ++branches.abort_own;
-      got =
-          own ? memgraph::utils::FilteredRangeCount{.sampled = f, .layer = static_cast<uint8_t>(layer), .exact = false}
-              : memgraph::utils::FilteredRangeCount{.sampled = f_above, .layer = above, .exact = false};
+      got = own ? memgraph::utils::FilteredRangeCount{.sampled = f,
+                                                      .visited = c,
+                                                      .layer = static_cast<uint8_t>(layer),
+                                                      .exact = false}
+                : memgraph::utils::FilteredRangeCount{
+                      .sampled = f_above, .visited = c_above, .layer = above, .exact = false};
       if (got.sampled == 0) ++branches.abort_unresolved;
     } else if (layer == 0) {
       ++branches.walked;
-      return {.sampled = f, .layer = 0, .exact = true};
+      return {.sampled = f, .visited = c, .layer = 0, .exact = true};
     } else if (f >= kSkipListCountSampleMatches || c >= kSkipListCountSampleRange) {
       ++branches.sampled;
       if (f == kSkipListCountSampleMatches) ++branches.at_matches;
       if (c == kSkipListCountSampleRange) ++branches.at_range;
-      got = {.sampled = f, .layer = static_cast<uint8_t>(layer), .exact = false};
+      got = {.sampled = f, .visited = c, .layer = static_cast<uint8_t>(layer), .exact = false};
     } else {
       f_above = f;
+      c_above = c;
       continue;
     }
     if (got.sampled == 0) ++branches.unresolved;
     return got;
   }
-  return {.sampled = 0, .layer = 0, .exact = true};
+  return {.sampled = 0, .visited = 0, .layer = 0, .exact = true};
 }
 
 // Inserts keys 0..n-1 in order and returns each key's height.
@@ -891,7 +896,7 @@ std::optional<memgraph::utils::Bound<T>> Incl(T key) {
 
 // Compares and prints readably: gtest would show a uint8_t layer as a character.
 auto Fields(memgraph::utils::FilteredRangeCount const &c) {
-  return std::tuple{c.sampled, static_cast<int>(c.layer), c.exact};
+  return std::tuple{c.sampled, c.visited, static_cast<int>(c.layer), c.exact};
 }
 
 }  // namespace filtered_count
@@ -1031,6 +1036,21 @@ TEST(SkipList, SamplingRangeOfAnEmptyAndATinyList) {
   EXPECT_EQ(sample.items_per_sample(), 1);
   std::vector<int64_t> const seen(sample.begin(), sample.end());
   EXPECT_EQ(seen, (std::vector<int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
+}
+
+// A filtered count reads two numbers off one walk: what passed the filter, and what the walk had to step over to
+// find it. A caller paying for the walk needs the second.
+TEST(SkipList, FilteredCountReportsWhatTheWalkVisited) {
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < 400; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  auto const count = acc.estimate_filtered_count([](int64_t key) { return key % 10 == 0; });
+  ASSERT_TRUE(count.exact) << "400 items are walked in full, so both numbers are counts";
+  EXPECT_EQ(count.estimate(), 40);
+  EXPECT_EQ(count.range_estimate(), 400);
 }
 
 template <typename TElem, typename TCmp>

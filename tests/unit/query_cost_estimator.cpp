@@ -113,6 +113,13 @@ class QueryCostEstimator : public ::testing::Test {
     return cost_estimator.cost();
   }
 
+  auto Cardinality() {
+    CostEstimator<memgraph::query::DbAccessor> cost_estimator(
+        &*dba, symbol_table_, parameters_, memgraph::query::plan::IndexHints());
+    last_op_->Accept(cost_estimator);
+    return cost_estimator.cardinality();
+  }
+
   template <typename TLogicalOperator, typename... TArgs>
   void MakeOp(TArgs... args) {
     last_op_ = std::make_shared<TLogicalOperator>(args...);
@@ -717,6 +724,32 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
   auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
   EXPECT_GE(scan_rows, 2);
   EXPECT_LE(scan_rows, 8);
+}
+
+// A scan pays for every entry it steps over, and a selective later slot makes that far more than the rows it
+// yields. The cost takes the entries; the cardinality passed on keeps taking the rows.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostsWhatTheScanWalks) {
+  // Properties before the label, so each vertex leaves one entry rather than one per property set.
+  for (int i = 0; i < 400; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 40)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 40)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+  }
+  dba->AdvanceCommand();
+  // The walk runs from (0, 0, 3) to (0, 39, 3), which is 391 of the 400 entries. Forty of them hold b = 3.
+  MakeOp<ScanAllByLabelProperties>(
+      nullptr,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{ExpressionRange::Equal(Literal(0)),
+                  ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(0))),
+                                         std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(39)))),
+                  ExpressionRange::Equal(Literal(3))});
+  EXPECT_FLOAT_EQ(Cost(), 391 * CostParam::kScanAllByLabelProperties);
+  EXPECT_FLOAT_EQ(Cardinality(), 40);
 }
 
 #undef TEST_OP

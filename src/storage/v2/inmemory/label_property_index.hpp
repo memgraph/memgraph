@@ -457,6 +457,9 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
     auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                 std::span<PropertyValueRange const> bounds) const -> uint64_t override;
 
+    auto EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
+                           std::span<PropertyValueRange const> bounds) const -> IndexScanEstimate override;
+
     // Type-erased query entry points. They pick the entry type from the index's
     // composite arity and sort direction internally and hand back the variant
     // wrapper the executor consumes, so callers never name a per-arity type.
@@ -489,10 +492,10 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
 
     // Finds the index for (label, properties) and applies fn to it.
     // Tries ASC first then DESC — count is the same regardless of order.
-    template <typename Fn>
+    template <typename Fn, typename Result = std::invoke_result_t<Fn, IndividualIndex<Entry<>> const &>>
     auto WithFoundIndex(LabelId label, std::span<PropertyPath const> properties, Fn &&fn) const
-        -> std::optional<uint64_t> {
-      auto const try_find = [&](auto &indices_map) -> std::optional<uint64_t> {
+        -> std::optional<Result> {
+      auto const try_find = [&](auto &indices_map) -> std::optional<Result> {
         auto it = indices_map.find(label);
         if (it == indices_map.end()) return std::nullopt;
         auto it2 = it->second.find(properties);
