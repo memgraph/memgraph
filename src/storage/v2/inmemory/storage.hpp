@@ -41,6 +41,8 @@
 #include "storage/v2/inmemory/light_edge_guard.hpp"
 #include "storage/v2/inmemory/replication/recovery.hpp"
 #include "storage/v2/inmemory/snapshot_info.hpp"
+#include "storage/v2/inmemory/storagefwd.hpp"
+#include "storage/v2/inmemory/wal_apply.hpp"
 #include "storage/v2/replication/replication_client.hpp"
 #include "storage/v2/replication/replication_transaction.hpp"
 #include "storage/v2/schema_info.hpp"
@@ -1139,6 +1141,11 @@ class InMemoryStorage final : public Storage {
   uint64_t GetCommitTimestamp();
 
   void PrepareForNewEpoch() override;
+
+  // Applies one transaction's deltas read from `decoder` (a stream or WAL file, see WalApplyOptions::mode); the
+  // consumed count includes skipped ones. Returns nullopt if a delta failed; throws BasicException on a bad delta.
+  std::optional<SingleTxnDeltasProcessingResult> ApplyWalTransaction(durability::BaseDecoder *decoder, uint64_t version,
+                                                                     const WalApplyOptions &options);
 
   EdgeInfo FindEdge(Gid edge_gid);
 
