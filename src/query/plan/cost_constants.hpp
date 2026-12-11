@@ -19,7 +19,15 @@ namespace CostParam {
 inline constexpr double kMinimumCost{0.001};  // everything has some runtime cost
 inline constexpr double kScanAll{1.0};
 inline constexpr double kScanAllByLabel{1.1};
-inline constexpr double kScanAllByLabelProperties{1.1};
+// A label-property scan pays twice over: once to step an entry and check its bounds, and again,
+// far more, to turn a surviving entry into a row, which costs a visibility check and a re-read of
+// the current version. The two are separate because a range that rejects most of what it walks
+// pays the first and not the second. Measured against a labelled vertex scan on the same machine.
+inline constexpr double kScanAllByLabelPropertiesEntry{0.67};
+inline constexpr double kScanAllByLabelPropertiesRow{2.4};
+/// What a scan costs per entry when every entry it walks becomes a row, which is every scan of a
+/// single-slot index, since one bound makes the walk and the result the same set.
+inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow};
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};

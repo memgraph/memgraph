@@ -748,7 +748,8 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostsWhatTheScanWalks) {
                   ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(0))),
                                          std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(39)))),
                   ExpressionRange::Equal(Literal(3))});
-  EXPECT_FLOAT_EQ(Cost(), 391 * CostParam::kScanAllByLabelProperties);
+  EXPECT_FLOAT_EQ(Cost(),
+                  391 * CostParam::kScanAllByLabelPropertiesEntry + 40 * CostParam::kScanAllByLabelPropertiesRow);
   EXPECT_FLOAT_EQ(Cardinality(), 40);
 }
 
