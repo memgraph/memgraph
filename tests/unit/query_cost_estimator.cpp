@@ -147,6 +147,13 @@ class QueryCostEstimator : public ::testing::Test {
 // multiply with 1 to avoid linker error (possibly fixed in CLang >= 3.81)
 #define EXPECT_COST(COST) EXPECT_FLOAT_EQ(Cost(), 1 * COST)
 
+/// What a scan costs when its walk is exactly its result, over an index holding `arity` properties.
+/// Yielding a row costs more on a wider index, so the arity has to be named.
+inline double ScanCost(double rows, std::size_t arity) {
+  return rows * (CostParam::kScanAllByLabelPropertiesEntry + CostParam::kScanAllByLabelPropertiesRow +
+                 static_cast<double>(arity) * CostParam::kScanAllByLabelPropertiesRowPerSlot);
+}
+
 TEST_F(QueryCostEstimator, Once) { EXPECT_COST(0); }
 
 TEST_F(QueryCostEstimator, ScanAll) {
@@ -274,7 +281,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite) {
                     ExpressionRange::Range(bound, bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(1, 3));
   }
 }
 
@@ -318,7 +325,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_EstimateCostWhenOpC
     // incorrect, as we only have 20, but each time we set a property `a`, `b`,
     // or `c`, an new index entry is created. We over-estimate the cost by
     // a factor or 3. We could account for this in the costing?
-    EXPECT_COST(15 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(15, 3));
   }
 }
 
@@ -334,7 +341,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested) {
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(1, 2));
   }
 }
 
@@ -370,7 +377,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(5 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(5, 2));
   }
 }
 
@@ -643,7 +650,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   // Unwind 1: cost += 1 * kUnwind, cardinality = 2
   // Unwind 2: cost += 2 * kUnwind, cardinality = 4
   // Scan: independence result = 1, unwind_factor = 4, per-row = 0.25. cardinality = 4 * 0.25 = 1.
-  EXPECT_COST(3 * CostParam::kUnwind + 1 * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
 }
 
 // -- Indexes past the exact walk of small ones (500 entries): the count is scaled from a sample --
@@ -748,8 +755,10 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostsWhatTheScanWalks) {
                   ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(0))),
                                          std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(39)))),
                   ExpressionRange::Equal(Literal(3))});
-  EXPECT_FLOAT_EQ(Cost(),
-                  391 * CostParam::kScanAllByLabelPropertiesEntry + 40 * CostParam::kScanAllByLabelPropertiesRow);
+  EXPECT_FLOAT_EQ(
+      Cost(),
+      391 * CostParam::kScanAllByLabelPropertiesEntry +
+          40 * (CostParam::kScanAllByLabelPropertiesRow + 3 * CostParam::kScanAllByLabelPropertiesRowPerSlot));
   EXPECT_FLOAT_EQ(Cardinality(), 40);
 }
 
