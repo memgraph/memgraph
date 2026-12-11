@@ -260,7 +260,8 @@ constexpr uint64_t ExpectedSizeAtLayer(const uint64_t N, const uint8_t k) {
 /// fetch_or). GC walks the blocks to find `live_horizon` (one past the last
 /// released id) and frees every pending node whose tag is < live_horizon.
 /// Fully-dead interior blocks are destroyed in the same pass; the most recent
-/// block is kept so the head pointer stays valid for concurrent ReleaseId.
+/// block is kept. Each new block runs a pass, so lists read only through
+/// ConstAccessor (which never runs GC) still free their blocks.
 template <typename TObj, typename Alloc = utils::Allocator<char>>
 class SkipListGc final {
  private:
@@ -278,36 +279,39 @@ class SkipListGc final {
     std::atomic<uint64_t> field[kSkipListGcBlockSize];
   };
 
-  // Allocate a new head block if the caller's snapshot of head_ still matches.
-  // Otherwise another thread already extended the chain; return that new head.
-  Block *AllocateBlock(Block *expected_head) noexcept {
+  // Allocate head blocks until one covers `id`; returns the head and whether this call allocated.
+  std::pair<Block *, bool> AllocateBlockFor(uint64_t id) noexcept {
     // Suppress the tracked-OOM path here: ReleaseId runs from noexcept Accessor
     // destructors / move-assignment, and a tracked OutOfMemoryException escaping a
     // destructor would std::terminate. (A genuine system bad_alloc still terminates
     // via the noexcept boundary; this only guards the Memgraph memory-tracker path.)
     utils::MemoryTracker::OutOfMemoryExceptionBlocker oom_blocker;
     auto guard = std::lock_guard{lock_};
-    Block *curr_head = head_.load(std::memory_order_acquire);
-    if (curr_head != expected_head) return curr_head;
-
-    using BlockAlloc = typename std::allocator_traits<Alloc>::template rebind_alloc<Block>;
-    BlockAlloc block_allocator(alloc_);
-    Block *block = block_allocator.allocate(1);
-    // `calloc` would be faster, but the API has no such call.
-    memset(block, 0, sizeof(Block));
-    // Block constructor should not throw.
-    new (block) Block{};
-    block->prev.store(curr_head, std::memory_order_release);
-    block->succ.store(nullptr, std::memory_order_release);
-    block->first_id = last_id_;
-    last_id_ += kIdsInBlock;
-    if (curr_head == nullptr) {
-      tail_.store(block, std::memory_order_release);
-    } else {
-      curr_head->succ.store(block, std::memory_order_release);
+    bool allocated = false;
+    while (last_id_ <= id) {
+      Block *curr_head = head_.load(std::memory_order_acquire);
+      using BlockAlloc = typename std::allocator_traits<Alloc>::template rebind_alloc<Block>;
+      BlockAlloc block_allocator(alloc_);
+      Block *block = block_allocator.allocate(1);
+      // `calloc` would be faster, but the API has no such call.
+      memset(block, 0, sizeof(Block));
+      // Block constructor should not throw.
+      new (block) Block{};
+      block->prev.store(curr_head, std::memory_order_release);
+      block->succ.store(nullptr, std::memory_order_release);
+      block->first_id = last_id_;
+      last_id_ += kIdsInBlock;
+      if (curr_head == nullptr) {
+        tail_.store(block, std::memory_order_release);
+      } else {
+        curr_head->succ.store(block, std::memory_order_release);
+      }
+      head_.store(block, std::memory_order_release);
+      allocated = true;
     }
-    head_.store(block, std::memory_order_release);
-    return block;
+    // Published after head_: a reader that sees id < end_id_ then loads a head that covers id.
+    end_id_.store(last_id_, std::memory_order_release);
+    return {head_.load(std::memory_order_acquire), allocated};
   }
 
  public:
@@ -346,37 +350,25 @@ class SkipListGc final {
   }
 
   void ReleaseId(uint64_t id) noexcept {
-    // This function only needs to acquire a lock when allocating a new block
-    // (in the `AllocateBlock` function), but otherwise doesn't need to acquire
-    // a lock because it iterates over the linked list and atomically sets its
-    // 'dead' bit in the block field. The structure of the linked list can be
-    // accessed without a lock because all of the pointers in the list are
-    // atomic and their modification is done so that the access is always
-    // correct.
-    Block *block = head_.load(std::memory_order_acquire);
-    if (block == nullptr) {
-      block = AllocateBlock(block);
-    }
-    while (true) {
+    // Only a head known to cover `id` is read, so every block walked below is at or after id's block,
+    // which Run cannot free while `id` is unreleased. ReleaseId stays lock-free except at a block switch.
+    auto [block, allocated] = id < end_id_.load(std::memory_order_acquire)
+                                  ? std::pair{head_.load(std::memory_order_acquire), false}
+                                  : AllocateBlockFor(id);
+    while (id < block->first_id) {
+      block = block->prev.load(std::memory_order_acquire);
       MG_ASSERT(block != nullptr, "Missing SkipListGc block!");
-      if (id < block->first_id) {
-        block = block->prev.load(std::memory_order_acquire);
-      } else if (id >= block->first_id + kIdsInBlock) {
-        block = AllocateBlock(block);
-      } else {
-        id -= block->first_id;
-        uint64_t field = id / kIdsInField;
-        uint64_t bit = id % kIdsInField;
-        uint64_t value = 1;
-        value <<= bit;
-        auto ret = block->field[field].fetch_or(value, std::memory_order_acq_rel);
-        MG_ASSERT(!(ret & value), "A SkipList Accessor was released twice!");
-        break;
-      }
     }
+    const uint64_t offset = id - block->first_id;
+    DMG_ASSERT(offset < kIdsInBlock, "SkipListGc block does not cover the released id!");
+    const uint64_t value = uint64_t{1} << (offset % kIdsInField);
+    auto ret = block->field[offset / kIdsInField].fetch_or(value, std::memory_order_acq_rel);
+    MG_ASSERT(!(ret & value), "A SkipList Accessor was released twice!");
 #ifndef NDEBUG
     alive_accessors_.fetch_add(-1, std::memory_order_acq_rel);
 #endif
+    // A new block means a block's worth of ids was released since the last pass: free the dead blocks.
+    if (allocated) Run();
   }
 
   void Collect(TNode *node) {
@@ -477,6 +469,7 @@ class SkipListGc final {
     head_ = nullptr;
     tail_ = nullptr;
     last_id_ = 0;
+    end_id_ = 0;
   }
 
  private:
@@ -486,6 +479,8 @@ class SkipListGc final {
   std::atomic<Block *> head_{nullptr};
   std::atomic<Block *> tail_{nullptr};
   uint64_t last_id_{0};
+  // One past the last id the head block covers; written under lock_ after head_.
+  std::atomic<uint64_t> end_id_{0};
   TLocalStack deleted_;
 #ifndef NDEBUG
   std::atomic<uint64_t> alive_accessors_{0};
