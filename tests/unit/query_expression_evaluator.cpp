@@ -3871,12 +3871,25 @@ TEST_F(FunctionTest, ToLower) {
   EXPECT_THROW(EvaluateFunction("TOLOWER"), QueryRuntimeException);
   EXPECT_TRUE(EvaluateFunction("TOLOWER", TypedValue()).IsNull());
   EXPECT_EQ(EvaluateFunction("TOLOWER", "Ab__C").ValueString(), "ab__c");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\u0160\u010C\u0106\u017D\u0110 \u0160ibenik").ValueString(),
+            "\u0161\u010D\u0107\u017E\u0111 \u0161ibenik");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\u00C4\u00D6\u00DC \u00C9").ValueString(), "\u00E4\u00F6\u00FC \u00E9");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\u0130").ValueString(), "i\u0307");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\u039F\u0394\u039F\u03A3").ValueString(), "\u03BF\u03B4\u03BF\u03C2");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\u03A3").ValueString(), "\u03C3");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "\U00010400").ValueString(), "\U00010428");
+  EXPECT_EQ(EvaluateFunction("TOLOWER", "A\xFFz").ValueString(), "a\uFFFDz");
 }
 
 TEST_F(FunctionTest, ToUpper) {
   EXPECT_THROW(EvaluateFunction("TOUPPER"), QueryRuntimeException);
   EXPECT_TRUE(EvaluateFunction("TOUPPER", TypedValue()).IsNull());
   EXPECT_EQ(EvaluateFunction("TOUPPER", "Ab__C").ValueString(), "AB__C");
+  EXPECT_EQ(EvaluateFunction("TOUPPER", "\u0161\u010D\u0107\u017E\u0111").ValueString(),
+            "\u0160\u010C\u0106\u017D\u0110");
+  EXPECT_EQ(EvaluateFunction("TOUPPER", "stra\u00DFe").ValueString(), "STRASSE");
+  EXPECT_EQ(EvaluateFunction("TOUPPER", "\uFB01").ValueString(), "FI");
+  EXPECT_EQ(EvaluateFunction("TOUPPER", "\u0131").ValueString(), "I");
 }
 
 TEST_F(FunctionTest, ToByteString) {
