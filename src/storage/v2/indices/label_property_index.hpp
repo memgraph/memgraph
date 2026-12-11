@@ -52,6 +52,16 @@ struct LabelPropertyIndexAbortProcessor;
  */
 enum class PropertyRangeType { BOUNDED, IS_NOT_NULL, INVALID };
 
+/** What an index scan of one range is expected to do. `rows` is how many entries pass the bounds, which is what
+ * flows to the next operator. `entries` is how many the scan steps over to find them, which is the work it costs.
+ * A selective later slot makes the second far larger than the first, and neither substitutes for the other. */
+struct IndexScanEstimate {
+  uint64_t rows;
+  uint64_t entries;
+
+  friend bool operator==(IndexScanEstimate const &, IndexScanEstimate const &) = default;
+};
+
 struct PropertyValueRange {
   using Type = PropertyRangeType;
 
@@ -421,6 +431,10 @@ struct LabelPropertyIndexActiveIndices {
 
   virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                       std::span<PropertyValueRange const> bounds) const -> uint64_t = 0;
+
+  /// Both sides of what a scan of this range will do. `ApproximateVertexCount` above is `rows` alone.
+  virtual auto EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
+                                 std::span<PropertyValueRange const> bounds) const -> IndexScanEstimate = 0;
 
   virtual auto GetAbortProcessor() const -> LabelPropertyIndexAbortProcessor = 0;
 

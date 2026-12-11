@@ -1683,6 +1683,24 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateClosesBoundsByType) {
   EXPECT_EQ(c.estimate, 320);
 }
 
+// The rows a scan yields and the entries it steps over to find them are different numbers. A selective later slot
+// makes them differ by an order of magnitude, and a caller costing the scan needs the second.
+TYPED_TEST(IndexTest, IndexScanEstimateSeparatesRowsFromEntriesScanned) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  // 400 entries, so the walk is exact and both numbers are counts rather than estimates.
+  AddVertices(this->storage.get(), this->label1, 400, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 40)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 40)).has_value());
+  });
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  // a spans the whole index, b picks one value in ten: the walk runs from (0,3) to (39,3).
+  auto const est = acc->EstimateIndexScan(this->label1, ab, std::vector{Between(0, 39), Eq(3)});
+  EXPECT_EQ(est.rows, 40);
+  EXPECT_EQ(est.entries, 391);
+}
+
 // IS NOT NULL on a trailing slot leaves out the entries whose slot is null, as the scan does: (2, null) and
 // (3, null) lie inside the walk, so the bound check must reject them.
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIsNotNullSkipsNullSlots) {

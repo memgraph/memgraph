@@ -1303,10 +1303,17 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
 
 uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds) const {
-  auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
+  return EstimateIndexScan(label, properties, bounds).rows;
+}
+
+auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
+                                                                  std::span<PropertyPath const> properties,
+                                                                  std::span<PropertyValueRange const> bounds) const
+    -> IndexScanEstimate {
+  auto result = WithFoundIndex(label, properties, [&](auto &index) -> IndexScanEstimate {
     std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
     std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
-    if (!ValidateBounds(bounds, lower, upper)) return 0;
+    if (!ValidateBounds(bounds, lower, upper)) return IndexScanEstimate{.rows = 0, .entries = 0};
     // A DESC index runs from high to low values, so it starts at the upper bound.
     constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
     auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
@@ -1314,7 +1321,8 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     // The scan's bound check; the estimate ignores value predicates and visibility.
     // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
-    return RowsFromCount(index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts));
+    auto const count = index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts);
+    return IndexScanEstimate{.rows = RowsFromCount(count), .entries = count.range_estimate()};
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

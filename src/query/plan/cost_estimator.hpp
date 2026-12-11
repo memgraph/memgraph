@@ -96,6 +96,7 @@ struct PlanCost {
  * actual query execution for plan A is less then that of plan B. It can NOT be
  * used to estimate how MUCH execution between A and B will differ.
  */
+
 template <class TDbAccessor>
 class CostEstimator : public HierarchicalLogicalOperatorVisitor {
  public:
@@ -135,12 +136,13 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
-    cardinality_ *=
-        EstimateLabelPropertiesCardinality(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
+    auto const scan =
+        EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCostForWork(CostParam::kScanAllByLabelProperties, scan.entries);
+    cardinality_ *= scan.rows;
     return true;
   }
 
@@ -255,11 +257,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabelProperties &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_, op.properties_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
-    cardinality_ *= EstimateLabelPropertiesCardinality(op.label_, op.properties_, op.expression_ranges_);
+    auto const scan = EstimateLabelPropertiesScan(op.label_, op.properties_, op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCostForWork(CostParam::kScanAllByLabelProperties, scan.entries);
+    cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
   }
@@ -545,8 +548,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   IndexHints index_hints_;
   bool use_index_hints_{false};
 
-  void IncrementCost(double param) {
-    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_);
+  void IncrementCost(double param) { IncrementCostForWork(param, 1.0); }
+
+  /// An operator whose work is not one unit per row it yields. A scan that rejects entries inside its range does
+  /// `work` steps per input row and yields fewer, so it is charged for the steps and passes on the rows.
+  void IncrementCostForWork(double param, double work) {
+    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_ * work);
     cost_ += delta / num_threads_;
   }
 
@@ -832,6 +839,29 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   // Helper function to estimate cardinality for label properties queries.
   // Used by both single-threaded and parallel scan operators.
+  /// Rows a scan yields, and entries it walks to yield them. They part company when the bounds reject entries
+  /// inside the range; only a fully resolved range can tell them apart, so the rest report rows for both.
+  struct ScanWork {
+    double rows;
+    double entries;
+  };
+
+  ScanWork EstimateLabelPropertiesScan(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                                       std::vector<ExpressionRange> const &expression_ranges) {
+    auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
+    auto maybe_ranges =
+        expression_ranges |
+        ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
+        ranges::to_vector;
+    if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
+      auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
+      auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
+      return {.rows = static_cast<double>(scan.rows), .entries = static_cast<double>(scan.entries)};
+    }
+    auto const rows = EstimateLabelPropertiesCardinality(label, properties, expression_ranges);
+    return {.rows = rows, .entries = rows};
+  }
+
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
                                             std::vector<ExpressionRange> const &expression_ranges) {
