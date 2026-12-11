@@ -19,4 +19,7 @@ namespace memgraph::storage::durability {
 // "No retention floor": retention behaves as without historical recovery. Floor 0 is a valid value.
 inline constexpr uint64_t kNoRetentionFloor = std::numeric_limits<uint64_t>::max();
 
+// The durable timestamp a branch forked at `durable_fork_ts` still needs recoverable: one below it, clamped at 0.
+constexpr uint64_t RecoverableBelow(uint64_t durable_fork_ts) { return durable_fork_ts == 0 ? 0 : durable_fork_ts - 1; }
+
 }  // namespace memgraph::storage::durability
