@@ -48,6 +48,10 @@ struct SymbolStatistics {
  */
 struct Scope {
   std::unordered_map<std::string, SymbolStatistics> symbol_stats;
+  /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it.
+  /// Dividing an edge type's population by this gives an average degree without statistics having been
+  /// gathered, and it is readable from the index the scan already uses.
+  std::unordered_map<std::string, double> symbol_population;
 };
 
 struct CostEstimation {
@@ -123,7 +127,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(scan_all_by_label.output_symbol_, index_stats.value());
     }
-    cardinality_ *= db_accessor_->VerticesCount(scan_all_by_label.label_);
+    auto const label_population = db_accessor_->VerticesCount(scan_all_by_label.label_);
+    scopes_.back().symbol_population[scan_all_by_label.output_symbol_.name()] = static_cast<double>(label_population);
+    cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, scan_all_by_label.label_)) {
       use_index_hints_ = true;
     }
@@ -136,12 +142,16 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
+    scopes_.back().symbol_population[logical_op.output_symbol_.name()] =
+        static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_));
     auto const scan =
         EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(CostParam::kScanAllByLabelProperties, scan.entries);
+    IncrementCostForWork(
+        1.0,
+        CostParam::kScanAllByLabelPropertiesEntry * scan.entries + CostParam::kScanAllByLabelPropertiesRow * scan.rows);
     cardinality_ *= scan.rows;
     return true;
   }
@@ -261,7 +271,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(CostParam::kScanAllByLabelProperties, scan.entries);
+    IncrementCostForWork(
+        1.0,
+        CostParam::kScanAllByLabelPropertiesEntry * scan.entries + CostParam::kScanAllByLabelPropertiesRow * scan.rows);
     cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
@@ -309,12 +321,31 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
     if (stats) {
       card_param = stats->degree;
+    } else if (auto const degree = AverageDegreeFor(expand.input_symbol_, expand.common_.edge_types)) {
+      card_param = *degree;
     }
 
     cardinality_ *= card_param;
     IncrementCost(CostParam::kExpand);
 
     return true;
+  }
+
+  /// Edges of the given types divided by vertices carrying the label the symbol was scanned under. Without
+  /// statistics the alternative is one fixed guess for every expansion, which is wrong by the ratio of the two
+  /// sides whenever a pattern joins a large label to a small one. Absent when the label or the type is unknown,
+  /// since a count over every edge type would answer a different question.
+  std::optional<double> AverageDegreeFor(Symbol const &symbol, std::vector<storage::EdgeTypeId> const &edge_types) {
+    if (scopes_.empty()) return std::nullopt;
+    auto const population = scopes_.back().symbol_population.find(symbol.name());
+    if (population == scopes_.back().symbol_population.end() || population->second <= 0) return std::nullopt;
+    // Counting one edge type needs an edge-type index. Without one, every edge in the graph is the only
+    // number available, which overstates the degree when several types share the graph.
+    auto const edges = (edge_types.size() == 1 && db_accessor_->EdgeTypeIndexReady(edge_types.front()))
+                           ? db_accessor_->EdgesCount(edge_types.front())
+                           : db_accessor_->EdgesCount();
+    if (edges <= 0) return std::nullopt;
+    return std::max(1.0, static_cast<double>(edges) / population->second);
   }
 
 // For the given op first increments the cardinality and then cost.
