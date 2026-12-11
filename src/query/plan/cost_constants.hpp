@@ -19,7 +19,20 @@ namespace CostParam {
 inline constexpr double kMinimumCost{0.001};  // everything has some runtime cost
 inline constexpr double kScanAll{1.0};
 inline constexpr double kScanAllByLabel{1.1};
-inline constexpr double kScanAllByLabelProperties{1.1};
+// A label-property scan pays twice over: once to step an entry and check its bounds, and again,
+// far more, to turn a surviving entry into a row, which costs a visibility check and a re-read of
+// the current version. The two are separate because a range that rejects most of what it walks
+// pays the first and not the second. Measured against a labelled vertex scan on the same machine.
+inline constexpr double kScanAllByLabelPropertiesEntry{0.67};
+// Yielding costs more on a wider index, by a measured constant for each property the entry carries.
+// The two numbers come from one label per arity, every slot bound and every entry yielded; the slope
+// taken from arities one and three predicts arity two to within a percent.
+inline constexpr double kScanAllByLabelPropertiesRow{0.74};
+inline constexpr double kScanAllByLabelPropertiesRowPerSlot{1.35};
+/// What a scan of a single-slot index costs per entry. One bound makes the walk and the result the
+/// same set, so every entry it steps becomes a row and both terms are paid on each.
+inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow +
+                                                  kScanAllByLabelPropertiesRowPerSlot};
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};

@@ -18,10 +18,12 @@
 #include <boost/container/container_fwd.hpp>
 #include <cmath>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -196,6 +198,35 @@ size_t SkipListNodeSize(const SkipListNode<TObj> &node) {
   return sizeof(node) + node.height * sizeof(std::atomic<SkipListNode<TObj> *>);
 }
 
+/// The filtered range count stops on the first layer that samples this many matches (q99 error about 1.37x)...
+constexpr uint64_t kSkipListCountSampleMatches = 64;
+/// ...or this many range nodes, so a sparse filter's walk stays bounded.
+constexpr uint64_t kSkipListCountSampleRange = 1024;
+/// A layer walk, layer 0's included, aborts past this many range nodes: twice the stop, as the layer above held fewer.
+constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
+
+/// What a filtered range count measured, rather than what a caller should believe. `sampled` items passed the filter
+/// on `layer`, which holds a 1-in-2^layer sample of the range, so the count is `estimate()` and nothing below
+/// `resolution()` can be told from nothing at all. A caller that must not read an unresolved range as empty applies
+/// its own floor; what that floor should be depends on the caller's cost of being wrong, which is not known here.
+struct FilteredRangeCount {
+  uint64_t sampled;
+  /// Items on `layer` between the bounds, whether they passed the filter or not. A walk reaching them is work a
+  /// caller pays for, and it is resolved better than `sampled`, since the range can never be sparser than itself.
+  uint64_t visited;
+  uint8_t layer;
+  /// Every item in the range was visited, so `sampled` is the count itself and a zero means the range really is empty.
+  bool exact;
+
+  uint64_t estimate() const { return sampled << layer; }
+
+  uint64_t range_estimate() const { return visited << layer; }
+
+  uint64_t resolution() const { return uint64_t{1} << layer; }
+
+  friend bool operator==(FilteredRangeCount const &, FilteredRangeCount const &) = default;
+};
+
 /// A helper function for determining the skip list layer used for estimating
 /// the number of elements in, e.g. a database index. The lower layer we use,
 /// the better approximation we get (if we use the lowest layer, we get the
@@ -216,6 +247,15 @@ size_t SkipListNodeSize(const SkipListNode<TObj> &node) {
 constexpr uint8_t SkipListLayerForCountEstimation(const uint64_t N) {
   if (N <= 500) return 1;
   return static_cast<uint8_t>(std::min(1 + (utils::Log2(N) + 1) / 2, utils::kSkipListMaxHeight));
+}
+
+/// The layer a sample of about @p target_samples items is taken from. Layer 0 holds every item and each layer up
+/// holds about half of the one below, so the highest layer whose expected population still reaches the target is the
+/// one that visits fewest nodes for the resolution asked for. A target the list cannot meet walks layer 0, which
+/// samples every item.
+constexpr uint8_t SkipListLayerForSampleCount(const uint64_t N, const uint64_t target_samples) {
+  if (target_samples == 0 || N <= target_samples) return 0;
+  return static_cast<uint8_t>(std::min<uint64_t>(utils::Log2(N / target_samples), utils::kSkipListMaxHeight - 1));
 }
 
 /// This function is written with the same intent as the function above except
@@ -833,6 +873,10 @@ class SkipList final : detail::SkipListNode_base {
   /// Provides access to all chunks and allows iteration over them.
   using ChunkCollection = std::vector<Chunk>;
 
+  /// A walk over one skip-list layer, in list order. A node sits on layer L with probability 2^-L independently of
+  /// its value, so the walk is a uniform sample of the list whatever the values do, and each item stands for about
+  /// `1 << level()` items. Reading a value needs no wait on `fully_linked`: `insert` constructs the value before it
+  /// links the node into any layer. A marked node is skipped, as it is on its way out of the list.
   class SamplingIterator final {
    private:
     friend class SkipList;
@@ -840,30 +884,25 @@ class SkipList final : detail::SkipListNode_base {
     explicit SamplingIterator(TNode *node, uint32_t level) : node_{node}, level_{level} {}
 
    public:
-    using value_type = TObj const;
+    using value_type = TObj;
     using difference_type = std::ptrdiff_t;
 
     SamplingIterator() = default;
-    SamplingIterator(SamplingIterator const &) = default;
-    SamplingIterator(SamplingIterator &&) = default;
-    SamplingIterator &operator=(SamplingIterator const &) = default;
-    SamplingIterator &operator=(SamplingIterator &&) = default;
 
-    value_type &operator*() const { return node_->obj; }
+    TObj const &operator*() const { return node_->obj; }
 
-    value_type *operator->() const { return &node_->obj; }
+    TObj const *operator->() const { return &node_->obj; }
+
+    /// The layer this walk is taken from.
+    uint32_t level() const { return level_; }
 
     friend bool operator==(SamplingIterator const &lhs, SamplingIterator const &rhs) { return lhs.node_ == rhs.node_; }
 
     SamplingIterator &operator++() {
-      while (true) {
+      do {
         node_ = node_->nexts[level_].load(std::memory_order_acquire);
-        if (node_ != nullptr && node_->marked.load(std::memory_order_acquire)) [[unlikely]] {
-          continue;
-        } else {
-          return *this;
-        }
-      }
+      } while (node_ != nullptr && node_->marked.load(std::memory_order_acquire));
+      return *this;
     }
 
     SamplingIterator operator++(int) {
@@ -877,12 +916,21 @@ class SkipList final : detail::SkipListNode_base {
     uint32_t level_{};
   };
 
-  struct SamplingRange {
-    SamplingRange(SamplingIterator begin, SamplingIterator end) : begin_(begin), end_(end) {}
+  static_assert(std::forward_iterator<SamplingIterator>);
+
+  class SamplingRange {
+   public:
+    SamplingRange(SamplingIterator begin, SamplingIterator end) : begin_{begin}, end_{end} {}
 
     auto begin() const -> SamplingIterator { return begin_; }
 
     auto end() const -> SamplingIterator { return end_; }
+
+    /// The layer the walk is taken from.
+    uint32_t level() const { return begin_.level(); }
+
+    /// How many items of the list one sampled item stands for, so a walk of n samples spans about n * this.
+    uint64_t items_per_sample() const { return uint64_t{1} << begin_.level(); }
 
    private:
     SamplingIterator begin_;
@@ -943,12 +991,10 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    auto sampling_range() const {
-      auto const level = static_cast<uint8_t>(SkipListLayerForCountEstimation(size()) - 1);
-      auto const b = SamplingIterator{skiplist_->head_->nexts[level].load(std::memory_order_acquire), level};
-      auto const e = SamplingIterator{};
-      return SamplingRange{b, e};
-    };
+    /// A walk over about @p target_samples items spread through the list, for a caller that wants the shape of the
+    /// list rather than its contents: the value fenceposts of a parallel split, or a distribution. See SamplingRange
+    /// for how many items each one stands for.
+    SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
     /// Each chunk contains approximately equal number of elements.
@@ -1068,6 +1114,26 @@ class SkipList final : detail::SkipListNode_base {
       return skiplist_->estimate_range_count(lower, upper, max_layer_for_estimation);
     }
 
+    /// Counts how many items from `begin_bound` to `end_bound` (list order; absent = open end) pass `filter`.
+    /// Exact on small lists, and whenever every layer above 0 holds under kSkipListCountSampleRange range nodes and
+    /// under kSkipListCountSampleMatches passing ones. Otherwise sampled; see FilteredRangeCount for what the
+    /// sample does and does not establish.
+    template <typename TKey, typename TFilter>
+      requires std::predicate<TFilter const &, TObj const &>
+    FilteredRangeCount estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &begin_bound,
+                                                     const std::optional<utils::Bound<TKey>> &end_bound,
+                                                     const TFilter &filter) const {
+      return skiplist_->estimate_filtered_range_count(begin_bound, end_bound, filter);
+    }
+
+    /// The whole list, for which no key type can be deduced from an absent bound.
+    template <typename TFilter>
+      requires std::predicate<TFilter const &, TObj const &>
+    FilteredRangeCount estimate_filtered_count(const TFilter &filter) const {
+      auto const unbounded = std::optional<utils::Bound<TObj>>{};
+      return skiplist_->estimate_filtered_range_count(unbounded, unbounded, filter);
+    }
+
     /// Estimates the average number of objects in the list that have the same
     /// value using the provided equality operator. E.g., if the objects are:
     /// 1, 2, 2, 3, 3, 3; the average number of equals is 2.
@@ -1145,12 +1211,10 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    auto sampling_range() const {
-      auto const level = static_cast<uint8_t>(SkipListLayerForCountEstimation(size()) - 1);
-      auto const b = SamplingIterator{skiplist_->head_->nexts[level].load(std::memory_order_acquire), level};
-      auto const e = SamplingIterator{};
-      return SamplingRange{b, e};
-    };
+    /// A walk over about @p target_samples items spread through the list, for a caller that wants the shape of the
+    /// list rather than its contents: the value fenceposts of a parallel split, or a distribution. See SamplingRange
+    /// for how many items each one stands for.
+    SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
     /// Each chunk contains approximately equal number of elements.
@@ -1654,6 +1718,64 @@ class SkipList final : detail::SkipListNode_base {
     return count;
   }
 
+  // Descends from the top layer and stops on the first layer with enough matches or range nodes, reporting that
+  // layer's filtered count and the layer it was taken on.
+  template <typename TKey, typename TFilter>
+    requires std::predicate<TFilter const &, TObj const &>
+  FilteredRangeCount estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &begin_bound,
+                                                   const std::optional<utils::Bound<TKey>> &end_bound,
+                                                   const TFilter &filter) const {
+    std::array<TNode *, kSkipListMaxHeight> preds{};
+    if (begin_bound) {
+      std::array<TNode *, kSkipListMaxHeight> succs{};
+      if (begin_bound->IsExclusive()) {
+        find_node_strict_greater(begin_bound->value(), preds, succs);
+      } else {
+        find_node<GCPolicy::DoNotRun>(begin_bound->value(), preds, succs);
+      }
+    } else {
+      preds.fill(head_);
+    }
+    auto const next_unmarked = [](TNode *node, int layer) {
+      do {
+        node = node->nexts[layer].load(std::memory_order_acquire);
+      } while (node != nullptr && node->marked.load(std::memory_order_acquire));
+      return node;
+    };
+    auto const before_end = [&](TObj const &obj) {
+      if (!end_bound) return true;
+      return end_bound->IsExclusive() ? obj < end_bound->value() : obj <= end_bound->value();
+    };
+    // A list small enough for layer 1 is walked exactly on layer 0.
+    int const top_layer = SkipListLayerForCountEstimation(size()) == 1 ? 0 : static_cast<int>(kSkipListMaxHeight) - 1;
+    uint64_t filtered_above = 0;
+    uint64_t in_range_above = 0;
+    for (int layer = top_layer;; --layer) {  // Layer 0 always returns.
+      uint64_t in_range = 0;
+      uint64_t filtered = 0;
+      for (TNode *curr = next_unmarked(preds[layer], layer); curr != nullptr && before_end(curr->obj);
+           curr = next_unmarked(curr, layer)) {
+        ++in_range;
+        if (filter(curr->obj)) ++filtered;
+        if (in_range > kSkipListCountMaxLayerWalk) break;
+      }
+      auto const above = static_cast<uint8_t>(layer + 1);
+      if (in_range > kSkipListCountMaxLayerWalk) {
+        // The layer above is the finest complete sample, low by selection; this layer's partial count also bounds it.
+        if ((filtered << layer) > (filtered_above << above)) {
+          return {.sampled = filtered, .visited = in_range, .layer = static_cast<uint8_t>(layer), .exact = false};
+        }
+        return {.sampled = filtered_above, .visited = in_range_above, .layer = above, .exact = false};
+      }
+      if (layer == 0) return {.sampled = filtered, .visited = in_range, .layer = 0, .exact = true};
+      if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
+        return {.sampled = filtered, .visited = in_range, .layer = static_cast<uint8_t>(layer), .exact = false};
+      }
+      filtered_above = filtered;
+      in_range_above = in_range;
+    }
+  }
+
   template <typename TCallable>
   uint64_t estimate_average_number_of_equals(const TCallable &equal_cmp, int max_layer_for_estimation) const {
     MG_ASSERT(max_layer_for_estimation >= 1 && max_layer_for_estimation <= kSkipListMaxHeight,
@@ -1788,6 +1910,17 @@ class SkipList final : detail::SkipListNode_base {
         return false;
       }
     }
+  }
+
+  /// A walk over about `target_samples` items spread through the list.
+  SamplingRange sampling_range(uint64_t target_samples) const {
+    auto const level = SkipListLayerForSampleCount(size(), target_samples);
+    // head_ is never marked, so the walk's own skip never runs on the first node.
+    TNode *node = head_->nexts[level].load(std::memory_order_acquire);
+    while (node != nullptr && node->marked.load(std::memory_order_acquire)) {
+      node = node->nexts[level].load(std::memory_order_acquire);
+    }
+    return SamplingRange{SamplingIterator{node, level}, SamplingIterator{}};
   }
 
   /// Creates chunks for parallel processing of the skip list.

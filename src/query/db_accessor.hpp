@@ -814,6 +814,13 @@ class DbAccessor final {
     return accessor_->ApproximateVertexCount(label, properties, bounds);
   }
 
+  /// Rows the scan yields, and entries it walks to yield them.
+  storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) const {
+    return accessor_->EstimateIndexScan(label, properties, bounds);
+  }
+
   int64_t VerticesCount(storage::PropertyId property) const { return accessor_->ApproximateVertexCount(property); }
 
   int64_t VerticesCount(storage::PropertyId property, storage::PropertyValue const &value) const {

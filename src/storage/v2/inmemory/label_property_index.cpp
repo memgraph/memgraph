@@ -9,15 +9,19 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <range/v3/all.hpp>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <variant>
+#include <vector>
 
 #include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/id_types.hpp"
@@ -253,6 +257,70 @@ inline bool AnyVersionHasLabelProperties(const Vertex &vertex, LabelId label, st
 
 enum class AdvanceOutcome : uint8_t { Found, AtEnd, Rejected };
 
+enum class InBoundResult : uint8_t { UNDER, IN_BOUNDS, IN_BOUNDS_AT_UB, OVER };
+
+InBoundResult ClassifyAgainstBounds(std::optional<utils::Bound<PropertyValue>> const &lb,
+                                    std::optional<utils::Bound<PropertyValue>> const &ub,
+                                    PropertyValue const &cmp_value) {
+  if (lb) {
+    auto const lb_cmp_res = cmp_value <=> lb->value();
+    if (is_lt(lb_cmp_res) || (lb->IsExclusive() && is_eq(lb_cmp_res))) {
+      return InBoundResult::UNDER;
+    }
+  }
+  if (ub) {
+    auto const ub_cmp_res = cmp_value <=> ub->value();
+    if (is_gt(ub_cmp_res)) {
+      return InBoundResult::OVER;
+    }
+    if (is_eq(ub_cmp_res)) {
+      return ub->IsExclusive() ? InBoundResult::OVER : InBoundResult::IN_BOUNDS_AT_UB;
+    }
+  }
+  return InBoundResult::IN_BOUNDS;
+}
+
+// An entry whose bounded prefix is all null has none of the properties; the scan never returns it.
+bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
+  if (prefix_size == 0) return false;
+  return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
+}
+
+// The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step.
+bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
+                         std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound,
+                         auto const &values) {
+  if (IsPrefixAllNull(values, lower_bound.size())) return false;
+  for (auto level = 0U; level < lower_bound.size(); ++level) {
+    auto const res = ClassifyAgainstBounds(lower_bound[level], upper_bound[level], values[level]);
+    if (res == InBoundResult::UNDER || res == InBoundResult::OVER) return false;
+  }
+  return true;
+}
+
+// The row count a planner should work from, given what the descent measured.
+//
+// An exact count is the answer, zero included: the range really is empty. A sampled one cannot tell a few passing
+// entries from none, and reading an unresolved range as empty would zero a product of cardinalities and make every
+// plan cost the same, so it reports at least one row. That understates a range holding up to `resolution()` passing
+// entries, which is the cost of a sample this size rather than a choice this function can fix.
+uint64_t RowsFromCount(utils::FilteredRangeCount const &count) {
+  if (count.exact) return count.sampled;
+  return std::max<uint64_t>(count.estimate(), 1);
+}
+
+// The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
+// exclusive: an entry equal to it up to that slot fails that slot's bound.
+std::optional<utils::Bound<std::vector<PropertyValue>>> SeekBound(
+    std::vector<std::optional<utils::Bound<PropertyValue>>> const &slots, PropertyValue const &absent) {
+  auto values = GenerateBounds(slots, absent);
+  if (!values) return std::nullopt;
+  auto const exclusive = std::ranges::find_if(slots, [](auto const &bound) { return bound && bound->IsExclusive(); });
+  if (exclusive == slots.end()) return utils::MakeBoundInclusive(std::move(*values));
+  values->resize(static_cast<std::size_t>(std::distance(slots.begin(), exclusive)) + 1);
+  return utils::MakeBoundExclusive(std::move(*values));
+}
+
 /// Why AdvanceUntilValid_ stopped. On Rejected, `rejected_at` is the position of
 /// the property whose predicate failed. Every entry with the same values at
 /// positions 0..rejected_at fails too, and the index keeps those entries
@@ -278,40 +346,7 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
       continue;
     }
 
-    // Check the prefix has at least one non-null value
-    if (!lower_bound.empty()) {
-      auto const prefix_values_only = index_iterator->values | ranges::views::take(lower_bound.size());
-      auto const all_null = ranges::all_of(prefix_values_only, [](PropertyValue const &pv) { return pv.IsNull(); });
-      if (all_null) continue;
-    }
-
-    enum class InBoundResult : uint8_t { UNDER, IN_BOUNDS, IN_BOUNDS_AT_UB, OVER };
-
-    auto const value_within_upper_bounds = [](std::optional<utils::Bound<PropertyValue>> const &ub,
-                                              PropertyValue const &cmp_value) -> InBoundResult {
-      if (ub) {
-        auto ub_cmp_res = cmp_value <=> ub->value();
-        if (is_gt(ub_cmp_res)) {
-          return InBoundResult::OVER;
-        }
-        if (is_eq(ub_cmp_res)) {
-          return ub->IsExclusive() ? InBoundResult::OVER : InBoundResult::IN_BOUNDS_AT_UB;
-        }
-      }
-      return InBoundResult::IN_BOUNDS;
-    };
-
-    auto const value_within_bounds = [&](std::optional<utils::Bound<PropertyValue>> const &lb,
-                                         std::optional<utils::Bound<PropertyValue>> const &ub,
-                                         PropertyValue const &cmp_value) -> InBoundResult {
-      if (lb) {
-        auto lb_cmp_res = cmp_value <=> lb->value();
-        if (is_lt(lb_cmp_res) || (lb->IsExclusive() && is_eq(lb_cmp_res))) {
-          return InBoundResult::UNDER;
-        }
-      }
-      return value_within_upper_bounds(ub, cmp_value);
-    };
+    if (IsPrefixAllNull(index_iterator->values, lower_bound.size())) continue;
 
     enum class Result : uint8_t { Skip, NoMoreValidEntries, WithAllBounds };
 
@@ -324,7 +359,7 @@ Advance AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current
     auto bounds_checker = [&]() {
       auto at_boundary_counter = 0;
       for (auto level = 0U; level < lower_bound.size(); ++level) {
-        switch (value_within_bounds(lower_bound[level], upper_bound[level], index_iterator->values[level])) {
+        switch (ClassifyAgainstBounds(lower_bound[level], upper_bound[level], index_iterator->values[level])) {
           case InBoundResult::UNDER: {
             // At level 0, out_of_range_below is direction-dependent: ASC→Skip, DESC→NoMoreValidEntries.
             // At level >= 1, a secondary property below range doesn't mean all remaining entries are invalid
@@ -1220,16 +1255,12 @@ template <typename EntryT>
 typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPropertyIndex::Iterable<EntryT>::begin() {
   if (!bounds_valid_) return {this, index_accessor_.end()};
   auto index_iterator = index_accessor_.begin();
-  if constexpr (EntryT::kOrder == IndexOrder::DESC) {
-    // For DESC index, we seek to the upper bound (highest value), because forward
-    // iteration in DESC goes from high to low values.
-    if (const auto upper_bound = GenerateBounds(upper_bound_, kLargestProperty); upper_bound) {
-      index_iterator = index_accessor_.find_equal_or_greater(*upper_bound);
-    }
-  } else {
-    if (const auto lower_bound = GenerateBounds(lower_bound_, kSmallestProperty); lower_bound) {
-      index_iterator = index_accessor_.find_equal_or_greater(*lower_bound);
-    }
+  // A DESC index runs from high to low values, so it starts at the upper bound.
+  auto const start = EntryT::kOrder == IndexOrder::DESC ? SeekBound(upper_bound_, kLargestProperty)
+                                                        : SeekBound(lower_bound_, kSmallestProperty);
+  if (start) {
+    index_iterator = start->IsExclusive() ? index_accessor_.find_greater(start->value())
+                                          : index_accessor_.find_equal_or_greater(start->value());
   }
   return {this, index_iterator};
 }
@@ -1272,16 +1303,26 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
 
 uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
     LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds) const {
-  auto result = WithFoundIndex(label, properties, [&](auto &index) -> uint64_t {
-    auto acc = index.skiplist.access();
-    auto in_bounds_for_all_prefix = [&](auto const &entry) {
-      constexpr auto within_bounds = [](PropertyValue const &value, PropertyValueRange const &bounds) -> bool {
-        return bounds.IsValueInRange(value);
-      };
-      auto value_within_bounds = [&](auto &&p) { return std::apply(within_bounds, p); };
-      return std::ranges::all_of(std::ranges::views::zip(entry.values, bounds), value_within_bounds);
-    };
-    return std::ranges::count_if(acc.sampling_range(), in_bounds_for_all_prefix);
+  return EstimateIndexScan(label, properties, bounds).rows;
+}
+
+auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
+                                                                  std::span<PropertyPath const> properties,
+                                                                  std::span<PropertyValueRange const> bounds) const
+    -> IndexScanEstimate {
+  auto result = WithFoundIndex(label, properties, [&](auto &index) -> IndexScanEstimate {
+    std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
+    std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
+    if (!ValidateBounds(bounds, lower, upper)) return IndexScanEstimate{.rows = 0, .entries = 0};
+    // A DESC index runs from high to low values, so it starts at the upper bound.
+    constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
+    auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
+    auto const end_bound = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
+    // The scan's bound check; the estimate ignores value predicates and visibility.
+    // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
+    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
+    auto const count = index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts);
+    return IndexScanEstimate{.rows = RowsFromCount(count), .entries = count.range_estimate()};
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

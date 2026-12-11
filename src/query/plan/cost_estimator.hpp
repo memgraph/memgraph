@@ -48,6 +48,10 @@ struct SymbolStatistics {
  */
 struct Scope {
   std::unordered_map<std::string, SymbolStatistics> symbol_stats;
+  /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it.
+  /// Dividing an edge type's population by this gives an average degree without statistics having been
+  /// gathered, and it is readable from the index the scan already uses.
+  std::unordered_map<std::string, double> symbol_population;
 };
 
 struct CostEstimation {
@@ -96,6 +100,7 @@ struct PlanCost {
  * actual query execution for plan A is less then that of plan B. It can NOT be
  * used to estimate how MUCH execution between A and B will differ.
  */
+
 template <class TDbAccessor>
 class CostEstimator : public HierarchicalLogicalOperatorVisitor {
  public:
@@ -122,7 +127,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(scan_all_by_label.output_symbol_, index_stats.value());
     }
-    cardinality_ *= db_accessor_->VerticesCount(scan_all_by_label.label_);
+    auto const label_population = db_accessor_->VerticesCount(scan_all_by_label.label_);
+    scopes_.back().symbol_population[scan_all_by_label.output_symbol_.name()] = static_cast<double>(label_population);
+    cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, scan_all_by_label.label_)) {
       use_index_hints_ = true;
     }
@@ -135,12 +142,15 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
-    cardinality_ *=
-        EstimateLabelPropertiesCardinality(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
+    scopes_.back().symbol_population[logical_op.output_symbol_.name()] =
+        static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_));
+    auto const scan =
+        EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCostForWork(1.0, ScanWorkCost(scan, logical_op.properties_.size()));
+    cardinality_ *= scan.rows;
     return true;
   }
 
@@ -255,11 +265,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabelProperties &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_, op.properties_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
-    cardinality_ *= EstimateLabelPropertiesCardinality(op.label_, op.properties_, op.expression_ranges_);
+    auto const scan = EstimateLabelPropertiesScan(op.label_, op.properties_, op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCostForWork(1.0, ScanWorkCost(scan, op.properties_.size()));
+    cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
   }
@@ -306,12 +317,31 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
     if (stats) {
       card_param = stats->degree;
+    } else if (auto const degree = AverageDegreeFor(expand.input_symbol_, expand.common_.edge_types)) {
+      card_param = *degree;
     }
 
     cardinality_ *= card_param;
     IncrementCost(CostParam::kExpand);
 
     return true;
+  }
+
+  /// Edges of the given types divided by vertices carrying the label the symbol was scanned under. Without
+  /// statistics the alternative is one fixed guess for every expansion, which is wrong by the ratio of the two
+  /// sides whenever a pattern joins a large label to a small one. Absent when the label or the type is unknown,
+  /// since a count over every edge type would answer a different question.
+  std::optional<double> AverageDegreeFor(Symbol const &symbol, std::vector<storage::EdgeTypeId> const &edge_types) {
+    if (scopes_.empty()) return std::nullopt;
+    auto const population = scopes_.back().symbol_population.find(symbol.name());
+    if (population == scopes_.back().symbol_population.end() || population->second <= 0) return std::nullopt;
+    // Counting one edge type needs an edge-type index. Without one, every edge in the graph is the only
+    // number available, which overstates the degree when several types share the graph.
+    auto const edges = (edge_types.size() == 1 && db_accessor_->EdgeTypeIndexReady(edge_types.front()))
+                           ? db_accessor_->EdgesCount(edge_types.front())
+                           : db_accessor_->EdgesCount();
+    if (edges <= 0) return std::nullopt;
+    return std::max(1.0, static_cast<double>(edges) / population->second);
   }
 
 // For the given op first increments the cardinality and then cost.
@@ -545,8 +575,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   IndexHints index_hints_;
   bool use_index_hints_{false};
 
-  void IncrementCost(double param) {
-    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_);
+  void IncrementCost(double param) { IncrementCostForWork(param, 1.0); }
+
+  /// An operator whose work is not one unit per row it yields. A scan that rejects entries inside its range does
+  /// `work` steps per input row and yields fewer, so it is charged for the steps and passes on the rows.
+  void IncrementCostForWork(double param, double work) {
+    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_ * work);
     cost_ += delta / num_threads_;
   }
 
@@ -832,6 +866,37 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   // Helper function to estimate cardinality for label properties queries.
   // Used by both single-threaded and parallel scan operators.
+  /// Rows a scan yields, and entries it walks to yield them. They part company when the bounds reject entries
+  /// inside the range; only a fully resolved range can tell them apart, so the rest report rows for both.
+  struct ScanWork {
+    double rows;
+    double entries;
+  };
+
+  /// Walking an entry and turning it into a row are separate charges, and the second grows with how many
+  /// properties the index holds, since a wider entry is more to read and to re-check.
+  static double ScanWorkCost(ScanWork const &scan, std::size_t index_arity) {
+    auto const per_row = CostParam::kScanAllByLabelPropertiesRow +
+                         CostParam::kScanAllByLabelPropertiesRowPerSlot * static_cast<double>(index_arity);
+    return CostParam::kScanAllByLabelPropertiesEntry * scan.entries + per_row * scan.rows;
+  }
+
+  ScanWork EstimateLabelPropertiesScan(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                                       std::vector<ExpressionRange> const &expression_ranges) {
+    auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
+    auto maybe_ranges =
+        expression_ranges |
+        ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
+        ranges::to_vector;
+    if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
+      auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
+      auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
+      return {.rows = static_cast<double>(scan.rows), .entries = static_cast<double>(scan.entries)};
+    }
+    auto const rows = EstimateLabelPropertiesCardinality(label, properties, expression_ranges);
+    return {.rows = rows, .entries = rows};
+  }
+
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
                                             std::vector<ExpressionRange> const &expression_ranges) {
