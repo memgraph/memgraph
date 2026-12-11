@@ -17,110 +17,63 @@ using namespace memgraph::planner::bench;
 // Join Strategies
 // ============================================================================
 //
-// Compares join strategies for multi-pattern rules:
+// Compares join strategies for multi-pattern rules, each timed as one rewrite
+// pass over a fresh graph (see TimeOnePass):
 // - HashJoinShared: Patterns share variables, O(n) matches via hash-join
 // - HashJoinWide: Few shared x values, O(n²/k) matches where k = unique x's
 // - Cartesian: No shared variables, O(n²) matches (worst case)
 
-class HashJoinSharedFixture : public RewriterFixtureBase {
- protected:
-  int64_t num_nodes_ = 0;
-  TestRewriteRule rule_ = RuleMergeAddMul();
-  TestVMExecutor vm_executor_{egraph_};
-
-  void SetUp(const benchmark::State &state) override {
-    num_nodes_ = state.range(0);
-    ResetEGraph();
-    BuildAddMulPairs(egraph_, num_nodes_);
-    CreateMatcher();
-    vm_executor_ = TestVMExecutor(egraph_);
-  }
-};
-
-BENCHMARK_DEFINE_F(HashJoinSharedFixture, Match)(benchmark::State &state) {
-  for (auto _ : state) {
-    rewrite_context_.clear_new_eclasses();
-    rule_.match(*matcher_, vm_executor_, rewrite_context_.matcher_ctx());
-    auto rewrites = rule_.apply(rewrite_context_.rule_ctx(), rewrite_context_.matcher_ctx());
-    benchmark::DoNotOptimize(rewrites);
-  }
-  state.SetItemsProcessed(state.iterations() * num_nodes_);
+static void BM_JoinHashShared(benchmark::State &state) {
+  auto const num_nodes = state.range(0);
+  auto const rules = TestRuleSet::Build(RuleMergeAddMul());
+  TimeOnePass(state, BatchFor(2 * num_nodes), [&](TestEGraph &g) { BuildAddMulPairs(g, num_nodes); }, rules);
+  state.SetItemsProcessed(state.iterations() * num_nodes);
 }
 
-BENCHMARK_REGISTER_F(HashJoinSharedFixture, Match)
+BENCHMARK(BM_JoinHashShared)
     ->Name("Join/HashShared")
     ->Args({kSmall})
     ->Args({kMedium})
     ->Args({kLarge})
     ->Args({kXLarge})
     ->ArgNames({"nodes"})
+    ->Iterations(30)
+    ->UseManualTime()
     ->Unit(benchmark::kMicrosecond);
 
-class HashJoinWideFixture : public RewriterFixtureBase {
- protected:
-  int64_t num_nodes_ = 0;
-  int64_t num_unique_x_ = 0;
-  TestRewriteRule rule_ = RuleWideJoin();
-  TestVMExecutor vm_executor_{egraph_};
-
-  void SetUp(const benchmark::State &state) override {
-    num_nodes_ = state.range(0);
-    num_unique_x_ = std::max(int64_t{1}, num_nodes_ / 10);
-    ResetEGraph();
-    BuildAddMulFewSharedX(egraph_, num_nodes_, num_unique_x_);
-    CreateMatcher();
-    vm_executor_ = TestVMExecutor(egraph_);
-  }
-};
-
-BENCHMARK_DEFINE_F(HashJoinWideFixture, Match)(benchmark::State &state) {
-  for (auto _ : state) {
-    rewrite_context_.clear_new_eclasses();
-    rule_.match(*matcher_, vm_executor_, rewrite_context_.matcher_ctx());
-    auto rewrites = rule_.apply(rewrite_context_.rule_ctx(), rewrite_context_.matcher_ctx());
-    benchmark::DoNotOptimize(rewrites);
-  }
-  auto matches_per_x = num_nodes_ / num_unique_x_;
-  state.SetItemsProcessed(state.iterations() * matches_per_x * matches_per_x * num_unique_x_);
+static void BM_JoinHashWide(benchmark::State &state) {
+  auto const num_nodes = state.range(0);
+  auto const num_unique_x = std::max(int64_t{1}, num_nodes / 10);
+  auto const rules = TestRuleSet::Build(RuleWideJoin());
+  TimeOnePass(
+      state, BatchFor(2 * num_nodes), [&](TestEGraph &g) { BuildAddMulFewSharedX(g, num_nodes, num_unique_x); }, rules);
+  auto const matches_per_x = num_nodes / num_unique_x;
+  state.SetItemsProcessed(state.iterations() * matches_per_x * matches_per_x * num_unique_x);
 }
 
-BENCHMARK_REGISTER_F(HashJoinWideFixture, Match)
+BENCHMARK(BM_JoinHashWide)
     ->Name("Join/HashWide")
     ->Args({kSmall})
     ->Args({kMedium})
     ->Args({500})
     ->ArgNames({"nodes"})
+    ->Iterations(30)
+    ->UseManualTime()
     ->Unit(benchmark::kMicrosecond);
 
-class CartesianJoinFixture : public RewriterFixtureBase {
- protected:
-  int64_t num_nodes_ = 0;
-  TestRewriteRule rule_ = RuleCartesian();
-  TestVMExecutor vm_executor_{egraph_};
-
-  void SetUp(const benchmark::State &state) override {
-    num_nodes_ = state.range(0);
-    ResetEGraph();
-    BuildAddNegDisjoint(egraph_, num_nodes_);
-    CreateMatcher();
-    vm_executor_ = TestVMExecutor(egraph_);
-  }
-};
-
-BENCHMARK_DEFINE_F(CartesianJoinFixture, Match)(benchmark::State &state) {
-  for (auto _ : state) {
-    rewrite_context_.clear_new_eclasses();
-    rule_.match(*matcher_, vm_executor_, rewrite_context_.matcher_ctx());
-    auto rewrites = rule_.apply(rewrite_context_.rule_ctx(), rewrite_context_.matcher_ctx());
-    benchmark::DoNotOptimize(rewrites);
-  }
+static void BM_JoinCartesian(benchmark::State &state) {
+  auto const num_nodes = state.range(0);
+  auto const rules = TestRuleSet::Build(RuleCartesian());
+  TimeOnePass(state, BatchFor(2 * num_nodes), [&](TestEGraph &g) { BuildAddNegDisjoint(g, num_nodes); }, rules);
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(CartesianJoinFixture, Match)
+BENCHMARK(BM_JoinCartesian)
     ->Name("Join/Cartesian")
     ->Args({kSmall})
     ->Args({kMedium})
     ->Args({500})
     ->ArgNames({"nodes"})
+    ->Iterations(30)
+    ->UseManualTime()
     ->Unit(benchmark::kMicrosecond);
