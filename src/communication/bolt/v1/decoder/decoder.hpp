@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <string>
+#include <utility>
 
 #include "communication/bolt/v1/codes.hpp"
 #include "communication/bolt/v1/value.hpp"
@@ -340,6 +341,11 @@ class Decoder {
     if (size == -1) {
       return false;
     }
+    // A string is its own byte count, so the bytes left bound it exactly. Without this
+    // the heap branch below allocates whatever length the marker claims, up to 4 GiB.
+    if (std::cmp_greater(size, buffer_.Size())) {
+      return false;
+    }
     // Here we use a temporary buffer on the stack to prevent temporary
     // allocations. Most of strings that are decoded are small so it makes no
     // sense to allocate a temporary buffer every time we decode a string. This
@@ -368,6 +374,17 @@ class Decoder {
   bool ReadList(const Marker &marker, Value *data) {
     auto size = ReadTypeSize(marker, MarkerList);
     if (size == -1) {
+      return false;
+    }
+    // The decoder only runs once the whole message is in the buffer, and every element
+    // costs at least its marker byte, so a count above the bytes left is unsatisfiable.
+    // That ties what the list can cost to what the peer actually sent, where before a
+    // five-byte message could name a count of its own choosing. A Value still occupies
+    // far more in memory than the byte that encodes it, so the ceiling is a multiple of
+    // the bytes received rather than equal to them, and a tighter one is not worth
+    // buying: sizing the list to a count those bytes could not hold would be exact only
+    // for the shortest elements, and would reallocate through every legitimate list.
+    if (std::cmp_greater(size, buffer_.Size())) {
       return false;
     }
     *data = Value(std::vector<Value>(size));
