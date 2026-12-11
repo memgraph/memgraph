@@ -10,9 +10,13 @@
 // licenses/APL.txt.
 
 // Compares toLower with a per-byte ASCII loop, which leaves non-ASCII letters unchanged, on ASCII and non-ASCII
-// strings of two lengths.
+// strings of two lengths. Also compares two ways to check a string is ASCII: stopping at the first non-ASCII byte, and
+// ORing every byte, which vectorises.
 
+#include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -77,8 +81,29 @@ void BM_ToLower(benchmark::State &state) {
   SetCounters(state, input);
 }
 
+bool AllOfAscii(std::string_view const str) {
+  return std::ranges::all_of(str, [](unsigned char const c) { return c < 0x80; });
+}
+
+bool OrAscii(std::string_view const str) {
+  auto const bytes = str | std::views::transform([](char const c) { return static_cast<unsigned char>(c); });
+  return (std::ranges::fold_left(bytes, 0U, std::bit_or{}) & 0x80U) == 0;
+}
+
+template <bool (*Check)(std::string_view)>
+void BM_IsAscii(benchmark::State &state) {
+  auto const input = Input(state.range(0));
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(input.data());
+    benchmark::DoNotOptimize(Check(input));
+  }
+  SetCounters(state, input);
+}
+
 }  // namespace
 
+BENCHMARK_TEMPLATE(BM_IsAscii, AllOfAscii)->DenseRange(0, 3);
+BENCHMARK_TEMPLATE(BM_IsAscii, OrAscii)->DenseRange(0, 3);
 BENCHMARK(BM_ByteLoop)->DenseRange(0, 3);
 BENCHMARK(BM_ToLower)->DenseRange(0, 3);
 

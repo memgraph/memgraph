@@ -1597,8 +1597,10 @@ TypedValue Reverse(const TypedValue *args, int64_t nargs, const FunctionContext 
   });
 }
 
+// ORs every byte rather than stopping at the first non-ASCII one: with no early exit the loop vectorises.
 bool IsAscii(std::string_view const str) {
-  return std::ranges::all_of(str, [](unsigned char const c) { return c < 0x80; });
+  auto const bytes = str | std::views::transform([](char const c) { return static_cast<unsigned char>(c); });
+  return (std::ranges::fold_left(bytes, 0U, std::bit_or{}) & 0x80U) == 0;
 }
 
 TypedValue ToLower(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
