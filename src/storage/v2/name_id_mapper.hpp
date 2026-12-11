@@ -11,7 +11,12 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -60,31 +65,21 @@ class NameIdMapper {
 
   /// @throw std::bad_alloc if unable to insert a new mapping
   virtual uint64_t NameToId(const std::string_view name) {
+    auto &slot = hit_cache_[std::hash<std::string_view>{}(name) % kHitCacheSlots];
+    if (const auto *entry = slot.load(std::memory_order_acquire); entry != nullptr && entry->name == name) {
+      return entry->id;
+    }
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
-    uint64_t id;
     if (found == name_to_id_acc.end()) {
-      uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
-      // Try to insert the mapping with the `new_id`, but use the id that is in
-      // the object itself. The object that cointains the mapping is designed to
-      // be a map, so that if the inserted name already exists `insert` will
-      // return an iterator to the existing item. This prevents assignment of
-      // two IDs to the same name when the mapping is being inserted
-      // concurrently from two threads. One ID is wasted in that case, though.
-      id = name_to_id_acc.insert({std::string(name), new_id}).first->id;
-    } else {
-      id = found->id;
+      const uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
+      // id->name goes in first, so a visible name->id entry has its id->name entry.
+      // If another thread inserts the name first, `insert` returns its id; `new_id` and its id->name entry go unused.
+      id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
+      found = name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first;
     }
-    auto id_to_name_acc = id_to_name_.access();
-    // We have to try to insert the ID to name mapping even if we are not the
-    // one who assigned the ID because we have to make sure that after this
-    // method returns that both mappings exist.
-    if (!id_to_name_acc.contains(id)) {
-      // We first try to find the `id` in the map to avoid making an unnecessary
-      // temporary memory allocation when the object already exists.
-      id_to_name_acc.insert({id, std::string(name)});
-    }
-    return id;
+    slot.store(&*found, std::memory_order_release);
+    return found->id;
   }
 
   /// This method unlike NameToId does not insert the new property id if not found
@@ -114,10 +109,10 @@ class NameIdMapper {
     return maybe_name.value();
   }
 
-  // Resets the mapper to its initial empty state. Used when scrubbing a storage
-  // back to empty (e.g. bringing up a broken database after recovery failure).
-  // Must not be called while other threads hold references returned by IdToName.
+  // Resets the mapper to empty, e.g. to scrub a storage after a failed recovery.
+  // Must not run concurrently with NameToId or while IdToName references are held.
   virtual void Clear() {
+    for (auto &slot : hit_cache_) slot.store(nullptr, std::memory_order_release);
     name_to_id_.clear();
     id_to_name_.clear();
     counter_.store(0, std::memory_order_release);
@@ -141,7 +136,10 @@ class NameIdMapper {
     return result->name;
   }
 
+  static constexpr size_t kHitCacheSlots = 256;
   std::atomic<uint64_t> counter_{0};
+  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor.
+  std::array<std::atomic<const MapNameToId *>, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
   utils::SkipListDb<MapIdToName> id_to_name_;
 };
