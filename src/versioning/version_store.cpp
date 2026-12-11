@@ -64,6 +64,7 @@ Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::filesys
 
 Branch::~Branch() {
   try {
+    core_.reset();
     release_pin_(fork_ts_);
     if (dropped() && !directory_.empty()) {
       std::error_code ec;
@@ -77,6 +78,16 @@ Branch::~Branch() {
   } catch (...) {
     spdlog::error("Graph Versioning: releasing branch '{}' failed", name_);
   }
+}
+
+CoreResult Branch::GetOrBuildCore(const CoreBuilder &build) {
+  const std::scoped_lock guard{build_mutex_};
+  if (!core_) {
+    auto built = build();
+    if (!built) return built;
+    core_ = std::move(*built);
+  }
+  return core_;
 }
 
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,

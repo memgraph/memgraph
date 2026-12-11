@@ -37,13 +37,21 @@
 #include "versioning/version_store.hpp"
 
 using memgraph::versioning::Branch;
+using memgraph::versioning::BranchCore;
 using memgraph::versioning::BranchInfo;
+using memgraph::versioning::CoreResult;
 using memgraph::versioning::DropResult;
 using memgraph::versioning::ForkPoint;
 using memgraph::versioning::VersionStore;
 
 namespace {
 constexpr uint64_t kNoRetentionFloor = memgraph::storage::durability::kNoRetentionFloor;
+
+// Non-null BranchCore* that is never dereferenced (incomplete type here).
+CoreResult MakeCore() {
+  auto token = std::make_shared<int>(0);
+  return std::shared_ptr<BranchCore>{token, reinterpret_cast<BranchCore *>(token.get())};
+}
 }  // namespace
 
 class VersionStoreTest : public ::testing::Test {
@@ -281,6 +289,7 @@ TEST_F(VersionStoreTest, ForcedDropKeepsSessionsUsableAndReleasesWithTheLastOne)
 
   EXPECT_EQ(s1->info().id, a->id);
   EXPECT_EQ(s1->name(), "a");
+  EXPECT_TRUE(s1->GetOrBuildCore([] { return MakeCore(); }));
 
   s1.reset();
   EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last session";
@@ -354,6 +363,56 @@ TEST_F(VersionStoreTest, ListCountsCheckoutsAndGaugeReturnsToStart) {
   s3.reset();
   EXPECT_EQ(sessions.Value(), before);
   EXPECT_EQ(store->List()[0].sessions, 0);
+}
+
+TEST_F(VersionStoreTest, ConcurrentFirstCallersBuildTheCoreOnce) {
+  auto store = MakeStore();
+  ASSERT_TRUE(store->CreateBranch("a"));
+  auto session = *store->Checkout("a");
+  constexpr size_t kThreads = 8;
+  std::atomic<int> builds{0};
+  std::latch start{kThreads};
+  std::vector<std::shared_ptr<BranchCore>> results(kThreads);
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < kThreads; ++i) {
+    threads.emplace_back([&, i] {
+      start.arrive_and_wait();
+      auto core = session->GetOrBuildCore([&] {
+        ++builds;
+        for (int y = 0; y < 1000; ++y) std::this_thread::yield();
+        return MakeCore();
+      });
+      if (core) results[i] = *core;
+    });
+  }
+  for (auto &t : threads) t.join();
+  EXPECT_EQ(builds.load(), 1);
+  ASSERT_NE(results[0], nullptr);
+  for (const auto &r : results) EXPECT_EQ(r, results[0]);
+}
+
+TEST_F(VersionStoreTest, FailedBuildIsNotCached) {
+  auto store = MakeStore();
+  ASSERT_TRUE(store->CreateBranch("a"));
+  auto session = *store->Checkout("a");
+  int builds = 0;
+  auto failed = session->GetOrBuildCore([&]() -> CoreResult {
+    ++builds;
+    return std::unexpected(std::string{"boom"});
+  });
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error(), "boom");
+  auto retry = session->GetOrBuildCore([&] {
+    ++builds;
+    return MakeCore();
+  });
+  ASSERT_TRUE(retry);
+  EXPECT_EQ(builds, 2);
+  EXPECT_EQ(*session->GetOrBuildCore([&]() -> CoreResult {
+    ADD_FAILURE() << "built twice";
+    return MakeCore();
+  }),
+            *retry);
 }
 
 TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {

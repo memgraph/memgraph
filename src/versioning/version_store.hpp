@@ -18,6 +18,8 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -31,9 +33,14 @@
 
 namespace memgraph::versioning {
 
+class BranchCore;
+
+using CoreResult = std::expected<std::shared_ptr<BranchCore>, std::string>;
+using CoreBuilder = std::function<CoreResult()>;
+
 enum class DropResult : uint8_t { kDropped, kNotFound, kInUse };
 
-// A registered branch: its metadata and fork pin. Owned by the VersionStore; sessions reach it
+// A registered branch: its metadata, fork pin and lazily built core. Owned by the VersionStore; sessions reach it
 // through a BranchCheckout. Destroying it releases the pin and, if the branch was dropped, removes its directory.
 class Branch {
  public:
@@ -60,6 +67,9 @@ class Branch {
 
   bool dropped() const { return dropped_.load(std::memory_order_acquire); }
 
+  // Returns the core, building it on first use. Concurrent first callers share one build; a failed build is not cached.
+  CoreResult GetOrBuildCore(const CoreBuilder &build);
+
  private:
   friend class VersionStore;
 
@@ -76,6 +86,9 @@ class Branch {
   std::atomic<bool> dropped_{false};
   // Checkouts held. Changed under VersionStore::mutex_ (shared); compared against zero under it exclusively.
   std::atomic<size_t> sessions_{0};
+  std::mutex build_mutex_;
+  // Guarded by build_mutex_.
+  std::shared_ptr<BranchCore> core_;
 };
 
 class VersionStore;
