@@ -86,6 +86,39 @@ TEST(MaskPasswords, TextWithoutACredentialIsNotCopied) {
   EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("").has_value());
 }
 
+TEST(MaskPasswords, OrdinaryTextIsNotMistakenForACredential) {
+  // REPLACE is matched loosely so a typo still redacts, but the loose form must not fire
+  // on ordinary words: "fireplace'" ends in "replace'". A match there redacts from the
+  // quote onwards, and when no closing quote follows it swallows the rest of the text, so
+  // the record stops saying what ran.
+  EXPECT_FALSE(
+      memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.description = 'the old fireplace' RETURN n")
+          .has_value());
+
+  EXPECT_FALSE(
+      memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.d = 'a fireplace' AND n.e = 'cozy' RETURN n")
+          .has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("RETURN 'rpa' AS x, 'tail value' AS y").has_value());
+
+  // Whole-word "replace" in a value is still only a value, wherever it sits in the text.
+  EXPECT_FALSE(
+      memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.op = 'search and replace' RETURN n").has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("RETURN 'replace' AS verb, 'tail value' AS y").has_value());
+}
+
+TEST(MaskPasswords, ChangePasswordRedactsBothValuesWithoutSeparatingSpace) {
+  // changePassword is `SET PASSWORD TO literal REPLACE literal`, and the parser accepts
+  // the two literals with no space around REPLACE. Both values are credentials whichever
+  // way it is spelled.
+  EXPECT_EQ(Logged("SET PASSWORD TO 'newpassword'REPLACE'oldpassword'"), "SET PASSWORD TO '****'REPLACE'****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO 'newpassword' REPLACE'oldpassword'"), "SET PASSWORD TO '****' REPLACE'****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO 'newpassword'REPLACE 'oldpassword'"), "SET PASSWORD TO '****'REPLACE '****'");
+}
+
 TEST(MaskPasswords, ValueQuoteDoesNotEndTheRedaction) {
   EXPECT_EQ(Logged(R"(CREATE USER u IDENTIFIED BY 'pa\'ss';)"), R"(CREATE USER u IDENTIFIED BY '****';)");
 
