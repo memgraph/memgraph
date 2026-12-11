@@ -515,11 +515,12 @@ takes only main's shared storage lock and always reads snapshot-isolated at `for
   storage's index.
 - Lock order: main shared storage guard → branch storage. One transaction per session.
 
-**Durability.** The registry (ledger) is one key per database, `branches:<database uuid>`, in the
-instance's database-registry KVStore (`databases/.durability`), next to the database's own record.
-The value is versioned JSON; each write is synced to the KVStore's WAL before it returns, so a
-written registry is durable. The key follows the uuid, so renaming a database needs no change, and it
-is deleted with the database. It is
+**Durability.** The registry (ledger) is one key per database, `branches:<rel_dir>` (the
+database's directory relative to the DBMS root, e.g. `branches:databases/<uuid>`, `branches:.` for
+the default database), in the instance's database-registry KVStore (`databases/.durability`), next to
+the database's own record. The value is versioned JSON; each write is synced to the KVStore's WAL
+before it returns, so a written registry is durable. The directory does not change on rename, so
+renaming a database needs no change, and the key is deleted with the database. It is
 written on create and drop; a failed write fails the query and changes nothing (a failed sync after a successful write: §8 known limitations). `<storage_dir>/branches/<id>/wal/` holds each branch's WAL as ordinary deltas;
 markers on overlays are encoded as the equivalent user operation. A
 `VersionStore` per database publishes `oldest recorded fork_ts − 1` as main's snapshot/WAL
