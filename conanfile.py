@@ -152,8 +152,8 @@ class Memgraph(ConanFile):
         # Version overrides — pin transitive dependency versions
         self.requires("libcurl/8.23.0", override=True)
         self.requires("snappy/1.2.1", override=True)
-        # ConanCenter's s2n (<= 1.7.7) predates upstream OpenSSL 4 support; aws-c-io pins 1.5.27.
-        self.requires("s2n/1.7.15-memgraph", override=True)
+        # aws-c-io pins s2n/1.5.27, which predates upstream OpenSSL 4 support (added in 1.7.12).
+        self.requires("s2n/1.7.15", override=True)
 
     def build_requirements(self):
         self.tool_requires("cmake/4.3.3")  # cmake >= 4.4.0 shows scary errors about modules - TODO(matt): fix

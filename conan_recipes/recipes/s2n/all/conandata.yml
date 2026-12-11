@@ -1,4 +1,0 @@
-sources:
-  "1.7.15-memgraph":
-    url: https://github.com/aws/s2n-tls/archive/refs/tags/v1.7.15.tar.gz
-    sha256: 8d93bfed9299d912b9b3720336782d60ec0f96949f9664bc4da527756f740bb3

@@ -11,7 +11,7 @@
         "spdlog/1.17.0#bcbaaf7147bda6ad24ffbd1ac3d7142c%1771347094.285",
         "snappy/1.2.1#a308ba649dfa7f2e86db38d8b781124a%1764195403.382",
         "simdjson/4.2.2#4cd3a478d2f19e70c78c8ef72b8e0c5d%1764197822.403",
-        "s2n/1.7.15-memgraph#71cecfb96e99ee05fef781fd8dcece54%1796641282.4206753",
+        "s2n/1.7.15#a09a2b11968b63c7e4b1302b18c8eb95%1796897784.852",
         "rocksdb/8.1.1-memgraph#f94dcb36f7f96ad5fbe0c80fc0b70605%1796641286.2443936",
         "rapidjson/cci.20250205#dc3e0ac7034c35032b107673d9f9bae3%1776083739.091",
         "rapidcheck/cci.20231215#4d04e275bc3a07d2a20e9fdd8f05c021%1775175184.173",
@@ -110,7 +110,7 @@
             "libcurl/8.23.0"
         ],
         "s2n/1.5.27": [
-            "s2n/1.7.15-memgraph"
+            "s2n/1.7.15"
         ],
         "openssl/[>=1.1 <5]": [
             "openssl/4.0.4#8401eedf9e09c4384f4ef4778a980cb6"
