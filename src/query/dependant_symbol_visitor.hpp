@@ -201,7 +201,9 @@ class DependantSymbolVisitor : public ExpressionVisitor<void> {
     dependencies_.erase(single.identifier_->symbol_pos_);
   }
 
-  void Visit(LabelsTest &labels_test) override { labels_test.expression_->Accept(*this); }
+  void Visit(LabelsTest &labels_test) override {
+    labels_test.ForEachOperand([&](Expression *operand) { operand->Accept(*this); });
+  }
 
   void Visit(EdgeTypesTest &edgetype_test) override { edgetype_test.expression_->Accept(*this); }
 

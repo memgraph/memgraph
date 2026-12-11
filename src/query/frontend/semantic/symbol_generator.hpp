@@ -176,6 +176,10 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
     // Match. Identifiers created by naming vertices, edges and paths are *not*
     // stored in here.
     std::vector<Identifier *> identifiers_in_match;
+    // Visiting a node's dynamic label expressions: names resolve as in an expression (MATCH defers them).
+    bool in_label_leaf{false};
+    // Names a pattern inside this MATCH's label leaves declares; `PostVisit(Match &)` refuses one the MATCH binds.
+    std::vector<std::string> names_declared_in_label_leaves;
     std::unordered_set<std::string> prev_return_names{};
     std::unordered_set<std::string> curr_return_names{};
     bool has_periodic_commit{false};
@@ -225,6 +229,8 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   void VisitReturnBody(ReturnBody &body, Where *where = nullptr);
 
   void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &);
+  // Adds a name a pattern declares to every enclosing MATCH whose label leaf holds the pattern.
+  void RecordLabelLeafDeclaration(const Identifier &ident, size_t from);
 
   SymbolTable *symbol_table_;
 
@@ -236,9 +242,10 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   // Symbols the CREATE clause being visited declares. A pattern comprehension inside it may not reference one -
   // see Visit(Identifier &). CREATE pushes no scope of its own, so this cannot be derived from `scopes_`.
   std::unordered_set<Symbol> create_clause_symbols_;
-  // The node CREATE is making while its label expressions are visited: they run before its frame slot is
-  // written, so no read may resolve to this symbol, directly or through a pattern comprehension.
-  std::optional<Symbol> labelled_node_symbol_;
+  // The pattern CREATE or MERGE is writing. Its operator evaluates a node's labels before it writes the node, the
+  // edge into the node and the pattern's path, so while the labels are visited no read may resolve to these three.
+  const Pattern *written_pattern_{nullptr};
+  std::vector<Symbol> written_after_labels_;
   // Open subquery bodies, outermost first. External means created before the body, not visible outside it:
   // `CALL (v) {}` imports `v` without creating a symbol, so `v` keeps its outer position.
   std::vector<OpenSubquery> open_subqueries_;

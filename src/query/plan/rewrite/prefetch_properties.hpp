@@ -446,9 +446,10 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   NOT_ENTERED(SubqueryExpression)
 
   // May never be evaluated, so reading ahead would read a record the query never asked for and
-  // could refuse a query that answers.
+  // could refuse a query that answers. A label test's dynamic leaves short-circuit like these.
   NOT_ENTERED(IfOperator)
   NOT_ENTERED(Coalesce)
+  NOT_ENTERED(LabelsTest)
 
   // A body run once per element of a list, which an empty or Null list runs no times. Reading
   // ahead has the same fault as the group above.
@@ -470,7 +471,6 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   // Safe to enter, unlike the groups above, and not yet entered.
   NOT_ENTERED(MapProjectionLiteral)
   NOT_ENTERED(ListSlicingOperator)
-  NOT_ENTERED(LabelsTest)
   NOT_ENTERED(EdgeTypesTest)
   NOT_ENTERED(RegexMatch)
 

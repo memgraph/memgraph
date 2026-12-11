@@ -297,6 +297,25 @@ Feature: Pattern comprehensions
             | lengths |
             | [1, 2]  |
 
+   Scenario Outline: A filter reads the named path of its pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:S {k: 1})-[:R]->(:M)-[:R]->(:T)
+            """
+        When executing query:
+            """
+            MATCH (a:S) <filter> RETURN a.k AS k
+            """
+        Then the result should be:
+            | k |
+            | 1 |
+
+        Examples:
+            | filter                                                          |
+            | WHERE [p = (a)-->(b) \| length(p)] = [1]                        |
+            | WHERE [p = (a)-[*1..2]->(b) \| length(p)] = [1, 2]              |
+
    Scenario: Pattern comprehension in FOREACH referencing loop variable
         Given an empty graph
         And having executed:

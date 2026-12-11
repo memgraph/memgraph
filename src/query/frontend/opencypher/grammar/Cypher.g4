@@ -268,8 +268,9 @@ labelLeaf : symbolicName
           | parameter
           ;
 
-// A label named at runtime: `$(x)` requires every name `x` holds, `$any(x)` one of them.
-dynamicLabelLeaf : '$' ANY? '(' expression ')' ;
+// A label named at runtime: `$(x)` and `$all(x)` require every name `x` holds, `$any(x)` one of them. SET and
+// REMOVE take `nodeLabel`, which has no `$all`.
+dynamicLabelLeaf : '$' ( ALL | ANY )? '(' expression ')' ;
 
 labelName : symbolicName
           | parameter

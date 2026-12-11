@@ -665,6 +665,36 @@ TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedLabelsTest) {
   }
 }
 
+// A dynamic label's expression is a child of the test: it is compared, and substituted like the subject.
+TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedDynamicLabelsTest) {
+  auto &ast_generator = *GetParam();
+  auto const order_by = [&](auto const *text) {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    return dynamic_cast<Return *>(query->single_query_->clauses_[1])->body_.order_by[0].expression;
+  };
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.k)",
+                           "MATCH (n) RETURN n:$any(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:A&!$(n.k) AS a, count(*) AS c ORDER BY n:A&!$(n.k)"}) {
+    auto *item = dynamic_cast<Identifier *>(order_by(text));
+    ASSERT_TRUE(item) << text;
+    EXPECT_EQ(item->name_, "a");
+  }
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.j)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:n.k"}) {
+    EXPECT_FALSE(dynamic_cast<Identifier *>(order_by(text))) << text;
+  }
+  // A child that repeats a projected item is read through it.
+  auto *labels_test =
+      dynamic_cast<LabelsTest *>(order_by("MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY n:$(n.k)"));
+  ASSERT_TRUE(labels_test && labels_test->Term());
+  auto const *leaf = labels_test->Term()->As<LabelTerm::Dynamic>();
+  ASSERT_TRUE(leaf);
+  auto *k = dynamic_cast<Identifier *>(leaf->expression);
+  ASSERT_TRUE(k);
+  EXPECT_EQ(k->name_, "k");
+}
+
 TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedItemWithParameter) {
   auto &ast_generator = *GetParam();
   auto const order_by = [&](auto const *text) {
@@ -11359,7 +11389,8 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
   }
 }
 
-// `$(x)` requires every label it names, `$any(x)` one of them; the property-lookup `m.k` stays apart.
+// `$(x)` and `$all(x)` require every label they name, `$any(x)` one of them; the property-lookup `m.k` stays
+// apart.
 TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
   auto &ast_generator = *GetParam();
   const std::vector<std::pair<std::string, std::string>> created{
@@ -11367,6 +11398,8 @@ TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
       {"(n:A:$(x))", "&(A,$)"},
       {"(n:$(x)&A)", "&($,A)"},
       {"(n:$any(x))", "$any"},
+      {"(n:$all(x))", "$"},
+      {"(n:$ALL (x))", "$"},
       {"(n:s.lbl:$(x))", "&(<dynamic>,$)"},
   };
   for (const auto &[pattern, expected] : created) {
@@ -11386,16 +11419,11 @@ TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
       {"n:A&$any(x)", "{&(A,$any)}"},
       {"n:$(x)|B", "{|($,B)}"},
       {"n:!$(x)", "{!$}"},
+      {"n:!$all(x)", "{!$}"},
   };
   for (const auto &[test, expected] : tested) {
     auto *query = ast_generator.ParseQuery(fmt::format("MATCH (n) WITH n, 'A' AS x RETURN {} AS t", test));
     EXPECT_EQ(LabelsToString(FirstReturnedExpression(query)), expected) << test;
-  }
-  // `$all(x)` would only repeat `$(x)` until labels can be matched by expression; it is a syntax error for now.
-  for (const auto *refused : {"WITH 'A' AS x CREATE (n:$all(x))",
-                              "WITH 'A' AS x CREATE (n:A:$ALL (x))",
-                              "MATCH (n) WITH n, 'A' AS x RETURN n:$all(x) AS t"}) {
-    EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
   }
 }
 

@@ -1544,7 +1544,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
   Expression *PropertyLookupLabelFrom(MemgraphCypher::PropertyLookupLabelContext *ctx);
   SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
-  /// The `$(x)` or `$any(x)` leaf; `PropertyLookupLabelFrom` reads the property-lookup `m.k` one.
+  /// The `$(x)`, `$all(x)` or `$any(x)` leaf; `PropertyLookupLabelFrom` reads the property-lookup `m.k` one.
   LabelTerm RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
