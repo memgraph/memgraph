@@ -93,7 +93,11 @@ class Memgraph(ConanFile):
         # pulling liburing into the static link; flip to True (pulls
         # liburing via Conan) to opt back in.
         "rocksdb/*:with_liburing": False,
+        # Only prometheus-cpp core is used; with_pull drags in civetweb, which lacks OpenSSL 4 support.
+        "prometheus-cpp/*:with_pull": False,
         "openssl/*:shared": True,
+        # The recipe's default is /ssl; the bundled copy must read the system's config and CA store.
+        "openssl/*:extra_build_opts": "--openssldir=/etc/ssl",
         "zlib/*:shared": True,
     }
 
@@ -135,7 +139,7 @@ class Memgraph(ConanFile):
         self.requires("nuraft/2.1.0-memgraph")
         # Whether this is shared is set by "openssl/*:shared" in default_options, not here.
         # Do not remove `override=True`: it pins one OpenSSL version across the graph.
-        self.requires("openssl/3.0.18", override=True)
+        self.requires("openssl/4.0.4", override=True)
         self.requires("protobuf/3.21.12")
         self.requires("pulsar-client-cpp/4.0.0-memgraph")
         self.requires("range-v3/0.12.0")
@@ -148,8 +152,10 @@ class Memgraph(ConanFile):
         self.requires("prometheus-cpp/1.3.0")
 
         # Version overrides — pin transitive dependency versions
-        self.requires("libcurl/8.17.0", override=True)
+        self.requires("libcurl/8.23.0", override=True)
         self.requires("snappy/1.2.1", override=True)
+        # aws-c-io pins s2n/1.5.27, which predates upstream OpenSSL 4 support (added in 1.7.12).
+        self.requires("s2n/1.7.15", override=True)
 
     def build_requirements(self):
         self.tool_requires("cmake/4.3.3")  # cmake >= 4.4.0 shows scary errors about modules - TODO(matt): fix
@@ -224,6 +230,11 @@ class Memgraph(ConanFile):
             tc.cache_variables["MG_BUILD_MAGE"] = "ON"
 
         tc.cache_variables["MG_BUNDLED_TOOLCHAIN"] = "ON" if self.options.bundled_toolchain else "OFF"
+
+        # A shared OpenSSL is shipped next to the binary, so CMake needs to know where it lives.
+        openssl = self.dependencies["openssl"]
+        if openssl.options.shared:
+            tc.cache_variables["MG_OPENSSL_RUNTIME_DIR"] = os.path.join(openssl.package_folder, "lib")
 
         tc.generate()
 

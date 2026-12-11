@@ -1,0 +1,15 @@
+--- a/src/asio_service.cxx
++++ b/src/asio_service.cxx
+@@ -69,7 +69,11 @@
+ #ifdef USE_BOOST_ASIO
+     #include <boost/asio/ssl.hpp>
+ #else
+-    #include <asio/ssl.hpp>
++    // Not <asio/ssl.hpp>: it pulls in rfc2818_verification, which does not build with OpenSSL 4.
++    #include <asio/ssl/context.hpp>
++    #include <asio/ssl/error.hpp>
++    #include <asio/ssl/stream.hpp>
++    #include <asio/ssl/verify_context.hpp>
+ #endif
+     using ssl_socket = asio::ssl::stream<asio::ip::tcp::socket&>;
+     using ssl_context = asio::ssl::context;
