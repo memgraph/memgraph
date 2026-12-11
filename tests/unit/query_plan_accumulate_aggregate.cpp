@@ -1611,6 +1611,65 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord)
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
+// A pass owes the answer its lookups would have given, and what that is here is not obvious: the
+// record is gone, and only one of its properties is denied. Deciding whether a node's property may
+// be read means reading its labels, which a deleted node cannot answer, so the lookup of the
+// allowed property is refused permission rather than refused the record, and answers Null without
+// reporting the deletion. The pass has to land in the same place for the same reason.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesOfADeletedRecordAnswersAsItsLookupsDo) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+  auto prop_name = dba.NameToProperty("name");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_name, memgraph::storage::PropertyValue("ada")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the scan's own view still finds it while reading it
+  // refuses.
+  ASSERT_TRUE(dba.RemoveVertex(&v).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto ssn_slot = symbol_table.CreateSymbol("cached_ssn", true);
+  auto name_slot = symbol_table.CreateSymbol("cached_name", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_ssn, ssn_slot}, {prop_name, name_slot}},
+      memgraph::storage::View::NEW);
+  auto name_ne =
+      NEXPR("name", IDENT("cached_name")->MapTo(name_slot))->MapTo(symbol_table.CreateSymbol("name_ne", true));
+  auto produce = MakeProduce(prefetch, name_ne);
+
+  // Only the secret is denied, so the name is a read every row still makes of this record.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+
+  auto outcome_of = [&](auto const &plan) {
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    context.auth_checker = &checker;
+    try {
+      auto rows = CollectProduce(*plan, &context);
+      if (rows.empty()) return std::string{"<no rows>"};
+      return rows[0][0].IsNull() ? std::string{"null"} : std::string{rows[0][0].ValueString()};
+    } catch (QueryRuntimeException const &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  // The same read, made one lookup at a time, is what the pass has to answer as.
+  auto by_lookup = MakeScanAll(this->storage, symbol_table, "m");
+  auto *name_lookup = PROPERTY_LOOKUP(dba, IDENT("m")->MapTo(by_lookup.sym_), prop_name);
+  auto lookup_produce =
+      MakeProduce(by_lookup.op_, NEXPR("name", name_lookup)->MapTo(symbol_table.CreateSymbol("lookup_ne", true)));
+
+  EXPECT_EQ(outcome_of(produce), outcome_of(lookup_produce));
+}
+
 // Which labels a node has decides which of its properties the caller may read, and a command that
 // writes them leaves the two views disagreeing. A pass answers for the lookups of one operator, so
 // it owes that operator's own answer: the labels it reads have to come from the view it reads
@@ -1737,6 +1796,91 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 1);
   EXPECT_TRUE(results[0][0].IsNull());
+}
+
+// The pass owes the answer its lookups would have given, and a relationship lands elsewhere than a
+// node does. Which of a relationship's properties may be read is settled by its type, which a
+// removed relationship still answers, so the allowed property is refused the record rather than
+// refused permission and the query reports the deletion. A node reaches the same point by the other
+// road: its permissions come from labels a removed node cannot answer, so the lookup is denied and
+// returns Null. Both arms of this pair have to say the same thing as each other.
+TYPED_TEST(QueryPlanTest, PrefetchPropertiesOfADeletedEdgeAnswersAsItsLookupsDo) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto edge_type = dba.NameToEdgeType("Pays");
+  auto prop_account = dba.NameToProperty("account");
+  auto prop_amount = dba.NameToProperty("amount");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, edge_type).value();
+  ASSERT_TRUE(edge.SetProperty(prop_account, memgraph::storage::PropertyValue("secret")).has_value());
+  ASSERT_TRUE(edge.SetProperty(prop_amount, memgraph::storage::PropertyValue(5)).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the expansion's own view still finds it while reading
+  // it refuses.
+  ASSERT_TRUE(dba.RemoveEdge(&edge).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto r_m = MakeExpand(this->storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto account_slot = symbol_table.CreateSymbol("cached_account", true);
+  auto amount_slot = symbol_table.CreateSymbol("cached_amount", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      r_m.op_,
+      r_m.edge_sym_,
+      std::vector<PrefetchedProperty>{{prop_account, account_slot}, {prop_amount, amount_slot}},
+      memgraph::storage::View::NEW);
+  auto amount_ne =
+      NEXPR("amount", IDENT("cached_amount")->MapTo(amount_slot))->MapTo(symbol_table.CreateSymbol("amount_ne", true));
+  auto produce = MakeProduce(prefetch, amount_ne);
+
+  // Only the account is denied, so the amount is a read every row still makes of this relationship.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
+
+  auto outcome_of = [&](auto const &plan) {
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    context.auth_checker = &checker;
+    try {
+      auto rows = CollectProduce(*plan, &context);
+      if (rows.empty()) return std::string{"<no rows>"};
+      return rows[0][0].IsNull() ? std::string{"null"} : std::to_string(rows[0][0].ValueInt());
+    } catch (QueryRuntimeException const &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  // The same read, made one lookup at a time, is what the pass has to answer as.
+  auto by_lookup_from = MakeScanAll(this->storage, symbol_table, "p");
+  auto by_lookup = MakeExpand(this->storage,
+                              symbol_table,
+                              by_lookup_from.op_,
+                              by_lookup_from.sym_,
+                              "s",
+                              EdgeAtom::Direction::OUT,
+                              {},
+                              "q",
+                              false,
+                              memgraph::storage::View::OLD);
+  auto *amount_lookup = PROPERTY_LOOKUP(dba, IDENT("s")->MapTo(by_lookup.edge_sym_), prop_amount);
+  auto lookup_produce =
+      MakeProduce(by_lookup.op_, NEXPR("amount", amount_lookup)->MapTo(symbol_table.CreateSymbol("lookup_ne", true)));
+
+  auto const by_pass = outcome_of(produce);
+  EXPECT_EQ(by_pass, outcome_of(lookup_produce));
+  // Without this the pair agrees on a row neither plan produced, and the relationship is never read.
+  EXPECT_NE(by_pass, std::string{"<no rows>"});
 }
 
 TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {

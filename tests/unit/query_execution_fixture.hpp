@@ -117,6 +117,20 @@ class QueryExecutionFixture : public testing::Test {
     return stream.GetResults();
   }
 
+  /// The same, for a query whose behaviour turns on a parameter. A label test naming a parameter is
+  /// the one that answers without reading the record it names.
+  auto Execute(const std::string &query, memgraph::query::UserParameters params) {
+    ResultStreamFaker stream(this->db_acc_->get()->storage());
+
+    auto [header, _1, qid, _2] =
+        interpreter_->Prepare(query, [&params](memgraph::storage::Storage const *) { return params; }, {});
+    stream.Header(header);
+    auto summary = interpreter_->PullAll(&stream);
+    stream.Summary(summary);
+
+    return stream.GetResults();
+  }
+
   /// What a query answered, what it left behind, and what it refused: everything about it a reader
   /// can see, so that two plans for it can be held to answering the same.
   struct Outcome {

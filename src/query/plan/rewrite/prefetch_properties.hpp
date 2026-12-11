@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -200,19 +201,6 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
     std::vector<SymbolSlots> by_symbol_;
   };
 
-  /// What an operator does with a value its lookups read, which decides what a pass of its own has
-  /// to save before it pays for itself.
-  enum class ValueUse : uint8_t {
-    /// A projection returns the value, so it was going to put it in a frame slot either way. Any
-    /// saving then pays: a second property to read alongside the first, or a second lookup of one
-    /// property.
-    kKept,
-    /// An aggregation and a filter consume the value and keep none of it, so a slot is a write
-    /// neither would otherwise make. Only a read the pass removes pays for that write, and only a
-    /// property more than one lookup names gives it one.
-    kDiscarded,
-  };
-
   /// A property gathered for a symbol, with how many lookups named it and how many of those every
   /// row reaches.
   struct GatheredProperty {
@@ -251,36 +239,50 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
 
     /// The properties worth reading in one pass, and nothing when none of them are.
     ///
-    /// A pass reads only a property some lookup reads on every row, so what the operator needs
-    /// saved is asked of those alone. Reading one the rows may not ask for would read for rows
-    /// stopping first, which is work the query did not ask for and the one way a pass could reach a
-    /// record it never touched.
-    [[nodiscard]] auto PropertiesWorthOnePass(ValueUse value_use) const -> std::optional<Pass> {
-      auto const read_on_every_row = [](GatheredProperty const &property) {
-        return property.unconditional_lookups > 0;
+    /// A pass reads ahead of the operator it serves, so the one thing it must not do is reach a
+    /// record the query never touched: on a deleted record that turns an answer into a refusal.
+    /// A lookup every row makes is what says the record is touched, and once it is, a property the
+    /// rows may not ask for costs reading for rows that stop first and nothing worse.
+    ///
+    /// Only a lookup proves it. A label test answers from a record's labels, which it can do
+    /// without reading one at all when it names no labels, and a test naming some decides which
+    /// rows go on to read a property, so taking it for proof reads for the rows it turns away.
+    [[nodiscard]] auto PropertiesWorthOnePass() const -> std::optional<Pass> {
+      // A relationship's property permissions are decided from its type alone, so a lookup the user
+      // may not read answers Null without reaching the record, and a row whose reads are all denied
+      // touches nothing. Only the properties every row reads can stand for that, since a lookup the
+      // user may read is a lookup that reached the record. A node's permissions are decided from its
+      // labels, which the pass reads first and which answer for a record that is gone.
+      auto const takes = [on_a_relationship = symbol.type() == Symbol::Type::EDGE](GatheredProperty const &property) {
+        return !on_a_relationship || property.unconditional_lookups > 0;
       };
-      auto const removes_a_read = std::ranges::any_of(
-          properties, [&](auto const &property) { return read_on_every_row(property) && property.lookups > 1; });
-      auto const pays = value_use == ValueUse::kDiscarded
-                            ? removes_a_read
-                            : removes_a_read || std::ranges::count_if(properties, read_on_every_row) >= 2;
+
+      auto const reads_one_on_every_row = std::ranges::any_of(
+          properties, [](GatheredProperty const &property) { return property.unconditional_lookups > 0; });
+      if (!reads_one_on_every_row) return std::nullopt;
+
+      auto taken = properties | std::views::filter(takes);
+      auto const removes_a_read =
+          std::ranges::any_of(taken, [](GatheredProperty const &property) { return property.lookups > 1; });
+      // A read every row makes anyway carries the record's other properties for the cost of a slot
+      // each and no read of its own.
+      auto const sharing_one_read = std::ranges::distance(taken) >= 2;
       // Judged before anything is built, since most symbols fall short and a plan is one of hundreds.
-      if (!pays) return std::nullopt;
+      if (!removes_a_read && !sharing_one_read) return std::nullopt;
 
       auto pass = Pass{.symbol = symbol, .properties = {}};
-      for (auto const &gathered : properties) {
-        if (read_on_every_row(gathered)) pass.properties.push_back(gathered.property);
-      }
+      pass.properties.reserve(properties.size());
+      for (auto const &gathered : taken) pass.properties.push_back(gathered.property);
       return pass;
     }
   };
 
   /// The symbols worth a pass of their own, by what the operator does with the values. A symbol
   /// whose lookups save it too little is left out and keeps reading as it did.
-  [[nodiscard]] auto SymbolsWorthOnePass(ValueUse value_use) const -> std::vector<Pass> {
+  [[nodiscard]] auto SymbolsWorthOnePass() const -> std::vector<Pass> {
     auto passes = std::vector<Pass>{};
     for (auto const &gathered : gathered_) {
-      if (auto pass = gathered.PropertiesWorthOnePass(value_use)) passes.push_back(*std::move(pass));
+      if (auto pass = gathered.PropertiesWorthOnePass()) passes.push_back(*std::move(pass));
     }
     return passes;
   }
@@ -471,6 +473,11 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   // Safe to enter, unlike the groups above, and not yet entered.
   NOT_ENTERED(MapProjectionLiteral)
   NOT_ENTERED(ListSlicingOperator)
+
+  // Holds no lookup, and says nothing about whether the record is read: a test naming no labels
+  // answers from the parameter it names, one on a relationship is refused before the record is
+  // reached, and one naming labels decides which rows read a property rather than saying they all
+  // do. Its terms are left alone for the same reason a lookup inside a condition is.
   NOT_ENTERED(LabelsTest)
   NOT_ENTERED(EdgeTypesTest)
   NOT_ENTERED(RegexMatch)
@@ -557,25 +564,24 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
 
   bool Visit(Once &) override { return true; }
 
-  bool PostVisit(Produce &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kKept); }
+  bool PostVisit(Produce &op) override { return PrefetchFor(op); }
 
-  bool PostVisit(Filter &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kDiscarded); }
+  bool PostVisit(Filter &op) override { return PrefetchFor(op); }
 
   /// An aggregation gets its pass below itself, which is where the record still is: above it only
   /// the grouping keys and the aggregated values are defined.
-  bool PostVisit(Aggregate &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kDiscarded); }
+  bool PostVisit(Aggregate &op) override { return PrefetchFor(op); }
 
  private:
   /// Puts a pass below an operator that evaluates expressions against a record, reading at the view
   /// the operator does and gathering from the expressions it says it holds. Both come from the one
   /// place that answers for every operator, so neither can be restated here and drift.
   template <class TOperator>
-  bool PrefetchFor(TOperator &op, PropertyLookupRewriter::ValueUse value_use) {
+  bool PrefetchFor(TOperator &op) {
     using Evaluation = OperatorEvaluation<TOperator>;
     static_assert(Evaluation::kEvaluatesAt.has_value(),
                   "an operator a pass serves has to say which view it evaluates a record at");
-    PrefetchBelow(
-        op, value_use, kEvaluatedAt<TOperator>, [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
+    PrefetchBelow(op, kEvaluatedAt<TOperator>, [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
     return true;
   }
 
@@ -590,8 +596,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
   /// which a projection and an aggregation hold differently. Each is passed by reference, since
   /// both replacing a lookup and copying an expression write back to the operator.
   template <class TForEachExpression>
-  void PrefetchBelow(LogicalOperator &op, PropertyLookupRewriter::ValueUse value_use, storage::View evaluated_at,
-                     TForEachExpression for_each_expression) {
+  void PrefetchBelow(LogicalOperator &op, storage::View evaluated_at, TForEachExpression for_each_expression) {
     auto input = op.input();
     if (!input) return;
 
@@ -606,7 +611,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
 
     // Before a slot is taken or the input is walked, because most operators read nothing worth a
     // pass and should pay only for the gathering that says so.
-    auto const passes = rewriter.SymbolsWorthOnePass(value_use);
+    auto const passes = rewriter.SymbolsWorthOnePass();
     if (passes.empty() && !rewriter.ReadsAFilledSlot()) return;
 
     auto per_record = std::vector<PropertiesOfOneRecord>{};

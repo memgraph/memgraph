@@ -683,9 +683,10 @@ TYPED_TEST(QueryExecution, PrefetchPropertiesReadsTwoSymbols) {
   EXPECT_EQ(mixed[0][2].ValueInt(), 1);
 }
 
-// A lookup reachable only through an AND or an OR keeps its own lookup, while the same properties
-// read outside one still get their pass.
-TYPED_TEST(QueryExecution, PrefetchPropertiesLeavesLookupsBehindAShortCircuit) {
+// A lookup reachable only through an AND or an OR earns no pass of its own. Where another property
+// of the same record is read on every row it rides that read, and where none is, the record is one
+// no pass may touch.
+TYPED_TEST(QueryExecution, PrefetchPropertiesReadsBehindAShortCircuitRideAReadEveryRowMakes) {
   this->Execute("CREATE (:Q {a: 1, b: 2}), (:G {t: true})");
 
   auto explained = [this](const std::string &query) {
@@ -696,10 +697,18 @@ TYPED_TEST(QueryExecution, PrefetchPropertiesLeavesLookupsBehindAShortCircuit) {
   };
 
   PrefetchPropertiesFlagGuard guard{true};
-  // The first operand is read from another node, so it is not folded away before planning.
-  EXPECT_EQ(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t OR n.a AS x, n.b AS y").find("PrefetchProperties"),
+  // The first operand is read from another node, so it is not folded away before planning. Here
+  // n.b is read on every row, so the record is read regardless and n.a joins that one read.
+  EXPECT_NE(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t OR n.a AS x, n.b AS y").find("PrefetchProperties"),
             std::string::npos);
-  EXPECT_EQ(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t AND n.a AS p, n.b AS q").find("PrefetchProperties"),
+  EXPECT_NE(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t AND n.a AS p, n.b AS q").find("PrefetchProperties"),
+            std::string::npos);
+
+  // Nothing of n is read on every row here, so no pass may touch the record: on a deleted one that
+  // would turn an answer into a refusal.
+  EXPECT_EQ(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t OR n.a AS x").find("PrefetchProperties"),
+            std::string::npos);
+  EXPECT_EQ(explained("EXPLAIN MATCH (n:Q), (g:G) RETURN g.t AND n.a AS p").find("PrefetchProperties"),
             std::string::npos);
 
   // A projection reading the same properties outside a short circuit still gets its pass.
@@ -886,6 +895,55 @@ TYPED_TEST(QueryExecution, APeriodicCommitLeavesNoSlotHeldAcrossAnExpansion) {
   // The first row raises it to 11, and the second compares 11 with 10.5 and raises it to 12.
   EXPECT_EQ(final_value(false), 12);
   EXPECT_EQ(final_value(true), 12) << "the second row was judged on what the record said before the commit";
+}
+
+// A label test naming a parameter that holds no labels answers true without reading the record, so
+// a row reaching it has touched nothing. Taking it for proof that the record is read puts a pass on
+// a record the query never asks for, which on a deleted one turns an answer into a refusal.
+TYPED_TEST(QueryExecution, ALabelTestIsNoProofThatTheRecordIsRead) {
+  auto answer = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    this->Execute("MATCH (n) DETACH DELETE n");
+    this->Execute("CREATE (:Q {a: 1}), (:G {f: false})");
+    this->db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+
+    auto params = memgraph::query::UserParameters{};
+    params.emplace("p",
+                   memgraph::storage::ExternalPropertyValue{std::vector<memgraph::storage::ExternalPropertyValue>{}});
+    auto const rows = this->Execute(
+        "MATCH (n:Q), (g:G) DETACH DELETE n "
+        "RETURN n:$p AS t, g.f AND n.a = 1 AS x, g.f AND n.a = 2 AS y",
+        params);
+    return QueryExecutionFixture<TypeParam>::Spell(rows);
+  };
+
+  auto const without_a_pass = answer(false);
+  EXPECT_EQ(answer(true), without_a_pass) << "a pass read a record the query never touched";
+}
+
+// Reading ahead must not reach a record the query itself never reads. Where every property a
+// predicate names sits behind a short circuit, the rows the first test decides read none of them,
+// so nothing says the record is touched and no pass may be planned. On a record this query has
+// already deleted, a pass would refuse where the query answers.
+TYPED_TEST(QueryExecution, NoPassReadsARecordOnlyAShortCircuitedPropertyWouldTouch) {
+  auto answer = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    this->Execute("MATCH (n) DETACH DELETE n");
+    this->Execute("CREATE (:L {a: 1, b: 2})");
+    // A plan is held under the query's text, so without this the second arm runs the first's plan.
+    this->db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    try {
+      return QueryExecutionFixture<TypeParam>::Spell(
+          this->Execute("MATCH (n:L) DETACH DELETE n RETURN true OR n.a AS x, true OR n.b AS y"));
+    } catch (const std::exception &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  auto const with_a_pass = answer(true);
+  auto const without_one = answer(false);
+  EXPECT_NE(with_a_pass, std::string{"refused"}) << "a pass reached a record the query never read";
+  EXPECT_EQ(with_a_pass, without_one) << "the pass changed what the query answered";
 }
 
 TYPED_TEST(QueryExecution, PrefetchPropertiesReachesTheRealPlan) {
