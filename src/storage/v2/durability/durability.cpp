@@ -635,7 +635,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     memory::ArenaPool *db_arena_pool, uint64_t *wal_seq_num, EnumStore *enum_store, SharedSchemaTracking *schema_info,
     std::function<std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>(Gid)> find_edge,
     std::string const &db_name, memgraph::storage::ttl::TTL *ttl,
-    memgraph::storage::DescriptionStore *description_store) {
+    memgraph::storage::DescriptionStore *description_store, uint64_t const recovery_floor, RecoveryTail *const tail) {
+  MG_ASSERT(recovery_floor == kNoRetentionFloor || tail, "A recovery floor needs a tail to receive the rest.");
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
   spdlog::info(
       "Recovering persisted data using snapshot ({}) and WAL directory ({}).", snapshot_directory_, wal_directory_);
@@ -651,7 +652,10 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   if (!maybe_snapshot_files.has_value()) {
     throw RecoveryFailure("Couldn't recover data because of the failure to read snapshot files");
   }
-  auto const &snapshot_files = *maybe_snapshot_files;
+  // Snapshots above the floor are ignored. If none is left, recovery runs from the WAL chain alone; if some are left
+  // and none loads, recovery fails.
+  auto snapshot_files = *maybe_snapshot_files;
+  std::erase_if(snapshot_files, [&](auto const &file) { return file.durable_timestamp > recovery_floor; });
 
   RecoveryInfo recovery_info;
   RecoveredIndicesAndConstraints indices_constraints;
@@ -714,7 +718,9 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   } else {
     // UUID couldn't be recovered from the snapshot; recovering it from WALs
     spdlog::info("No snapshot file was found, collecting information from WAL directory {}.", wal_directory_);
-    if (!utils::DirExists(wal_directory_)) return std::nullopt;
+    // Snapshots exist but all were filtered out by the floor, so WAL files are required.
+    bool const snapshots_filtered_out = !maybe_snapshot_files->empty();
+    if (!snapshots_filtered_out && !utils::DirExists(wal_directory_)) return std::nullopt;
 
     // The UUID isn't known yet, so every file in the directory is collected and the unrelated ones dropped below.
     auto maybe_wal_files = GetWalFiles(wal_directory_);
@@ -724,6 +730,9 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     wal_files = std::move(*maybe_wal_files);
 
     if (wal_files.empty()) {
+      if (snapshots_filtered_out) {
+        throw RecoveryFailure("No snapshot at or below the recovery floor and no WAL files to recover from!");
+      }
       spdlog::warn(utils::MessageWithLink("No snapshot or WAL file found.", "https://memgr.ph/durability"));
       return std::nullopt;
     }
@@ -780,6 +789,12 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
         throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", *previous_seq_num + 1);
       }
       previous_seq_num = wal_file.seq_num;
+      // A file straddling the floor is both tailed and loaded up to it, so tail replay resumes from the recovered
+      // durable timestamp; a file wholly past the floor is tail-only.
+      if (wal_file.to_timestamp > recovery_floor) {
+        tail->wal_files.push_back(wal_file.path);
+        if (wal_file.from_timestamp > recovery_floor) continue;
+      }
 
       try {
         auto info = LoadWal(wal_file.path,
@@ -794,7 +809,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
                             schema_info,
                             find_edge,
                             ttl,
-                            description_store);
+                            description_store,
+                            recovery_floor);
         // Update recovery info data only if WAL file was used and its deltas loaded
 
         bool wal_contains_changes{false};
@@ -874,6 +890,7 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   r::for_each(repl_storage_state.history, [](auto &&history) {
     spdlog::trace("Epoch id: {}. Commit timestamp: {}.", std::string(history.first), history.second);
   });
+  if (recovery_floor != kNoRetentionFloor) tail->reached_timestamp = recovery_info.last_durable_timestamp;
   return recovery_info;
 }
 
