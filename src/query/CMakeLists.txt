@@ -28,6 +28,7 @@ find_package(antlr4-runtime REQUIRED)
 find_package(cppitertools REQUIRED)
 find_package(range-v3 REQUIRED)
 find_package(simdjson REQUIRED)
+find_package(PCRE2 REQUIRED)
 
 find_program(ANTLR4_EXECUTABLE antlr4 REQUIRED)
 if(NOT ANTLR4_EXECUTABLE)
@@ -98,6 +99,7 @@ target_sources(mg-query
     procedure/mg_procedure_impl.cpp
     procedure/module.cpp
     query_user.cpp
+    regex.cpp
     relations/comparability.cpp
     relations/equality.cpp
     relations/equivalence.cpp
@@ -305,6 +307,7 @@ target_link_libraries(mg-query
     mg-cpp-api
     ctre::ctre
     simdjson::simdjson
+    PCRE2::8BIT
 )
 
 # Generate Antlr openCypher parser

@@ -74,6 +74,10 @@ class Memgraph(ConanFile):
         "librdkafka/*:ssl": True,
         "librdkafka/*:sasl": True,
         "mgclient/*:with_cpp": True,
+        "pcre2/*:build_pcre2_16": False,
+        "pcre2/*:build_pcre2_32": False,
+        "pcre2/*:build_pcre2grep": False,
+        "pcre2/*:support_jit": True,
         "jemalloc/*:prefix": "je_",
         "jemalloc/*:enable_cxx": False,
         "jemalloc/*:enable_fill": False,
@@ -136,6 +140,7 @@ class Memgraph(ConanFile):
         # Whether this is shared is set by "openssl/*:shared" in default_options, not here.
         # Do not remove `override=True`: it pins one OpenSSL version across the graph.
         self.requires("openssl/3.0.18", override=True)
+        self.requires("pcre2/10.49")
         self.requires("protobuf/3.21.12")
         self.requires("pulsar-client-cpp/4.0.0-memgraph")
         self.requires("range-v3/0.12.0")

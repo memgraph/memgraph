@@ -14,6 +14,7 @@
 
 #include "query/frame_change.hpp"
 #include "query/frontend/semantic/symbol.hpp"
+#include "query/regex.hpp"
 #include "query/typed_value.hpp"
 #include "utils/frame_change_id.hpp"
 #include "utils/memory.hpp"
@@ -86,16 +87,16 @@ TEST_F(FrameChangeCollectorTest, MergeFromRegexCache) {
 
   // Main has key1 with a regex
   main_collector.AddRegexKey(key1);
-  main_collector.AddRegexKey(key1, std::regex("pattern1"));
+  main_collector.AddRegexKey(key1, Regex("pattern1", Regex::Reuse::kMany));
 
   // Branch has key2 with a regex
   branch_collector.AddRegexKey(key2);
-  branch_collector.AddRegexKey(key2, std::regex("pattern2"));
+  branch_collector.AddRegexKey(key2, Regex("pattern2", Regex::Reuse::kMany));
 
   // Both have key3, but only branch has a populated regex
   main_collector.AddRegexKey(key3);  // tracked but not populated
   branch_collector.AddRegexKey(key3);
-  branch_collector.AddRegexKey(key3, std::regex("pattern3"));
+  branch_collector.AddRegexKey(key3, Regex("pattern3", Regex::Reuse::kMany));
 
   // Merge branch into main
   main_collector.MergeFrom(std::move(branch_collector));
@@ -180,11 +181,11 @@ TEST_F(FrameChangeCollectorTest, MergeFromPreservesMainValues) {
 
   // Main has key1 with regex populated
   main_collector.AddRegexKey(key1);
-  main_collector.AddRegexKey(key1, std::regex("main_pattern"));
+  main_collector.AddRegexKey(key1, Regex("main_pattern", Regex::Reuse::kMany));
 
   // Branch also has key1 with regex populated
   branch_collector.AddRegexKey(key1);
-  branch_collector.AddRegexKey(key1, std::regex("branch_pattern"));
+  branch_collector.AddRegexKey(key1, Regex("branch_pattern", Regex::Reuse::kMany));
 
   // Merge branch into main
   main_collector.MergeFrom(std::move(branch_collector));
@@ -193,7 +194,7 @@ TEST_F(FrameChangeCollectorTest, MergeFromPreservesMainValues) {
   auto cached = main_collector.TryGetRegexCachedValue(key1);
   ASSERT_TRUE(cached.has_value());
   // Main pattern should be preserved (we can verify it matches expected string)
-  EXPECT_TRUE(std::regex_match("main_pattern", cached->get()));
+  EXPECT_EQ(cached->get().Matches("main_pattern"), true);
 }
 
 TEST_F(FrameChangeCollectorTest, AnyCachesAfterMerge) {

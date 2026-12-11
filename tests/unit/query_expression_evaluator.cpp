@@ -9,12 +9,15 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -1964,6 +1967,58 @@ TYPED_TEST(ExpressionEvaluatorTest, RegexMatch) {
   EXPECT_TRUE(this->Eval(this->storage.template Create<RegexMatch>(LITERAL("text"), LITERAL(".*ext"))).ValueBool());
   EXPECT_FALSE(this->Eval(this->storage.template Create<RegexMatch>(LITERAL("text"), LITERAL("[ext]"))).ValueBool());
   EXPECT_TRUE(this->Eval(this->storage.template Create<RegexMatch>(LITERAL("text"), LITERAL(".+[ext]"))).ValueBool());
+}
+
+// Expected values are Neo4j 5's answers to the same `subject =~ pattern`.
+TYPED_TEST(ExpressionEvaluatorTest, RegexMatchAgreesWithNeo4j) {
+  struct Case {
+    std::string_view subject;
+    std::string_view pattern;
+    bool matched;
+  };
+
+  for (auto const &[subject, pattern, matched] : std::array{
+           Case{"ABC", "(?i)abc", true},
+           Case{"abc", "(?i)ABC", true},
+           Case{"é", ".", true},
+           Case{"é", "..", false},
+           Case{"a\nb", "a.b", false},
+           Case{"a\nb", "(?s)a.b", true},
+           Case{"x\ny", "(?m)^x$\\n^y$", true},
+           Case{"Ab", "(?i:a)b", true},
+           Case{"AB", "(?i:a)b", false},
+           Case{"Ab", "(?i)a(?-i)b", true},
+           Case{"AB", "(?i)a(?-i)b", false},
+           Case{"ab", "(?x) a b # comment", true},
+           Case{"A\nB", "(?is)a.b", true},
+           Case{"é", "\\w", false},
+           Case{"٣", "\\d", false},
+           Case{"abc", "a(?=b).*", true},
+           Case{"aa", "(a)\\1", true},
+           Case{"ERROR: x", "(?i)error: .*", true},
+       }) {
+    EXPECT_EQ(this->Eval(this->storage.template Create<RegexMatch>(LITERAL(std::string{subject}),
+                                                                   LITERAL(std::string{pattern})))
+                  .ValueBool(),
+              matched)
+        << "'" << subject << "' =~ '" << pattern << "'";
+  }
+}
+
+// Neo4j folds only ASCII case under `(?i)`, and needs `(?iu)` for the rest.
+TYPED_TEST(ExpressionEvaluatorTest, RegexMatchCaseInsensitiveFoldsUnicode) {
+  EXPECT_TRUE(this->Eval(this->storage.template Create<RegexMatch>(LITERAL("É"), LITERAL("(?i)é"))).ValueBool());
+}
+
+TYPED_TEST(ExpressionEvaluatorTest, RegexMatchRejectsUnicodeCaseFlag) {
+  EXPECT_THROW(this->Eval(this->storage.template Create<RegexMatch>(LITERAL("É"), LITERAL("(?iu)é"))),
+               QueryRuntimeException);
+}
+
+TYPED_TEST(ExpressionEvaluatorTest, RegexMatchRaisesAtTheMatchLimit) {
+  EXPECT_THROW(
+      this->Eval(this->storage.template Create<RegexMatch>(LITERAL(std::string(30, 'a') + "x"), LITERAL("(a|a)+\\d"))),
+      QueryRuntimeException);
 }
 
 template <typename StorageType>
