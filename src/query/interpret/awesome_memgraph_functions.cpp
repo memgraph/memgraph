@@ -46,6 +46,7 @@
 #include "utils/temporal.hpp"
 #include "utils/uuid.hpp"
 
+#include <uni_algo/case.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 
 namespace memgraph::query {
@@ -1596,8 +1597,15 @@ TypedValue Reverse(const TypedValue *args, int64_t nargs, const FunctionContext 
   });
 }
 
+// ORs every byte rather than stopping at the first non-ASCII one: with no early exit the loop vectorises.
+bool IsAscii(std::string_view const str) {
+  auto const bytes = str | std::views::transform([](char const c) { return static_cast<unsigned char>(c); });
+  return (std::ranges::fold_left(bytes, 0U, std::bit_or{}) & 0x80U) == 0;
+}
+
 TypedValue ToLower(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toLower", [&](const auto &str) {
+    if (!IsAscii(str)) return una::cases::to_lowercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
     TypedValue::TString res(ctx.memory);
     utils::ToLowerCase(&res, str);
     return res;
@@ -1606,6 +1614,7 @@ TypedValue ToLower(const TypedValue *args, int64_t nargs, const FunctionContext 
 
 TypedValue ToUpper(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toUpper", [&](const auto &str) {
+    if (!IsAscii(str)) return una::cases::to_uppercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
     TypedValue::TString res(ctx.memory);
     utils::ToUpperCase(&res, str);
     return res;
