@@ -237,6 +237,43 @@ TEST(EGraph_Touched, RecordsMergeSurvivorCanonicalized) {
   EXPECT_TRUE(touched.contains(egraph.find(b)));
 }
 
+TEST(EGraph_Retired, RecordsTheAbsorbedIdNotTheSurvivor) {
+  TestEGraph egraph;
+  auto a = egraph.emplace(Op::A).eclass_id;
+  auto b = egraph.emplace(Op::B).eclass_id;
+
+  auto const [survivor, did_merge] = egraph.merge(a, b);
+  ASSERT_TRUE(did_merge);
+  auto const absorbed = (survivor == a) ? b : a;
+
+  auto const retired = egraph.retired_eclasses();
+  EXPECT_EQ(std::ranges::count(retired, absorbed), 1);
+  EXPECT_EQ(std::ranges::count(retired, survivor), 0);
+}
+
+TEST(EGraph_Retired, ClearResets) {
+  TestEGraph egraph;
+  auto a = egraph.emplace(Op::A).eclass_id;
+  auto b = egraph.emplace(Op::B).eclass_id;
+  (void)egraph.merge(a, b);
+
+  ASSERT_FALSE(egraph.retired_eclasses().empty());
+
+  egraph.clear_retired();
+  EXPECT_TRUE(egraph.retired_eclasses().empty());
+}
+
+TEST(EGraph_Retired, ClearingTheGraphForgetsThem) {
+  TestEGraph egraph;
+  auto a = egraph.emplace(Op::A).eclass_id;
+  auto b = egraph.emplace(Op::B).eclass_id;
+  (void)egraph.merge(a, b);
+  ASSERT_FALSE(egraph.retired_eclasses().empty());
+
+  egraph.clear();
+  EXPECT_TRUE(egraph.retired_eclasses().empty());
+}
+
 TEST(EGraph_Touched, ClearResets) {
   TestEGraph egraph;
   egraph.emplace(Op::A);
