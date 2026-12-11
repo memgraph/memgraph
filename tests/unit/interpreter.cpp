@@ -3816,9 +3816,6 @@ TYPED_TEST(InterpreterTest, RemoveOfANeverStoredLabelOnADeletedNodeErrors) {
 }
 
 TYPED_TEST(InterpreterTest, DynamicLabelWritesReachTriggers) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Triggers are tested on in-memory storage.";
-  }
   this->Interpret("CREATE (:A:Gone)");
   this->Interpret(
       "CREATE TRIGGER setLabelLog ON () UPDATE BEFORE COMMIT EXECUTE UNWIND setVertexLabels AS e CREATE "
