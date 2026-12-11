@@ -54,18 +54,18 @@ using memgraph::storage::ActiveIndicesUpdater;
 using memgraph::storage::Config;
 using memgraph::storage::CoordinateReferenceSystem;
 using memgraph::storage::Edge;
+using memgraph::storage::EdgePropertyIndex;
 using memgraph::storage::EdgeRef;
 using memgraph::storage::EdgeTypeId;
+using memgraph::storage::EdgeTypeIndex;
+using memgraph::storage::EdgeTypePropertyIndex;
 using memgraph::storage::ExistenceConstraints;
 using memgraph::storage::Gid;
-using memgraph::storage::InMemoryEdgePropertyIndex;
-using memgraph::storage::InMemoryEdgeTypeIndex;
-using memgraph::storage::InMemoryEdgeTypePropertyIndex;
-using memgraph::storage::InMemoryLabelIndex;
-using memgraph::storage::InMemoryLabelPropertyIndex;
 using memgraph::storage::InMemoryStorage;
 using memgraph::storage::InMemoryUniqueConstraints;
 using memgraph::storage::LabelId;
+using memgraph::storage::LabelIndex;
+using memgraph::storage::LabelPropertyIndex;
 using memgraph::storage::Point2d;
 using memgraph::storage::PointIndexStorage;
 using memgraph::storage::ProgressCallback;
@@ -131,18 +131,17 @@ class SnapshotRpcProgressTest : public ::testing::Test {
 
   void InitActiveIndicesStore() {
     active_indices_store_.WithLock([](ActiveIndicesPtr &ai) {
-      ai = std::make_shared<ActiveIndices>(
-          std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
-          std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
-          std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::InMemoryVertexPropertyIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::TextIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::TextEdgeIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::PointIndexStorage::ActiveIndices>(),
-          std::make_shared<memgraph::storage::VectorIndex::ActiveIndices>(),
-          std::make_shared<memgraph::storage::VectorEdgeIndex::ActiveIndices>());
+      ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypeIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VertexPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::TextIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::TextEdgeIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::PointIndexStorage::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VectorIndex::ActiveIndices>(),
+                                           std::make_shared<memgraph::storage::VectorEdgeIndex::ActiveIndices>());
     });
   }
 };
@@ -168,7 +167,7 @@ constexpr int kGenerousTimeoutMs = 10'000;
 }  // namespace
 
 TEST_F(SnapshotRpcProgressTest, TestLabelIndexSingleThreadedNoVertices) {
-  InMemoryLabelIndex label_idx;
+  LabelIndex label_idx;
 
   auto label = LabelId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -182,7 +181,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelIndexSingleThreadedNoVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelIndexSingleThreadedVertices) {
-  InMemoryLabelIndex label_idx;
+  LabelIndex label_idx;
 
   auto label = LabelId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -204,7 +203,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelIndexSingleThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelIndexMultiThreadedVertices) {
-  InMemoryLabelIndex label_idx;
+  LabelIndex label_idx;
 
   auto label = LabelId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -228,7 +227,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelIndexMultiThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedNoVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -244,7 +243,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedNoVertices) 
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -268,7 +267,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexSingleThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexSingleThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop_a = PropertyId::FromUint(1);
@@ -300,7 +299,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexSingleThreadedVertices) 
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexMultiThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -326,7 +325,7 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertyIndexMultiThreadedVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexMultiThreadedVertices) {
-  InMemoryLabelPropertyIndex label_prop_idx;
+  LabelPropertyIndex label_prop_idx;
 
   auto label = LabelId::FromUint(1);
   auto prop_a = PropertyId::FromUint(1);
@@ -488,7 +487,7 @@ TEST_F(SnapshotRpcProgressTest, SnapshotRpcTimeout) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedNoVertices) {
-  InMemoryEdgeTypeIndex etype_idx;
+  EdgeTypeIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -501,7 +500,7 @@ TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedNoVertices) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedVerticesEdges) {
-  InMemoryEdgeTypeIndex etype_idx;
+  EdgeTypeIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto vertices = memgraph::utils::SkipListDb<Vertex>();
@@ -524,7 +523,7 @@ TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedVerticesEdges) {
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypePropertyIndexSingleThreadedNoVertices) {
-  InMemoryEdgeTypePropertyIndex etype_idx;
+  EdgeTypePropertyIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto prop = PropertyId::FromUint(1);
@@ -538,7 +537,7 @@ TEST_F(SnapshotRpcProgressTest, TestEdgeTypePropertyIndexSingleThreadedNoVertice
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypePropertyIndexSingleThreadedVerticesEdges) {
-  InMemoryEdgeTypePropertyIndex etype_idx;
+  EdgeTypePropertyIndex etype_idx;
 
   auto etype = EdgeTypeId::FromUint(1);
   auto prop = PropertyId::FromUint(1);

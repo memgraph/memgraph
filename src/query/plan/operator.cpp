@@ -327,7 +327,7 @@ auto ExpressionRange::Evaluate(ExpressionEvaluator &evaluator) const -> storage:
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);
       }
 
-      // InMemoryLabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
+      // LabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
       // bound will be limited to the stretch of the order the other bound is compared over
       return storage::PropertyValueRange::Bounded(lower_bound, upper_bound);
     }
@@ -499,7 +499,7 @@ auto ExpressionRange::ResolveAtPlantime(Parameters const &params, storage::NameI
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);
       }
 
-      // InMemoryLabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
+      // LabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
       // bound will be limited to the stretch of the order the other bound is compared over
       return storage::PropertyValueRange::Bounded(lower_bound, upper_bound);
     }

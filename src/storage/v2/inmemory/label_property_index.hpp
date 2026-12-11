@@ -45,7 +45,23 @@ namespace memgraph::storage {
 class VerticesIterable;
 class VerticesChunkedIterable;
 
-class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
+class LabelPropertyIndex {
+ public:
+  using AbortableInfo = LabelPropertyIndexAbortableInfo;
+  using AbortProcessor = LabelPropertyIndexAbortProcessor;
+  using ActiveIndices = LabelPropertyIndexActiveIndices;
+  using IndexInfo = LabelPropertyIndexInfo;
+
+  /// What dropping an index actually dropped, which differs per order.
+  struct DropResult {
+    bool dropped_asc = false;
+    bool dropped_desc = false;
+
+    explicit operator bool() const { return dropped_asc || dropped_desc; }
+  };
+
+  friend struct LabelPropertyIndexActiveIndices;
+
  public:
   /// Index entry stored in the SkipList. Parameterized on sort direction and
   /// composite arity: Order=IndexOrder::ASC sorts ascending, IndexOrder::DESC
@@ -87,7 +103,7 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
   template <std::size_t N = std::dynamic_extent>
   using DescEntry = BasicEntry<IndexOrder::DESC, N>;
 
-  explicit InMemoryLabelPropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
+  explicit LabelPropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
 
   template <typename EntryT = Entry<>>
   struct IndividualIndex {
@@ -414,111 +430,7 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
     Gid max_gid_;
   };
 
-  struct ActiveIndices : LabelPropertyIndex::ActiveIndices {
-    explicit ActiveIndices(std::shared_ptr<const IndexContainer> index_container = std::make_shared<IndexContainer>())
-        : index_container_{std::move(index_container)} {}
-
-    void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx) override;
-
-    void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_before_update, const Transaction &tx) override;
-
-    void UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value, const PropertyValue &new_value,
-                             Vertex *vertex, const Transaction &tx) override;
-
-    bool IndexExists(LabelId label, std::span<PropertyPath const> properties) const override;
-
-    bool IndexReady(LabelId label, std::span<PropertyPath const> properties) const override;
-
-    auto RelevantLabelPropertiesIndicesInfo(std::span<LabelId const> labels,
-                                            std::span<PropertyPath const> properties) const
-        -> std::vector<LabelPropertiesIndicesInfo> override;
-
-    auto ListIndices(uint64_t start_timestamp) const -> std::vector<LabelPropertyIndexEntry> override {
-      return ListIndicesImpl(start_timestamp, std::nullopt);
-    }
-
-    auto ListIndices(uint64_t start_timestamp, IndexOrder order) const -> std::vector<LabelPropertyIndexEntry> {
-      return ListIndicesImpl(start_timestamp, order);
-    }
-
-    void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp) override;
-
-    auto GetAbortProcessor() const -> AbortProcessor override;
-
-    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties) const -> uint64_t override;
-
-    /// Supplying a specific value into the count estimation function will return
-    /// an estimated count of nodes which have their property's value set to
-    /// `value`. If the `values` specified are all `Null`, then an average number
-    /// equal elements is returned.
-    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                std::span<PropertyValue const> values) const -> uint64_t override;
-
-    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                std::span<PropertyValueRange const> bounds) const -> uint64_t override;
-
-    // Type-erased query entry points. They pick the entry type from the index's
-    // composite arity and sort direction internally and hand back the variant
-    // wrapper the executor consumes, so callers never name a per-arity type.
-    auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
-                  View view, Storage *storage, Transaction *transaction, IndexOrder order) -> VerticesIterable;
-
-    auto ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
-                         std::span<PropertyValueRange const> range,
-                         utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
-                         Transaction *transaction, size_t num_chunks, IndexOrder order) -> VerticesChunkedIterable;
-
-    template <typename EntryT>
-    auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
-                  View view, Storage *storage, Transaction *transaction) -> Iterable<EntryT>;
-
-    template <typename EntryT>
-    auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
-                  utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
-                  Transaction *transaction) -> Iterable<EntryT>;
-
-    template <typename EntryT = Entry<>>
-    ChunkedIterable<EntryT> ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
-                                            std::span<PropertyValueRange const> range,
-                                            utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
-                                            Storage *storage, Transaction *transaction, size_t num_chunks);
-
-   private:
-    auto ListIndicesImpl(uint64_t start_timestamp, std::optional<IndexOrder> order) const
-        -> std::vector<LabelPropertyIndexEntry>;
-
-    // Finds the index for (label, properties) and applies fn to it.
-    // Tries ASC first then DESC — count is the same regardless of order.
-    template <typename Fn>
-    auto WithFoundIndex(LabelId label, std::span<PropertyPath const> properties, Fn &&fn) const
-        -> std::optional<uint64_t> {
-      auto const try_find = [&](auto &indices_map) -> std::optional<uint64_t> {
-        auto it = indices_map.find(label);
-        if (it == indices_map.end()) return std::nullopt;
-        auto it2 = it->second.find(properties);
-        if (it2 == it->second.end()) return std::nullopt;
-        return std::visit([&](auto const &index_ptr) { return fn(*index_ptr); }, it2->second);
-      };
-      if (auto r = try_find(index_container_->asc_indices_)) return r;
-      if (auto r = try_find(index_container_->desc_indices_)) return r;
-      return std::nullopt;
-    }
-
-    // Returns the indices map (asc or desc) based on EntryT.
-    template <typename EntryT>
-    auto const &IndicesMap() const {
-      return index_container_->Indices<EntryT::kOrder>();
-    }
-
-    auto BuildAbortLookup() const -> LabelPropertyIndexAbortLookup;
-
-    std::shared_ptr<IndexContainer const> index_container_;
-    // Built from index_container_, which never changes here, so concurrent aborts share one build.
-    mutable std::once_flag abort_lookup_built_;
-    mutable LabelPropertyIndexAbortLookup abort_lookup_;
-  };
-
-  auto GetActiveIndices() const -> std::shared_ptr<LabelPropertyIndex::ActiveIndices> override;
+  auto GetActiveIndices() const -> std::shared_ptr<LabelPropertyIndex::ActiveIndices>;
 
   /// Sweeps only the indexes whose label or one of whose properties `arming` names, and
   /// answers with how many that was.
@@ -552,7 +464,7 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
 
   void RunGC();
 
-  void DropGraphClearIndices() override;
+  void DropGraphClearIndices();
 
  private:
   void CleanupAllIndices();
@@ -568,6 +480,133 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
       std::make_shared<IndexContainer const>()};
   utils::Synchronized<AllIndicesData, utils::WritePrioritizedRWLock> all_indices_;
   utils::Synchronized<std::map<LabelId, PropertiesIndicesStats>, utils::ReadPrioritizedRWLock> stats_;
+};
+
+/// One transaction's view of these indexes, fixed when it started.
+struct LabelPropertyIndexActiveIndices {
+  using AbortableInfo = LabelPropertyIndexAbortableInfo;
+  using AbortProcessor = LabelPropertyIndexAbortProcessor;
+  using IndexInfo = LabelPropertyIndexInfo;
+  using AllIndicesData = LabelPropertyIndex::AllIndicesData;
+  using AscAllIndicesEntry = LabelPropertyIndex::AscAllIndicesEntry;
+  using AscEntryDetail = LabelPropertyIndex::AscEntryDetail;
+  using AscIndexPtrVariant = LabelPropertyIndex::AscIndexPtrVariant;
+  using AscLabelPropertiesIndices = LabelPropertyIndex::AscLabelPropertiesIndices;
+  using AscPropertiesIndices = LabelPropertyIndex::AscPropertiesIndices;
+  using AscReverseLookup = LabelPropertyIndex::AscReverseLookup;
+  using Compare = LabelPropertyIndex::Compare;
+  using DescAllIndicesEntry = LabelPropertyIndex::DescAllIndicesEntry;
+  using DescEntryDetail = LabelPropertyIndex::DescEntryDetail;
+  using DescIndexPtrVariant = LabelPropertyIndex::DescIndexPtrVariant;
+  using DescLabelPropertiesIndices = LabelPropertyIndex::DescLabelPropertiesIndices;
+  using DescPropertiesIndices = LabelPropertyIndex::DescPropertiesIndices;
+  using DescReverseLookup = LabelPropertyIndex::DescReverseLookup;
+  using IndexContainer = LabelPropertyIndex::IndexContainer;
+  using PropertiesIndicesStats = LabelPropertyIndex::PropertiesIndicesStats;
+
+  explicit LabelPropertyIndexActiveIndices(
+      std::shared_ptr<const IndexContainer> index_container = std::make_shared<IndexContainer>())
+      : index_container_{std::move(index_container)} {}
+
+  void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx);
+
+  void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_before_update, const Transaction &tx);
+
+  void UpdateOnSetProperty(PropertyId property, const PropertyValue &old_value, const PropertyValue &new_value,
+                           Vertex *vertex, const Transaction &tx);
+
+  bool IndexExists(LabelId label, std::span<PropertyPath const> properties) const;
+
+  bool IndexReady(LabelId label, std::span<PropertyPath const> properties) const;
+
+  auto RelevantLabelPropertiesIndicesInfo(std::span<LabelId const> labels,
+                                          std::span<PropertyPath const> properties) const
+      -> std::vector<LabelPropertiesIndicesInfo>;
+
+  auto ListIndices(uint64_t start_timestamp) const -> std::vector<LabelPropertyIndexEntry> {
+    return ListIndicesImpl(start_timestamp, std::nullopt);
+  }
+
+  auto ListIndices(uint64_t start_timestamp, IndexOrder order) const -> std::vector<LabelPropertyIndexEntry> {
+    return ListIndicesImpl(start_timestamp, order);
+  }
+
+  void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp);
+
+  auto GetAbortProcessor() const -> AbortProcessor;
+
+  auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties) const -> uint64_t;
+
+  /// Supplying a specific value into the count estimation function will return
+  /// an estimated count of nodes which have their property's value set to
+  /// `value`. If the `values` specified are all `Null`, then an average number
+  /// equal elements is returned.
+  auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
+                              std::span<PropertyValue const> values) const -> uint64_t;
+
+  auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
+                              std::span<PropertyValueRange const> bounds) const -> uint64_t;
+
+  // Type-erased query entry points. They pick the entry type from the index's
+  // composite arity and sort direction internally and hand back the variant
+  // wrapper the executor consumes, so callers never name a per-arity type.
+  auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
+                View view, Storage *storage, Transaction *transaction, IndexOrder order) -> VerticesIterable;
+
+  auto ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
+                       std::span<PropertyValueRange const> range, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc,
+                       View view, Storage *storage, Transaction *transaction, size_t num_chunks, IndexOrder order)
+      -> VerticesChunkedIterable;
+
+  template <typename EntryT>
+  auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
+                View view, Storage *storage, Transaction *transaction) -> LabelPropertyIndex::Iterable<EntryT>;
+
+  template <typename EntryT>
+  auto Vertices(LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> range,
+                utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
+                Transaction *transaction) -> LabelPropertyIndex::Iterable<EntryT>;
+
+  template <typename EntryT = LabelPropertyIndex::Entry<>>
+  LabelPropertyIndex::ChunkedIterable<EntryT> ChunkedVertices(LabelId label, std::span<PropertyPath const> properties,
+                                                              std::span<PropertyValueRange const> range,
+                                                              utils::SkipListDb<Vertex>::ConstAccessor vertices_acc,
+                                                              View view, Storage *storage, Transaction *transaction,
+                                                              size_t num_chunks);
+
+ private:
+  auto ListIndicesImpl(uint64_t start_timestamp, std::optional<IndexOrder> order) const
+      -> std::vector<LabelPropertyIndexEntry>;
+
+  // Finds the index for (label, properties) and applies fn to it.
+  // Tries ASC first then DESC — count is the same regardless of order.
+  template <typename Fn>
+  auto WithFoundIndex(LabelId label, std::span<PropertyPath const> properties, Fn &&fn) const
+      -> std::optional<uint64_t> {
+    auto const try_find = [&](auto &indices_map) -> std::optional<uint64_t> {
+      auto it = indices_map.find(label);
+      if (it == indices_map.end()) return std::nullopt;
+      auto it2 = it->second.find(properties);
+      if (it2 == it->second.end()) return std::nullopt;
+      return std::visit([&](auto const &index_ptr) { return fn(*index_ptr); }, it2->second);
+    };
+    if (auto r = try_find(index_container_->asc_indices_)) return r;
+    if (auto r = try_find(index_container_->desc_indices_)) return r;
+    return std::nullopt;
+  }
+
+  // Returns the indices map (asc or desc) based on EntryT.
+  template <typename EntryT>
+  auto const &IndicesMap() const {
+    return index_container_->Indices<EntryT::kOrder>();
+  }
+
+  auto BuildAbortLookup() const -> LabelPropertyIndexAbortLookup;
+
+  std::shared_ptr<IndexContainer const> index_container_;
+  // Built from index_container_, which never changes here, so concurrent aborts share one build.
+  mutable std::once_flag abort_lookup_built_;
+  mutable LabelPropertyIndexAbortLookup abort_lookup_;
 };
 
 }  // namespace memgraph::storage

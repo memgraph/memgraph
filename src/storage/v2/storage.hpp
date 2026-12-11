@@ -805,8 +805,6 @@ class Accessor {
 
   virtual bool VertexPropertyIndexReady(PropertyId property) const = 0;
 
-  virtual bool VertexPropertyIndexExists(PropertyId property) const = 0;
-
   bool TextIndexExists(const std::string &index_name) const {
     return transaction_.active_indices_->text_->IndexExists(index_name);
   }
