@@ -11,11 +11,18 @@
 
 #include <gtest/gtest.h>
 
+#include <pthread.h>
 #include <unistd.h>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -37,6 +44,7 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/db_aware_allocator.hpp"
 #include "utils/memory_tracker.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/small_vector.hpp"
 
 namespace {
@@ -1064,6 +1072,84 @@ TEST_F(DbMemoryTrackingTest, GlobalArenaPool_ReusedArenaUsesNewTrackerHooks) {
         << "Reused arena must not keep charging the previous DB tracker";
     deallocate_all(ptrs);
   }
+}
+
+namespace {
+
+std::atomic<bool> background_decay_pass_held{false};
+std::atomic<bool> release_background_decay_pass{false};
+extent_hooks_t *held_arena_base_hooks = nullptr;
+
+// Blocks the first background-thread decay pass that reaches it until released.
+bool HoldBackgroundPurgeLazy(extent_hooks_t * /*hooks*/, void *addr, size_t size, size_t offset, size_t length,
+                             unsigned arena_ind) {
+  std::array<char, 16> thread_name{};
+  pthread_getname_np(pthread_self(), thread_name.data(), thread_name.size());
+  if (std::string_view{thread_name.data()} == "jemalloc_bg_thd" && !background_decay_pass_held.exchange(true)) {
+    while (!release_background_decay_pass) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return held_arena_base_hooks->purge_lazy(held_arena_base_hooks, addr, size, offset, length, arena_ind);
+}
+
+}  // namespace
+
+// ~ArenaPool must credit every dirty page back to the tracker, even when a background decay pass is in progress
+// on the arena, because jemalloc's forced purge skips an arena that another thread is purging.
+TEST_F(DbMemoryTrackingTest, ArenaPool_DestructionPurgesDuringBackgroundDecayPass) {
+  static constexpr std::size_t kAllocCount = 64;
+  static constexpr std::size_t kAllocSize = 1024 * 1024;
+  // Static: on failure, the held pass resumes after the pool is gone and still uses both.
+  static memgraph::utils::MemoryTracker tracker;
+  static memgraph::memory::DbArenaHooks held_hooks{};
+
+  background_decay_pass_held = false;
+  release_background_decay_pass = false;
+
+  bool background_threads_were_enabled = false;
+  bool enable = true;
+  size_t len = sizeof(bool);
+  ASSERT_EQ(je_mallctl("background_thread", &background_threads_were_enabled, &len, &enable, sizeof(enable)), 0);
+  const memgraph::utils::OnScopeExit restore{[&] {
+    release_background_decay_pass = true;
+    je_mallctl("background_thread", nullptr, nullptr, &background_threads_were_enabled, sizeof(bool));
+  }};
+
+  auto pool = std::make_unique<memgraph::memory::ArenaPool>(&tracker);
+  const auto arena_idx = pool->idx();
+  const auto hooks_key = "arena." + std::to_string(arena_idx) + ".extent_hooks";
+  extent_hooks_t *pool_hooks = nullptr;
+  len = sizeof(pool_hooks);
+  ASSERT_EQ(je_mallctl(hooks_key.c_str(), static_cast<void *>(&pool_hooks), &len, nullptr, 0), 0);
+  held_arena_base_hooks = reinterpret_cast<memgraph::memory::DbArenaHooks *>(pool_hooks)->base_hooks;
+  memgraph::memory::InitDbArenaHooks(held_hooks, &tracker, held_arena_base_hooks);
+  held_hooks.hooks.purge_lazy = &HoldBackgroundPurgeLazy;
+  extent_hooks_t *installed = &held_hooks.hooks;
+  ASSERT_EQ(je_mallctl(hooks_key.c_str(), nullptr, nullptr, static_cast<void *>(&installed), sizeof(installed)), 0);
+
+  const auto baseline = tracker.Amount();
+  std::vector<void *> ptrs;
+  for (std::size_t i = 0; i < kAllocCount; ++i) {
+    ptrs.push_back(memgraph::memory::DbAllocateBytes(kAllocSize, arena_idx, alignof(std::max_align_t)));
+    std::memset(ptrs.back(), 0xA5, kAllocSize);
+  }
+  for (auto *ptr : ptrs) memgraph::memory::DbDeallocateBytes(ptr, kAllocSize, alignof(std::max_align_t));
+  ASSERT_GE(tracker.Amount() - baseline, static_cast<int64_t>(kAllocCount * kAllocSize));
+
+  // Allocation ticks advance the decay epoch, which wakes the background thread.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!background_decay_pass_held && std::chrono::steady_clock::now() < deadline) {
+    auto *ptr = memgraph::memory::DbAllocateBytes(kAllocSize, arena_idx, alignof(std::max_align_t));
+    memgraph::memory::DbDeallocateBytes(ptr, kAllocSize, alignof(std::max_align_t));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(background_decay_pass_held) << "No background decay pass reached the arena";
+
+  auto destroyed = std::async(std::launch::async, [&] { pool.reset(); });
+  destroyed.wait_for(std::chrono::milliseconds(500));
+  release_background_decay_pass = true;
+  destroyed.wait();
+
+  EXPECT_LT(tracker.Amount() - baseline, static_cast<int64_t>(kAllocSize));
 }
 
 // ---------------------------------------------------------------------------

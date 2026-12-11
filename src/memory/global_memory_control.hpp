@@ -11,13 +11,33 @@
 
 #pragma once
 
+#include <mutex>
+
 namespace memgraph::memory {
 
-// Purges every arena's dirty and muzzy pages. Stops jemalloc's background threads first, so none is
-// mid-decay on an arena when it is purged, and restarts them afterwards; if they cannot be stopped it
-// logs a warning and purges anyway, and if they cannot be restarted they stay off, leaving decay to
-// application threads. Calls are serialised with each other but not with a purge of a
-// single arena, and an arena that such a purge is still working on is skipped.
+// Stops jemalloc's background threads for its lifetime and restarts them on destruction if they were running.
+// A forced purge skips an arena that a background thread is decaying, and that thread purges only down to the
+// decay limit, so purging during its pass leaves pages behind. Stopping the threads joins them, so none is
+// mid-pass while the holder purges. If they cannot be stopped it logs a warning; if they cannot be restarted
+// they stay off, leaving decay to application threads. Holders are serialised, so one cannot restart the
+// threads while another is still purging; a thread must not create a second one while it holds the first.
+// Each pause joins and recreates the threads, which suits a purge on a user's request or a database
+// teardown, not one run periodically.
+class BackgroundThreadsPause {
+ public:
+  BackgroundThreadsPause();
+  ~BackgroundThreadsPause();
+  BackgroundThreadsPause(const BackgroundThreadsPause &) = delete;
+  BackgroundThreadsPause &operator=(const BackgroundThreadsPause &) = delete;
+  BackgroundThreadsPause(BackgroundThreadsPause &&) = delete;
+  BackgroundThreadsPause &operator=(BackgroundThreadsPause &&) = delete;
+
+ private:
+  std::unique_lock<std::mutex> lock_;
+  bool was_enabled_{false};
+};
+
+// Purges every arena's dirty and muzzy pages under a BackgroundThreadsPause.
 void PurgeUnusedMemory();
 // Forces jemalloc to perform lazy per-thread state setup (TSD/tcache) while
 // OutOfMemoryExceptionBlocker is active.
