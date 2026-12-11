@@ -3477,3 +3477,23 @@ TEST(StorageV2PropertySet, AnEdgeAnswersPropertiesAskedForInAnyOrder) {
   EXPECT_EQ(ValueOf(ordered, values, zebra).ValueInt(), 1);
   EXPECT_EQ(ValueOf(ordered, values, apple).ValueInt(), 2);
 }
+
+#ifdef MG_ENTERPRISE
+// The branched hint shares the delta pointer word with the deleted / non-sequential-deltas bits.
+TEST(StorageV2BranchedHint, VertexBitIsIndependentOfOtherFlagsAndDelta) {
+  memgraph::storage::Vertex vertex{memgraph::storage::Gid::FromUint(0), nullptr};
+  vertex.SetDeleted(true);
+  vertex.set_has_uncommitted_non_sequential_deltas(true);
+  EXPECT_FALSE(vertex.branched());
+
+  vertex.SetBranched();
+  EXPECT_TRUE(vertex.branched());
+  EXPECT_TRUE(vertex.deleted());
+  EXPECT_TRUE(vertex.has_uncommitted_non_sequential_deltas());
+  EXPECT_EQ(vertex.delta(), nullptr);
+
+  vertex.SetDeleted(false);
+  vertex.set_has_uncommitted_non_sequential_deltas(false);
+  EXPECT_TRUE(vertex.branched());
+}
+#endif  // MG_ENTERPRISE
