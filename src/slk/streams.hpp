@@ -138,6 +138,12 @@ class Reader {
   /// Function that should be called after all `slk::Load` operations are done.
   void Finalize();
 
+  /// Upper bound on the payload bytes this reader can still yield. Segment headers and
+  /// the footer are counted in, so the bound is loose, but it is never an underestimate.
+  /// A decoder sizing a container from a length it just read off the stream must reject
+  /// anything above this, otherwise the peer sending the length picks the allocation size.
+  size_t RemainingBytes() const { return size_ - pos_; }
+
   size_t GetPos() const;
 
   const uint8_t *GetData() const { return data_; }

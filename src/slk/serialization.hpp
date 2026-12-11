@@ -183,6 +183,39 @@ inline void Load(double *obj, Reader *reader) {
 
 // Implementation of serialization of complex types.
 
+/// Rejects a length read off the stream that the rest of the stream could not possibly
+/// satisfy. Every element costs at least one byte however it is encoded, so the bytes
+/// left are an upper bound on the elements left, whatever the element type.
+///
+/// This has to run before the container is sized. A container sized first and validated
+/// afterwards lets the peer that sent the length choose how much memory the server
+/// commits, which a few bytes on the wire should never be able to do.
+inline void CheckLengthFitsStream(uint64_t const length, Reader *reader) {
+  auto const remaining = reader->RemainingBytes();
+  if (length > remaining) {
+    throw SlkReaderException("Length {} in the SLK stream exceeds the {} bytes remaining in it!", length, remaining);
+  }
+}
+
+/// How many elements to reserve for a declared count of `length`.
+///
+/// `CheckLengthFitsStream` bounds the count by the bytes left, which is exact only when
+/// an element is a byte. For anything wider, reserving the full count would still commit
+/// `length * sizeof(T)` on a count the stream cannot back, so the reservation is capped
+/// at the element count those bytes could actually encode. The memory committed up front
+/// then stays proportional to the data received, and a well-formed message reserves its
+/// true length and allocates once.
+///
+/// The divisor has to bound the encoded size rather than the in-memory size, or a
+/// legitimate reservation shrinks: a primitive costs its own width, while a string or a
+/// container writes an eight-byte length before any content, so even an empty one costs
+/// that much. The smaller of the two is a lower bound for either.
+template <typename T>
+inline uint64_t ReserveCountFor(uint64_t const length, Reader *reader) {
+  constexpr auto kMinEncodedSize = std::min(sizeof(T), sizeof(uint64_t));
+  return std::min<uint64_t>(length, reader->RemainingBytes() / kMinEncodedSize);
+}
+
 inline void Save(const std::string &obj, Builder *builder) {
   uint64_t size = obj.size();
   Save(size, builder);
@@ -204,6 +237,7 @@ inline void Save(const std::string_view obj, Builder *builder) {
 inline void Load(std::string *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
+  CheckLengthFitsStream(size, reader);
   *obj = std::string(size, '\0');
   reader->Load(reinterpret_cast<uint8_t *>(obj->data()), size);
 }
@@ -221,9 +255,23 @@ template <typename T>
 inline void Load(std::vector<T> *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
-  obj->resize(size);
-  for (uint64_t i = 0; i < size; ++i) {
-    Load(&(*obj)[i], reader);
+  CheckLengthFitsStream(size, reader);
+  obj->clear();
+  // Sized in steps, each bounded by the bytes still unread, so the memory committed
+  // ahead of the data stays proportional to what has arrived. A well-formed message
+  // takes one step, which is why the elements are still loaded in place.
+  for (uint64_t done = 0; done < size;) {
+    auto const more = ReserveCountFor<T>(size - done, reader);
+    if (more == 0) {
+      throw SlkReaderException("The SLK stream ends before the {} elements it declares!", size);
+    }
+    // Reserved before resizing, because resizing past the capacity grows it by a factor
+    // and would commit more than the bytes so far justify.
+    obj->reserve(done + more);
+    obj->resize(done + more);
+    for (; done < obj->size(); ++done) {
+      Load(&(*obj)[done], reader);
+    }
   }
 }
 
@@ -240,9 +288,20 @@ template <typename T>
 inline void Load(utils::small_vector<T> *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
-  obj->resize(size);
-  for (uint64_t i = 0; i < size; ++i) {
-    Load(&(*obj)[i], reader);
+  CheckLengthFitsStream(size, reader);
+  obj->clear();
+  for (uint64_t done = 0; done < size;) {
+    auto const more = ReserveCountFor<T>(size - done, reader);
+    if (more == 0) {
+      throw SlkReaderException("The SLK stream ends before the {} elements it declares!", size);
+    }
+    // Reserved before resizing, because resizing past the capacity grows it by a factor
+    // and would commit more than the bytes so far justify.
+    obj->reserve(done + more);
+    obj->resize(done + more);
+    for (; done < obj->size(); ++done) {
+      Load(&(*obj)[done], reader);
+    }
   }
 }
 
@@ -259,7 +318,8 @@ template <typename T>
 inline void Load(std::unordered_set<T> *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
-  obj->reserve(size);
+  CheckLengthFitsStream(size, reader);
+  obj->reserve(ReserveCountFor<T>(size, reader));
   for (uint64_t i = 0; i < size; ++i) {
     T item;
     Load(&item, reader);
@@ -280,6 +340,11 @@ template <typename T, size_t N>
 inline void Load(std::array<T, N> *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
+  // The destination has room for exactly N, so the count has to be N. Looping to the
+  // count the stream asked for would write past the end of the array.
+  if (size != N) {
+    throw SlkReaderException("Element count {} in the SLK stream does not match the array size {}!", size, N);
+  }
   for (uint64_t i = 0; i < size; ++i) {
     Load(&(*obj)[i], reader);
   }
@@ -358,7 +423,8 @@ template <typename K, typename V, typename C, typename A>
 inline void Load(boost::container::flat_map<K, V, C, A> *obj, Reader *reader) {
   uint64_t size = 0;
   Load(&size, reader);
-  obj->reserve(size);  // optimisation for flat_map
+  CheckLengthFitsStream(size, reader);
+  obj->reserve(ReserveCountFor<std::pair<K, V>>(size, reader));  // optimisation for flat_map
   for (uint64_t i = 0; i < size; ++i) {
     K key;
     V value;
