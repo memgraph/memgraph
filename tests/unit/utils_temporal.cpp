@@ -9,7 +9,9 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <format>
 #include <iostream>
 #include <limits>
@@ -1089,6 +1091,64 @@ TEST(TemporalTest, DateAddition) {
                memgraph::utils::BasicException);
   ASSERT_THROW(unix_epoch + memgraph::utils::Duration(std::numeric_limits<int64_t>::min()),
                memgraph::utils::BasicException);
+}
+
+TEST(TemporalTest, DateArithmeticIgnoresSubDayDurations) {
+  using memgraph::utils::Date;
+  using memgraph::utils::Duration;
+
+  const std::array dates{Date({1969, 12, 30}),
+                         Date({1969, 12, 31}),
+                         Date({1970, 1, 1}),
+                         Date({1970, 1, 2}),
+                         Date({2024, 2, 29}),
+                         Date({0, 1, 1}),
+                         Date({9999, 12, 31})};
+  constexpr int64_t microseconds_per_day = 86'400'000'000;
+  for (const auto &date : dates) {
+    for (const auto microseconds : {int64_t{1}, int64_t{43'200'000'000}, microseconds_per_day - 1}) {
+      for (const auto sign : {-1, 1}) {
+        const auto duration = Duration(sign * microseconds);
+        SCOPED_TRACE(date.ToString() + " / " + duration.ToString());
+        EXPECT_EQ(date + duration, date);
+        EXPECT_EQ(duration + date, date);
+        EXPECT_EQ(date - duration, date);
+      }
+    }
+  }
+}
+
+TEST(TemporalTest, DateArithmeticUsesOnlyWholeDays) {
+  using memgraph::utils::Date;
+  using memgraph::utils::Duration;
+
+  struct TestCase {
+    Date date;
+    Date previous;
+    Date next;
+  };
+
+  const std::array cases{TestCase{Date({1969, 12, 30}), Date({1969, 12, 29}), Date({1969, 12, 31})},
+                         TestCase{Date({1969, 12, 31}), Date({1969, 12, 30}), Date({1970, 1, 1})},
+                         TestCase{Date({1970, 1, 1}), Date({1969, 12, 31}), Date({1970, 1, 2})},
+                         TestCase{Date({1970, 1, 2}), Date({1970, 1, 1}), Date({1970, 1, 3})},
+                         TestCase{Date({2024, 2, 29}), Date({2024, 2, 28}), Date({2024, 3, 1})}};
+  constexpr int64_t microseconds_per_day = 86'400'000'000;
+  for (const auto &[date, previous, next] : cases) {
+    for (const auto microseconds : {microseconds_per_day,
+                                    microseconds_per_day + 1,
+                                    microseconds_per_day + microseconds_per_day / 2,
+                                    2 * microseconds_per_day - 1}) {
+      const auto duration = Duration(microseconds);
+      SCOPED_TRACE(date.ToString() + " / " + duration.ToString());
+      EXPECT_EQ(date + duration, next);
+      EXPECT_EQ(duration + date, next);
+      EXPECT_EQ(date + (-duration), previous);
+      EXPECT_EQ((-duration) + date, previous);
+      EXPECT_EQ(date - duration, previous);
+      EXPECT_EQ(date - (-duration), next);
+    }
+  }
 }
 
 TEST(TemporalTest, DateSubstraction) {

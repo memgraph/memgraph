@@ -161,7 +161,9 @@ struct Date {
   friend Date operator+(const Date &date, const Duration &dur) {
     namespace chrono = std::chrono;
     const auto date_as_duration = Duration(date.MicrosecondsSinceEpoch());
-    const auto result = date_as_duration + dur;
+    // A date has no time-of-day, so discard the duration's sub-day part before adding it.
+    const auto whole_days = chrono::duration_cast<chrono::microseconds>(chrono::days(dur.Days()));
+    const auto result = date_as_duration + Duration(whole_days.count());
     const auto ymd = chrono::year_month_day(chrono::sys_days(chrono::days(result.Days())));
     return Date({static_cast<int>(ymd.year()), static_cast<unsigned>(ymd.month()), static_cast<unsigned>(ymd.day())});
   }
