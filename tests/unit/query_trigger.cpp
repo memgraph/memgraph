@@ -1935,3 +1935,82 @@ TEST(TriggerDefiner, EachExecutionGetsOwnCreatorCopy) {
   EXPECT_NE(seen[1], trigger.Creator().get());
 }
 #endif
+
+// A trigger keeps one plan for every later transaction, whatever its isolation level, so its plan must not seek a
+// property index beside a label disjunction: under READ COMMITTED a concurrent commit can move a key past that seek.
+TEST(TriggerPlan, BodyBesideALabelDisjunctionKeepsTheLabelScan) {
+  const auto data_directory = std::filesystem::temp_directory_path() / "MG_test_unit_query_trigger_label_disjunction";
+  std::filesystem::remove_all(data_directory);
+  const memgraph::utils::OnScopeExit cleanup{[&] { std::filesystem::remove_all(data_directory); }};
+  memgraph::storage::Config config;
+  config.durability.storage_directory = data_directory;
+  config.disk.main_storage_directory = data_directory / "disk";
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
+  auto db_acc_opt = db_gk.access();
+  ASSERT_TRUE(db_acc_opt);
+  memgraph::dbms::DatabaseAccess db_acc = std::move(db_acc_opt.value());
+
+  auto *storage = db_acc->storage();
+  {
+    auto unique_acc = db_acc->UniqueAccess();
+    for (auto const *name : {"A", "B", "C"}) {
+      ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel(name)).has_value());
+    }
+    ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel("C"), {storage->NameToProperty("p")}).has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  // Ten :C vertices with p and one without, so the seek (10) beats the :C scan (11) on its count alone.
+  {
+    auto acc = db_acc->Access();
+    for (int64_t i = 1; i <= 10; ++i) {
+      auto vertex = acc->CreateVertex();
+      ASSERT_TRUE(vertex.AddLabel(storage->NameToLabel("C")).has_value());
+      ASSERT_TRUE(vertex.SetProperty(storage->NameToProperty("p"), memgraph::storage::PropertyValue(i)).has_value());
+    }
+    auto bare = acc->CreateVertex();
+    ASSERT_TRUE(bare.AddLabel(storage->NameToLabel("C")).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  // The trigger is planned here, in a SNAPSHOT ISOLATION transaction, where a query would seek `:C(p)`.
+  const auto accessor = db_acc->Access();
+  memgraph::query::DbAccessor dba{accessor.get()};
+  ASSERT_TRUE(dba.IsSnapshotStable());
+  memgraph::query::AstCache ast_cache{10};
+  memgraph::query::AllowEverythingAuthChecker auth_checker;
+  const memgraph::query::Trigger trigger{"label_disjunction",
+                                         "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n",
+                                         {},
+                                         memgraph::query::TriggerEventType::VERTEX_CREATE,
+                                         &ast_cache,
+                                         &dba,
+                                         memgraph::query::InterpreterConfig::Query{},
+                                         auth_checker.GenQueryUser(std::nullopt, {}),
+                                         memgraph::dbms::kDefaultDB,
+                                         memgraph::query::TriggerPrivilegeContext::DEFINER,
+                                         nullptr};
+
+  memgraph::query::TriggerContextCollector collector{{memgraph::query::TriggerEventType::VERTEX_CREATE}};
+  collector.RegisterCreatedObject(dba.InsertVertex());
+  dba.AdvanceCommand();
+  const auto context = std::move(collector).TransformToTriggerContext();
+
+  auto *handles = db_acc->metric_handles();
+  auto const seeks_before = handles->scan_all_by_label_properties_operator.Value();
+  auto const label_scans_before = handles->scan_all_by_label_operator.Value();
+  std::atomic<bool> is_shutting_down{false};
+  std::atomic<memgraph::query::TransactionStatus> transaction_status{memgraph::query::TransactionStatus::ACTIVE};
+  trigger.Execute(&dba,
+                  db_acc,
+                  memgraph::utils::NewDeleteResource(),
+                  0.0,
+                  &is_shutting_down,
+                  &transaction_status,
+                  context,
+                  true,
+                  nullptr,
+                  nullptr);
+
+  EXPECT_EQ(handles->scan_all_by_label_properties_operator.Value(), seeks_before);
+  EXPECT_EQ(handles->scan_all_by_label_operator.Value(), label_scans_before + 1);
+}

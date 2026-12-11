@@ -1285,8 +1285,14 @@ class FakeDbAccessor {
     // Return a small non-zero default for cost estimation heuristics
     // This prevents ShouldUseSTShortestPath from returning false early
     // A value of 1 allows the heuristics to work while being minimal
-    return 1;
+    return vertices_count_;
   }
+
+  void SetVerticesCount(int64_t count) { vertices_count_ = count; }
+
+  bool IsSnapshotStable() const { return snapshot_stable_; }
+
+  void SetSnapshotStable(bool snapshot_stable) { snapshot_stable_ = snapshot_stable; }
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * {
     // Stub implementation - returns nullptr
@@ -1309,6 +1315,8 @@ class FakeDbAccessor {
       edge_type_property_index_;
   std::unordered_map<memgraph::storage::PropertyId, int64_t> edge_property_index_;
   std::unordered_map<memgraph::storage::PropertyId, int64_t> vertex_property_index_;
+  bool snapshot_stable_{true};
+  int64_t vertices_count_{1};
 };
 
 /// Every operator type in the plan, through every branch, fold and subquery.

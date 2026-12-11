@@ -982,6 +982,59 @@ TYPED_TEST(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
   EXPECT_THAT(chain, testing::Not(testing::Contains("AggregateParallel")));
 }
 
+// A parallel IN seek builds index chunks and hands them to every worker once per list element: beside a label
+// disjunction a parallel query keeps the label scan.
+TYPED_TEST(TestPlanner, LabelDisjunctionInListKeepsTheLabelScan) {
+  LicenseWrapper license_wrapper;
+  FakeDbAccessor dba;
+  dba.Label("Label1");
+  dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, 1000);
+  // Smaller than the label scan, so only parallel execution keeps the label scan.
+  dba.SetIndexCount(label3_id, property.second, 10);
+  // USING PARALLEL EXECUTION MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop IN $0 RETURN n
+  auto *query = PARALLEL_QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                   WHERE(AND(OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
+                                LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")})),
+                             IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), PARAMETER_LOOKUP(0)))),
+                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto const chain = MainChain(&planner.plan());
+  EXPECT_THAT(chain, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
+  EXPECT_THAT(chain,
+              testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
+}
+
+// A CALL branch gets its own rewriter, which must still know the query runs in parallel.
+TYPED_TEST(TestPlanner, LabelDisjunctionInListInACallBranchKeepsTheLabelScan) {
+  LicenseWrapper license_wrapper;
+  FakeDbAccessor dba;
+  dba.Label("Label1");
+  dba.Label("Label2");
+  auto label3_id = dba.Label("Label3");
+  auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(label3_id, 1000);
+  dba.SetIndexCount(label3_id, property.second, 10);
+  // USING PARALLEL EXECUTION MATCH (m) CALL { MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n.prop IN $0
+  // RETURN n } RETURN m, n
+  auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
+                                WHERE(AND(OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
+                                             LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")})),
+                                          IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), PARAMETER_LOOKUP(0)))),
+                                RETURN("n"));
+  auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto const names = OpNames(&planner.plan());
+  EXPECT_THAT(names, testing::Not(testing::Contains(testing::HasSubstr("ByLabelProperties"))));
+  EXPECT_THAT(names,
+              testing::Contains(testing::AnyOf(testing::Eq("ScanAllByLabel"), testing::Eq("ScanParallelByLabel"))));
+}
+
 // A Conditional on the main chain itself, below an Aggregate: Produce <- Aggregate <- Conditional <- ScanAll. The
 // planner never builds this shape (a Conditional is always an Apply's subquery), but it is the only way to reach the
 // main-chain conflict walk through a branch or a fold.
