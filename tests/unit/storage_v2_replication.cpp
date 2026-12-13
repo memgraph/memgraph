@@ -933,6 +933,52 @@ TEST_F(ReplicationTest, BasicAsynchronousReplicationTest) {
   }));
 }
 
+TEST_F(ReplicationTest, ReplicaWithAutoIndexCreationKeepsReplicating) {
+  main_conf.salient.items.enable_label_index_auto_creation = true;
+  repl_conf.salient.items.enable_label_index_auto_creation = true;
+  MinMemgraph main(main_conf);
+  MinMemgraph replica(repl_conf);
+
+  replica.repl_handler.TrySetReplicationRoleReplica(
+      ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])});
+  ASSERT_TRUE(main.repl_handler
+                  .TryRegisterReplica(ReplicationClientConfig{
+                      .name = replicas[0],
+                      .mode = ReplicationMode::SYNC,
+                      .repl_server_endpoint = Endpoint(local_host, ports[0]),
+                  })
+                  .has_value());
+
+  auto const label = main.db.storage()->NameToLabel("Auto");
+  std::vector<Gid> created_vertices;
+  auto const create_vertex = [&] {
+    const memgraph::memory::DbArenaScope arena_scope{&main.db.Arena()};
+    auto acc = main.db.Access(memgraph::storage::WRITE);
+    auto v = acc->CreateVertex();
+    created_vertices.push_back(v.Gid());
+    ASSERT_TRUE(v.AddLabel(label).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(MakeCommitArgs(main.db_acc)).has_value());
+  };
+  auto const label_indices = [](MinMemgraph &instance) {
+    return instance.db.Access(memgraph::storage::WRITE)->ListAllIndices().label;
+  };
+
+  // MAIN builds the label index in the background and replicates it
+  create_vertex();
+  ASSERT_TRUE(WaitUntil([&] { return label_indices(main).size() == 1; }));
+  ASSERT_TRUE(WaitUntil([&] { return label_indices(replica).size() == 1; }));
+
+  // the replica still applies later commits
+  create_vertex();
+  ASSERT_TRUE(WaitUntil([&] { return main.db.storage()->GetReplicaState(replicas[0]) == ReplicaState::READY; }));
+  const memgraph::memory::DbArenaScope arena_scope{&replica.db.Arena()};
+  auto acc = replica.db.Access(memgraph::storage::WRITE);
+  for (auto const gid : created_vertices) {
+    EXPECT_TRUE(acc->FindVertex(gid, View::OLD).has_value());
+  }
+  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
 TEST_F(ReplicationTest, AsyncRecoveryIntervalSpacesRounds) {
   auto const saved_interval = FLAGS_replication_async_recovery_interval_sec;
   memgraph::utils::OnScopeExit const restore_interval{
