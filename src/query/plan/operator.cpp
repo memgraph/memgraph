@@ -8111,8 +8111,9 @@ class AggregateCursor : public Cursor {
   ///
   /// Answers whether the value still has to reach the aggregation itself. A COUNT never needs it
   /// to, its result being read from the counts, so a COUNT may ignore the answer.
-  static bool TakeRowIn(CompactAggregationValue *agg_value, size_t pos, bool distinct, TypedValue const &value) {
-    if (value.IsNull()) return false;
+  static bool TakeRowIn(CompactAggregationValue *agg_value, size_t pos, bool distinct,
+                        TypedValue const &value, bool skip_nulls = true) {
+    if (skip_nulls && value.IsNull()) return false;
     if (distinct && !agg_value->unique_values_[pos].insert(value).second) return false;
     agg_value->counts_[pos] += 1;
     return true;
@@ -8146,7 +8147,9 @@ class AggregateCursor : public Cursor {
       }
 
       TypedValue input_value = input_expr_ptr->Accept(*evaluator);
-      if (!TakeRowIn(agg_value, pos, agg_elem.distinct, input_value)) continue;
+      bool skip_nulls = (agg_elem.op == Aggregation::Op::COLLECT_LIST ||
+                         agg_elem.op == Aggregation::Op::COLLECT_MAP);
+      if (!TakeRowIn(agg_value, pos, agg_elem.distinct, input_value, skip_nulls)) continue;
 
       const auto &agg_op = agg_elem.op;
       if (agg_value->counts_[pos] == 1) {
