@@ -102,6 +102,8 @@ std::optional<SingleTxnDeltasProcessingResult> InMemoryStorage::ApplyWalTransact
 
       commit_timestamp = local_commit_timestamp;
       commit_accessor.reset(static_cast<ReplicationAccessor *>(acc.release()));
+      // MAIN replicates the indexes it creates automatically, so the replica must not create its own
+      commit_accessor->GetTransaction().async_index_helper_ = {};
 
     } else if (commit_timestamp != local_commit_timestamp) {
       throw utils::BasicException("Received more than one transaction!");
