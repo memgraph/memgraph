@@ -611,7 +611,11 @@ TEST_F(CreateSnapshotTest, ShowSnapshotsDoesNotWaitForARunningSnapshot) {
     const memgraph::memory::DbArenaScope thread_arena_scope{&db.Arena()};
     (void)mem_storage->CreateSnapshot(true);
   }};
-  while (!mem_storage->TryGetSnapshotProgress()) std::this_thread::yield();
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+  while (!mem_storage->TryGetSnapshotProgress()) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "CreateSnapshot never started";
+    std::this_thread::yield();
+  }
 
   auto show_snapshots = std::async(std::launch::async, [&] { return mem_storage->ShowSnapshots(); });
   auto show_next_snapshot = std::async(std::launch::async, [&] { return mem_storage->ShowNextSnapshot(); });
