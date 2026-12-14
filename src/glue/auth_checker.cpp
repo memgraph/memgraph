@@ -279,6 +279,16 @@ bool FineGrainedAuthChecker::Has(std::span<memgraph::storage::LabelId const> lab
 bool FineGrainedAuthChecker::Has(std::span<std::string const> label_names,
                                  memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const {
   if (HasUnrestrictedAccessToVertices()) return true;
+  // Almost every write names each label once, and that list is already the set the decision wants.
+  auto const repeats = [&] {
+    for (auto it = label_names.begin(); it != label_names.end(); ++it) {
+      if (std::ranges::find(label_names.begin(), it, *it) != it) return true;
+    }
+    return false;
+  };
+  if (!repeats()) {
+    return IsAuthorizedLabelNames(GetCachedLabelPermissions(), label_names, fine_grained_privilege);
+  }
   return IsAuthorizedLabelNames(GetCachedLabelPermissions(), NamesOnce(label_names), fine_grained_privilege);
 }
 

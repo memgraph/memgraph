@@ -695,13 +695,30 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
                                                     std::string_view refusal) {
 #ifdef MG_ENTERPRISE
   if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
-    auto const names = EvaluateLabelNames(labels, node_subject, evaluator, context.db_accessor);
+    // A label the query spelled out is already interned, so it keeps its id and only lends its name to the
+    // decision. A label an expression names has no id yet, and gets one only once the decision allows it.
+    std::vector<std::string> names;
+    std::vector<storage::LabelId> ids;
+    names.reserve(labels.size());
+    ids.reserve(labels.size());
+    ForEachRowLabel(
+        labels,
+        node_subject,
+        evaluator,
+        [&](storage::LabelId id) {
+          ids.emplace_back(id);
+          names.emplace_back(context.db_accessor->LabelToName(id));
+        },
+        [&](std::string_view name) {
+          ids.emplace_back(storage::kInvalidLabelId);
+          names.emplace_back(name);
+        });
     if (!context.auth_checker->Has(std::span<std::string const>{names}, privilege)) {
       throw QueryRuntimeException(refusal);
     }
-    std::vector<storage::LabelId> ids;
-    ids.reserve(names.size());
-    for (const auto &name : names) ids.emplace_back(context.db_accessor->NameToLabel(name));
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (ids[i] == storage::kInvalidLabelId) ids[i] = context.db_accessor->NameToLabel(names[i]);
+    }
     return ids;
   }
 #endif
