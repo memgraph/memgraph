@@ -677,12 +677,7 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag,
       config_(static_cast<InMemoryStorage *>(storage_)->config_.salient.items) {}
 
 void InMemoryStorage::ForkPin::Release() {
-  if (auto *storage = std::exchange(storage_, nullptr)) {
-    storage->ReleaseForkPin(fork_ts_);
-    // Reached from noexcept destructors; a commit-log block allocation failure must not leave the id unfinished.
-    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
-    storage->commit_log_->MarkFinished(reader_id_);
-  }
+  if (auto *storage = std::exchange(storage_, nullptr)) storage->ReleaseForkPin(fork_ts_);
 }
 #endif
 
@@ -3256,29 +3251,25 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
                           last_durable_ts,
                           last_durable_num_committed_txns,
                           metric_handles_.unreleased_delta_objects};
-  // commit_lock_narrowing stays false: fork_ts is a clean cut (RegisterForkPin: every commit below it was published,
-  // every in-flight one minted >= it), so plain `ts < start_timestamp` visibility is exact.
+  // commit_lock_narrowing stays false: RegisterForkPin minted fork_ts under commit_mutex_, so every commit below it is
+  // published and every later one is minted above it; plain `ts < start_timestamp` visibility is exact.
   transaction.is_historical_ = true;
   return transaction;
 }
 
 std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
 InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
-  uint64_t reader_id = 0;
   {
-    // Check, self-pin and mint in one critical section: a concurrent DROP BRANCH must not unpin fork_ts in between.
-    auto engine_guard = std::scoped_lock{engine_lock_};
+    // Check and self-pin in one critical section: a concurrent DROP BRANCH must not finish fork_ts in between.
     auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
     if (!version_fork_pins_.contains(fork_ts)) {
       return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
     }
-    // Self-pin: a second reference to fork_ts so a concurrent DROP BRANCH cannot let GC unlink history this reader
-    // needs. Inserted before minting so an allocation failure leaks no id.
+    // Self-pin: another reference to fork_ts, which then stays unfinished (GC horizon) while this reader lives.
     version_fork_pins_.insert(fork_ts);
-    reader_id = timestamp_++;
   }
-  // The handle finishes the id and releases the self-pin if accessor construction throws; nothing here can throw.
-  ForkPin pin{this, fork_ts, reader_id};
+  // The handle releases the self-pin if accessor construction throws; nothing here can throw.
+  ForkPin pin{this, fork_ts};
   auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
   std::unique_ptr<Storage::Accessor> accessor{new InMemoryAccessor{
       Storage::Accessor::historical_access, std::move(build_transaction), std::move(pin), timeout}};

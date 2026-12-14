@@ -125,12 +125,11 @@ class VersioningHistoricalAccessTest : public StorageV2GcMetricsTest {
     return ReadProp(**historical, gid, prop);
   }
 
-  void ExpectTransientReadsKeepOpenReaderHistory(bool narrowing);
+  void ExpectTransientReadsKeepForkTsUnfinished();
   void ExpectCommitAfterForkInvisibleToHistoricalReads();
 };
 
-// Same fixture with commit-lock narrowing, where the fork bound is the published watermark + 1 and can equal the start
-// timestamp of a transaction that began before the fork.
+// Same fixture with commit-lock narrowing, where RegisterForkPin also waits for in-flight commits to publish.
 class VersioningHistoricalAccessNarrowingTest : public VersioningHistoricalAccessTest {
  protected:
   void SetUp() override {
@@ -222,24 +221,11 @@ TEST_F(VersioningHistoricalAccessTest, NewerPinHistorySurvivesOlderPinRelease) {
   Mem()->ReleaseForkPin(pin_b);
 }
 
-// Transient historical readers must not mark fork_ts finished in the commit log. Without narrowing the fork consumes
-// its own timestamp (no real transaction can share it); with narrowing the bound is the watermark + 1, so a reader
-// that began before the fork shares it and would lose its deltas to GC if a historical reader finalized it.
-void VersioningHistoricalAccessTest::ExpectTransientReadsKeepOpenReaderHistory(bool narrowing) {
+// Transient historical readers each release only their own reference: while the branch still pins fork_ts it stays
+// unfinished, so GC keeps the post-fork history.
+void VersioningHistoricalAccessTest::ExpectTransientReadsKeepForkTsUnfinished() {
   const auto gid = CommitNewVertex(*storage, storage->NameToProperty("p"), 1);
-
-  decltype(storage->Access(ms::READ)) real_reader;
-  uint64_t fork_ts = 0;
-  if (narrowing) {
-    real_reader = storage->Access(ms::READ);
-    fork_ts = Mem()->RegisterForkPin();
-    ASSERT_EQ(real_reader->GetStartTimestamp(), fork_ts)
-        << "test precondition: the earlier reader must start exactly at fork_ts";
-  } else {
-    fork_ts = Mem()->RegisterForkPin();
-    real_reader = storage->Access(ms::READ);
-    ASSERT_LT(fork_ts, real_reader->GetStartTimestamp()) << "the fork must consume its own timestamp";
-  }
+  const uint64_t fork_ts = Mem()->RegisterForkPin();
 
   for (int i = 0; i < 5; ++i) {
     auto historical = Mem()->HistoricalAccess(fork_ts);
@@ -247,33 +233,33 @@ void VersioningHistoricalAccessTest::ExpectTransientReadsKeepOpenReaderHistory(b
     ASSERT_TRUE((*historical)->FindVertex(gid, ms::View::OLD).has_value());
   }
 
-  // Post-fork commits real_reader must undo through; it is older than them, so no fast-discard shortcut.
   CommitLabels(*storage, gid, 5);
-  ASSERT_GT(Unreleased(), 0);
-
-  // From here only commit_log_ state gates retention.
-  Mem()->ReleaseForkPin(fork_ts);
   Gc(*storage);
-  EXPECT_GT(Unreleased(), 0) << "real_reader (still open) needs this history regardless of the fork pin; the "
-                                "transient historical reads must not have finalized it";
-  ExpectNoLabels(*real_reader, gid, 5);
+  EXPECT_GT(Unreleased(), 0) << "transient historical reads finished fork_ts while the branch still pins it";
+  {
+    auto historical = Mem()->HistoricalAccess(fork_ts);
+    ASSERT_TRUE(historical.has_value());
+    ExpectNoLabels(**historical, gid, 5);
+  }
 
-  real_reader.reset();
+  Mem()->ReleaseForkPin(fork_ts);
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
 }
 
 TEST_F(VersioningHistoricalAccessTest, TransientReadsDoNotReleaseSharedForkTimestamp) {
-  ExpectTransientReadsKeepOpenReaderHistory(false);
+  ExpectTransientReadsKeepForkTsUnfinished();
 }
 
 TEST_F(VersioningHistoricalAccessNarrowingTest, TransientReadsDoNotReleaseSharedForkTimestamp) {
-  ExpectTransientReadsKeepOpenReaderHistory(true);
+  ExpectTransientReadsKeepForkTsUnfinished();
 }
 
-// Dropping the branch (ReleaseForkPin) while a historical reader is open must not let GC reclaim its history.
+// Dropping the branch (ReleaseForkPin) while a historical reader is open must not let GC reclaim its history; the
+// reader's release then finishes fork_ts, so OldestActive moves past it.
 TEST_F(VersioningHistoricalAccessTest, DropDuringOpenReadDoesNotReclaim) {
-  const auto gid = CommitNewVertex(*storage, storage->NameToProperty("p"), 1);
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
   const uint64_t fork_ts = Mem()->RegisterForkPin();
   CommitLabels(*storage, gid, 5);
   ASSERT_GT(Unreleased(), 0);
@@ -292,6 +278,8 @@ TEST_F(VersioningHistoricalAccessTest, DropDuringOpenReadDoesNotReclaim) {
   EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts));
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
+  CommitSetProp(*storage, gid, prop, 2);
+  EXPECT_EQ(0, Unreleased()) << "fork_ts still holds OldestActive back: a lone commit was not fast-discarded";
 }
 
 // A commit of a writer opened pre-fork and committed post-fork must stay invisible at the pin, through later writes and
@@ -415,7 +403,8 @@ TEST_F(VersioningHistoricalAccessTest, ConcurrentMainWritersAndHistoricalReaders
   EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts));
 }
 
-// A historical reader open across an unlink defers freeing what it may still reach, though no older pin is live.
+// A historical reader open across an unlink defers freeing what it may still reach, even after its own branch pin is
+// released: its reference keeps fork_ts unfinished.
 TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeOfHistoryUnlinkedUnderIt) {
   const auto prop = storage->NameToProperty("p");
   const auto gid = CommitNewVertex(*storage, prop, 1);
@@ -429,41 +418,40 @@ TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeOfHistoryUnlinkedUnde
   Gc(*storage);
   ASSERT_EQ(2, Unreleased());
 
-  Mem()->ReleaseForkPin(pin_a);  // the 2-delta is now below the oldest pin: unlinked this cycle
+  Mem()->ReleaseForkPin(pin_a);  // the 2-delta is now below OldestActive: unlinked this cycle
   Gc(*storage);
   EXPECT_EQ(2, Unreleased()) << "freed under a historical reader opened before the unlink";
   EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
 
-  reader->reset();
-  Gc(*storage);
-  EXPECT_EQ(1, Unreleased());
   Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(2, Unreleased()) << "freed under a historical reader whose branch pin was released";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  reader->reset();
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
 }
 
-// An open that fails (unpinned fork_ts, or the shared lock timing out after the id was minted) must not leave its
-// commit-log id active: GC then frees as if no reader had been opened.
-TEST_F(VersioningHistoricalAccessTest, FailedOpenLeaksNoReaderId) {
+// An open that fails (unpinned fork_ts, or the shared lock timing out after the self-pin) leaves no reference: the
+// branch's release finishes fork_ts and GC frees as if no reader had been opened.
+TEST_F(VersioningHistoricalAccessTest, FailedOpenLeaksNoSelfPin) {
   const auto prop = storage->NameToProperty("p");
   const auto gid = CommitNewVertex(*storage, prop, 1);
-  const uint64_t pin_a = Mem()->RegisterForkPin();
+  const uint64_t fork_ts = Mem()->RegisterForkPin();
   CommitSetProp(*storage, gid, prop, 2);
-  const uint64_t pin_b = Mem()->RegisterForkPin();
-  CommitSetProp(*storage, gid, prop, 3);
 
-  EXPECT_FALSE(Mem()->HistoricalAccess(pin_b + 1000).has_value());
+  EXPECT_FALSE(Mem()->HistoricalAccess(fork_ts + 1000).has_value());
   {
     auto unique = storage->UniqueAccess();
-    EXPECT_THROW((void)Mem()->HistoricalAccess(pin_b, std::chrono::milliseconds{10}), ms::SharedAccessTimeout);
+    EXPECT_THROW((void)Mem()->HistoricalAccess(fork_ts, std::chrono::milliseconds{10}), ms::SharedAccessTimeout);
   }
+  Gc(*storage);
+  ASSERT_EQ(1, Unreleased());
 
-  Mem()->ReleaseForkPin(pin_a);
+  Mem()->ReleaseForkPin(fork_ts);
   Gc(*storage);
-  EXPECT_EQ(1, Unreleased()) << "the unlinked 2-delta must be freed: a failed open stalled the free horizon";
-  Mem()->ReleaseForkPin(pin_b);
-  Gc(*storage);
-  EXPECT_EQ(0, Unreleased());
+  EXPECT_EQ(0, Unreleased()) << "a failed open left a reference that keeps fork_ts unfinished";
 }
 
 // Commits made while a historical reader is open keep their deltas: the reader's self-pin forbids fast-discard.
