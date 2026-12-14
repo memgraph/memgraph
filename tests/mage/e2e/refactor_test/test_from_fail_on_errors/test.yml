@@ -1,0 +1,5 @@
+query: >
+  MATCH ()-[r:R]->(), (c:Node {id: 2}) UNWIND [r, r] AS x
+  CALL refactor.from(x, c, {failOnErrors: true}) YIELD input, output, error
+  RETURN input, output, error
+exception_contains: "refactor.from: Object is deleted!"
