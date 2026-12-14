@@ -124,6 +124,12 @@ TEST(QueryRegex, MatchesBracedHexEscape) {
   EXPECT_EQ(Regex("\\x{1F600}", Regex::Reuse::kOnce).Matches("\xf0\x9f\x98\x80"), true);
 }
 
+TEST(QueryRegex, MatchesWhenKeepOutResetsTheMatchStart) {
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    EXPECT_EQ(Regex("a\\Kfoo", reuse).Matches("afoo"), true);
+  }
+}
+
 TEST(QueryRegex, MultilineAnchorsTreatCrLfAsALineEnd) {
   EXPECT_EQ(Regex("(?m)a$\\r\\n^b", Regex::Reuse::kOnce).Matches("a\r\nb"), true);
 }

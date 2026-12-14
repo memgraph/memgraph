@@ -25,8 +25,7 @@ namespace {
 
 // UTF matches code points, as Neo4j does. ALLOW_EMPTY_CLASS keeps ECMAScript's `[]` and `[^]`
 // working. A match covers the whole subject.
-constexpr uint32_t kOptions =
-    PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
+constexpr uint32_t kOptions = PCRE2_UTF | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHORED | PCRE2_ENDANCHORED;
 
 // `.` excludes `\r` as well as `\n`, as ECMAScript's does, and `(?m)` anchors treat `\r` and `\r\n`
 // as line ends, as Java's do. Compiling only reads the context, so threads share it.
@@ -76,12 +75,10 @@ std::optional<bool> Regex::Matches(std::string_view subject) const {
   auto rc = match(0);
   // The interpreter keeps its backtracking state on the heap, so it goes past the JIT's stack.
   if (rc == PCRE2_ERROR_JIT_STACKLIMIT) rc = match(PCRE2_NO_JIT);
-  if (rc == PCRE2_ERROR_NOMATCH) return false;
+  // A subject that is not valid UTF-8 fails with one of the PCRE2_ERROR_UTF8_ERR codes.
+  if (rc == PCRE2_ERROR_NOMATCH || (PCRE2_ERROR_UTF8_ERR21 <= rc && rc <= PCRE2_ERROR_UTF8_ERR1)) return false;
   if (rc < 0) return std::nullopt;
-  // The interpreter does not hold PCRE2_ANCHORED and PCRE2_ENDANCHORED across an invalid UTF-8
-  // sequence, so a match counts only when it spans the whole subject.
-  auto const *ovector = pcre2_get_ovector_pointer(match_data.get());
-  return ovector[0] == 0 && ovector[1] == subject.size();
+  return true;
 }
 
 }  // namespace memgraph::query
