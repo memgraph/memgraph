@@ -52,7 +52,7 @@ std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   auto leaf = [](const LabelTerm &term) -> std::optional<QueryLabelType> {
     if (const auto *label = term.As<Label>()) return label->label;
     // `$any` needs only one of its names, so a term that holds it is not a conjunction.
-    if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->RequiresEveryName()) {
+    if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->RequiresEveryLabel()) {
       return dynamic->expression;
     }
     return std::nullopt;

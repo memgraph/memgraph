@@ -50,9 +50,9 @@ struct LabelTerm {
 
     static Dynamic PropertyLookup(Expression *expression) { return {expression, Quantifier::kAll, true}; }
 
-    /// Whether the node must carry every name the expression yields. Only `$any(x)` is satisfied by one of
-    /// them, so a leaf that names labels to write answers true, the property-lookup spelling included.
-    constexpr bool RequiresEveryName() const { return quantifier == Quantifier::kAll; }
+    /// Whether the node must carry every label the expression names. Only `$any(x)` is satisfied by one of
+    /// them. Every other spelling needs all of them, the property lookup included.
+    constexpr bool RequiresEveryLabel() const { return quantifier == Quantifier::kAll; }
 
     /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
     /// it for a term built after symbol generation, which no query produces.
