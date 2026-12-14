@@ -695,6 +695,18 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
                                                     std::string_view refusal) {
 #ifdef MG_ENTERPRISE
   if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+    // Only a label an expression names can be interned here, so a write that spells all of its labels out
+    // has nothing to protect and is decided from the ids it already holds.
+    const bool any_named_by_expression = std::ranges::any_of(
+        labels, [](const StorageLabelType &label) { return std::holds_alternative<Expression *>(label); });
+    if (!any_named_by_expression) {
+      auto ids = EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+      if (!context.auth_checker->Has(std::span<storage::LabelId const>{ids}, privilege)) {
+        throw QueryRuntimeException(refusal);
+      }
+      return ids;
+    }
+
     // A label the query spelled out is already interned, so it keeps its id and only lends its name to the
     // decision. A label an expression names has no id yet, and gets one only once the decision allows it.
     std::vector<std::string> names;
