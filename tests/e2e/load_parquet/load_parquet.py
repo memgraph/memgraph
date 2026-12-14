@@ -215,6 +215,21 @@ def test_numeric_types():
     execute_and_fetch_all(cursor, "match (n) detach delete n")
 
 
+def test_fixed_size_binary_type():
+    cursor = connect(host="localhost", port=7687).cursor()
+    load_query = (
+        f"LOAD PARQUET FROM '{get_file_path('fixed_size_binary.parquet')}' AS row "
+        "CREATE (n:Person {id: row.id, fixed_binary: row.fixed_binary})"
+    )
+    execute_and_fetch_all(cursor, load_query)
+    assert execute_and_fetch_all(cursor, "match (n) return valueType(n.fixed_binary)")[0][0] == "STRING"
+    assert (
+        execute_and_fetch_all(cursor, "match (n) where n.fixed_binary is not null return count(distinct n.fixed_binary)")[0][0]
+        == 3
+    )
+    execute_and_fetch_all(cursor, "match (n) detach delete n")
+
+
 def test_temporal_types():
     cursor = connect(host="localhost", port=7687).cursor()
     load_query = (
