@@ -337,7 +337,11 @@ std::vector<TString, TAllocator> *Split(std::vector<TString, TAllocator> *out, c
   while (splits < 0 || splits-- != 0) {
     size_t n = 0;
     if (delimiter.empty()) {  // Special case where we just return characters
+      // A character is a whole UTF-8 code point, not a byte (ADR 008).
       n = index + 1;
+      while (n < src.size() && IsUtf8Continuation(src[n])) {
+        ++n;
+      }
     } else {
       n = src.find(delimiter, index);
     }
