@@ -12,11 +12,14 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -24,6 +27,12 @@
 #include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
+
+namespace detail {
+/// `T` is `U`, const or not.
+template <typename T, typename U>
+concept SameIgnoringConst = std::same_as<std::remove_const_t<T>, U>;
+}  // namespace detail
 
 class Expression;
 
@@ -123,14 +132,19 @@ struct LabelTerm {
   /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
-  /// Calls `fn` on every `Dynamic` leaf, in written order.
-  template <typename Fn>
-  void ForEachDynamic(const Fn &fn) const;
+  /// Calls `fn` on every `Dynamic` leaf, in written order; a mutable term passes mutable leaves.
+  template <typename Self, typename Fn>
+  void ForEachDynamic(this Self &self, const Fn &fn);
 
   /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one. The only walk over dynamic
   /// leaves, so a new alternative of `node` is handled here and nowhere else.
-  template <typename Pred>
-  bool AnyDynamic(const Pred &pred) const;
+  template <typename Self, typename Pred>
+  bool AnyDynamic(this Self &self, const Pred &pred);
+
+  /// Whether some label is named by an expression, so the term is evaluated per row.
+  bool HasDynamic() const {
+    return AnyDynamic([](const Dynamic &) { return true; });
+  }
 
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
@@ -155,26 +169,30 @@ struct LabelCnf {
   bool operator==(LabelCnf const &) const = default;
 };
 
-template <typename Pred>
-bool LabelTerm::AnyDynamic(const Pred &pred) const {
-  auto any_operand = [&](const std::vector<LabelTerm> &operands) {
-    return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
+template <typename Self, typename Pred>
+bool LabelTerm::AnyDynamic(this Self &self, const Pred &pred) {
+  auto any_operand = [&](auto &operands) {
+    return std::ranges::any_of(operands, [&](auto &operand) { return operand.AnyDynamic(pred); });
   };
-  return std::visit(utils::Overloaded{
-                        [&](const Dynamic &leaf) -> bool { return pred(leaf); },
-                        [&](const And &conjunction) { return any_operand(conjunction.operands); },
-                        [&](const Or &disjunction) { return any_operand(disjunction.operands); },
-                        [&](const Not &negation) { return negation.operand->AnyDynamic(pred); },
-                        [](const Label &) { return false; },
-                        [](const Wildcard &) { return false; },
-                    },
-                    node);
+  return std::visit(
+      utils::Overloaded{
+          [&](detail::SameIgnoringConst<Dynamic> auto &leaf) -> bool { return pred(leaf); },
+          [&](detail::SameIgnoringConst<And> auto &conjunction) { return any_operand(conjunction.operands); },
+          [&](detail::SameIgnoringConst<Or> auto &disjunction) { return any_operand(disjunction.operands); },
+          [&](detail::SameIgnoringConst<Not> auto &negation) {
+            // The pointer drops constness, so the operand takes the term's.
+            return std::forward_like<Self &>(*negation.operand).AnyDynamic(pred);
+          },
+          [](detail::SameIgnoringConst<Label> auto &) { return false; },
+          [](detail::SameIgnoringConst<Wildcard> auto &) { return false; },
+      },
+      self.node);
 }
 
-template <typename Fn>
-void LabelTerm::ForEachDynamic(const Fn &fn) const {
+template <typename Self, typename Fn>
+void LabelTerm::ForEachDynamic(this Self &self, const Fn &fn) {
   // A predicate that never holds reaches every leaf in the same order, so the walk is written once.
-  AnyDynamic([&](const Dynamic &leaf) {
+  self.AnyDynamic([&](auto &leaf) {
     fn(leaf);
     return false;
   });
