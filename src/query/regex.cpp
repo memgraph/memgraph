@@ -29,6 +29,9 @@ constexpr uint32_t kOptions = PCRE2_UTF | PCRE2_ALLOW_EMPTY_CLASS | PCRE2_ANCHOR
 
 // `.` excludes `\r` as well as `\n`, as ECMAScript's does, and `(?m)` anchors treat `\r` and `\r\n`
 // as line ends, as Java's do. Compiling only reads the context, so threads share it.
+// The interpreter's backtracking frames stay with the match data and grow to fit the largest match.
+constexpr PCRE2_SIZE kMaxHeapFrames = 1U << 20U;
+
 pcre2_compile_context *CompileContext() {
   static auto const context = [] {
     auto context = std::unique_ptr<pcre2_compile_context, decltype(&pcre2_compile_context_free)>{
@@ -61,7 +64,7 @@ Regex::Regex(std::string_view pattern, Reuse reuse) {
 }
 
 std::optional<bool> Regex::Matches(std::string_view subject) const {
-  auto const match_data = std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)>{
+  thread_local auto match_data = std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)>{
       pcre2_match_data_create(1, nullptr), pcre2_match_data_free};
   auto const match = [&](uint32_t options) {
     return pcre2_match(code_.get(),
@@ -75,6 +78,9 @@ std::optional<bool> Regex::Matches(std::string_view subject) const {
   auto rc = match(0);
   // The interpreter keeps its backtracking state on the heap, so it goes past the JIT's stack.
   if (rc == PCRE2_ERROR_JIT_STACKLIMIT) rc = match(PCRE2_NO_JIT);
+  if (pcre2_get_match_data_heapframes_size(match_data.get()) > kMaxHeapFrames) {
+    match_data.reset(pcre2_match_data_create(1, nullptr));
+  }
   // A subject that is not valid UTF-8 fails with one of the PCRE2_ERROR_UTF8_ERR codes.
   if (rc == PCRE2_ERROR_NOMATCH || (PCRE2_ERROR_UTF8_ERR21 <= rc && rc <= PCRE2_ERROR_UTF8_ERR1)) return false;
   if (rc < 0) return std::nullopt;
