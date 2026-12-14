@@ -475,11 +475,6 @@ class InMemoryStorage final : public Storage {
                                          VertexAccessor *to_vertex) override;
 
     bool LabelIndexReady(LabelId label) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->label_->IndexVisibleAt(label, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->label_->IndexReady(label);
     }
 
@@ -488,31 +483,14 @@ class InMemoryStorage final : public Storage {
     }
 
     bool LabelPropertyIndexReady(LabelId label, std::span<PropertyPath const> properties) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->label_properties_->IndexVisibleAt(
-            label, properties, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->label_properties_->IndexReady(label, properties);
     }
 
     bool EdgeTypeIndexReady(EdgeTypeId edge_type) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->edge_type_->IndexVisibleAt(edge_type, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->edge_type_->IndexReady(edge_type);
     }
 
     bool EdgeTypePropertyIndexReady(EdgeTypeId edge_type, PropertyId property) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->edge_type_properties_->IndexVisibleAt(
-            edge_type, property, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->edge_type_properties_->IndexReady(edge_type, property);
     }
 
@@ -521,11 +499,6 @@ class InMemoryStorage final : public Storage {
     }
 
     bool EdgePropertyIndexReady(PropertyId property) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->edge_property_->IndexVisibleAt(property, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->edge_property_->IndexReady(property);
     }
 
@@ -534,11 +507,6 @@ class InMemoryStorage final : public Storage {
     }
 
     bool VertexPropertyIndexReady(PropertyId property) const override {
-#ifdef MG_ENTERPRISE
-      if (transaction_.is_historical_) [[unlikely]] {
-        return transaction_.active_indices_->vertex_property_->IndexVisibleAt(property, transaction_.start_timestamp);
-      }
-#endif
       return transaction_.active_indices_->vertex_property_->IndexReady(property);
     }
 

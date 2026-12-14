@@ -685,14 +685,13 @@ TEST_F(VersioningHistoricalAccessTest, HistoricalEdgeTypeIndexScanReturnsForkSta
   Mem()->ReleaseForkPin(fork_ts);
 }
 
-// An index committed after fork_ts is not ready for that reader (the fork state was never indexed by it), while plain
-// accessors and a later-pinned reader use it. The fork consumes its own timestamp, so an index whose commit began after
-// the fork (even with the fork registered mid-commit) is not ready for it, but its scan still returns the fork state.
+// An index committed after fork_ts is not listed for that reader (the fork state was never indexed by it), while plain
+// accessors and a later-pinned reader list it. The fork consumes its own timestamp, so an index whose commit began after
+// the fork (even with the fork registered mid-commit) is not listed for it, but its scan still returns the fork state.
 TEST_F(VersioningHistoricalAccessTest, IndexVisibilityAtForkTimestampBoundary) {
   const auto label = storage->NameToLabel("L");
   const auto edge_type = storage->NameToEdgeType("E");
   const auto prop = storage->NameToProperty("p");
-  const std::array paths{ms::PropertyPath{prop}};
 
   const uint64_t pin_before = Mem()->RegisterForkPin();
   CommitIndex(*storage, [&](auto &acc) { return acc.CreateIndex(label); });
@@ -703,24 +702,35 @@ TEST_F(VersioningHistoricalAccessTest, IndexVisibilityAtForkTimestampBoundary) {
   CommitIndex(*storage, [&](auto &acc) { return acc.CreateGlobalVertexIndex(prop); });
   const uint64_t pin_after = Mem()->RegisterForkPin();
 
-  auto expect_all_ready = [&](ms::Storage::Accessor &acc, bool expected) {
-    EXPECT_EQ(acc.LabelIndexReady(label), expected);
-    EXPECT_EQ(acc.LabelPropertyIndexReady(label, paths), expected);
-    EXPECT_EQ(acc.EdgeTypeIndexReady(edge_type), expected);
-    EXPECT_EQ(acc.EdgeTypePropertyIndexReady(edge_type, prop), expected);
-    EXPECT_EQ(acc.EdgePropertyIndexReady(prop), expected);
-    EXPECT_EQ(acc.VertexPropertyIndexReady(prop), expected);
+  const ms::LabelPropertyIndexEntry label_prop_entry{.label = label, .properties = {ms::PropertyPath{prop}}};
+  auto expect_all_listed = [&](ms::Storage::Accessor &acc, bool expected) {
+    const auto info = acc.ListAllIndices();
+    if (expected) {
+      EXPECT_THAT(info.label, ::testing::ElementsAre(label));
+      EXPECT_THAT(info.label_properties, ::testing::ElementsAre(label_prop_entry));
+      EXPECT_THAT(info.edge_type, ::testing::ElementsAre(edge_type));
+      EXPECT_THAT(info.edge_type_property, ::testing::ElementsAre(std::pair{edge_type, prop}));
+      EXPECT_THAT(info.edge_property, ::testing::ElementsAre(prop));
+      EXPECT_THAT(info.vertex_property, ::testing::ElementsAre(prop));
+    } else {
+      EXPECT_THAT(info.label, ::testing::IsEmpty());
+      EXPECT_THAT(info.label_properties, ::testing::IsEmpty());
+      EXPECT_THAT(info.edge_type, ::testing::IsEmpty());
+      EXPECT_THAT(info.edge_type_property, ::testing::IsEmpty());
+      EXPECT_THAT(info.edge_property, ::testing::IsEmpty());
+      EXPECT_THAT(info.vertex_property, ::testing::IsEmpty());
+    }
   };
   {
     SCOPED_TRACE("plain accessor");
-    expect_all_ready(*storage->Access(ms::READ), true);
+    expect_all_listed(*storage->Access(ms::READ), true);
   }
   for (auto [pin, expected] : {std::pair{pin_before, false}, std::pair{pin_after, true}}) {
     SCOPED_TRACE(expected ? "historical reader pinned after the index commit"
                           : "historical reader pinned before the index commit");
     auto historical = Mem()->HistoricalAccess(pin);
     ASSERT_TRUE(historical.has_value());
-    expect_all_ready(**historical, expected);
+    expect_all_listed(**historical, expected);
   }
   Mem()->ReleaseForkPin(pin_before);
   Mem()->ReleaseForkPin(pin_after);
@@ -767,7 +777,8 @@ TEST_F(VersioningHistoricalAccessTest, IndexVisibilityAtForkTimestampBoundary) {
   auto historical = Mem()->HistoricalAccess(fork_ts);
   ASSERT_TRUE(historical.has_value());
   auto &hist_acc = **historical;
-  EXPECT_FALSE(hist_acc.LabelPropertyIndexReady(label2, paths2));
+  EXPECT_THAT(hist_acc.ListAllIndices().label_properties,
+              ::testing::ElementsAre(label_prop_entry));  // L2(q) committed after the fork: not listed
   std::vector<int64_t> values;
   for (auto v : hist_acc.Vertices(label2, paths2, std::array{ms::PropertyValueRange::IsNotNull()}, ms::View::OLD)) {
     values.push_back(v.GetProperty(prop2, ms::View::OLD).value_or(ms::PropertyValue()).ValueInt());
