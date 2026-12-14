@@ -611,6 +611,7 @@ TEST_F(CreateSnapshotTest, ShowSnapshotsDoesNotWaitForARunningSnapshot) {
     const memgraph::memory::DbArenaScope thread_arena_scope{&db.Arena()};
     (void)mem_storage->CreateSnapshot(true);
   }};
+  auto const release = memgraph::utils::OnScopeExit{[&] { unique_acc.reset(); }};
   auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
   while (!mem_storage->TryGetSnapshotProgress()) {
     ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "CreateSnapshot never started";
