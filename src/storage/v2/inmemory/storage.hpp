@@ -866,18 +866,12 @@ class InMemoryStorage final : public Storage {
 
  public:
 #ifdef MG_ENTERPRISE
-  // Pins GC at the fork point (what a BEGIN now would see: commits below it) and returns it.
-  // Takes engine_lock_ (then version_fork_pin_lock_): never call with engine_lock_ held.
+  // Mints a fork timestamp (commits below it are visible) left unfinished in the commit log until released.
+  // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
-  // Call exactly once per RegisterForkPin (unregistered fork_ts MG_ASSERTs); removes one equal pin, not all.
+  // Call exactly once per RegisterForkPin (unregistered fork_ts MG_ASSERTs); the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
-
-  // Min of version_fork_pins_ (kNoForkPin when empty).
-  static constexpr uint64_t kNoForkPin = std::numeric_limits<uint64_t>::max();
-
-  // Oldest live fork pin, or kNoForkPin if none; the bound GC's unlink horizon and fast-discard clamp to.
-  uint64_t OldestForkPin() const;
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
@@ -1271,17 +1265,10 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
-  // Mints the fork timestamp (commits with ts < fork_ts are visible to the fork); caller holds engine_lock_. It
-  // always consumes a timestamp (marked finished in the commit log); with narrowing the returned bound is instead the
-  // published watermark + 1.
-  uint64_t MintForkTsLocked();
-
-  // Live branch fork points (multiset: pins may share a fork_ts); GC's unlink horizon is clamped to the oldest.
-  // Guarded by version_fork_pin_lock_ (taken after engine_lock_).
+  // Live fork timestamps, each unfinished in the commit log while present (multiset: pins may share a fork_ts).
+  // Guarded by version_fork_pin_lock_, never taken with engine_lock_ held.
   utils::SpinLock version_fork_pin_lock_;
   std::multiset<uint64_t> version_fork_pins_;
-  // Min of version_fork_pins_: written under version_fork_pin_lock_, read lock-free (acquire).
-  std::atomic<uint64_t> oldest_fork_pin_{kNoForkPin};
 #endif
 };
 
