@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <tuple>
 
@@ -70,17 +71,40 @@ bool Encoder<FileType>::OpenExisting(const std::filesystem::path &path) {
 template <typename FileType>
 void Encoder<FileType>::Close() {
   if (file_.IsOpen()) {
+    DrainStage();
     file_.Close();
   }
 }
 
 template <typename FileType>
-void Encoder<FileType>::Write(const uint8_t *data, uint64_t size) {
+void Encoder<FileType>::WriteToFile(const uint8_t *data, uint64_t size) {
   // Running out of space is remembered by the file and reported by Sync, Finalize or AppendFrom.
   std::ignore = file_.Write(data, size);
+  crc_acc.Update(data, static_cast<uint32_t>(size));
+}
+
+template <typename FileType>
+void Encoder<FileType>::DrainStage() {
+  if (staged_ == 0) return;
+  WriteToFile(stage_.data(), staged_);
+  staged_ = 0;
+}
+
+template <typename FileType>
+void Encoder<FileType>::Write(const uint8_t *data, uint64_t size) {
+  // memcpy needs a valid source even for zero bytes, and an empty std::string_view{} has none.
+  if (size == 0) return;
   logical_position_ += size;
   logical_size_ = std::max(logical_size_, logical_position_);
-  crc_acc.Update(data, size);
+  if (size > kStageCapacity / 2) {
+    // Large payloads go straight through, after whatever precedes them in the stream.
+    DrainStage();
+    WriteToFile(data, size);
+    return;
+  }
+  if (staged_ + size > kStageCapacity) DrainStage();
+  memcpy(stage_.data() + staged_, data, size);
+  staged_ += size;
 }
 
 template <typename FileType>
@@ -299,6 +323,7 @@ template <typename FileType>
 std::expected<uint64_t, utils::FileWriteError> Encoder<FileType>::AppendFrom(int src_fd, uint64_t size)
   requires std::same_as<FileType, utils::NonConcurrentOutputFile>
 {
+  DrainStage();
   auto const appended = file_.AppendFrom(src_fd, size);
   if (appended) {
     logical_position_ += *appended;
@@ -309,16 +334,19 @@ std::expected<uint64_t, utils::FileWriteError> Encoder<FileType>::AppendFrom(int
 
 template <typename FileType>
 void Encoder<FileType>::SetPosition(uint64_t position) {
+  DrainStage();
   logical_position_ = file_.SetPosition(FileType::Position::SET, position);
 }
 
 template <typename FileType>
 std::expected<void, utils::FileWriteError> Encoder<FileType>::Sync() {
+  DrainStage();
   return file_.Sync();
 }
 
 template <typename FileType>
 std::expected<void, utils::FileWriteError> Encoder<FileType>::Finalize(utils::PageCachePolicy page_cache) {
+  DrainStage();
   if (auto synced = file_.Sync(); !synced) return synced;
   // After the sync every page is clean, which is the only state in which dropping them works.
   if (page_cache == utils::PageCachePolicy::kDrop) file_.DropCachedPages();
@@ -344,6 +372,9 @@ template <typename FileType>
 void Encoder<FileType>::TryFlushing()
   requires std::same_as<FileType, utils::OutputFile>
 {
+  // Every commit that keeps the file open ends here. The drain is unconditional so that the
+  // best-effort flush below sees the whole commit, as it did before staging.
+  DrainStage();
   file_.TryFlushing();
 }
 
