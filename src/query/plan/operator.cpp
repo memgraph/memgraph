@@ -616,30 +616,6 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
 
 namespace {
 
-constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
-constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
-constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
-
-/// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
-/// cannot name a label raises at once.
-template <typename Fn>
-void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
-  if (value.IsNull()) {
-    fn(std::optional<std::string_view>{});
-  } else if (value.IsString()) {
-    fn(std::optional<std::string_view>{value.ValueString()});
-  } else if (value.IsList()) {
-    for (const auto &item : value.ValueList()) {
-      if (!item.IsString()) {
-        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
-      }
-      fn(std::optional<std::string_view>{item.ValueString()});
-    }
-  } else {
-    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
-  }
-}
-
 /// Walks the labels a CREATE, SET or REMOVE names on one row, calling `on_id` for a label the query spelled
 /// out and `on_name` for one an expression names. A wrong type always raises; a null or empty name raises for
 /// a node subject and names nothing otherwise.
