@@ -46,13 +46,10 @@ struct LabelTerm {
     /// names, so nothing downstream tells them apart. Ask the predicates below rather than comparing this.
     enum class Spelling : uint8_t { kAll, kAny, kPropertyLookup };
 
-    static Dynamic All(Expression *expression) { return {.expression = expression, .spelling = Spelling::kAll}; }
-
-    static Dynamic Any(Expression *expression) { return {.expression = expression, .spelling = Spelling::kAny}; }
-
-    static Dynamic PropertyLookup(Expression *expression) {
-      return {.expression = expression, .spelling = Spelling::kPropertyLookup};
-    }
+    /// A leaf is only ever held as a term, so each of these hands back the term already holding it.
+    static LabelTerm All(Expression *expression);
+    static LabelTerm Any(Expression *expression);
+    static LabelTerm PropertyLookup(Expression *expression);
 
     /// Whether the node must carry every label the expression names. Only `$any(x)` is satisfied by one of
     /// them. Every other spelling needs all of them, the property lookup included.
@@ -132,6 +129,18 @@ struct LabelTerm {
 
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
+
+inline LabelTerm LabelTerm::Dynamic::All(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kAll}};
+}
+
+inline LabelTerm LabelTerm::Dynamic::Any(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kAny}};
+}
+
+inline LabelTerm LabelTerm::Dynamic::PropertyLookup(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kPropertyLookup}};
+}
 
 /// What a node must carry for a test of plain labels: each of `labels`, and one of each group in `or_labels`.
 struct LabelCnf {

@@ -3271,7 +3271,7 @@ Expression *CypherMainVisitor::PropertyLookupLabelFrom(MemgraphCypher::PropertyL
 
 LabelTerm CypherMainVisitor::RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx) {
   auto *expression = std::any_cast<Expression *>(ctx->expression()->accept(this));
-  return LabelTerm{ctx->ANY() ? LabelTerm::Dynamic::Any(expression) : LabelTerm::Dynamic::All(expression)};
+  return ctx->ANY() ? LabelTerm::Dynamic::Any(expression) : LabelTerm::Dynamic::All(expression);
 }
 
 antlrcpp::Any CypherMainVisitor::visitNodeLabels(MemgraphCypher::NodeLabelsContext *ctx) {
@@ -3468,7 +3468,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContex
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctContext *ctx) {
   if (auto *dynamic = ctx->propertyLookupLabel()) {
-    return LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))};
+    return LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic));
   }
   return LabelTermFrom(ctx->labelTermNot());
 }

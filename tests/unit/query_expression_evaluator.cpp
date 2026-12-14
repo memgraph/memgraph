@@ -1369,13 +1369,13 @@ TYPED_TEST(ExpressionEvaluatorTest, LabelsTestDynamicLeafRefusesTheRead) {
   };
 
   auto *name = this->storage.template Create<PrimitiveLiteral>("ANIMAL");
-  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::All(name)}),
+  EXPECT_EQ(error_of(LabelTerm::Dynamic::All(name)),
             "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
             "SET and REMOVE.");
-  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::Any(name)}),
+  EXPECT_EQ(error_of(LabelTerm::Dynamic::Any(name)),
             "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
             "SET and REMOVE.");
-  EXPECT_EQ(error_of(LabelTerm{LabelTerm::Dynamic::PropertyLookup(name)}),
+  EXPECT_EQ(error_of(LabelTerm::Dynamic::PropertyLookup(name)),
             "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
             "whose name contains a dot, put the name in backticks.");
 }
@@ -2165,27 +2165,9 @@ TYPED_TEST(ExpressionEvaluatorPropertyLookup, ReadingAFieldAgreesWithLookingItUp
       TypedValue(memgraph::storage::Point3d{memgraph::storage::CoordinateReferenceSystem::Cartesian_3d, 1.5, 2.5, 3.5}),
   };
   auto const names = std::vector<std::string>{
-      "year",
-      "month",
-      "day",
-      "hour",
-      "minute",
-      "second",
-      "millisecond",
-      "microsecond",
-      "nanosecond",
-      "timezone",
-      "epochSeconds",
-      "epochMillis",
-      "offset",
-      "x",
-      "y",
-      "z",
-      "longitude",
-      "latitude",
-      "height",
-      "crs",
-      "srid",
+      "year",        "month",      "day",       "hour",         "minute",      "second", "millisecond",
+      "microsecond", "nanosecond", "timezone",  "epochSeconds", "epochMillis", "offset", "x",
+      "y",           "z",          "longitude", "latitude",     "height",      "crs",    "srid",
   };
 
   auto *mapper = this->storage_dba->GetNameIdMapper();
