@@ -30,7 +30,7 @@ class Regex {
   Regex(std::string_view pattern, Reuse reuse);
 
   /// Whether the pattern matches the whole subject, or nullopt when matching gives up, such as at
-  /// the backtracking limit.
+  /// the match or memory limit.
   std::optional<bool> Matches(std::string_view subject) const;
 
  private:
