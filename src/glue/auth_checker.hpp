@@ -70,6 +70,9 @@ class FineGrainedAuthChecker : public query::FineGrainedAuthChecker {
   bool Has(std::span<storage::LabelId const> labels,
            query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const override;
 
+  bool Has(std::span<std::string const> label_names,
+           query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const override;
+
   bool Has(const storage::EdgeTypeId &edge_type,
            query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const override;
 

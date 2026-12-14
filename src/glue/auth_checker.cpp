@@ -48,6 +48,19 @@ std::vector<std::string> LabelNamesOnce(const memgraph::query::DbAccessor *dba,
   return names;
 }
 
+bool IsAuthorizedLabelNames(memgraph::auth::FineGrainedAccessPermissions const &permissions,
+                            std::span<std::string const> label_names,
+                            const memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) {
+  if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
+    return true;
+  }
+
+  return permissions.Has(label_names,
+                         memgraph::glue::FineGrainedPrivilegeToFineGrainedPermission(
+                             fine_grained_privilege, memgraph::glue::FineGrainedPermissionType::LABEL)) ==
+         memgraph::auth::PermissionLevel::GRANT;
+}
+
 bool IsAuthorizedLabels(memgraph::auth::FineGrainedAccessPermissions const &permissions,
                         const memgraph::query::DbAccessor *dba, std::span<memgraph::storage::LabelId const> labels,
                         const memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) {
@@ -258,6 +271,12 @@ bool FineGrainedAuthChecker::Has(std::span<memgraph::storage::LabelId const> lab
                                  memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const {
   if (HasUnrestrictedAccessToVertices()) return true;
   return IsAuthorizedLabels(GetCachedLabelPermissions(), dba_, labels, fine_grained_privilege);
+}
+
+bool FineGrainedAuthChecker::Has(std::span<std::string const> label_names,
+                                 memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const {
+  if (HasUnrestrictedAccessToVertices()) return true;
+  return IsAuthorizedLabelNames(GetCachedLabelPermissions(), label_names, fine_grained_privilege);
 }
 
 bool FineGrainedAuthChecker::Has(const memgraph::storage::EdgeTypeId &edge_type,

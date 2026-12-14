@@ -1543,6 +1543,39 @@ TYPED_TEST(QueryPlanTest, RemoveLabels) {
 }
 
 #ifdef MG_ENTERPRISE
+// A label named by an expression is resolved before the permission check that refuses the write, and
+// resolving interns the name. A user who may read but not write still leaves a durable name-id entry behind,
+// one per distinct name, from a query that fails.
+TYPED_TEST(QueryPlanTest, DeniedDynamicLabelIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  dba.AdvanceCommand();
+
+  // Reads everything, writes nothing: the scan yields the row, the write is refused.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  std::vector<StorageLabelType> labels_variant;
+  labels_variant.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedByPermissions")));
+  auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels_variant);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  // Ids come from one counter, so a marker either side shows whether anything was interned between them.
+  auto const before = dba.NameToLabel("marker_before").AsUint();
+  EXPECT_THROW(PullAll(*label_set, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
 TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
   memgraph::license::global_license_checker.EnableTesting();
   auto remove_labels =
