@@ -219,14 +219,6 @@ class FrameChangeCollector {
     return it->second;
   }
 
-  auto GetRegexCachedValue(utils::FrameChangeId const &key) -> std::optional<std::reference_wrapper<Regex const>> {
-    auto const it = regex_cache_.find(key);
-    if (it == regex_cache_.cend() || !it->second) {
-      return std::nullopt;
-    }
-    return std::optional{std::cref(*it->second)};
-  }
-
   void AddInvalidator(utils::FrameChangeId const &key, Symbol::Position_t symbol_pos) {
     invalidators_[symbol_pos].emplace_back(key);
   }
