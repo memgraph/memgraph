@@ -987,9 +987,8 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
   const bool writes_node = scope.in_create || scope.in_merge;
-  if (writes_node && node_atom.label_term_ && node_atom.label_term_->AnyDynamic([](const LabelTerm::Dynamic &leaf) {
-        return leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny;
-      })) {
+  if (writes_node && node_atom.label_term_ &&
+      node_atom.label_term_->AnyDynamic([](const LabelTerm::Dynamic &leaf) { return !leaf.RequiresEveryName(); })) {
     throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
   }
   if (writes_node && !labels) {

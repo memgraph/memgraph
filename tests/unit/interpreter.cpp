@@ -2889,6 +2889,19 @@ TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
   }
 }
 
+// A label named by a property lookup requires every name it yields, so it is a plain conjunct and writes
+// beside a static label. A write refuses anything that is not a conjunction.
+TYPED_TEST(InterpreterTest, PropertyLookupLabelWritesAsAConjunct) {
+  this->Interpret("CREATE (:Src {l: 'Written'})");
+  this->Interpret("MATCH (m:Src) CREATE (:Static:m.l)");
+  auto stream = this->Interpret("MATCH (n:Static) RETURN labels(n) AS l ORDER BY l");
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  auto const &labels = stream.GetResults()[0][0].ValueList();
+  ASSERT_EQ(labels.size(), 2U);
+  EXPECT_EQ(labels[0].ValueString(), "Static");
+  EXPECT_EQ(labels[1].ValueString(), "Written");
+}
+
 // SET reports an added label on the same terms CREATE does: a name the node already carries adds nothing.
 TYPED_TEST(InterpreterTest, ExecutionStatsCountsALabelSetAdds) {
   this->Interpret("CREATE (:A)");
