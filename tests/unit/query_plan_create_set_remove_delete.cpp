@@ -1614,6 +1614,46 @@ TYPED_TEST(QueryPlanTest, ExactRuleMatchesALabelNamedTwiceByAnExpression) {
   EXPECT_NO_THROW(set_labels({StorageLabelType{names_it_twice}}));
 }
 
+// The node an expand creates carries labels too, so the same rule holds there: a name the permissions refuse
+// is never interned.
+TYPED_TEST(QueryPlanTest, DeniedDynamicLabelOnAnExpandIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  // Everything the expand needs except writing this label: the refusal has to be the label's.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
+      memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
+  user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+  user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+  user.property_access_handler().edge_type_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+
+  SymbolTable symbol_table;
+  NodeCreationInfo n;
+  n.symbol = symbol_table.CreateSymbol("n", true);
+
+  NodeCreationInfo m;
+  m.symbol = symbol_table.CreateSymbol("m", true);
+  m.labels.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedOnExpand")));
+
+  EdgeCreationInfo r;
+  r.symbol = symbol_table.CreateSymbol("r", true);
+  r.edge_type = dba.NameToEdgeType("edge_type");
+
+  auto create_op = std::make_shared<CreateNode>(nullptr, n);
+  auto create_expand = std::make_shared<CreateExpand>(m, r, create_op, n.symbol, false);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  auto const before = dba.NameToLabel("expand_marker_before").AsUint();
+  EXPECT_THROW(PullAll(*create_expand, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("expand_marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
 TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
   memgraph::license::global_license_checker.EnableTesting();
   auto remove_labels =

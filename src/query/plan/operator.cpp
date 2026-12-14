@@ -1161,20 +1161,24 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor);
   auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
-    if (!context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
-    }
-    if (!self_.existing_node_ &&
-        !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating node failed: missing CREATE permission on labels.");
-    }
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
+      !context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
+    throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
   }
 #endif
+
+  // An existing node is not being labelled, so nothing is checked and nothing of its own is written.
+  auto labels = self_.existing_node_
+                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor)
+                    : EvaluateAllowedLabels(self_.node_info_.labels,
+                                            /*node_subject=*/true,
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                            "Creating node failed: missing CREATE permission on labels.");
   // get the origin vertex
   TypedValue const &vertex_value = frame[self_.input_symbol_];
   ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
