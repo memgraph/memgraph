@@ -686,9 +686,8 @@ SymbolGenerator::ReturnType SymbolGenerator::Visit(Identifier &ident) {
 
   if (labelled_node_symbol_ == symbol) {
     throw SemanticException(
-        "A dynamic label in CREATE cannot read the node being created ('{}'). Compute the label first: "
-        "WITH ... AS l CREATE ({}:$(l)).",
-        ident.name_,
+        "A dynamic label in CREATE cannot read the node being created ('{}'). Compute the label in an "
+        "earlier clause, as in: WITH 'Admin' AS label CREATE (n:$(label)).",
         ident.name_);
   }
   // The operator that binds the symbol is the one that reads the comprehension's result, so no placement works.

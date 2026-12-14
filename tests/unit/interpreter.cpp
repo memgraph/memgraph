@@ -3741,9 +3741,18 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   // A node's labels cannot read the node CREATE is making, directly or through a pattern comprehension.
   // MERGE never reaches this: a dynamic label in MERGE is refused as a read before the node is reached.
   const std::string reads_created_node =
-      "A dynamic label in CREATE cannot read the node being created ('m'). Compute the label first: WITH "
-      "... AS l CREATE (m:$(l)).";
+      "A dynamic label in CREATE cannot read the node being created ('m'). Compute the label in an earlier "
+      "clause, as in: WITH 'Admin' AS label CREATE (n:$(label)).";
   EXPECT_EQ(error_of("CREATE (m:$(m.x))"), reads_created_node);
+  // The worked example stands on its own, so it reads the same whatever the node is called. Building it
+  // from the node's name made the advice for a node called `l` repeat the query being refused.
+  {
+    const auto for_m = error_of("CREATE (m:$(m.x))");
+    const auto for_l = error_of("CREATE (l:$(l.x))");
+    ASSERT_NE(for_m.find("Compute"), std::string::npos);
+    ASSERT_NE(for_l.find("Compute"), std::string::npos);
+    EXPECT_EQ(for_m.substr(for_m.find("Compute")), for_l.substr(for_l.find("Compute")));
+  }
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:$([(m)-->(x) | x.l]))"), reads_created_node);
   EXPECT_EQ(error_of("MATCH (a:A) CREATE (m:a.l:m.l)"), reads_created_node);
   // A labelled node inside the comprehension does not end the rule.
