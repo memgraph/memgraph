@@ -76,9 +76,13 @@ class SubgraphVertexAccessor final {
     return impl_ == v.impl_;
   }
 
-  auto InEdges(storage::View view) const -> decltype(impl_.InEdges(view));
+  /// Only edges of `edge_types` that are in the subgraph. As in the storage, an empty list means every type.
+  auto InEdges(storage::View view, const std::vector<storage::EdgeTypeId> &edge_types = {}) const
+      -> decltype(impl_.InEdges(view));
 
-  auto OutEdges(storage::View view) const -> decltype(impl_.OutEdges(view));
+  /// Only edges of `edge_types` that are in the subgraph. As in the storage, an empty list means every type.
+  auto OutEdges(storage::View view, const std::vector<storage::EdgeTypeId> &edge_types = {}) const
+      -> decltype(impl_.OutEdges(view));
 
   auto Labels(storage::View view) const { return impl_.Labels(view); }
 
@@ -679,6 +683,10 @@ class DbAccessor final {
   storage::LabelId NameToLabel(const std::string_view name) { return accessor_->NameToLabel(name); }
 
   storage::EdgeTypeId NameToEdgeType(const std::string_view name) { return accessor_->NameToEdgeType(name); }
+
+  std::optional<storage::EdgeTypeId> NameToEdgeTypeIfExists(std::string_view name) const {
+    return accessor_->NameToEdgeTypeIfExists(name);
+  }
 
   const std::string &PropertyToName(storage::PropertyId prop) const { return accessor_->PropertyToName(prop); }
 
