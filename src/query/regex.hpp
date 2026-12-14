@@ -34,7 +34,10 @@ class Regex {
   std::optional<bool> Matches(std::string_view subject) const;
 
  private:
+  struct Legacy;
+
   std::shared_ptr<pcre2_real_code_8 const> code_;
+  std::shared_ptr<Legacy const> legacy_;
 };
 
 }  // namespace memgraph::query

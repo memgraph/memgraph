@@ -20,8 +20,10 @@
 #include <string_view>
 #include <utility>
 
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
+#include "flags/general.hpp"
 #include "query/exceptions.hpp"
 #include "query/regex.hpp"
 
@@ -67,6 +69,22 @@ TEST(QueryRegex, AgreesWithEcmaScript) {
             << "pattern '" << pattern << "', subject '" << subject << "'";
       }
     }
+  }
+}
+
+TEST(QueryRegex, LegacyEngineMatchesAsEcmaScriptDoes) {
+  gflags::FlagSaver const saver;
+  FLAGS_legacy_regex_engine = true;
+  for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
+    for (std::string_view const pattern : kPatterns) {
+      std::regex const ecma{std::string{pattern}};
+      Regex const regex{pattern, reuse};
+      for (std::string_view const subject : kSubjects) {
+        EXPECT_EQ(regex.Matches(subject), std::regex_match(std::string{subject}, ecma))
+            << "pattern '" << pattern << "', subject '" << subject << "'";
+      }
+    }
+    EXPECT_THROW(Regex("(?i)a", reuse), QueryRuntimeException);
   }
 }
 

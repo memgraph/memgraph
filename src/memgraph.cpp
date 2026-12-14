@@ -117,10 +117,13 @@ constexpr uint64_t kMgVmMaxMapCount = 524'288;
 constexpr uint64_t kMgMinOpenFiles = 65'536;
 
 void WarnDeprecatedFlags() {
-  [[maybe_unused]] auto warn_if_set = [](std::string_view name, std::string_view message) {
+  auto warn_if_set = [](std::string_view name, std::string_view message) {
     const auto info = gflags::GetCommandLineFlagInfoOrDie(std::string{name}.c_str());
     if (!info.is_default) spdlog::warn("{}", message);
   };
+  warn_if_set("legacy_regex_engine",
+              "--legacy-regex-engine is deprecated since 3.16 and stops working in 3.18. Patterns then use PCRE2; "
+              "see the 3.16 release notes for the differences.");
 }
 
 /// Memgraph does not use positional arguments. After gflags parsing, any remaining
