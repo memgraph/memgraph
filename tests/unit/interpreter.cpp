@@ -3718,6 +3718,33 @@ constexpr std::string_view kPropertyLookupLabelRefusal =
     "name contains a dot, put the name in backticks.";
 }  // namespace
 
+// The guard on a CREATE label reading its own node is keyed on the node's symbol, not on the clause it sits
+// in, so it has to hold wherever a CREATE can appear and for every leaf of the node.
+TYPED_TEST(InterpreterTest, CreateLabelGuardReachesEveryCreate) {
+  auto error_of = [this](const std::string &query) -> std::string {
+    try {
+      this->Interpret(query);
+    } catch (const memgraph::utils::BasicException &e) {
+      return std::string{e.what()};
+    }
+    return "<no error>";
+  };
+  const std::string reads_created_node =
+      "A dynamic label in CREATE cannot read the node being created ('n'). Compute the label in an earlier "
+      "clause, as in: WITH 'Admin' AS label CREATE (n:$(label)).";
+  // A CREATE nested in another clause keeps the guard.
+  EXPECT_EQ(error_of("FOREACH (i IN [1] | CREATE (n:$(n.l)))"), reads_created_node);
+  EXPECT_EQ(error_of("CALL { CREATE (n:$(n.l)) } RETURN 1 AS r"), reads_created_node);
+  // The node itself reads as the node, not only a property of it.
+  EXPECT_EQ(error_of("CREATE (n:$(n))"), reads_created_node);
+  // A node carries several dynamic labels, and the guard covers each, not just the first.
+  EXPECT_EQ(error_of("CREATE (n:$('A'):$(n.l))"), reads_created_node);
+  // A node later in the same CREATE is not in scope yet, so reading it is unbound rather than unguarded.
+  EXPECT_EQ(error_of("CREATE (a:$(b.l)), (b:$('P'))"), "Unbound variable: b.");
+  // An earlier node of the same CREATE is written by the time the next one is labelled.
+  EXPECT_EQ(error_of("CREATE (a:$('P') {l: 'Q'}), (b:$(a.l))"), "<no error>");
+}
+
 TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   this->Interpret("CREATE (:A {l: '', i: 1, xs: [1]})");
   auto error_of = [this](const std::string &query) -> std::string {
