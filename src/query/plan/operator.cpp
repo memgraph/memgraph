@@ -610,29 +610,133 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
   return [stopping_context = context.stopping_context]() { ThrowIfAborting(stopping_context); };
 }
 
-std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  std::vector<storage::LabelId> result;
-  result.reserve(labels.size());
-  for (const auto &label : labels) {
-    if (const auto *label_atom = std::get_if<storage::LabelId>(&label)) {
-      result.emplace_back(*label_atom);
-    } else {
-      const auto value = std::get<Expression *>(label)->Accept(evaluator);
-      if (value.IsString()) {
-        result.emplace_back(dba->NameToLabel(value.ValueString()));
-      } else if (value.IsList()) {
-        for (const auto &label : value.ValueList()) {
-          result.emplace_back(dba->NameToLabel(label.ValueString()));
-        }
-      } else {
-        throw QueryRuntimeException(
-            fmt::format("Expected to evaluate labels of String or List[String] type, got {}.", value.type()));
+namespace {
+
+constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
+constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
+/// cannot name a label raises at once.
+template <typename Fn>
+void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
+  if (value.IsNull()) {
+    fn(std::optional<std::string_view>{});
+  } else if (value.IsString()) {
+    fn(std::optional<std::string_view>{value.ValueString()});
+  } else if (value.IsList()) {
+    for (const auto &item : value.ValueList()) {
+      if (!item.IsString()) {
+        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
       }
+      fn(std::optional<std::string_view>{item.ValueString()});
     }
+  } else {
+    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
   }
-  return result;
 }
+
+/// Walks the labels a CREATE, SET or REMOVE names on one row, calling `on_id` for a label the query spelled
+/// out and `on_name` for one an expression names. A wrong type always raises; a null or empty name raises for
+/// a node subject and names nothing otherwise.
+template <typename OnId, typename OnName>
+void ForEachRowLabel(const std::vector<StorageLabelType> &labels, bool node_subject, ExpressionEvaluator &evaluator,
+                     const OnId &on_id, const OnName &on_name) {
+  auto named = [&](std::optional<std::string_view> name) {
+    if (name && !name->empty()) {
+      on_name(*name);
+    } else if (node_subject) {
+      throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
+    }
+  };
+  for (const auto &label : labels) {
+    std::visit(utils::Overloaded{
+                   [&](storage::LabelId id) { on_id(id); },
+                   [&](Expression *expression) { ForEachDynamicLabelName(expression->Accept(evaluator), named); },
+               },
+               label);
+  }
+}
+
+/// The label ids a write puts on one row, every name interned like the static spelling, REMOVE too.
+std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
+                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
+  std::vector<storage::LabelId> ids;
+  ids.reserve(labels.size());
+  ForEachRowLabel(
+      labels,
+      node_subject,
+      evaluator,
+      [&](storage::LabelId id) { ids.emplace_back(id); },
+      [&](std::string_view name) { ids.emplace_back(dba->NameToLabel(name)); });
+  return ids;
+}
+
+/// The labels a write puts on one row, once the permissions allow it. Where no check runs the names go
+/// straight to ids; where one does, it reads the names and only an allowed write interns them.
+std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
+                                                    ExpressionEvaluator &evaluator, ExecutionContext &context,
+                                                    [[maybe_unused]] AuthQuery::FineGrainedPrivilege privilege,
+                                                    [[maybe_unused]] std::string_view refusal) {
+#ifdef MG_ENTERPRISE
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+    // Only a label an expression names can be interned here, so a write that spells all of its labels out
+    // has nothing to protect and is decided from the ids it already holds.
+    const bool any_named_by_expression = std::ranges::any_of(
+        labels, [](const StorageLabelType &label) { return std::holds_alternative<Expression *>(label); });
+    if (!any_named_by_expression) {
+      auto ids = EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+      if (!context.auth_checker->Has(std::span<storage::LabelId const>{ids}, privilege)) {
+        throw QueryRuntimeException(refusal);
+      }
+      return ids;
+    }
+
+    // A label the query spelled out is already interned, so it keeps its id and only lends its name to the
+    // decision. A label an expression names has no id yet, and gets one only once the decision allows it.
+    std::vector<std::string> names;
+    std::vector<storage::LabelId> ids;
+    names.reserve(labels.size());
+    ids.reserve(labels.size());
+    ForEachRowLabel(
+        labels,
+        node_subject,
+        evaluator,
+        [&](storage::LabelId id) {
+          ids.emplace_back(id);
+          names.emplace_back(context.db_accessor->LabelToName(id));
+        },
+        [&](std::string_view name) {
+          ids.emplace_back(storage::kInvalidLabelId);
+          names.emplace_back(name);
+        });
+    if (!context.auth_checker->Has(std::span<std::string const>{names}, privilege)) {
+      throw QueryRuntimeException(refusal);
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (ids[i] == storage::kInvalidLabelId) ids[i] = context.db_accessor->NameToLabel(names[i]);
+    }
+    return ids;
+  }
+#endif
+  return EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+}
+
+/// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
+/// removing one it never had, is no error and no change. A write that changed nothing counts for nothing and
+/// notifies nobody, so both records are made here and cannot drift apart.
+template <typename RegisterTrigger>
+void RecordLabelWrite(ExecutionContext &context, bool changed, ExecutionStats::Key counter,
+                      const RegisterTrigger &register_trigger) {
+  if (!changed) return;
+  context.execution_stats[counter] += 1;
+  if (context.trigger_context_collector) register_trigger(*context.trigger_context_collector);
+}
+
+/// The trigger for a label a CREATE writes: a new vertex is reported whole, not label by label.
+constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
+
+}  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
                                      DbAccessor *dba) {
@@ -831,7 +935,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   auto new_node = dba.InsertVertex();
   context.execution_stats[ExecutionStats::Key::CREATED_NODES] += 1;
   for (const auto &label : labels) {
-    auto maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
+    auto const maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
     if (!maybe_error) {
       switch (maybe_error.error()) {
         case storage::Error::SERIALIZATION_ERROR:
@@ -845,7 +949,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
           throw QueryRuntimeException("Unexpected error when setting a label.");
       }
     }
-    context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
+    RecordLabelWrite(context, *maybe_error, ExecutionStats::Key::CREATED_LABELS, kNoLabelTrigger);
   }
   // TODO: PropsSetChecked allocates a PropertyValue, make it use context.memory
   // when we update PropertyValue with custom allocator.
@@ -925,15 +1029,12 @@ bool CreateNode::CreateNodeCursor::Pull(Frame &frame, ExecutionContext &context)
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   if (input_cursor_->Pull(frame, context)) {
-    // we have to resolve the labels before we can check for permissions
-    auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-    if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-        !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating node failed: missing CREATE permission on labels.");
-    }
-#endif
+    auto labels = EvaluateAllowedLabels(self_.node_info_.labels,
+                                        /*node_subject=*/true,
+                                        evaluator,
+                                        context,
+                                        memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                        "Creating node failed: missing CREATE permission on labels.");
 
     auto const &created_vertex = CreateLocalVertex(self_.node_info_, &frame, context, labels, evaluator);
     if (context.trigger_context_collector) {
@@ -1074,20 +1175,24 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
   auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
 
 #ifdef MG_ENTERPRISE
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
-    if (!context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
-    }
-    if (!self_.existing_node_ &&
-        !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating node failed: missing CREATE permission on labels.");
-    }
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
+      !context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
+    throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
   }
 #endif
+
+  // An existing node is not being labelled, so nothing is checked and nothing of its own is written.
+  auto labels = self_.existing_node_
+                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor)
+                    : EvaluateAllowedLabels(self_.node_info_.labels,
+                                            /*node_subject=*/true,
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                            "Creating node failed: missing CREATE permission on labels.");
   // get the origin vertex
   TypedValue const &vertex_value = frame[self_.input_symbol_];
   ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
@@ -7035,15 +7140,13 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-  // Check CREATE on the labels being added (target check)
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-    throw QueryRuntimeException("Adding label failed: missing CREATE permission on target labels.");
-  }
-#endif
+  // The target check, on the labels being added.
+  const auto labels = EvaluateAllowedLabels(self_.labels_,
+                                            frame[self_.input_symbol_].IsVertex(),
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                            "Adding label failed: missing CREATE permission on target labels.");
 
   auto add_label = [&](TypedValue &vertex_value) {
     // Skip setting labels on Null (can occur in optional match).
@@ -7076,9 +7179,10 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
         }
       }
 
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterSetVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::CREATED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterSetVertexLabel(vertex, label);
+          });
     }
     return true;
   };
@@ -7405,15 +7509,13 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-  // Check DELETE on the target labels being removed
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
-    throw QueryRuntimeException("Removing label failed: missing DELETE permission on target labels.");
-  }
-#endif
+  // The target check, on the labels being removed.
+  const auto labels = EvaluateAllowedLabels(self_.labels_,
+                                            frame[self_.input_symbol_].IsVertex(),
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE,
+                                            "Removing label failed: missing DELETE permission on target labels.");
 
   auto remove_label = [&](TypedValue &vertex_value) {
     // Skip removing labels on Null (can occur in optional match).
@@ -7432,7 +7534,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 #endif
 
     for (auto label : labels) {
-      auto maybe_value = vertex.RemoveLabel(label);
+      auto const maybe_value = vertex.RemoveLabel(label);
       if (!maybe_value) {
         switch (maybe_value.error()) {
           case storage::Error::SERIALIZATION_ERROR:
@@ -7447,10 +7549,10 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
         }
       }
 
-      context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterRemovedVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::DELETED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterRemovedVertexLabel(vertex, label);
+          });
     }
     return true;
   };

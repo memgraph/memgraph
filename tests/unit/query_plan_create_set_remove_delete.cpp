@@ -1543,6 +1543,117 @@ TYPED_TEST(QueryPlanTest, RemoveLabels) {
 }
 
 #ifdef MG_ENTERPRISE
+// A label named by an expression is resolved before the permission check that refuses the write, and
+// resolving interns the name. A user who may read but not write still leaves a durable name-id entry behind,
+// one per distinct name, from a query that fails.
+TYPED_TEST(QueryPlanTest, DeniedDynamicLabelIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  dba.AdvanceCommand();
+
+  // Reads everything, writes nothing: the scan yields the row, the write is refused.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  std::vector<StorageLabelType> labels_variant;
+  labels_variant.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedByPermissions")));
+  auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels_variant);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  // Ids come from one counter, so a marker either side shows whether anything was interned between them.
+  auto const before = dba.NameToLabel("marker_before").AsUint();
+  EXPECT_THROW(PullAll(*label_set, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
+// A rule matching EXACTLY compares the size of its label set with the set the write names, so a name the
+// query gives twice must still count once. A dynamic list is the shortest way to say a label twice.
+TYPED_TEST(QueryPlanTest, ExactRuleMatchesALabelNamedTwiceByAnExpression) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  dba.AdvanceCommand();
+
+  // The rule names one label and matches a write naming exactly that set.
+  memgraph::auth::User user{"test"};
+  // Everything but CREATE globally, so only the rule below can allow the label being added.
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
+      memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
+  user.fine_grained_access_handler().label_permissions().Grant(
+      {"Exact"}, memgraph::auth::kAllLabelPermissions, memgraph::auth::MatchingMode::EXACTLY);
+
+  auto set_labels = [&](std::vector<StorageLabelType> labels_variant) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, std::move(labels_variant));
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    PullAll(*label_set, &context);
+  };
+
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  auto twice = EPV{std::vector<EPV>{EPV{"Exact"}, EPV{"Exact"}}};
+  auto *names_it_twice =
+      static_cast<memgraph::query::Expression *>(this->storage.template Create<PrimitiveLiteral>(std::move(twice)));
+
+  // Naming it once is allowed, so naming it twice has to be allowed too.
+  EXPECT_NO_THROW(set_labels({StorageLabelType{dba.NameToLabel("Exact")}}));
+  EXPECT_NO_THROW(set_labels({StorageLabelType{names_it_twice}}));
+}
+
+// The node an expand creates carries labels too, so the same rule holds there: a name the permissions refuse
+// is never interned.
+TYPED_TEST(QueryPlanTest, DeniedDynamicLabelOnAnExpandIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  // Everything the expand needs except writing this label: the refusal has to be the label's.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
+      memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
+  user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+  user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+  user.property_access_handler().edge_type_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+
+  SymbolTable symbol_table;
+  NodeCreationInfo n;
+  n.symbol = symbol_table.CreateSymbol("n", true);
+
+  NodeCreationInfo m;
+  m.symbol = symbol_table.CreateSymbol("m", true);
+  m.labels.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedOnExpand")));
+
+  EdgeCreationInfo r;
+  r.symbol = symbol_table.CreateSymbol("r", true);
+  r.edge_type = dba.NameToEdgeType("edge_type");
+
+  auto create_op = std::make_shared<CreateNode>(nullptr, n);
+  auto create_expand = std::make_shared<CreateExpand>(m, r, create_op, n.symbol, false);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  auto const before = dba.NameToLabel("expand_marker_before").AsUint();
+  EXPECT_THROW(PullAll(*create_expand, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("expand_marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
 TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
   memgraph::license::global_license_checker.EnableTesting();
   auto remove_labels =

@@ -484,6 +484,21 @@ TEST(QueryStripper, Parameters) {
               UnorderedElementsAre(Pair(1, "$123"), Pair(4, "$pero"), Pair(7, "$`mirko ``slavko`")));
 }
 
+// `$any(` and `$all(` open a dynamic label; without the parenthesis, or escaped, they stay parameters.
+TEST(QueryStripper, DynamicLabelQuantifierIsNotAParameter) {
+  for (const auto *query : {"MATCH (n:$any(['A'])) RETURN n",
+                            "MATCH (n:$all (['A'])) RETURN n",
+                            "MATCH (n:$ ANY(['A'])) RETURN n",
+                            "MATCH (n:$all/*c*/(['A'])) RETURN n"}) {
+    StrippedQuery stripped(query);
+    EXPECT_TRUE(stripped.parameters().empty()) << query;
+  }
+  for (const auto *query : {"RETURN $any", "RETURN $all", "RETURN $anyx(1)", "RETURN $`any`(1)"}) {
+    StrippedQuery stripped(query);
+    EXPECT_EQ(stripped.parameters().size(), 1U) << query;
+  }
+}
+
 TEST(QueryStripper, KeywordInNamedExpression) {
   StrippedQuery stripped("RETURN CoUnT(n)");
   EXPECT_EQ(stripped.literals().size(), 0);
