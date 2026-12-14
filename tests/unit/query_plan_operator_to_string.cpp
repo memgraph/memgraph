@@ -13,14 +13,13 @@
 
 #include <sstream>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/plan/pretty_print.hpp"
 
 #include "query_common.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 using namespace memgraph::query;
@@ -30,19 +29,13 @@ namespace ms = memgraph::storage;
 template <typename StorageType>
 class OperatorToStringTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "plan_operator_to_string";
-
   OperatorToStringTest()
-      : config(disk_test_utils::GenerateOnDiskConfig(testSuite)),
+      : config(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}),
         db(new StorageType(config)),
         dba_storage(db->Access(memgraph::storage::WRITE)),
         dba(dba_storage.get()) {}
 
-  ~OperatorToStringTest() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  ~OperatorToStringTest() override {}
 
   AstStorage storage;
   SymbolTable symbol_table;
@@ -55,7 +48,7 @@ class OperatorToStringTest : public ::testing::Test {
   Symbol GetSymbol(std::string name) { return symbol_table.CreateSymbol(name, true); }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(OperatorToStringTest, StorageTypes);
 
 TYPED_TEST(OperatorToStringTest, Once) {

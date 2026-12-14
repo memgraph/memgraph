@@ -12,7 +12,6 @@
 #include <gflags/gflags.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
-#include <openssl/opensslv.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <openssl/types.h>
@@ -158,9 +157,7 @@ constexpr auto SHA_LENGTH = 64U;
 constexpr auto SALT_SIZE = 16U;
 constexpr auto SALT_SIZE_DURABLE = SALT_SIZE * 2;
 
-#if OPENSSL_VERSION_MAJOR >= 3
-std::string HashPasswordOpenSSL3(std::string_view password, const uint64_t number_of_iterations,
-                                 std::string_view salt) {
+std::string HashPassword(std::string_view password, const uint64_t number_of_iterations, std::string_view salt) {
   unsigned char hash[SHA256_DIGEST_LENGTH];
 
   EVP_MD_CTX *ctx = EVP_MD_CTX_new();
@@ -192,43 +189,6 @@ std::string HashPasswordOpenSSL3(std::string_view password, const uint64_t numbe
   }
 
   return result_stream.str();
-}
-#else
-std::string HashPasswordOpenSSL1_1(std::string_view password, const uint64_t number_of_iterations,
-                                   std::string_view salt) {
-  unsigned char hash[SHA256_DIGEST_LENGTH];
-
-  SHA256_CTX sha256;
-  SHA256_Init(&sha256);
-
-  if (!salt.empty()) {
-    DMG_ASSERT(salt.size() == SALT_SIZE);
-    SHA256_Update(&sha256, salt.data(), salt.size());
-  }
-
-  for (auto i = 0; i < number_of_iterations; i++) {
-    SHA256_Update(&sha256, password.data(), password.size());
-  }
-  SHA256_Final(hash, &sha256);
-
-  std::stringstream ss;
-  for (unsigned char salt_char : salt) {
-    ss << std::hex << std::setw(2) << std::setfill('0') << (((unsigned int)salt_char) & 0xFFU);
-  }
-  for (auto hash_char : hash) {
-    ss << std::hex << std::setw(2) << std::setfill('0') << (int)hash_char;
-  }
-
-  return ss.str();
-}
-#endif
-
-std::string HashPassword(std::string_view password, const uint64_t number_of_iterations, std::string_view salt) {
-#if OPENSSL_VERSION_MAJOR >= 3
-  return HashPasswordOpenSSL3(password, number_of_iterations, salt);
-#else
-  return HashPasswordOpenSSL1_1(password, number_of_iterations, salt);
-#endif
 }
 
 auto ExtractSalt(std::string_view salt_durable) -> std::optional<std::array<char, SALT_SIZE>> {

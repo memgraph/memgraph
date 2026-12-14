@@ -19,9 +19,9 @@
 #include <utility>
 
 #include <fmt/format.h>
+#include "dbms/constants.hpp"
 #include "dbms/database.hpp"
 #include "dbms/database_protector.hpp"
-#include "disk_test_utils.hpp"
 #include "license/license.hpp"
 #include "query/auth_checker.hpp"
 #include "query/config.hpp"
@@ -30,7 +30,6 @@
 #include "query/trigger.hpp"
 #include "query/typed_value.hpp"
 #include "storage/v2/config.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
@@ -101,20 +100,16 @@ class MockQueryUser : public memgraph::query::QueryUserOrRole {
 };
 }  // namespace
 
-const std::string testSuite = "query_trigger";
-
 template <typename StorageType>
 class TriggerContextTest : public ::testing::Test {
  public:
-  void SetUp() override { db = std::make_unique<StorageType>(disk_test_utils::GenerateOnDiskConfig(testSuite)); }
+  void SetUp() override {
+    db = std::make_unique<StorageType>(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}});
+  }
 
   void TearDown() override {
     accessors.clear();
     db.reset();
-
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
   }
 
   memgraph::storage::Storage::Accessor *StartTransaction() {
@@ -127,7 +122,7 @@ class TriggerContextTest : public ::testing::Test {
   std::list<std::unique_ptr<memgraph::storage::Storage::Accessor>> accessors;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(TriggerContextTest, StorageTypes);
 
 namespace {
@@ -1115,7 +1110,7 @@ class TriggerStoreTest : public ::testing::Test {
   void SetUp() override {
     Clear();
 
-    config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     storage = std::make_unique<StorageType>(config);
     storage_accessor = storage->Access(memgraph::storage::WRITE);
     dba.emplace(storage_accessor.get());
@@ -1127,10 +1122,6 @@ class TriggerStoreTest : public ::testing::Test {
     dba.reset();
     storage_accessor.reset();
     storage.reset();
-
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
   }
 
   std::optional<memgraph::query::DbAccessor> dba;
@@ -1896,7 +1887,6 @@ TEST(TriggerDefiner, EachExecutionGetsOwnCreatorCopy) {
   }};
   memgraph::storage::Config config;
   config.durability.storage_directory = data_directory;
-  config.disk.main_storage_directory = data_directory / "disk";
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt);

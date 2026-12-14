@@ -16,10 +16,9 @@
 #include <string>
 #include <thread>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "query/procedure/py_module.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
@@ -27,18 +26,13 @@
 template <typename StorageType>
 class PyModule : public testing::Test {
  public:
-  const std::string testSuite = "query_procedure_py_module";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(PyModule, StorageTypes);
 
 TYPED_TEST(PyModule, MgpValueToPyObject) {

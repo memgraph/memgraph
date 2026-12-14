@@ -2,21 +2,21 @@ from typing import Any
 
 
 class MgpIterable:
-    def get() -> Any:
+    def get(self) -> Any:
         pass
 
-    def next() -> Any:
+    def next(self) -> Any:
         pass
 
 
 class Vertex:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
-    def underlying_graph_is_mutable() -> bool:  # type: ignore
+    def underlying_graph_is_mutable(self) -> bool:  # type: ignore
         pass
 
-    def iter_properties() -> MgpIterable:  # type: ignore
+    def iter_properties(self) -> MgpIterable:  # type: ignore
         pass
 
     def get_property(self, property_name: str) -> "Property":  # type: ignore
@@ -25,13 +25,13 @@ class Vertex:
     def set_property(self, property_name: str, value: Any) -> "Property":  # type: ignore
         pass
 
-    def get_id() -> "VertexId":  # type: ignore
+    def get_id(self) -> "VertexId":  # type: ignore
         pass
 
     def label_at(self, index: int) -> "Label":  # type: ignore
         pass
 
-    def labels_count() -> int:  # type: ignore
+    def labels_count(self) -> int:  # type: ignore
         pass
 
     def add_label(self, label: Any):
@@ -40,21 +40,21 @@ class Vertex:
     def remove_label(self, label: Any):
         pass
 
-    def iter_in_edges() -> MgpIterable:  # type: ignore
+    def iter_in_edges(self) -> MgpIterable:  # type: ignore
         pass
 
-    def iter_out_edges() -> MgpIterable:  # type: ignore
+    def iter_out_edges(self) -> MgpIterable:  # type: ignore
         pass
 
 
 class Edge:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
-    def underlying_graph_is_mutable() -> bool:  # type: ignore
+    def underlying_graph_is_mutable(self) -> bool:  # type: ignore
         pass
 
-    def iter_properties() -> MgpIterable:  # type: ignore
+    def iter_properties(self) -> MgpIterable:  # type: ignore
         pass
 
     def get_property(self, property_name: str) -> "Property":  # type: ignore
@@ -63,21 +63,21 @@ class Edge:
     def set_property(self, property_name: str, valuse: Any) -> "Property":  # type: ignore
         pass
 
-    def get_type_name() -> str:  # type: ignore
+    def get_type_name(self) -> str:  # type: ignore
         pass
 
-    def get_id() -> "EdgeId":  # type: ignore
+    def get_id(self) -> "EdgeId":  # type: ignore
         pass
 
-    def from_vertex() -> Vertex:  # type: ignore
+    def from_vertex(self) -> Vertex:  # type: ignore
         pass
 
-    def to_vertex() -> Vertex:  # type: ignore
+    def to_vertex(self) -> Vertex:  # type: ignore
         pass
 
 
 class Path:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
     @staticmethod
@@ -86,7 +86,7 @@ class Path:
 
 
 class Graph:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
 
@@ -95,36 +95,36 @@ class CypherType:
 
 
 class Message:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
-    def source_type() -> str:  # type: ignore
+    def source_type(self) -> str:  # type: ignore
         pass
 
-    def topic_name() -> str:  # type: ignore
+    def topic_name(self) -> str:  # type: ignore
         pass
 
-    def key() -> bytes:  # type: ignore
+    def key(self) -> bytes:  # type: ignore
         pass
 
-    def timestamp() -> int:  # type: ignore
+    def timestamp(self) -> int:  # type: ignore
         pass
 
-    def offset() -> int:  # type: ignore
+    def offset(self) -> int:  # type: ignore
         pass
 
-    def payload() -> bytes:  # type: ignore
+    def payload(self) -> bytes:  # type: ignore
         pass
 
 
 class Messages:
-    def is_valid() -> bool:  # type: ignore
+    def is_valid(self) -> bool:  # type: ignore
         pass
 
     def message_at(self, id: int) -> Message:  # type: ignore
         pass
 
-    def total_messages() -> int:  # type: ignore
+    def total_messages(self) -> int:  # type: ignore
         pass
 
 

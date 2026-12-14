@@ -47,10 +47,6 @@ CLEANUP_AUTH_QUERIES = [
     ("DROP USER user;", {}),
 ]
 
-SETUP_DISK_STORAGE = [
-    ("STORAGE MODE ON_DISK_TRANSACTIONAL;", {}),
-]
-
 SETUP_IN_MEMORY_ANALYTICAL_STORAGE_MODE = [
     ("STORAGE MODE IN_MEMORY_ANALYTICAL;", {}),
 ]
@@ -151,12 +147,6 @@ def parse_args():
         "--export-results-in-memory-analytical",
         default=None,
         help="File path into which results for in_memory_analytical storage mode should be exported. If set, benchmarks for analytical mode will be run.",
-    )
-
-    benchmark_parser.add_argument(
-        "--export-results-on-disk-txn",
-        default=None,
-        help="File path into which results for on_disk_transactional storage mode should be exported. If set, benchmarks for disk storage will be run.",
     )
 
     benchmark_parser.add_argument(
@@ -931,13 +921,9 @@ def setup_indices_and_import_dataset(client, vendor_runner, generated_queries, w
             client.execute(file_path=workload.get_index(), num_workers=1)
             log.info("Finished setting up indexes.")
             log.info("Started importing dataset")
-            if storage_mode == ON_DISK_TRANSACTIONAL:
-                import_results = client.execute(file_path=workload.get_node_file(), num_workers=1, log_args=True)
-                import_results = client.execute(file_path=workload.get_edge_file(), num_workers=1, log_args=True)
-            else:
-                import_results = client.execute(
-                    file_path=workload.get_file(), num_workers=benchmark_context.num_workers_for_import, log_args=True
-                )
+            import_results = client.execute(
+                file_path=workload.get_file(), num_workers=benchmark_context.num_workers_for_import, log_args=True
+            )
         else:
             log.info("Custom import executed")
 
@@ -1049,17 +1035,14 @@ def run_target_workloads(benchmark_context, target_workloads, bench_results):
         benchmark_context.set_active_workload(workload.NAME)
         benchmark_context.set_active_variant(workload.get_variant())
 
-        if workload.is_disk_workload() and benchmark_context.export_results_on_disk_txn:
-            run_on_disk_transactional_benchmark(benchmark_context, workload, bench_queries, bench_results.disk_results)
-        else:
-            run_in_memory_transactional_benchmark(
-                benchmark_context, workload, bench_queries, bench_results.in_memory_txn_results
-            )
+        run_in_memory_transactional_benchmark(
+            benchmark_context, workload, bench_queries, bench_results.in_memory_txn_results
+        )
 
-            if benchmark_context.export_results_in_memory_analytical:
-                run_in_memory_analytical_benchmark(
-                    benchmark_context, workload, bench_queries, bench_results.in_memory_analytical_results
-                )
+        if benchmark_context.export_results_in_memory_analytical:
+            run_in_memory_analytical_benchmark(
+                benchmark_context, workload, bench_queries, bench_results.in_memory_analytical_results
+            )
 
     if benchmark_context.run_ha_leg:
         run_ha_target_workloads(benchmark_context, bench_results.ha_results)
@@ -1112,20 +1095,6 @@ def get_runner_client(runner, benchmark_context):
         )
     else:
         raise Exception("Unknown runner client type!")
-
-
-def run_on_disk_transactional_benchmark(benchmark_context, workload, bench_queries, disk_results):
-    log.info(f"Running benchmarks for {ON_DISK_TRANSACTIONAL} storage mode.")
-    disk_vendor_runner = client_runner_factory(benchmark_context)
-    disk_client = get_runner_client(disk_vendor_runner, benchmark_context)
-
-    disk_vendor_runner.start_db(DISK_PREPARATION_RSS)
-    disk_client.execute(queries=SETUP_DISK_STORAGE)
-    disk_vendor_runner.stop_db(DISK_PREPARATION_RSS)
-    run_target_workload(
-        benchmark_context, workload, bench_queries, disk_vendor_runner, disk_client, disk_results, ON_DISK_TRANSACTIONAL
-    )
-    log.info(f"Finished running benchmarks for {ON_DISK_TRANSACTIONAL} storage mode.")
 
 
 def run_in_memory_analytical_benchmark(benchmark_context, workload, bench_queries, in_memory_analytical_results):
@@ -1305,7 +1274,6 @@ if __name__ == "__main__":
         no_load_query_counts=args.no_load_query_counts,
         export_results=args.export_results,
         export_results_in_memory_analytical=args.export_results_in_memory_analytical,
-        export_results_on_disk_txn=args.export_results_on_disk_txn,
         export_results_ha=args.export_results_ha,
         run_ha_leg=args.run_ha_leg,
         ha_target_workload=args.ha_target_workload,
@@ -1345,9 +1313,6 @@ if __name__ == "__main__":
     in_memory_analytical_run_config = deepcopy(in_memory_txn_run_config)
     in_memory_analytical_run_config[STORAGE_MODE] = IN_MEMORY_ANALYTICAL
 
-    on_disk_transactional_run_config = deepcopy(in_memory_txn_run_config)
-    on_disk_transactional_run_config[STORAGE_MODE] = ON_DISK_TRANSACTIONAL
-
     # Same storage mode as the single-instance leg; what differs is the cluster behind it.
     ha_run_config = deepcopy(in_memory_txn_run_config)
     ha_run_config[INSTALLATION_TYPE] = BenchmarkInstallationType.HA
@@ -1355,13 +1320,11 @@ if __name__ == "__main__":
     bench_results = BenchmarkResults()
     bench_results.in_memory_txn_results.set_value(RUN_CONFIGURATION, value=in_memory_txn_run_config)
     bench_results.in_memory_analytical_results.set_value(RUN_CONFIGURATION, value=in_memory_analytical_run_config)
-    bench_results.disk_results.set_value(RUN_CONFIGURATION, value=on_disk_transactional_run_config)
     bench_results.ha_results.set_value(RUN_CONFIGURATION, value=ha_run_config)
 
     available_workloads = helpers.get_available_workloads(benchmark_context.customer_workloads)
 
     # Filter out the workloads based on the pattern
-    # TODO (andi) Maybe here filter workloads if working on disk storage.
     target_workloads = helpers.filter_workloads(
         available_workloads=available_workloads, benchmark_context=benchmark_context
     )
@@ -1381,11 +1344,6 @@ if __name__ == "__main__":
     if benchmark_context.export_results_in_memory_analytical:
         with open(benchmark_context.export_results_in_memory_analytical, "w") as f:
             json.dump(bench_results.in_memory_analytical_results.get_data(), f, indent=2)
-
-    log_benchmark_summary(bench_results.disk_results.get_data(), ON_DISK_TRANSACTIONAL)
-    if benchmark_context.export_results_on_disk_txn:
-        with open(benchmark_context.export_results_on_disk_txn, "w") as f:
-            json.dump(bench_results.disk_results.get_data(), f, indent=2)
 
     if benchmark_context.run_ha_leg:
         log_benchmark_summary(bench_results.ha_results.get_data(), f"{BenchmarkInstallationType.HA} cluster")

@@ -7,9 +7,9 @@ repos:
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: end-of-file-fixer
-        exclude: ^(src/mage/cpp/community_detection_module/grappolo/|src/planner/test/approval_tests/)
+        exclude: ^(src/mage/cpp/community_detection_module/grappolo/|src/planner/test/approval_tests/|tests/unit/fixtures/)
       - id: trailing-whitespace
-        exclude: ^src/mage/cpp/community_detection_module/grappolo/
+        exclude: ^(src/mage/cpp/community_detection_module/grappolo/|tests/unit/fixtures/)
   - repo: https://github.com/psf/black
     rev: 23.1.0
     hooks:

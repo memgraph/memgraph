@@ -23,7 +23,6 @@ namespace memgraph::storage {
 enum class StorageMode : std::uint8_t {
   IN_MEMORY_ANALYTICAL,
   IN_MEMORY_TRANSACTIONAL,
-  ON_DISK_TRANSACTIONAL,
   /* Leave at end */ N
 };
 
@@ -36,8 +35,7 @@ void from_json(const nlohmann::json &j, StorageMode &mode);
 
 inline constexpr std::array storage_mode_mappings{
     std::pair{std::string_view{"IN_MEMORY_TRANSACTIONAL"}, StorageMode::IN_MEMORY_TRANSACTIONAL},
-    std::pair{std::string_view{"IN_MEMORY_ANALYTICAL"}, StorageMode::IN_MEMORY_ANALYTICAL},
-    std::pair{std::string_view{"ON_DISK_TRANSACTIONAL"}, StorageMode::ON_DISK_TRANSACTIONAL}};
+    std::pair{std::string_view{"IN_MEMORY_ANALYTICAL"}, StorageMode::IN_MEMORY_ANALYTICAL}};
 
 bool IsTransactional(StorageMode storage_mode) noexcept;
 

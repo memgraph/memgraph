@@ -52,8 +52,6 @@ on:
 env:
   ARCH: ${{ inputs.arch }}
   BUILD_TYPE: "RelWithDebInfo"
-  MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-  MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
   OS: ${{ inputs.os }}
   PYTHON_BUILD_VERSION: ${{ inputs.python_build_version }}
   PYTHON_RUNTIME_VERSION: ${{ inputs.python_runtime_version }}
@@ -83,6 +81,12 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
@@ -136,8 +140,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -176,8 +180,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph unit
 
       - name: Save ctest results
@@ -203,8 +207,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph query_modules_e2e \
           ${PYTHON_RUNTIME_VERSION:+--python-runtime-version $PYTHON_RUNTIME_VERSION}
 
@@ -231,8 +235,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           package-memgraph
 
           ./release/package/mgbuild.sh \
@@ -334,6 +338,12 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -401,8 +411,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -413,8 +423,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "mgbench" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -428,8 +438,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench \
           --no-authorization \
           --dataset pokec_planner_optimizations \
@@ -442,8 +452,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "mgbench-planner-optimizations" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -457,8 +467,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-vector-search-index \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -469,8 +479,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "vector-search-index" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -484,8 +494,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-vector-search-edge-index \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -496,8 +506,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "vector-search-edge-index" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -511,8 +521,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-text-search-index \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -523,8 +533,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "text-search-index" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -538,8 +548,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-text-search-edge-index \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -550,8 +560,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "text-search-edge-index" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -565,8 +575,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-supernode \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -577,8 +587,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "supernode" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -592,8 +602,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-hub-edge-rewrite \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -604,8 +614,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "hub-edge-rewrite" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -619,8 +629,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph mgbench-load-parquet \
           --no-authorization \
           --export-results-file ${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}
@@ -631,8 +641,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "load-parquet" \
           --benchmark-results "../../tests/mgbench/${{ env.DEFAULT_MGBENCH_EXPORT_RESULTS_FILE }}" \
@@ -646,8 +656,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph macro-benchmark
 
       - name: Upload macro benchmark results
@@ -656,8 +666,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           test-memgraph upload-to-bench-graph \
           --benchmark-name "macro_benchmark" \
           --benchmark-results "../../tests/macro_benchmark/.harness_summary" \
@@ -717,6 +727,12 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
+
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
 
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
@@ -784,8 +800,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -874,6 +890,12 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
+      - name: Fetch enterprise license
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: Open mgbuild session
         uses: ./.github/actions/mgbuild-session
         with:
@@ -926,8 +948,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -940,8 +962,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \
@@ -954,8 +976,8 @@ jobs:
           --toolchain $TOOLCHAIN \
           --os $OS \
           --arch $ARCH \
-          --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-          --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+          --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+          --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
           --enable-monitoring \
           --monitoring-host $MONITORING_HOST \
           --cluster-id $CLUSTER_ID \

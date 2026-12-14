@@ -593,7 +593,7 @@ for i in "${!nodes[@]}"; do
 done
 
 echo -e "${YELLOW} Creating secret with license details"
-kubectl create secret generic memgraph-secrets --from-literal=MEMGRAPH_ENTERPRISE_LICENSE=${ENTERPRISE_LICENSE} --from-literal=MEMGRAPH_ORGANIZATION_NAME=${ORGANIZATION_NAME}
+kubectl create secret generic memgraph-secrets --from-literal=MEMGRAPH_ENTERPRISE_LICENSE="${ENTERPRISE_LICENSE}" --from-literal=MEMGRAPH_ORGANIZATION_NAME="${ORGANIZATION_NAME}"
 
 # --- Helm chart prep ---
 # By default install the published chart pinned to a specific version. Optionally,

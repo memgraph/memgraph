@@ -11,10 +11,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <system_error>
 
 #include <unistd.h>
@@ -30,7 +33,7 @@ static constexpr int64_t VM_MAX_MAP_COUNT_DEFAULT{-1};
 // Forward declaration so the per-entry helper below can recurse into
 // subdirectories.
 template <bool IgnoreSymlink = true>
-inline uint64_t GetDirDiskUsage(const std::filesystem::path &path);
+inline uint64_t GetDirDiskUsage(const std::filesystem::path &path, std::span<std::string_view const> skip_entries = {});
 
 namespace detail {
 
@@ -93,8 +96,12 @@ inline uint64_t DirEntryDiskUsage(const std::filesystem::directory_entry &dir_en
 /// (e.g. WAL rotation, snapshot retention deletes) are skipped silently so
 /// that the function is non-throwing by construction even under filesystem
 /// races.
+///
+/// Entries named in `skip_entries` are left out, matched against the file name
+/// directly inside `path` and not at any depth below it: a caller excludes a
+/// directory it knows sits there, rather than every name that repeats within.
 template <bool IgnoreSymlink>
-inline uint64_t GetDirDiskUsage(const std::filesystem::path &path) {
+inline uint64_t GetDirDiskUsage(const std::filesystem::path &path, std::span<std::string_view const> skip_entries) {
   std::error_code ec;
 
   // Guard: path must be an existing directory (non-throwing). A vanished or
@@ -138,7 +145,11 @@ inline uint64_t GetDirDiskUsage(const std::filesystem::path &path) {
   // before the iterator is touched again, so we never dereference past an error
   // regardless of how the failed iterator compares to end{}.
   for (const std::filesystem::directory_iterator end{}; it != end;) {
-    size += detail::DirEntryDiskUsage<IgnoreSymlink>(*it);
+    if (std::ranges::contains(skip_entries, it->path().filename().string())) {
+      spdlog::trace("Leaving '{}' out of the disk usage scan of '{}'.", it->path(), path);
+    } else {
+      size += detail::DirEntryDiskUsage<IgnoreSymlink>(*it);
+    }
 
     it.increment(ec);
     if (ec) {

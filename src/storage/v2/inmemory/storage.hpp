@@ -853,9 +853,6 @@ class InMemoryStorage final : public Storage {
   /// contender each time and can be starved by a stream of compatible holders. A caller that needs
   /// to be preferred while it retries holds a UniquePendingScope or ReadOnlyPendingScope across the
   /// whole loop.
-  ///
-  /// InMemoryStorage's alone: DiskStorage has no probe rather than one that always fails, so a
-  /// caller polling it would spin instead of learning that it should just block.
   std::unique_ptr<Accessor> TryAccess(StorageAccessType rw_type,
                                       std::optional<IsolationLevel> override_isolation_level = {});
 

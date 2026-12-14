@@ -51,7 +51,6 @@ static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scala
 
 class VectorIndexTest : public testing::Test {
  public:
-  static constexpr std::string_view testSuite = "vector_search";
   std::unique_ptr<Storage> storage;
 
   void SetUp() override { storage = std::make_unique<InMemoryStorage>(); }

@@ -40,7 +40,7 @@ class Storage;
 struct delta_container;
 
 struct Indices {
-  Indices(const Config &config, StorageMode storage_mode, utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+  Indices(const Config &config, utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
           metrics::GaugeHandle active_label_indices = {}, metrics::GaugeHandle active_label_property_indices = {},
           metrics::GaugeHandle active_edge_type_indices = {},
           metrics::GaugeHandle active_edge_type_property_indices = {},
@@ -159,8 +159,7 @@ struct Indices {
   /// Lock ordering:
   ///   - engine_lock_ → active_indices_.WithReadLock (in CreateTransaction)
   ///   - individual index lock (e.g. index_.WithLock) → active_indices_.WithLock (in RegisterIndex/DropIndex)
-  /// The ActiveIndicesUpdater is always called from within an individual index lock
-  /// (exception: DiskStorage CreateIndex, which is serialized via UNIQUE access mode).
+  /// The ActiveIndicesUpdater is always called from within an individual index lock.
   ActiveIndicesStore active_indices_;
 
   /// Factory method to create an updater bound to this Indices' active_indices_ store.

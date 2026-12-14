@@ -362,7 +362,8 @@ RUN_JEPSEN() {
     else
         redirect_stderr_logs="/dev/stderr"
     fi
-    __final_run_args="$__control_lein_run_args --license $ENTERPRISE_LICENSE --organization $ORGANIZATION_NAME"
+    # %q-escape: spliced into a `bash -c` string, and the values may contain spaces.
+    __final_run_args="$__control_lein_run_args --license $(printf '%q' "$ENTERPRISE_LICENSE") --organization $(printf '%q' "$ORGANIZATION_NAME")"
 
     docker exec jepsen-control bash -c "source ~/.bashrc && cd memgraph && lein run $__final_run_args" 1> $redirect_stdout_logs 2> $redirect_stderr_logs
     _JEPSEN_RUN_EXIT_STATUS=$?

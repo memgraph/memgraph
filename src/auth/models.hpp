@@ -383,6 +383,7 @@ class FineGrainedAccessPermissions final {
   FineGrainedAccessPermissions &operator=(FineGrainedAccessPermissions &&) = default;
   ~FineGrainedAccessPermissions() = default;
 
+  /// `symbols` names each symbol once: an EXACTLY rule compares sizes. `glue::FineGrainedAuthChecker` ensures it.
   PermissionLevel Has(std::span<const std::string> symbols, FineGrainedPermission fine_grained_permission) const;
 
   PermissionLevel HasGlobal(FineGrainedPermission fine_grained_permission) const;
@@ -526,6 +527,7 @@ class PropertyAccessPermissions final {
                   DenyStrength strength = DenyStrength::STRONG);
   void RevokeGlobal(std::string const &property, PropertyPermissionType type);
 
+  /// `entities` names each entity once: an EXACTLY rule compares sizes. `glue::FineGrainedAuthChecker` ensures it.
   PermissionLevel Has(std::span<std::string const> entities, std::string const &property,
                       PropertyPermissionType type) const;
   PermissionLevel HasGlobal(std::string const &property, PropertyPermissionType type) const;

@@ -15,7 +15,6 @@ snap_args: &snap_args
   - "--storage-snapshot-interval=100"
   - "--storage-wal-enabled=true"
 
-
 snap_cluster: &snap_cluster
   cluster:
     main:
@@ -24,12 +23,10 @@ snap_cluster: &snap_cluster
       setup_queries: []
       validation_queries: []
 
-
 snap_args_wal_enabled: &snap_args_wal_enabled
   - "--log-level=TRACE"
   - "--storage-properties-on-edges=True"
   - "--storage-wal-enabled=true"
-
 
 snap_cluster_wal_enabled: &snap_cluster_wal_enabled
   cluster:
@@ -63,14 +60,6 @@ tenant_profiles_cluster: &tenant_profiles_cluster
       setup_queries: []
       validation_queries: []
 
-disk_cluster: &disk_cluster
-  cluster:
-    main:
-      args: *args
-      log_file: "configuration-check-disk-e2e.log"
-      setup_queries: ["STORAGE MODE ON_DISK_TRANSACTIONAL"]
-      validation_queries: []
-
 workloads:
   - name: "Check WAL enabled"
     binary: "tests/e2e/pytest_runner.sh"
@@ -96,8 +85,3 @@ workloads:
     binary: "tests/e2e/pytest_runner.sh"
     args: ["configuration/tenant_profiles.py"]
     <<: *tenant_profiles_cluster
-
-  - name: "Disk configuration check"
-    binary: "tests/e2e/pytest_runner.sh"
-    args: ["configuration/configuration_check.py"]
-    <<: *disk_cluster

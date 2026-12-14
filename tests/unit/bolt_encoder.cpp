@@ -18,7 +18,6 @@
 #include "bolt_testdata.hpp"
 #include "communication/bolt/v1/codes.hpp"
 #include "communication/bolt/v1/encoder/encoder.hpp"
-#include "disk_test_utils.hpp"
 #include "glue/communication.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
@@ -242,16 +241,6 @@ void TestVertexAndEdgeWithDifferentStorages(std::unique_ptr<memgraph::storage::S
 TEST_F(BoltEncoder, VertexAndEdgeInMemoryStorage) {
   std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage()};
   TestVertexAndEdgeWithDifferentStorages(std::move(db));
-}
-
-TEST_F(BoltEncoder, VertexAndEdgeOnDiskStorage) {
-  const std::string testSuite = "bolt_encoder";
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
-
-  auto db = disk_test_utils::CreateDiskStorage(config);
-  TestVertexAndEdgeWithDifferentStorages(std::move(db));
-
-  disk_test_utils::RemoveRocksDbDirs(testSuite);
 }
 
 TEST_F(BoltEncoder, BoltV1ExampleMessages) {

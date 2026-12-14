@@ -14,11 +14,8 @@
 #include <gtest/gtest.h>
 #include <gtest/internal/gtest-type-util.h>
 
-#include "disk_test_utils.hpp"
+#include "dbms/constants.hpp"
 #include "flags/general.hpp"
-#include "storage/v2/disk/label_index.hpp"
-#include "storage/v2/disk/label_property_index.hpp"
-#include "storage/v2/disk/storage.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/index_order.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -28,7 +25,6 @@
 #include "storage_test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/ddl_abort_helpers.hpp"
-#include "utils/rocksdb_serialization.hpp"
 
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
@@ -81,7 +77,7 @@ class IndexTest : public testing::Test {
   void SetUp() override {
     FLAGS_storage_properties_on_edges = true;
     config_.salient.items.properties_on_edges = true;
-    config_ = disk_test_utils::GenerateOnDiskConfig(testSuite);
+    config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     if constexpr (std::is_same_v<StorageType, InMemoryStorageLightEdge>) {
       config_.salient.items.storage_light_edge = true;
       this->storage = std::make_unique<memgraph::storage::InMemoryStorage>(config_);
@@ -104,14 +100,8 @@ class IndexTest : public testing::Test {
     vertex_id = 0;
   }
 
-  void TearDown() override {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::DiskStorage>) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-    this->storage.reset(nullptr);
-  }
+  void TearDown() override { this->storage.reset(nullptr); }
 
-  const std::string testSuite = "storage_v2_indices";
   memgraph::storage::Config config_;
 
  public:
@@ -119,21 +109,11 @@ class IndexTest : public testing::Test {
   std::unique_ptr<memgraph::storage::Storage> storage;
 
   auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage> ||
-                  std::is_same_v<StorageType, InMemoryStorageLightEdge>) {
-      return this->storage->ReadOnlyAccess();
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return this->storage->ReadOnlyAccess();
   }
 
   auto DropIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage> ||
-                  std::is_same_v<StorageType, InMemoryStorageLightEdge>) {
-      return this->storage->Access(memgraph::storage::StorageAccessType::READ);
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return this->storage->Access(memgraph::storage::StorageAccessType::READ);
   }
 
  protected:
@@ -186,8 +166,7 @@ class IndexTest : public testing::Test {
   int vertex_id;
 };
 
-using StorageTypes =
-    ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage, InMemoryStorageLightEdge>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, InMemoryStorageLightEdge>;
 
 TYPED_TEST_SUITE(IndexTest, StorageTypes);
 
@@ -564,115 +543,6 @@ TYPED_TEST(IndexTest, LabelIndexCountEstimate) {
   }
 }
 
-TYPED_TEST(IndexTest, LabelIndexDeletedVertex) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    EXPECT_THAT(this->GetIds(acc1->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex_to_delete = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto res = acc2->DeleteVertex(&*vertex_to_delete);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(this->GetIds(acc3->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(1));
-  }
-}
-
-TYPED_TEST(IndexTest, LabelIndexRemoveIndexedLabel) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(this->GetIds(acc2->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    auto vertex_to_delete = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto res = vertex_to_delete->RemoveLabel(this->label1);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(this->GetIds(acc3->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(1));
-  }
-}
-
-TYPED_TEST(IndexTest, LabelIndexRemoveAndAddIndexedLabel) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(this->GetIds(acc2->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    auto vertex_to_delete = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto res_remove = vertex_to_delete->RemoveLabel(this->label1);
-    ASSERT_TRUE(res_remove.has_value());
-    auto res_add = vertex_to_delete->AddLabel(this->label1);
-    ASSERT_TRUE(res_add.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(this->GetIds(acc3->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-  }
-}
-
-TYPED_TEST(IndexTest, LabelIndexClearOldDataFromDisk) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    auto *disk_label_index =
-        static_cast<memgraph::storage::DiskLabelIndex *>(this->storage->indices_.label_index_.get());
-
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(10)));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto *tx_db = disk_label_index->GetRocksDBStorage()->db_;
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
-
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex2 = acc2->FindVertex(vertex.Gid(), memgraph::storage::View::NEW).value();
-    ASSERT_TRUE(vertex2.SetProperty(this->prop_val, memgraph::storage::PropertyValue(10)).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
-
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex3 = acc3->FindVertex(vertex.Gid(), memgraph::storage::View::NEW).value();
-    ASSERT_TRUE(vertex3.SetProperty(this->prop_val, memgraph::storage::PropertyValue(15)).has_value());
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
-  }
-}
-
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
@@ -771,10 +641,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP();
-  }
-
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllIndices().label_properties.size(), 0);
@@ -1068,10 +934,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexBasic) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexBasic) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP();
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1,
@@ -1373,10 +1235,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(IndexTest, LabelPropertyIndexStrictInsert) {
-  if (this->storage->storage_mode_ == StorageMode::ON_DISK_TRANSACTIONAL) {
-    GTEST_SKIP_("Skip for ON_DISK_TRANSACTIONAL, we currently can not get the count of the index");
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
@@ -1566,9 +1424,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexFiltering) {
 }
 
 TYPED_TEST(IndexTest, ListOrderingNumericLists) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Skip this test for disk storage";
-  }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
@@ -1615,10 +1470,6 @@ TYPED_TEST(IndexTest, ListOrderingNumericLists) {
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Not supported on disk";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
@@ -1650,10 +1501,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Not supported on disk";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}}).has_value());
@@ -1696,10 +1543,6 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Not supported on disk";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a, this->prop_b}}).has_value());
@@ -1732,10 +1575,6 @@ TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Skip this test for disk storage";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
@@ -2031,10 +1870,6 @@ TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexMixedIteration) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support label/property composite indices";
-  }
-
   PropertyId prop_a;
   PropertyId prop_b;
 
@@ -2153,10 +1988,6 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexMixedIteration) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexPassesEveryEntrySharingARejectedValue) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support label/property composite indices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}}).has_value());
@@ -2208,10 +2039,6 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexPassesEveryEntrySharingARejecte
 // property fell below its lower bound during DESC iteration, prematurely terminating
 // the scan and missing valid entries with different primary property values.
 TYPED_TEST(IndexTest, LabelPropertyDescCompositeIndexRangeBounds) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   // Create DESC composite index on (prop_a, prop_b)
   {
     auto acc = this->CreateIndexAccessor();
@@ -2285,10 +2112,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeIndexRangeBounds) {
 // Before the fix, ChunkedVertices was hardcoded to ASC — a DESC-only index
 // would trigger a DMG_ASSERT crash.
 TYPED_TEST(IndexTest, LabelPropertyDescIndexChunkedVertices) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices or ChunkedVertices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
@@ -2323,10 +2146,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexChunkedVertices) {
 
 // Dropping an index removes both ASC and DESC variants atomically.
 TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   // Create both ASC and DESC index on the same label+property
   {
     auto acc = this->CreateIndexAccessor();
@@ -2394,10 +2213,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
 
 // DESC index with various range bound configurations: lower-only, upper-only, open range.
 TYPED_TEST(IndexTest, LabelPropertyDescIndexRangeBoundsVariants) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
@@ -2492,10 +2307,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexRangeBoundsVariants) {
 
 // DESC composite index with 3 properties.
 TYPED_TEST(IndexTest, LabelPropertyDescCompositeThreeProperties) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1,
@@ -2565,10 +2376,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeThreeProperties) {
 
 // DESC index transactional isolation: uncommitted data not visible to other transactions.
 TYPED_TEST(IndexTest, LabelPropertyDescIndexTransactionalIsolation) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
@@ -2629,10 +2436,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexTransactionalIsolation) {
 // copy-insert and one move-insert — if either half were broken, the aborted vertices would
 // stay visible through the untouched index order.
 TYPED_TEST(IndexTest, LabelPropertyAbortClearsBothAscAndDescIndices) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::ASC).has_value());
@@ -2687,10 +2490,6 @@ TYPED_TEST(IndexTest, LabelPropertyAbortClearsBothAscAndDescIndices) {
 
 // Parallel scan (ChunkedVertices) with DESC index produces all expected results.
 TYPED_TEST(IndexTest, LabelPropertyDescIndexParallelScan) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    GTEST_SKIP() << "DiskStorage does not support DESC indices or ChunkedVertices";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
@@ -2726,10 +2525,6 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexParallelScan) {
 // Two paths through one outer property are two distinct keys, so ordering them for a read takes
 // both: a shared first step is not a repeat.
 TYPED_TEST(IndexTest, LabelPropertyCompositeIndexOverNestedPaths) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Not supported on disk";
-  }
-
   auto const paths = std::vector{PropertyPath{this->prop_a, this->prop_b}, PropertyPath{this->prop_a, this->prop_c}};
 
   {
@@ -2751,144 +2546,6 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexOverNestedPaths) {
     EXPECT_TRUE(acc->LabelPropertyIndexReady(this->label1, paths));
     // Each step of each path reaches its own value, so the record is found by both together.
     EXPECT_EQ(acc->ApproximateVertexCount(this->label1, paths, std::array{PropertyValue(1), PropertyValue(2)}), 1);
-  }
-}
-
-TYPED_TEST(IndexTest, LabelPropertyIndexDeletedVertex) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex1.SetProperty(this->prop_val, PropertyValue(0)));
-
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex2.SetProperty(this->prop_val, PropertyValue(1)));
-
-    EXPECT_THAT(this->GetIds(acc1->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex_to_delete = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto res = acc2->DeleteVertex(&*vertex_to_delete);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(
-        this->GetIds(
-            acc3->Vertices(
-                this->label1, std::array{PropertyPath{this->prop_val}}, std::array{pvr::IsNotNull()}, View::NEW),
-            View::NEW),
-        UnorderedElementsAre(1));
-  }
-}
-
-/// TODO: empty lines, so it is easier to read what is actually going on here
-TYPED_TEST(IndexTest, LabelPropertyIndexRemoveIndexedLabel) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex1.SetProperty(this->prop_val, PropertyValue(0)));
-
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex2.SetProperty(this->prop_val, PropertyValue(1)));
-
-    EXPECT_THAT(this->GetIds(acc1->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex_to_delete = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto res = vertex_to_delete->RemoveLabel(this->label1);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    EXPECT_THAT(
-        this->GetIds(
-            acc3->Vertices(
-                this->label1, std::array{PropertyPath{this->prop_val}}, std::array{pvr::IsNotNull()}, View::NEW),
-            View::NEW),
-        UnorderedElementsAre(1));
-  }
-}
-
-TYPED_TEST(IndexTest, LabelPropertyIndexRemoveAndAddIndexedLabel) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-
-    auto vertex1 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex1.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex1.SetProperty(this->prop_val, PropertyValue(0)));
-
-    auto vertex2 = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex2.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex2.SetProperty(this->prop_val, PropertyValue(1)));
-
-    EXPECT_THAT(this->GetIds(acc1->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto target_vertex = acc2->FindVertex(vertex1.Gid(), memgraph::storage::View::NEW);
-    auto remove_res = target_vertex->RemoveLabel(this->label1);
-    ASSERT_TRUE(remove_res.has_value());
-    auto add_res = target_vertex->AddLabel(this->label1);
-    ASSERT_TRUE(add_res.has_value());
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-  }
-}
-
-TYPED_TEST(IndexTest, LabelPropertyIndexClearOldDataFromDisk) {
-  if constexpr ((std::is_same_v<TypeParam, memgraph::storage::DiskStorage>)) {
-    auto *disk_label_property_index =
-        static_cast<memgraph::storage::DiskLabelPropertyIndex *>(this->storage->indices_.label_property_index_.get());
-
-    {
-      auto acc = this->CreateIndexAccessor();
-      EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    }
-    auto acc1 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex = this->CreateVertex(acc1.get());
-    ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
-    ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(10)));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-
-    auto *tx_db = disk_label_property_index->GetRocksDBStorage()->db_;
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
-
-    auto acc2 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex2 = acc2->FindVertex(vertex.Gid(), memgraph::storage::View::NEW).value();
-    ASSERT_TRUE(vertex2.SetProperty(this->prop_val, memgraph::storage::PropertyValue(10)).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
-
-    auto acc3 = this->storage->Access(memgraph::storage::WRITE);
-    auto vertex3 = acc3->FindVertex(vertex.Gid(), memgraph::storage::View::NEW).value();
-    ASSERT_TRUE(vertex3.SetProperty(this->prop_val, memgraph::storage::PropertyValue(15)).has_value());
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-
-    ASSERT_EQ(disk_test_utils::GetRealNumberOfEntriesInRocksDB(tx_db), 1);
   }
 }
 
@@ -4479,10 +4136,6 @@ TYPED_TEST(IndexTest, EdgePropertyIndexRepeatingEdgeTypesBetweenSameVertices) {
 }
 
 TYPED_TEST(IndexTest, CanIterateNestedLabelPropertyIndex) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Nested indices currently not supported on disk";
-  }
-
   auto const make_map = [](PropertyId key, PropertyValue value) {
     return PropertyValue{PropertyValue::map_t{{key, std::move(value)}}};
   };
@@ -4580,10 +4233,6 @@ TYPED_TEST(IndexTest, CanIterateNestedLabelPropertyIndex) {
 }
 
 TYPED_TEST(IndexTest, CompositeIndicesReadOutOfOrderProperties) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite indices currently not supported on disk";
-  }
-
   // TODO(colinbarry): Temporarily remove this portion of the test from ASAN
   // tests because it is (correctly) flagged as causing a leak. This is because
   // of an issue where if a Delta contains any map-type `PropertyValue`, the
@@ -4686,10 +4335,6 @@ TYPED_TEST(IndexTest, CompositeIndicesReadOutOfOrderProperties) {
 }
 
 TYPED_TEST(IndexTest, NestedIndicesReadOutOfOrderProperties) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Composite indices currently not supported on disk";
-  }
-
   {
     auto acc = this->CreateIndexAccessor();
     // Note the index properties are not based on monotonic `PropertyId`. They
@@ -4787,9 +4432,6 @@ TYPED_TEST(IndexTest, DeltaDoesNotLeak) {
 }
 
 TYPED_TEST(IndexTest, LabelPropertiesIndicesScansOnlyStringsForRegexes) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Regex index search currently not supported on disk";
-  }
   auto const values = std::vector{
       PropertyValue{false},
       PropertyValue{true},

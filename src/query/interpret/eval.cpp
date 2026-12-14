@@ -206,6 +206,8 @@ TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup
       result.emplace(TypedValue::TString("second", ctx_->memory), TypedValue(lt.second, ctx_->memory));
       result.emplace(TypedValue::TString("millisecond", ctx_->memory), TypedValue(lt.millisecond, ctx_->memory));
       result.emplace(TypedValue::TString("microsecond", ctx_->memory), TypedValue(lt.microsecond, ctx_->memory));
+      result.emplace(TypedValue::TString("nanosecond", ctx_->memory),
+                     TypedValue((lt.millisecond * 1'000'000) + (lt.microsecond * 1'000), ctx_->memory));
       return {result, ctx_->memory};
     }
     case TypedValue::Type::LocalDateTime: {
@@ -220,6 +222,8 @@ TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup
       result.emplace(TypedValue::TString("second", ctx_->memory), TypedValue(lt.second, ctx_->memory));
       result.emplace(TypedValue::TString("millisecond", ctx_->memory), TypedValue(lt.millisecond, ctx_->memory));
       result.emplace(TypedValue::TString("microsecond", ctx_->memory), TypedValue(lt.microsecond, ctx_->memory));
+      result.emplace(TypedValue::TString("nanosecond", ctx_->memory),
+                     TypedValue((lt.millisecond * 1'000'000) + (lt.microsecond * 1'000), ctx_->memory));
       return {result, ctx_->memory};
     }
     case TypedValue::Type::ZonedDateTime: {
@@ -321,7 +325,7 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
     return std::nullopt;
   };
   auto read_property = [this, &property_lookup](auto const &record) -> TypedValue {
-    if (ctx_->lazy_vector_refs) return LazyPropertyValue(record, property_lookup.property_);
+    if (ctx_->compact_property_values) return LazyPropertyValue(record, property_lookup.property_);
     return {GetProperty(record, property_lookup.property_), GetNameIdMapper(), ctx_->memory};
   };
   switch (expression_result_ptr->type()) {

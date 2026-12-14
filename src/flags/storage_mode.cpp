@@ -18,6 +18,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "gflags/gflags.h"
@@ -32,6 +33,14 @@ const std::string storage_mode_help_string =
 
 // NOLINTNEXTLINE (cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_VALIDATED_string(storage_mode, "IN_MEMORY_TRANSACTIONAL", storage_mode_help_string.c_str(), {
+  // Named explicitly rather than left to the enum check below, so an operator upgrading from a
+  // release that offered the mode is told it is gone instead of reading a list of valid values.
+  // Independent of storage_mode_mappings, so it outlives the enumerator's removal.
+  if (std::string_view{value} == "ON_DISK_TRANSACTIONAL") {
+    std::cerr << "The on-disk storage mode has been removed. Use IN_MEMORY_TRANSACTIONAL or IN_MEMORY_ANALYTICAL."
+              << std::endl;
+    return false;
+  }
   if (const auto result = memgraph::utils::IsValidEnumValueString(value, memgraph::storage::storage_mode_mappings);
       !result.has_value()) {
     switch (result.error()) {

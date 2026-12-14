@@ -194,7 +194,7 @@ MG_PROPERTY_WRITES(ScanParallelByVertexProperty, WritesNothing);
 MG_PROPERTY_WRITES(ScanChunk, WritesNothing);
 MG_PROPERTY_WRITES(ScanChunkByEdge, WritesNothing);
 MG_PROPERTY_WRITES(ParallelMerge, WritesEverything);
-MG_PROPERTY_WRITES(CacheProperties, WritesNothing);
+MG_PROPERTY_WRITES(PrefetchProperties, WritesNothing);
 
 #undef MG_PROPERTY_WRITES
 

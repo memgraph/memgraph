@@ -109,6 +109,14 @@ jobs:
           fetch-depth: 0 # Required because of release/get_version.py
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
 
+      - name: Fetch enterprise license
+        # Only the smoke tests use the license.
+        if: ${{ inputs.run_smoke_tests }}
+        env:
+          CI_LICENSE_API_ENDPOINT: ${{ secrets.CI_LICENSE_API_ENDPOINT }}
+          CI_LICENSE_API_KEY: ${{ secrets.CI_LICENSE_API_KEY }}
+        run: ./tools/ci/fetch-license.sh
+
       - name: "Checkout infra repository"
         # SBOM generation uses the scripts from the memgraph/infra repo.
         if: ${{ inputs.generate_sbom }}
@@ -543,9 +551,6 @@ jobs:
 
       - name: "Run smoke tests (prod / prod-fips docker)"
         if: ${{ inputs.run_smoke_tests && (inputs.build_docker_image == 'prod' || inputs.build_docker_image == 'both') }}
-        env:
-          MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-          MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
         run: |
           FIPS_ARG=""
           if [[ "$FIPS" == "true" ]]; then
@@ -555,32 +560,26 @@ jobs:
             --toolchain $TOOLCHAIN \
             --os $OS \
             --arch $ARCH \
-            --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-            --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+            --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+            --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
             test-memgraph smoke \
             --image "memgraph/memgraph:${PROD_IMAGE_TAG}" \
             $FIPS_ARG
 
       - name: "Run smoke tests (debug docker)"
         if: ${{ inputs.run_smoke_tests && (inputs.build_docker_image == 'debug' || inputs.build_docker_image == 'both') }}
-        env:
-          MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-          MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
         run: |
           ./release/package/mgbuild.sh \
             --toolchain $TOOLCHAIN \
             --os $OS \
             --arch $ARCH \
-            --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-            --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+            --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+            --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
             test-memgraph smoke \
             --image "memgraph/memgraph:${DEBUG_IMAGE_TAG}"
 
       - name: "Run smoke tests (package smoke image)"
         if: ${{ inputs.run_smoke_tests && !inputs.fips }}
-        env:
-          MEMGRAPH_ENTERPRISE_LICENSE: ${{ secrets.MEMGRAPH_ENTERPRISE_LICENSE }}
-          MEMGRAPH_ORGANIZATION_NAME: ${{ secrets.MEMGRAPH_ORGANIZATION_NAME }}
         run: |
           # --reuse-env true: the first iteration sets up tests/smoke/env, the
           # rest reuse it; each iteration still removes its own smoke image.
@@ -591,8 +590,8 @@ jobs:
               --toolchain $TOOLCHAIN \
               --os "$smoke_os" \
               --arch $ARCH \
-              --enterprise-license $MEMGRAPH_ENTERPRISE_LICENSE \
-              --organization-name $MEMGRAPH_ORGANIZATION_NAME \
+              --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
+              --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
               test-memgraph smoke \
               --image "memgraph/memgraph:${image_tag}" \
               --reuse-env true \

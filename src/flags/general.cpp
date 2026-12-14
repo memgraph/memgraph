@@ -142,6 +142,12 @@ DEFINE_bool(storage_allow_recovery_failure, false,
             "process. Broken databases reject queries until recovered via RECOVER SNAPSHOT.");
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(storage_migrate_from_on_disk, true,
+            "Controls whether a database whose data directory was written by the removed on-disk storage mode is read "
+            "into memory on startup. If false, such a database comes up empty and its on-disk files are left exactly "
+            "where they are, which is the way to start an instance whose on-disk dataset does not fit in memory.");
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_uint64(storage_items_per_batch, memgraph::storage::Config::Durability().items_per_batch,
               "The number of edges and vertices stored in a batch in a snapshot file.");
 
@@ -275,8 +281,8 @@ auto memgraph::flags::ParseQueryModulesDirectory() -> std::vector<std::filesyste
 
 // NOLINTNEXTLINE (cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_bool(query_cache_properties, true,
-            "Controls whether a RETURN/WITH that reads several properties of one node reads them in a single pass "
-            "instead of one lookup per property.");
+            "Controls whether an operator that reads several properties of one node or relationship reads them in a "
+            "single pass instead of one lookup per property.");
 
 // NOLINTNEXTLINE (cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_string(query_callable_mappings_path, "",

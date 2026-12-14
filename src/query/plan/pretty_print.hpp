@@ -36,7 +36,7 @@ void PrettyPrint(const DbAccessor &dba, const LogicalOperator *plan_root, std::o
 void PrettyPrint(const DbAccessor *dba, const LogicalOperator *plan_root, std::ostream *out,
                  Parameters const *parameters = nullptr);
 
-struct PlanPrinter final : virtual HierarchicalLogicalOperatorVisitor {
+struct PlanPrinter final : HierarchicalLogicalOperatorVisitor {
   using HierarchicalLogicalOperatorVisitor::PostVisit;
   using HierarchicalLogicalOperatorVisitor::PreVisit;
   using HierarchicalLogicalOperatorVisitor::Visit;
@@ -96,7 +96,7 @@ struct PlanPrinter final : virtual HierarchicalLogicalOperatorVisitor {
 
   bool PreVisit(EmptyResult & /*unused*/) override;
   bool PreVisit(Produce & /*unused*/) override;
-  bool PreVisit(CacheProperties & /*unused*/) override;
+  bool PreVisit(PrefetchProperties & /*unused*/) override;
   bool PreVisit(Accumulate & /*unused*/) override;
   bool PreVisit(Aggregate & /*unused*/) override;
   bool PreVisit(AggregateParallel & /*unused*/) override;

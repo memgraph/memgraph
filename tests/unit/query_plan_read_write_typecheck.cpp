@@ -13,8 +13,7 @@
 
 #include <memory>
 
-#include "disk_test_utils.hpp"
-#include "storage/v2/disk/storage.hpp"
+#include "dbms/constants.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 #include "query/frontend/semantic/symbol_table.hpp"
@@ -31,20 +30,15 @@ using RWType = ReadWriteTypeChecker::RWType;
 template <typename StorageType>
 class ReadWriteTypeCheckTest : public ::testing::Test {
  protected:
-  const std::string testSuite = "query_plan_read_write_typecheck";
   AstStorage storage;
   SymbolTable symbol_table;
 
-  memgraph::storage::Config config = disk_test_utils::GenerateOnDiskConfig(testSuite);
+  memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
   std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> dba_storage{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{dba_storage.get()};
 
-  void TearDown() override {
-    if (std::is_same<StorageType, memgraph::storage::DiskStorage>::value) {
-      disk_test_utils::RemoveRocksDbDirs(testSuite);
-    }
-  }
+  void TearDown() override {}
 
   const Symbol &GetSymbol(std::string name) { return symbol_table.CreateSymbol(name, true); }
 
@@ -55,7 +49,7 @@ class ReadWriteTypeCheckTest : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage, memgraph::storage::DiskStorage>;
+using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 TYPED_TEST_SUITE(ReadWriteTypeCheckTest, StorageTypes);
 
 TYPED_TEST(ReadWriteTypeCheckTest, NONEOps) {
@@ -71,16 +65,19 @@ TYPED_TEST(ReadWriteTypeCheckTest, NONEOps) {
 // labelled the same whether or not its property reads were gathered into one pass.
 TYPED_TEST(ReadWriteTypeCheckTest, ReadingAlreadyProducedRecordsIsNoReadOfItsOwn) {
   std::shared_ptr<LogicalOperator> once = std::make_shared<Once>();
-  std::shared_ptr<LogicalOperator> cache = std::make_shared<CacheProperties>(
-      once, this->GetSymbol("n"), std::vector<memgraph::query::plan::CachedProperty>{}, memgraph::storage::View::NEW);
-  this->CheckPlanType(cache.get(), RWType::NONE);
+  std::shared_ptr<LogicalOperator> prefetch =
+      std::make_shared<PrefetchProperties>(once,
+                                           this->GetSymbol("n"),
+                                           std::vector<memgraph::query::plan::PrefetchedProperty>{},
+                                           memgraph::storage::View::NEW);
+  this->CheckPlanType(prefetch.get(), RWType::NONE);
 
   std::shared_ptr<LogicalOperator> create_node = std::make_shared<CreateNode>(once, NodeCreationInfo());
   std::shared_ptr<LogicalOperator> over_a_write =
-      std::make_shared<CacheProperties>(create_node,
-                                        this->GetSymbol("n"),
-                                        std::vector<memgraph::query::plan::CachedProperty>{},
-                                        memgraph::storage::View::NEW);
+      std::make_shared<PrefetchProperties>(create_node,
+                                           this->GetSymbol("n"),
+                                           std::vector<memgraph::query::plan::PrefetchedProperty>{},
+                                           memgraph::storage::View::NEW);
   this->CheckPlanType(over_a_write.get(), RWType::W);
 }
 
