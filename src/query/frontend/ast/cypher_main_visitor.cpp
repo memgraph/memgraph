@@ -3360,12 +3360,13 @@ bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.
 /// made of it. Empty for any other expression, which no property-lookup leaf holds.
 std::string PropertyLookupText(const Expression *expression) {
   std::vector<std::string> parts;
-  for (const auto *lookup = utils::Downcast<const PropertyLookup>(expression); lookup != nullptr;
-       lookup = utils::Downcast<const PropertyLookup>(lookup->expression_)) {
-    parts.push_back(lookup->property_.name);
-  }
   const auto *base = expression;
-  while (const auto *lookup = utils::Downcast<const PropertyLookup>(base)) base = lookup->expression_;
+  // `property_path_` holds the keys a lookup reads, and a lookup built from one key holds that one. Names
+  // come out innermost last, so the whole run is reversed once at the end.
+  while (const auto *lookup = utils::Downcast<const PropertyLookup>(base)) {
+    for (const auto &property : lookup->property_path_ | std::views::reverse) parts.push_back(property.name);
+    base = lookup->expression_;
+  }
   const auto *identifier = utils::Downcast<const Identifier>(base);
   if (identifier == nullptr) return {};
   parts.push_back(identifier->name_);
