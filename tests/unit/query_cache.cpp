@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -8,6 +8,8 @@
 // the Business Source License, use of this software will be governed
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
+
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -220,6 +222,17 @@ TEST_F(CacheTest, NonPureRegexExpressionsNotCached) {
 
   evaluator.PrepareCaching();
   evaluator.ExpectTrackedForCaching(regex_match, false);
+}
+
+TEST_F(CacheTest, CachedRegexRaisesAtTheMatchLimit) {
+  auto *regex_match =
+      builder.CreateRegexMatch(builder.CreateLiteral(std::string(30, 'a') + "x"), builder.CreateLiteral("(a|a)+\\d"));
+
+  evaluator.PrepareCaching();
+  evaluator.ExpectTrackedForCaching(regex_match);
+
+  EXPECT_THROW(evaluator.Eval(regex_match), QueryRuntimeException);
+  evaluator.ExpectCachePopulated(regex_match);
 }
 
 TEST_F(CacheTest, InvalidRegexThrows) {
