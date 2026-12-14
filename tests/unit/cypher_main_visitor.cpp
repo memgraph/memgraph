@@ -11328,6 +11328,18 @@ TEST_P(CypherMainVisitorTest, LabelNamedByExpressionIsRefusedInADisjunction) {
     } catch (const SyntaxException &e) {
       EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("can only be joined by ':' or '&'")) << query;
       EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("backticks")) << query;
+      // The lookup the query wrote, so the reader can see which label is meant rather than a stand-in.
+      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("'x.y'")) << query;
+    }
+  }
+  // A chain of lookups is named in full, in the order written.
+  for (const auto &[query, written] : std::vector<std::pair<const char *, const char *>>{
+           {"MATCH (n:a.b.c|A) RETURN n", "'a.b.c'"}, {"MATCH (n:zz.yy|A) RETURN n", "'zz.yy'"}}) {
+    try {
+      ast_generator.ParseQuery(query);
+      ADD_FAILURE() << "expected a syntax error for " << query;
+    } catch (const SyntaxException &e) {
+      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr(written)) << query;
     }
   }
 }

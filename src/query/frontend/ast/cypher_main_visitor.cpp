@@ -3356,15 +3356,37 @@ bool NamesALabelByPropertyLookup(const LabelTerm &term) {
 
 bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
 
+/// The `variable.prop.sub` a property-lookup label was written as, rebuilt from the lookup chain the visitor
+/// made of it. Empty for any other expression, which no property-lookup leaf holds.
+std::string PropertyLookupText(const Expression *expression) {
+  std::vector<std::string> parts;
+  for (const auto *lookup = utils::Downcast<const PropertyLookup>(expression); lookup != nullptr;
+       lookup = utils::Downcast<const PropertyLookup>(lookup->expression_)) {
+    parts.push_back(lookup->property_.name);
+  }
+  const auto *base = expression;
+  while (const auto *lookup = utils::Downcast<const PropertyLookup>(base)) base = lookup->expression_;
+  const auto *identifier = utils::Downcast<const Identifier>(base);
+  if (identifier == nullptr) return {};
+  parts.push_back(identifier->name_);
+  return parts | std::views::reverse | std::views::join_with('.') | std::ranges::to<std::string>();
+}
+
 /// A label named by a property lookup (`m.k`) is written only, so only a conjunction can hold one: an
 /// alternative leaves no one set of labels to write.
 LabelTerm PropertyLookupOnlyConjoined(LabelTerm term) {
   const auto *conjunction = term.As<LabelTerm::And>();
   const bool leaf_conjunction = IsLeaf(term) || (conjunction && std::ranges::all_of(conjunction->operands, IsLeaf));
   if (NamesALabelByPropertyLookup(term) && !leaf_conjunction) {
+    std::string written;
+    term.AnyDynamic([&](const LabelTerm::Dynamic &leaf) {
+      if (leaf.IsPropertyLookup()) written = PropertyLookupText(leaf.expression);
+      return !written.empty();
+    });
     throw SyntaxException(
-        "A label named by a property lookup ('m.k') can only be joined by ':' or '&'. For a label whose name "
-        "contains a dot, put the name in backticks.");
+        "A label named by a property lookup ('{}') can only be joined by ':' or '&'. For a label whose name "
+        "contains a dot, put the name in backticks.",
+        written);
   }
   return term;
 }
