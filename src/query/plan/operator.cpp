@@ -672,27 +672,12 @@ std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType>
   return ids;
 }
 
-/// The names of those labels, interning none of them. A label rule names labels, so a permission check reads
-/// this; interning a name a refused write never puts on a node would leave a durable entry behind.
-std::vector<std::string> EvaluateLabelNames(const std::vector<StorageLabelType> &labels, bool node_subject,
-                                            ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  std::vector<std::string> names;
-  names.reserve(labels.size());
-  ForEachRowLabel(
-      labels,
-      node_subject,
-      evaluator,
-      [&](storage::LabelId id) { names.emplace_back(dba->LabelToName(id)); },
-      [&](std::string_view name) { names.emplace_back(name); });
-  return names;
-}
-
 /// The labels a write puts on one row, once the permissions allow it. Where no check runs the names go
 /// straight to ids; where one does, it reads the names and only an allowed write interns them.
 std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
                                                     ExpressionEvaluator &evaluator, ExecutionContext &context,
-                                                    AuthQuery::FineGrainedPrivilege privilege,
-                                                    std::string_view refusal) {
+                                                    [[maybe_unused]] AuthQuery::FineGrainedPrivilege privilege,
+                                                    [[maybe_unused]] std::string_view refusal) {
 #ifdef MG_ENTERPRISE
   if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
     // Only a label an expression names can be interned here, so a write that spells all of its labels out
