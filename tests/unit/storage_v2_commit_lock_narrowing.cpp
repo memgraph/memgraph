@@ -1221,9 +1221,9 @@ TEST_F(LockFreeReadSnapshotRecovery, HistoricalReadAtForkStableWhenInFlightCommi
   store->ReleaseForkPin(fork_ts);
 }
 
-// A branch fork inside a commit window floors retention at the watermark, not at the in-flight commit's timestamp.
-// Recovering at that floor must not see the in-flight commit.
-TEST_F(LockFreeReadSnapshotRecovery, BranchForkPinInsideCommitWindow_FloorIsTheWatermark_ON) {
+// A branch fork inside a commit window waits for the publish, so its floor (fork_ts - 1) covers the in-flight commit.
+// Recovering at that floor sees what the fork sees: that commit, nothing after the fork.
+TEST_F(LockFreeReadSnapshotRecovery, BranchForkPinInsideCommitWindow_FloorCoversTheWaitedCommit_ON) {
   Config config{};
   config.durability.storage_directory = storage_directory;
   config.durability.snapshot_wal_mode = Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
@@ -1236,13 +1236,40 @@ TEST_F(LockFreeReadSnapshotRecovery, BranchForkPinInsideCommitWindow_FloorIsTheW
     auto store = std::make_unique<InMemoryStorage>(config);
     gid = CreateVertexWithProp(*store, 1);
     const auto watermark = store->LastCommittedMvccTimestamp();
-    PreparedCommit commit;
-    PrepareWithoutPublish(*store, gid, 2, commit);
-    const auto fork_ts = store->RegisterBranchForkPin();
-    EXPECT_EQ(fork_ts, watermark + 1);
+
+    std::binary_semaphore minted{0};
+    std::binary_semaphore resume{0};
+    bool parked = false;
+    std::thread committer{[&] {
+      auto acc = store->Access(memgraph::storage::WRITE);
+      auto vertex = acc->FindVertex(gid, View::OLD);
+      ASSERT_TRUE(vertex.has_value());
+      ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
+      const auto park = [&] {
+        if (std::exchange(parked, true)) return;
+        minted.release();
+        AcquireOrFail(resume);
+      };
+      ASSERT_TRUE(
+          acc->PrepareForCommitPhase(memgraph::storage::CommitArgs::make_replica_write(watermark + 1, false, park))
+              .has_value());
+    }};
+
+    AcquireOrFail(minted);
+    auto fork = std::async(std::launch::async, [&] { return store->RegisterBranchForkPin(); });
+    EXPECT_EQ(fork.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+        << "RegisterBranchForkPin returned while a minted commit was still unpublished";
+    EXPECT_EQ(store->RetentionFloor(), memgraph::storage::durability::kNoRetentionFloor)
+        << "the floor was lowered before the mint";
+    resume.release();
+    committer.join();
+
+    const auto commit_ts = store->LastCommittedMvccTimestamp();
+    ASSERT_GT(commit_ts, watermark) << "the parked commit did not publish";
+    const auto fork_ts = fork.get();
+    ASSERT_GT(fork_ts, commit_ts);
     floor = store->RetentionFloor();
-    EXPECT_EQ(floor, watermark);
-    PublishAndEnd(*store, commit);
+    EXPECT_EQ(floor, fork_ts - 1);
     for (int value : {3, 4}) {
       CommitProp(*store, gid, value);
       ASSERT_TRUE(store->CreateSnapshot(/*force=*/true).has_value());
@@ -1261,6 +1288,6 @@ TEST_F(LockFreeReadSnapshotRecovery, BranchForkPinInsideCommitWindow_FloorIsTheW
       nullptr,
       memgraph::storage::durability::HistoryFloor{.floor = floor, .recover_only_to_floor = true});
   auto acc = store->Access(memgraph::storage::READ);
-  EXPECT_EQ(ReadProp(*acc, gid), 1);
+  EXPECT_EQ(ReadProp(*acc, gid), 2);
 }
 #endif  // MG_ENTERPRISE

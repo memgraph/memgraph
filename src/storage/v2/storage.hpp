@@ -316,8 +316,8 @@ class Storage {
 
 #ifdef MG_ENTERPRISE
   // Durable timestamp that must stay recoverable: retention keeps the newest snapshot at or below it plus its WAL.
-  // Lowered inside RegisterForkPin's engine_lock_ section; a snapshot's retention pass reads it after its transaction
-  // starts.
+  // Lowered by RegisterBranchForkPin in the mint's engine_lock_ hold; a snapshot's retention pass reads it after its
+  // transaction starts.
   [[nodiscard]] uint64_t RetentionFloor() const { return retention_floor_.load(std::memory_order_acquire); }
 
   // Callers must serialize with RegisterBranchForkPin (a value computed without a concurrent fork would overwrite its
