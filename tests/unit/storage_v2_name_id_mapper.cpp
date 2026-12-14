@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/name_lookup_cache.hpp"
 
@@ -239,4 +240,14 @@ TEST(NameLookupCache, ManyNamesEachKeepTheirOwnId) {
   for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
   // Reverse, so a table that evicted early names has to go back to the mapper for them.
   for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
+}
+
+TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
+  memgraph::storage::InMemoryStorage storage;
+  EXPECT_FALSE(storage.NameToLabelIfExists("Missing").has_value());
+  const auto seen = storage.NameToLabel("Seen");
+  EXPECT_EQ(storage.NameToLabelIfExists("Seen"), seen);
+  EXPECT_FALSE(storage.NameToLabelIfExists("MissingAfterSeen").has_value());
+  // The miss took no id: the next name gets the one after "Seen".
+  EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
