@@ -391,6 +391,27 @@ def test_info_procedure(kafka_topics, connection):
     common.validate_info(stream_info, expected_stream_info)
 
 
+def test_create_stream_with_command_config(kafka_topics, connection, tmp_path):
+    assert len(kafka_topics) > 0
+    cursor = connection.cursor()
+    stream_name = "test_stream"
+    marker = tmp_path / "command_ran"
+    configs = {"security.protocol": "sasl_plaintext", "sasl.kerberos.kinit.cmd": f"touch {marker}"}
+
+    with pytest.raises(mgclient.DatabaseError):
+        common.create_stream(
+            cursor,
+            stream_name,
+            ",".join(kafka_topics),
+            "kafka_transform.simple",
+            bootstrap_servers=f"'{common.KAFKA_BOOTSTRAP_SERVERS}'",
+            configs=configs,
+        )
+
+    assert not marker.exists()
+    assert common.get_stream_info(cursor, stream_name) is None
+
+
 @pytest.mark.parametrize("transformation", TRANSFORMATIONS_TO_CHECK_C)
 def test_load_c_transformations(connection, transformation):
     cursor = connection.cursor()
