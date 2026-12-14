@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -57,6 +58,10 @@ struct LabelTerm {
 
     /// Whether the query spelled this `m.k` rather than `$(...)`. Only a write accepts that spelling.
     constexpr bool IsPropertyLookup() const { return spelling == Spelling::kPropertyLookup; }
+
+    /// The `variable.prop.sub` a property-lookup leaf was written as, rebuilt from its lookup chain. Empty
+    /// when the expression is not a lookup chain over a variable, which no property-lookup leaf holds.
+    std::string LookupText() const;
 
     /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
     /// it for a term built after symbol generation, which no query produces.
