@@ -3418,13 +3418,16 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelLeafContext *ctx
   }
   // A `$param` bound to a list names several labels at once, which is a conjunction here just as it is
   // in a colon chain.
+  auto const labels = LabelsFromParameter(ctx->parameter());
   std::vector<LabelTerm> leaves;
-  for (const auto &label : LabelsFromParameter(ctx->parameter())) leaves.push_back(LabelTerm{LabelTerm::Label{label}});
+  leaves.reserve(labels.size());
+  for (const auto &label : labels) leaves.emplace_back(LabelTerm::Label{label});
   return Combine<LabelTerm::And>(std::move(leaves));
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermContext *ctx) {
   std::vector<LabelTerm> operands;
+  operands.reserve(ctx->labelTermAnd().size());
   for (auto *conjunction : ctx->labelTermAnd()) {
     AppendFlattened<LabelTerm::Or>(LabelTermFrom(conjunction), operands);
   }
@@ -3433,6 +3436,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermContext *ctx
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermAndContext *ctx) {
   std::vector<LabelTerm> operands;
+  operands.reserve(ctx->labelTermNot().size());
   for (auto *negation : ctx->labelTermNot()) {
     AppendFlattened<LabelTerm::And>(LabelTermFrom(negation), operands);
   }
@@ -3446,6 +3450,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermNotContext *
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelTermContext *ctx) {
   std::vector<LabelTerm> operands;
+  operands.reserve(ctx->patternLabelAnd().size());
   for (auto *conjunction : ctx->patternLabelAnd()) {
     AppendFlattened<LabelTerm::Or>(LabelTermFrom(conjunction), operands);
   }
@@ -3454,6 +3459,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelTermConte
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelAndContext *ctx) {
   std::vector<LabelTerm> operands;
+  operands.reserve(ctx->patternLabelConjunct().size());
   for (auto *conjunct : ctx->patternLabelConjunct()) {
     AppendFlattened<LabelTerm::And>(LabelTermFrom(conjunct), operands);
   }
@@ -3469,6 +3475,7 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::PatternLabelConjunctC
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::ParenLabelTermContext *ctx) {
   std::vector<LabelTerm> operands;
+  operands.reserve(ctx->labelTermAnd().size());
   for (auto *conjunction : ctx->labelTermAnd()) {
     AppendFlattened<LabelTerm::Or>(LabelTermFrom(conjunction), operands);
   }
@@ -3509,9 +3516,10 @@ LabelTerm CypherMainVisitor::LabelExpressionFrom(const std::vector<TSegment *> &
   // A bare label, or the legacy ':A:B' chain of them, including the `variable.prop` leaf only CREATE
   // accepts. That a chain takes bare labels only is also the rule against mixing ':' with the operators.
   std::vector<LabelTerm> leaves;
+  leaves.reserve(segments.size());
   for (auto *segment : segments) {
     if (auto *dynamic = property_lookup_of(segment)) {
-      leaves.push_back(LabelTerm{LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic))});
+      leaves.emplace_back(LabelTerm::Dynamic::PropertyLookup(PropertyLookupLabelFrom(dynamic)));
       continue;
     }
     auto *leaf = PlainLabelLeaf(term_of(segment));

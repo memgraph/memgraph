@@ -94,6 +94,7 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
   if (!conjunction) return term;
 
   std::vector<LabelTerm> conjuncts;
+  conjuncts.reserve(conjunction->operands.size());
   for (auto &operand : conjunction->operands) {
     auto normal = Normalise(std::move(operand), changed);
     auto *nested = normal.As<LabelTerm::And>();
@@ -149,7 +150,9 @@ std::vector<LabelsTest *> LabelsTest::Split(AstStorage &storage, const LabelsTes
   }
 
   std::vector<LabelsTest *> pieces;
+  pieces.reserve(conjunction->operands.size());
   std::vector<LabelTerm> rest;
+  rest.reserve(conjunction->operands.size());
   for (auto &conjunct : conjunction->operands) {
     if (IsLabelChoice(conjunct)) {
       pieces.push_back(Make(storage, test.expression_->Clone(&storage), std::move(conjunct)));
