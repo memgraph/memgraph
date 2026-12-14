@@ -69,7 +69,7 @@ def test_drop_all_indexes(memgraph):
 
 def test_text_edge_index_name_is_reusable_after_drop_all_indexes(memgraph):
     # Creating a text index under a name that is already taken keeps the existing
-    # definition, so a name that outlives DROP ALL INDEXES can never be redefined.
+    # definition, so the second definition takes only if the drop freed the name.
     memgraph.execute("CREATE TEXT EDGE INDEX worksAtTextIndex ON :WORKS_AT(since, role)")
 
     memgraph.execute("DROP ALL INDEXES")
