@@ -125,7 +125,8 @@ struct LabelTerm {
   template <typename Fn>
   void ForEachDynamic(const Fn &fn) const;
 
-  /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one.
+  /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one. The only walk over dynamic
+  /// leaves, so a new alternative of `node` is handled here and nowhere else.
   template <typename Pred>
   bool AnyDynamic(const Pred &pred) const;
 
@@ -158,18 +159,11 @@ bool LabelTerm::AnyDynamic(const Pred &pred) const {
 
 template <typename Fn>
 void LabelTerm::ForEachDynamic(const Fn &fn) const {
-  auto each_operand = [&](const std::vector<LabelTerm> &operands) {
-    for (const auto &operand : operands) operand.ForEachDynamic(fn);
-  };
-  std::visit(utils::Overloaded{
-                 [&](const Dynamic &leaf) { fn(leaf); },
-                 [&](const And &conjunction) { each_operand(conjunction.operands); },
-                 [&](const Or &disjunction) { each_operand(disjunction.operands); },
-                 [&](const Not &negation) { negation.operand->ForEachDynamic(fn); },
-                 [](const Label &) {},
-                 [](const Wildcard &) {},
-             },
-             node);
+  // A predicate that never holds reaches every leaf in the same order, so the walk is written once.
+  AnyDynamic([&](const Dynamic &leaf) {
+    fn(leaf);
+    return false;
+  });
 }
 
 }  // namespace memgraph::query
