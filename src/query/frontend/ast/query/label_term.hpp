@@ -42,22 +42,29 @@ struct LabelTerm {
   /// A label named at runtime: `$(expr)`, `$any(expr)`, or a property lookup `variable.prop`, which only
   /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
-    enum class Quantifier : uint8_t { kAll, kAny };
+    /// How the query named the labels. `$(x)` and `$all(x)` are one spelling: each requires every label `x`
+    /// names, so nothing downstream tells them apart. Ask the predicates below rather than comparing this.
+    enum class Spelling : uint8_t { kAll, kAny, kPropertyLookup };
 
-    static Dynamic All(Expression *expression) { return {expression, Quantifier::kAll, false}; }
+    static Dynamic All(Expression *expression) { return {.expression = expression, .spelling = Spelling::kAll}; }
 
-    static Dynamic Any(Expression *expression) { return {expression, Quantifier::kAny, false}; }
+    static Dynamic Any(Expression *expression) { return {.expression = expression, .spelling = Spelling::kAny}; }
 
-    static Dynamic PropertyLookup(Expression *expression) { return {expression, Quantifier::kAll, true}; }
+    static Dynamic PropertyLookup(Expression *expression) {
+      return {.expression = expression, .spelling = Spelling::kPropertyLookup};
+    }
 
     /// Whether the node must carry every label the expression names. Only `$any(x)` is satisfied by one of
     /// them. Every other spelling needs all of them, the property lookup included.
-    constexpr bool RequiresEveryLabel() const { return quantifier == Quantifier::kAll; }
+    constexpr bool RequiresEveryLabel() const { return spelling != Spelling::kAny; }
+
+    /// Whether the query spelled this `m.k` rather than `$(...)`. Only a write accepts that spelling.
+    constexpr bool IsPropertyLookup() const { return spelling == Spelling::kPropertyLookup; }
 
     /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
     /// it for a term built after symbol generation, which no query produces.
     constexpr std::string_view ReadRefusal() const {
-      return property_lookup
+      return IsPropertyLookup()
                  ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
                    "For a label whose name contains a dot, put the name in backticks."
                  : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
@@ -65,8 +72,7 @@ struct LabelTerm {
     }
 
     Expression *expression{nullptr};
-    Quantifier quantifier{Quantifier::kAll};
-    bool property_lookup{false};
+    Spelling spelling{Spelling::kAll};
   };
 
   /// `%`: the node carries any label.

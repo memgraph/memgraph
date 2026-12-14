@@ -10863,8 +10863,8 @@ std::string TermToString(const LabelTerm &term) {
   return std::visit(memgraph::utils::Overloaded{
                         [](const LabelTerm::Label &leaf) { return leaf.label.name; },
                         [](const LabelTerm::Dynamic &leaf) {
-                          if (leaf.property_lookup) return std::string{"<dynamic>"};
-                          return std::string{leaf.quantifier == LabelTerm::Dynamic::Quantifier::kAny ? "$any" : "$"};
+                          if (leaf.IsPropertyLookup()) return std::string{"<dynamic>"};
+                          return std::string{leaf.RequiresEveryLabel() ? "$" : "$any"};
                         },
                         [](const LabelTerm::Wildcard &) { return std::string{"%"}; },
                         [](const LabelTerm::Not &negation) { return "!" + TermToString(*negation.operand); },
