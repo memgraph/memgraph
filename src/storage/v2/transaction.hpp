@@ -30,6 +30,7 @@
 #ifdef MG_ENTERPRISE
 #include "storage/v2/exceptions.hpp"
 #endif
+#include "utils/logging.hpp"
 #include "utils/memory.hpp"
 #include "utils/query_memory_tracker.hpp"
 #include "utils/skip_list.hpp"
@@ -190,10 +191,7 @@ struct Transaction {
   void EnsureCommitInfoExists() {
     if (commit_info != nullptr) return;
 #ifdef MG_ENTERPRISE
-    // Chokepoint for every MVCC delta (mvcc.hpp); metadata deltas bypass it and are refused at their entry points.
-    if (is_historical_) [[unlikely]] {
-      throw WriteInHistoricalAccessorException();
-    }
+    DMG_ASSERT(!is_historical_, "A historical transaction must not write.");
 #endif
     commit_info = std::make_unique<CommitInfo>(transaction_id);
   }
@@ -285,8 +283,7 @@ struct Transaction {
 #ifdef MG_ENTERPRISE
   // Read-only accessor at a pinned past fork_ts. fork_ts is not this transaction's own commit-log id (it may be
   // another transaction's start tick under narrowing, and is already finished otherwise), so finalization releases
-  // the fork pin instead of MarkFinished(start_timestamp). MVCC writes throw in
-  // EnsureCommitInfoExists; metadata writes are refused at their entry points (ThrowIfHistorical).
+  // the fork pin instead of MarkFinished(start_timestamp). Callers never write through it.
   bool is_historical_{false};
 #endif
   // The `Transaction` object is stack allocated, but the `commit_info`

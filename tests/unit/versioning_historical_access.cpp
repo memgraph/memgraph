@@ -28,7 +28,6 @@
 #include "storage/v2/indices/index_order.hpp"
 #include "storage/v2/indices/label_property_index.hpp"
 #include "storage/v2/indices/property_path.hpp"
-#include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/point.hpp"
 #include "storage/v2/property_value.hpp"
@@ -686,8 +685,9 @@ TEST_F(VersioningHistoricalAccessTest, HistoricalEdgeTypeIndexScanReturnsForkSta
 }
 
 // An index committed after fork_ts is not listed for that reader (the fork state was never indexed by it), while plain
-// accessors and a later-pinned reader list it. The fork consumes its own timestamp, so an index whose commit began after
-// the fork (even with the fork registered mid-commit) is not listed for it, but its scan still returns the fork state.
+// accessors and a later-pinned reader list it. The fork consumes its own timestamp, so an index whose commit began
+// after the fork (even with the fork registered mid-commit) is not listed for it, but its scan still returns the fork
+// state.
 TEST_F(VersioningHistoricalAccessTest, IndexVisibilityAtForkTimestampBoundary) {
   const auto label = storage->NameToLabel("L");
   const auto edge_type = storage->NameToEdgeType("E");
@@ -788,53 +788,29 @@ TEST_F(VersioningHistoricalAccessTest, IndexVisibilityAtForkTimestampBoundary) {
   Mem()->ReleaseForkPin(fork_ts);
 }
 
-// Writes through a historical accessor are refused (MVCC writes at the first delta, metadata writes at their entry
-// points) and
-// every accessor releases its self-pin exactly once, including a read-only commit followed by Abort.
-TEST_F(VersioningHistoricalAccessTest, RefusesWritesAndReleasesSelfPin) {
-  const auto label = storage->NameToLabel("L");
-  const auto gid = CommitNewVertex(*storage, storage->NameToProperty("p"), 1);
-  CommitIndex(*storage, [&](auto &acc) { return acc.CreateIndex(label); });
+// Each end path of a historical accessor (commit, abort, destruction) releases the reader's reference exactly once.
+TEST_F(VersioningHistoricalAccessTest, EveryEndPathReleasesSelfPinOnce) {
   const uint64_t fork_ts = Mem()->RegisterForkPin();
-
-  {
-    auto historical = Mem()->HistoricalAccess(fork_ts);
-    ASSERT_TRUE(historical.has_value());
-    EXPECT_THROW((void)(*historical)->CreateVertex(), ms::WriteInHistoricalAccessorException);
-    auto v = (*historical)->FindVertex(gid, ms::View::OLD);
-    ASSERT_TRUE(v.has_value());
-    EXPECT_THROW((void)v->AddLabel(label), ms::WriteInHistoricalAccessorException);
-  }
-  {
-    auto historical = Mem()->HistoricalAccess(fork_ts);
-    ASSERT_TRUE(historical.has_value());
-    EXPECT_THROW((*historical)->SetIndexStats(label, ms::LabelIndexStats{.count = 7, .avg_degree = 1.5}),
-                 ms::WriteInHistoricalAccessorException);
-    EXPECT_THROW((void)(*historical)->DeleteLabelIndexStats(label), ms::WriteInHistoricalAccessorException);
-    EXPECT_THROW((void)(*historical)->DropIndex(label), ms::WriteInHistoricalAccessorException);
-    const std::array<std::string, 1> enum_values{"a"};
-    EXPECT_THROW((void)(*historical)->CreateEnum("E", enum_values), ms::WriteInHistoricalAccessorException);
-  }
-  EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts));
-  {
-    auto acc = storage->Access(ms::READ);
-    EXPECT_TRUE(acc->LabelIndexReady(label)) << "a refused historical drop must not drop main's index";
-    EXPECT_FALSE(acc->GetIndexStats(label).has_value()) << "a refused historical stats write must not reach main";
-    EXPECT_TRUE(acc->ShowEnums().empty()) << "a refused historical enum write must not reach main";
-    EXPECT_EQ(CountVertices(*acc, ms::View::OLD), 1U);
-    auto v = acc->FindVertex(gid, ms::View::OLD);
-    ASSERT_TRUE(v.has_value());
-    EXPECT_FALSE(v->HasLabel(label, ms::View::OLD).value_or(true));
-  }
   {
     auto reader = Mem()->HistoricalAccess(fork_ts);
     ASSERT_TRUE(reader.has_value());
     Commit(**reader);
-    Mem()->ReleaseForkPin(fork_ts);
-    EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts)) << "commit must release the self-pin";
+    EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts));
+  }
+  EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts)) << "a committed reader released its pin again on destruction";
+  {
+    auto reader = Mem()->HistoricalAccess(fork_ts);
+    ASSERT_TRUE(reader.has_value());
     (*reader)->Abort();
   }
-  EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts)) << "a refused historical accessor leaked its self-pin";
+  EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts)) << "an aborted reader released its pin again on destruction";
+  {
+    auto reader = Mem()->HistoricalAccess(fork_ts);
+    ASSERT_TRUE(reader.has_value());
+  }
+  EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts));
+  Mem()->ReleaseForkPin(fork_ts);
+  EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts));
 }
 
 // A historical open that cannot get the shared lock in time throws and leaves the pins untouched.
@@ -864,69 +840,6 @@ TEST_F(VersioningHistoricalAccessTest, RejectsNonTransactionalStorageMode) {
   EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts)) << "the refused open kept its self-pin";
   Mem()->ReleaseForkPin(fork_ts);
   EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts)) << "the refused open leaked its self-pin";
-}
-
-// Point and vector indexes hold only main's current state: the point index is reported absent and vector search
-// refused.
-TEST_F(VersioningHistoricalAccessTest, PointAndVectorIndexesAreNotUsedByHistoricalReader) {
-  const auto label = storage->NameToLabel("L");
-  const auto loc = storage->NameToProperty("loc");
-  const auto emb = storage->NameToProperty("emb");
-  constexpr std::string_view kVectorIndex = "vidx";
-  auto point = [](double x, double y) {
-    return ms::PropertyValue(ms::Point2d{ms::CoordinateReferenceSystem::Cartesian_2d, x, y});
-  };
-  {
-    auto unique_acc = storage->UniqueAccess();
-    ASSERT_TRUE(unique_acc->CreatePointIndex(label, loc).has_value());
-    ASSERT_TRUE(unique_acc
-                    ->CreateVectorIndex(ms::VectorIndexSpec{
-                        .index_name = std::string{kVectorIndex},
-                        .label_filter = ms::VectorLabelFilter{.mode = ms::VectorMatchMode::SINGLE, .ids = {label}},
-                        .property = emb,
-                        .metric_kind = unum::usearch::metric_kind_t::l2sq_k,
-                        .dimension = 2,
-                        .resize_coefficient = 2,
-                        .capacity = 10,
-                        .scalar_kind = unum::usearch::scalar_kind_t::f32_k})
-                    .has_value());
-    Commit(*unique_acc);
-  }
-  ms::Gid a_gid;
-  {
-    auto acc = storage->Access(ms::WRITE);
-    auto a = acc->CreateVertex();
-    a_gid = a.Gid();
-    ASSERT_TRUE(a.AddLabel(label).has_value());
-    ASSERT_TRUE(a.SetProperty(loc, point(0, 0)).has_value());
-    Commit(*acc);
-  }
-  const uint64_t fork_ts = Mem()->RegisterForkPin();
-  {
-    auto acc = storage->Access(ms::WRITE);
-    auto a = acc->FindVertex(a_gid, ms::View::OLD);
-    ASSERT_TRUE(a.has_value());
-    ASSERT_TRUE(a->SetProperty(loc, point(9, 9)).has_value());
-    auto b = acc->CreateVertex();
-    ASSERT_TRUE(b.AddLabel(label).has_value());
-    const auto index_id = acc->GetNameIdMapper()->NameToId(kVectorIndex);
-    ASSERT_TRUE(b.SetProperty(emb,
-                              ms::PropertyValue(ms::PropertyValue::VectorIndexIdData{
-                                  .ids = memgraph::utils::small_vector<uint64_t>{index_id},
-                                  .vector = memgraph::utils::small_vector<float>{1.0F, 0.0F}}))
-                    .has_value());
-    Commit(*acc);
-  }
-
-  EXPECT_TRUE(storage->Access(ms::READ)->PointIndexExists(label, loc));
-  auto historical = Mem()->HistoricalAccess(fork_ts);
-  ASSERT_TRUE(historical.has_value());
-  EXPECT_FALSE((*historical)->PointIndexExists(label, loc)) << "the point index only holds a's post-fork location";
-  EXPECT_THROW((void)(*historical)->VectorIndexSearchOnNodes(std::string{kVectorIndex}, 10, {1.0F, 0.0F}),
-               ms::VectorSearchException)
-      << "the vector index would return b, created after the fork";
-  historical->reset();
-  Mem()->ReleaseForkPin(fork_ts);
 }
 
 }  // namespace

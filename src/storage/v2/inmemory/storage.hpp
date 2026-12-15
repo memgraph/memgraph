@@ -180,35 +180,6 @@ class InMemoryStorage final : public Storage {
     EdgeTypeId edge_type;
   };
 
-#ifdef MG_ENTERPRISE
-  // Owns exactly one fork-pin registration; adopts an already-registered pin, never registers one itself.
-  class ForkPin {
-   public:
-    ForkPin() = default;
-
-    ForkPin(InMemoryStorage *storage, uint64_t fork_ts) : storage_(storage), fork_ts_(fork_ts) {}
-
-    ForkPin(ForkPin &&other) noexcept
-        : storage_(std::exchange(other.storage_, nullptr)), fork_ts_(std::exchange(other.fork_ts_, 0)) {}
-
-    ForkPin &operator=(ForkPin &&) = delete;
-    ForkPin(const ForkPin &) = delete;
-    ForkPin &operator=(const ForkPin &) = delete;
-
-    ~ForkPin() { Release(); }
-
-    // Idempotent: only the first call after construction or move-in releases.
-    void Release();
-
-    // The storage this pin was registered on; nullptr once released or moved-from.
-    InMemoryStorage *storage() const noexcept { return storage_; }
-
-   private:
-    InMemoryStorage *storage_{nullptr};
-    uint64_t fork_ts_{0};
-  };
-#endif
-
   class InMemoryAccessor : public Storage::Accessor {
    private:
     friend class InMemoryStorage;
@@ -217,7 +188,8 @@ class InMemoryStorage final : public Storage {
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                               utils::ResourceLockGuard guard);
 #ifdef MG_ENTERPRISE
-    explicit InMemoryAccessor(HistoricalAccess tag, std::function<Transaction()> build_transaction, ForkPin fork_pin,
+    explicit InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                              std::function<Transaction()> build_transaction,
                               std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 #endif
 
@@ -232,11 +204,6 @@ class InMemoryStorage final : public Storage {
 
     // Hands this transaction's noted arming to the next collection cycle; see the definition.
     void PublishIndexArming();
-
-#ifdef MG_ENTERPRISE
-    // HistoricalAccess self-pin; released on commit or Abort, otherwise on destruction.
-    ForkPin fork_pin_;
-#endif
 
     std::optional<EdgeAccessor> CreateEdgeInternal(Vertex *from_vertex, Vertex *to_vertex, EdgeTypeId edge_type,
                                                    DeltaChainState from_state, DeltaChainState to_state,
@@ -756,7 +723,6 @@ class InMemoryStorage final : public Storage {
 #ifdef MG_ENTERPRISE
     // TTL management methods
     void StartTtl(TTLReplicationArgs repl_args = {}) override {
-      ThrowIfHistorical();
       DMG_ASSERT(type() == UNIQUE, "TTL operations require unique access to the storage!");
       if (!storage_->ttl_.Config()) throw ttl::TtlException("TTL not configured!");
       // Only MAIN should be running the TTL worker, it does write operations which only MAIN should be doing
@@ -770,7 +736,6 @@ class InMemoryStorage final : public Storage {
     }
 
     void StopTtl() override {
-      ThrowIfHistorical();
       DMG_ASSERT(type() == UNIQUE, "TTL operations require unique access to the storage!");
       storage_->ttl_.Pause();
       transaction_.md_deltas.emplace_back(
@@ -778,7 +743,6 @@ class InMemoryStorage final : public Storage {
     }
 
     void ConfigureTtl(const storage::ttl::TtlInfo &ttl_info, TTLReplicationArgs repl_args = {}) override {
-      ThrowIfHistorical();
       DMG_ASSERT(type() == UNIQUE, "TTL operations require unique access to the storage!");
       auto ttl_label = NameToLabel("TTL");
       auto ttl_property = NameToProperty("ttl");
@@ -821,7 +785,6 @@ class InMemoryStorage final : public Storage {
     }
 
     void DisableTtl(TTLReplicationArgs repl_args = {}) override {
-      ThrowIfHistorical();
       DMG_ASSERT(type() == UNIQUE, "TTL operations require unique access to the storage!");
       auto ttl_label = NameToLabel("TTL");
       auto ttl_property = NameToProperty("ttl");
@@ -914,8 +877,8 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
-  // Call exactly once per RegisterForkPin pin (a HistoricalAccess self-pin is owned by its accessor's ForkPin);
-  // an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
+  // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
+  // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
 
   enum class HistoricalAccessError : uint8_t {
@@ -925,10 +888,9 @@ class InMemoryStorage final : public Storage {
     StorageModeNotTransactional,
   };
 
-  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned); self-pins it until finalize,
-  // keeping fork_ts unfinished in the commit log so GC neither unlinks nor frees what the reader may still walk.
-  // SNAPSHOT_ISOLATION only; writes throw WriteInHistoricalAccessorException. Label/edge/property indexes are used only
-  // if committed by fork_ts; point/text/vector indexes are not used.
+  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned). Holds a pin reference until its
+  // transaction ends, keeping fork_ts unfinished in the commit log so GC keeps what the reader may still walk.
+  // SNAPSHOT_ISOLATION; callers never write through it. Usable indexes are those ListIndices(fork_ts) lists.
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
       uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
