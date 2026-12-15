@@ -104,11 +104,16 @@ BranchLedger::BranchLedger(kvstore::KVStore &store, const std::filesystem::path 
     : store_(store), key_(BranchLedgerKey(rel_dir)) {}
 
 std::expected<void, std::string> BranchLedger::Write(const LedgerContents &contents) const {
-  // Also keeps dump() from throwing: valid names are ASCII.
   if (const auto valid = Validate(contents); !valid) {
     return std::unexpected(fmt::format("Branch ledger: refusing to write an invalid registry: {}.", valid.error()));
   }
-  if (!store_.Put(key_, Serialize(contents)) || !store_.SyncWal()) {
+  std::string serialized;
+  try {
+    serialized = Serialize(contents);
+  } catch (const nlohmann::json::type_error &) {
+    return std::unexpected(std::string{"Branch ledger: refusing to write an invalid registry: a name is not UTF-8."});
+  }
+  if (!store_.Put(key_, serialized) || !store_.SyncWal()) {
     return std::unexpected(fmt::format("Branch ledger: cannot persist '{}'.", key_));
   }
   return {};

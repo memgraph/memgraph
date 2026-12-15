@@ -232,8 +232,8 @@ TEST_F(BranchLedgerTest, RejectsAnInvalidRegistry) {
            OneBranch(BranchJson("a", 1)),
            OneBranch(BranchJson("a", 3)),
            OneBranch(BranchJson("main", 2)),
-           OneBranch(BranchJson("a/b", 2)),
-           OneBranch(BranchJson("-a", 2)),
+           OneBranch(BranchJson(" a", 2)),
+           OneBranch(BranchJson("a@b", 2)),
            Payload(json::array({BranchJson("a", 2), BranchJson("a", 3)}), 5),
            Payload(json::array({BranchJson("a", 2), BranchJson("b", 2)}), 5),
        }) {

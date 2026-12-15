@@ -12,9 +12,7 @@
 #pragma once
 
 #include <cstddef>
-#ifdef MG_ENTERPRISE
 #include <expected>
-#endif
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -90,14 +88,12 @@ class KVStore final {
    */
   std::optional<std::string> Get(std::string_view key) const noexcept;
 
-#ifdef MG_ENTERPRISE
   /**
    * Like Get, but tells an absent key apart from a failed read.
    *
    * @return The value, std::nullopt when the key doesn't exist, or the storage error.
    */
   std::expected<std::optional<std::string>, std::string> GetOrError(std::string_view key) const;
-#endif
 
   /**
    * Deletes the key and corresponding value from storage.

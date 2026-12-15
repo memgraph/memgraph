@@ -18,9 +18,8 @@
 
 namespace memgraph::versioning {
 
-// Ok if `name` is a valid branch name, else a user-facing error.
-// Valid: 1..63 chars of [A-Za-z0-9._-], alphanumeric at both ends. Exact "main" is reserved;
-// '@' is rejected as the <database>@<branch> separator.
+// Ok if `name` is a valid branch name, else a user-facing error. The database-name rule (utils::IsValidObjectName),
+// plus: exact "main" is reserved and '@' is rejected as the <database>@<branch> separator.
 std::expected<void, std::string> ValidateBranchName(std::string_view name);
 
 // Approximate counts, as Storage::Accessor::ApproximateVertexCount/ApproximateEdgeCount report them.
