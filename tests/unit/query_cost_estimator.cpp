@@ -285,7 +285,9 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite) {
   }
 }
 
-TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostIs0IfPropIsNotInRange) {
+// A value no entry holds is still a value an entry could hold by the time the scan runs, so the range costs a row
+// rather than nothing. Only a range no value can satisfy costs nothing.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostsARowWhenNoEntryHoldsTheValue) {
   AddVertices(100, 30, 20);
   auto b_bound = InclusiveBound(Literal(1000));
   for (auto *const_val : {Literal(12), Parameter(12)}) {
@@ -300,7 +302,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostIs0IfPropIsNotI
                     ExpressionRange::Range(b_bound, b_bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(CostParam::kMinimumCost);
+    EXPECT_COST(ScanCost(1, 3));
   }
 }
 
@@ -345,7 +347,8 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested) {
   }
 }
 
-TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostIs0IfPropIsNotInRange) {
+// The same over nested property paths.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostsARowWhenNoEntryHoldsTheValue) {
   AddVertices(100, 30, 20);
   auto b_bound = InclusiveBound(Literal(1000));
   for (auto *const_val : {Literal(12), Parameter(12)}) {
@@ -358,7 +361,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostIs0IfProp
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(CostParam::kMinimumCost);
+    EXPECT_COST(ScanCost(1, 2));
   }
 }
 
@@ -690,7 +693,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListMultipleElements) {
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
   AddVertices(100, 30, 20);
-  // IN [999]: 1 element, matches 0 vertices. Unwind factor = 1, scan sum = 0.
+  // IN [999]: one element, held by no entry, so the scan is costed at the one row an empty range reports.
   auto *list = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(999)});
   auto *unwind_expr = MakeInUnwindExpression(storage_, {Literal(999)});
   MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr, NextSymbol());
@@ -700,8 +703,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
-  // cardinality = 1 * 0 = 0, cost = min_cost + CostParam::kUnwind
-  EXPECT_COST(CostParam::kUnwind + CostParam::kMinimumCost);
+  EXPECT_COST(CostParam::kUnwind + ScanCost(1, 1));
 }
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
@@ -733,9 +735,9 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
 }
 
-// -- Indexes past the exact walk of small ones (500 entries): the count is scaled from a sample --
+// -- Indexes too large for the exact walk: the count is scaled from a sample --
 
-// A point stays exact and a 1000-entry range lands within 2x.
+// A point stays exact; a wide range is scaled from a sample, so it is only approximately right.
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostTracksLargeIndex) {
   memgraph::utils::detail::thread_local_mt19937().seed(7);
   AddVertices(2000, 2000, 2000);
