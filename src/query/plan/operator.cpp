@@ -6425,8 +6425,7 @@ std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &prope
 /// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
 /// (type checked before the null skip, emptiness after). Empty only for a null subject.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
-                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
-                                                 PropertyKeyIds &key_ids) {
+                                                 ExpressionEvaluator &evaluator, DbAccessor &dba) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
   }
@@ -6435,7 +6434,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  return InternProperty(name, dba, key_ids);
+  return dba.NameToProperty(name);
 }
 }  // namespace
 
@@ -6499,7 +6498,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
@@ -7242,7 +7241,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor);
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
 

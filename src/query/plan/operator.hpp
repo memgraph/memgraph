@@ -1549,7 +1549,6 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    PropertyKeyIds key_ids_;
   };
 };
 
@@ -1736,7 +1735,6 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const RemoveProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    PropertyKeyIds key_ids_;
   };
 };
 
