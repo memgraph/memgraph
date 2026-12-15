@@ -330,8 +330,24 @@ inline bool ClauseReadsARecord(query::Clause *clause) {
     set_properties->expression_->Accept(finder);
     return finder.found();
   }
-  if (utils::IsSubtype(*clause, query::SetLabels::kType) || utils::IsSubtype(*clause, query::RemoveProperty::kType) ||
-      utils::IsSubtype(*clause, query::RemoveLabels::kType)) {
+  // A label can be named by an expression evaluated per row, and that expression reads a record as any other does.
+  // The identifier the clause writes is not offered, for the same reason a property lookup to its left is not.
+  auto const labels_read = [](const std::vector<query::QueryLabelType> &labels) {
+    RecordReadFinder finder;
+    for (auto const &label : labels) {
+      if (auto *const *expression = std::get_if<query::Expression *>(&label); expression != nullptr && *expression) {
+        (*expression)->Accept(finder);
+      }
+    }
+    return finder.found();
+  };
+  if (auto *set_labels = utils::Downcast<query::SetLabels>(clause)) {
+    return labels_read(set_labels->labels_);
+  }
+  if (auto *remove_labels = utils::Downcast<query::RemoveLabels>(clause)) {
+    return labels_read(remove_labels->labels_);
+  }
+  if (utils::IsSubtype(*clause, query::RemoveProperty::kType)) {
     return false;
   }
 
