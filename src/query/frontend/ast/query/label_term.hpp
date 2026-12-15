@@ -48,8 +48,8 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// A label named at runtime: `$(expr)`, `$any(expr)`, or a property lookup `variable.prop`, which only
-  /// writes read. The expression yields a name or a list of names.
+  /// A label named at runtime: `$(expr)`, `$all(expr)`, `$any(expr)`, or a property lookup `variable.prop`,
+  /// which only writes read. The expression yields a name or a list of names.
   struct Dynamic {
     /// How the query named the labels. `$(x)` and `$all(x)` are one spelling: each requires every label `x`
     /// names, so nothing downstream tells them apart. Ask the predicates below rather than comparing this.
