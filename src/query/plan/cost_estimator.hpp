@@ -45,8 +45,8 @@ struct SymbolStatistics {
 /**
  * Scope of the statistics for every scanned symbol in the operator tree.
  *
- * Keyed by frame position rather than by name. A symbol table hands out one position per symbol, where a
- * name can repeat: rebinding in a later query part makes a second symbol spelling the same thing.
+ * Keyed by frame position rather than by name: a symbol table hands out one position per symbol, and a name
+ * can repeat when a later query part rebinds it.
  */
 struct Scope {
   std::unordered_map<Symbol::Position_t, SymbolStatistics> symbol_stats;
@@ -872,8 +872,6 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return EstimateInListSum(db_accessor_, label, properties, list, slot, pvrs, parameters);
   }
 
-  // Helper function to estimate cardinality for label properties queries.
-  // Used by both single-threaded and parallel scan operators.
   /// Rows a scan yields, and entries it walks to yield them. They part company when the bounds reject entries
   /// inside the range; only a fully resolved range can tell them apart, so the rest report rows for both.
   struct ScanWork {
