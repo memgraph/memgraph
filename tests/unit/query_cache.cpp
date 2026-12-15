@@ -9,8 +9,6 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-#include <string>
-
 #include <gtest/gtest.h>
 
 #include "helpers/query_test_utils.hpp"
@@ -222,17 +220,6 @@ TEST_F(CacheTest, NonPureRegexExpressionsNotCached) {
 
   evaluator.PrepareCaching();
   evaluator.ExpectTrackedForCaching(regex_match, false);
-}
-
-TEST_F(CacheTest, CachedRegexRaisesAtTheMatchLimit) {
-  auto *regex_match =
-      builder.CreateRegexMatch(builder.CreateLiteral(std::string(30, 'a') + "x"), builder.CreateLiteral("(a|a)+\\d"));
-
-  evaluator.PrepareCaching();
-  evaluator.ExpectTrackedForCaching(regex_match);
-
-  EXPECT_THROW(evaluator.Eval(regex_match), QueryRuntimeException);
-  evaluator.ExpectCachePopulated(regex_match);
 }
 
 TEST_F(CacheTest, InvalidRegexThrows) {

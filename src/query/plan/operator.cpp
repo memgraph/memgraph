@@ -382,8 +382,13 @@ auto ExpressionRange::MakeValuePredicate(std::optional<std::string> const &searc
         // Raising here, or dropping a row whose match gave up, would let an index decide whether
         // the query raises at all. Left to the filter, an unusable pattern or a match that gives up
         // raises once a row reaches it, as it does without an index.
-        return make(
-            [re = Regex(*search_term, Regex::Reuse::kMany)](auto const &v) { return re.Matches(v).value_or(true); });
+        return make([re = Regex(*search_term, Regex::Reuse::kMany)](auto const &v) {
+          try {
+            return re.Matches(v);
+          } catch (QueryRuntimeException const &) {
+            return true;
+          }
+        });
       } catch (QueryRuntimeException const &) {
         return nullptr;
       }

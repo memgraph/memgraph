@@ -105,9 +105,7 @@ TypedValue ExpressionEvaluator::Visit(RegexMatch &regex_match) {
   };
 
   auto matches = [&](Regex const &regex) {
-    auto const matched = regex.Matches(target_string_value.ValueString());
-    if (!matched) throw QueryRuntimeException("Regex matching gave up, for example at the match or memory limit.");
-    return TypedValue(*matched, ctx_->memory);
+    return TypedValue(regex.Matches(target_string_value.ValueString()), ctx_->memory);
   };
 
   if (frame_change_collector_) {

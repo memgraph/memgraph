@@ -12,7 +12,7 @@
 #pragma once
 
 #include <memory>
-#include <optional>
+#include <string>
 #include <string_view>
 
 struct pcre2_real_code_8;
@@ -29,13 +29,14 @@ class Regex {
   /// Throws `QueryRuntimeException` when the pattern does not compile.
   Regex(std::string_view pattern, Reuse reuse);
 
-  /// Whether the pattern matches the whole subject, or nullopt when matching gives up, such as at
-  /// the match or memory limit.
-  std::optional<bool> Matches(std::string_view subject) const;
+  /// Whether the pattern matches the whole subject. Throws `QueryRuntimeException` naming the
+  /// pattern and the reason when matching gives up, such as at the match limit.
+  bool Matches(std::string_view subject) const;
 
  private:
   struct Legacy;
 
+  std::string pattern_;
   std::shared_ptr<pcre2_real_code_8 const> code_;
   std::shared_ptr<Legacy const> legacy_;
 };

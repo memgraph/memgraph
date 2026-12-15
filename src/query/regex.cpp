@@ -45,6 +45,12 @@ pcre2_compile_context *CompileContext() {
   return context.get();
 }
 
+std::string ErrorMessage(int error_code) {
+  std::array<PCRE2_UCHAR, 256> message{};
+  pcre2_get_error_message(error_code, message.data(), message.size());
+  return reinterpret_cast<char const *>(message.data());
+}
+
 }  // namespace
 
 // The engine of Memgraph 3.15 and earlier, used while `--legacy-regex-engine` is set.
@@ -52,7 +58,7 @@ struct Regex::Legacy {
   std::regex regex;
 };
 
-Regex::Regex(std::string_view pattern, Reuse reuse) {
+Regex::Regex(std::string_view pattern, Reuse reuse) : pattern_{pattern} {
   if (FLAGS_legacy_regex_engine) {
     try {
       legacy_ = std::make_shared<Legacy const>(Legacy{std::regex{std::string{pattern}}});
@@ -70,21 +76,19 @@ Regex::Regex(std::string_view pattern, Reuse reuse) {
                              &error_offset,
                              CompileContext());
   if (!code) {
-    std::array<PCRE2_UCHAR, 256> message{};
-    pcre2_get_error_message(error_code, message.data(), message.size());
     throw QueryRuntimeException(
-        "Regex error in '{}' at offset {}: {}", pattern, error_offset, reinterpret_cast<char const *>(message.data()));
+        "Regex error in '{}' at offset {}: {}", pattern, error_offset, ErrorMessage(error_code));
   }
   code_ = std::shared_ptr<pcre2_code const>(code, pcre2_code_free);
   if (reuse == Reuse::kMany) pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
 }
 
-std::optional<bool> Regex::Matches(std::string_view subject) const {
+bool Regex::Matches(std::string_view subject) const {
   if (legacy_) {
     try {
       return std::regex_match(subject.begin(), subject.end(), legacy_->regex);
-    } catch (std::regex_error const &) {
-      return std::nullopt;
+    } catch (std::regex_error const &e) {
+      throw QueryRuntimeException("Regex '{}' gave up: {}", pattern_, e.what());
     }
   }
   thread_local auto match_data = std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)>{
@@ -106,7 +110,7 @@ std::optional<bool> Regex::Matches(std::string_view subject) const {
   }
   // A subject that is not valid UTF-8 fails with one of the PCRE2_ERROR_UTF8_ERR codes.
   if (rc == PCRE2_ERROR_NOMATCH || (PCRE2_ERROR_UTF8_ERR21 <= rc && rc <= PCRE2_ERROR_UTF8_ERR1)) return false;
-  if (rc < 0) return std::nullopt;
+  if (rc < 0) throw QueryRuntimeException("Regex '{}' gave up: {}.", pattern_, ErrorMessage(rc));
   return true;
 }
 

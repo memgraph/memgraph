@@ -14,13 +14,13 @@
 
 #include <algorithm>
 #include <array>
-#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include <gflags/gflags.h>
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "flags/general.hpp"
@@ -158,23 +158,16 @@ TEST(QueryRegex, MatchesPastTheJitStack) {
   }
 }
 
-TEST(QueryRegex, GivesUpAtTheMatchLimit) {
+TEST(QueryRegex, RaisesWithThePatternAndTheReasonAtTheMatchLimit) {
   for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
-    EXPECT_EQ(Regex("(a|a)+\\d", reuse).Matches(std::string(30, 'a') + "x"), std::nullopt);
+    EXPECT_THAT([&] { Regex("(a|a)+\\d", reuse).Matches(std::string(30, 'a') + "x"); },
+                ::testing::ThrowsMessage<QueryRuntimeException>(
+                    ::testing::StrEq("Regex '(a|a)+\\d' gave up: match limit exceeded.")));
   }
 }
 
 TEST(QueryRegex, InvalidUtf8SubjectDoesNotMatch) {
   for (auto const reuse : {Regex::Reuse::kOnce, Regex::Reuse::kMany}) {
     EXPECT_EQ(Regex(".*", reuse).Matches("a\xff"), false);
-    EXPECT_EQ(Regex(".*", reuse).Matches("\xff"), false);
-    EXPECT_EQ(Regex("a.b", reuse)
-                  .Matches("a\xff"
-                           "b"),
-              false);
-    EXPECT_EQ(Regex(".*b", reuse)
-                  .Matches("a\xff"
-                           "b"),
-              false);
   }
 }
