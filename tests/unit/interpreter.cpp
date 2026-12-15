@@ -2880,8 +2880,8 @@ TEST_F(InterpreterTest, ExecutionStatsCountsALabelOnlyOnceItIsAdded) {
   }
   {
     // MERGE's create branch counts on the same terms.
-    auto [stream, qid] = this->Prepare("MERGE (n:$(['M', 'M']));");
-    this->Pull(&stream);
+    auto [stream, qid] = Prepare("MERGE (n:$(['M', 'M']));");
+    Pull(&stream);
 
     auto stats = stream.GetSummary().at("stats").ValueMap();
     ASSERT_EQ(stats["nodes-created"].ValueInt(), 1);
@@ -3833,13 +3833,13 @@ TEST_F(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("WITH 'A' AS x CALL { CREATE (n:$(x)) RETURN n } RETURN n"), "Unbound variable: x.");
   EXPECT_EQ(error_of("WITH 'L' AS x CALL { FOREACH (i IN [1] | CREATE (:$(x))) } RETURN 1"), "Unbound variable: x.");
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   for (const auto &[query, written] :
        std::vector<std::pair<std::string, std::string>>{{"MATCH (m) MATCH (n:m.l) RETURN n", "m.l"},
                                                         {"MATCH (n) WHERE n:x.y RETURN n", "x.y"},
@@ -3852,8 +3852,8 @@ TEST_F(InterpreterTest, DynamicLabelErrors) {
 
 // Each read position of a dynamic label, on a fixture where a self-reading leaf, a list, `$any` and a miss
 // each pick different nodes. Rows are the first column (or `a|b` for two), sorted unless the query orders them.
-TYPED_TEST(InterpreterTest, DynamicLabelReads) {
-  this->Interpret(
+TEST_F(InterpreterTest, DynamicLabelReads) {
+  Interpret(
       "CREATE (a:A {n: 'a', l: 'B', k: 'A'}), (b:B {n: 'b', l: 'B', k: 'B'}), (:A:B {n: 'ab', l: 'A'}), "
       "(c:C {n: 'c', l: 'C'}), (a)-[:R]->(b), (b)-[:R]->(c)");
   auto text = [](const auto &value) -> std::string {
@@ -3872,7 +3872,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   auto rows = [&](const std::string &query, bool sort = true) -> std::vector<std::string> {
     std::vector<std::string> out;
     try {
-      auto stream = this->Interpret(query);
+      auto stream = Interpret(query);
       for (const auto &row : stream.GetResults()) {
         std::string line = text(row[0]);
         for (size_t i = 1; i < row.size(); ++i) line += "|" + text(row[i]);
@@ -3886,7 +3886,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   };
   auto error_of = [this](const std::string &query) -> std::string {
     try {
-      this->Interpret(query);
+      Interpret(query);
     } catch (const memgraph::query::QueryException &e) {
       return e.what();
     }
@@ -3896,6 +3896,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   // Patterns.
   EXPECT_EQ(rows("WITH 'A' AS x MATCH (n:$(x)) RETURN n.n"), (Rows{"a", "ab"}));
   EXPECT_EQ(rows("MATCH (n:$(['A', 'B'])) RETURN n.n"), (Rows{"ab"}));
+  EXPECT_EQ(rows("MATCH (n:$all(['A', 'A'])) RETURN n.n"), (Rows{"a", "ab"}));
   EXPECT_EQ(rows("MATCH (n:$any(['A', 'C'])) RETURN n.n"), (Rows{"a", "ab", "c"}));
   EXPECT_EQ(rows("MATCH (n:$([])) RETURN n.n"), (Rows{"a", "ab", "b", "c"}));
   EXPECT_EQ(rows("MATCH (n:$any([])) RETURN n.n"), (Rows{}));
@@ -3997,8 +3998,8 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   // A read does not grow the name map.
   EXPECT_EQ(rows("MATCH (n:$('NeverRead')) RETURN n.n"), (Rows{}));
   EXPECT_EQ(rows("MATCH (n) WHERE n:$any(['NeverReadEither', 'A']) RETURN n.n"), (Rows{"a", "ab"}));
-  EXPECT_FALSE(this->db->storage()->NameToLabelIfExists("NeverRead").has_value());
-  EXPECT_FALSE(this->db->storage()->NameToLabelIfExists("NeverReadEither").has_value());
+  EXPECT_FALSE(db->storage()->NameToLabelIfExists("NeverRead").has_value());
+  EXPECT_FALSE(db->storage()->NameToLabelIfExists("NeverReadEither").has_value());
   // Errors: every name a leaf holds is checked, the subject's kind first.
   const std::string not_a_name = "A dynamic label must be a STRING or a LIST of STRINGs, got ";
   EXPECT_EQ(error_of("MATCH (n) WHERE n:$(42) RETURN n"), not_a_name + "int.");
@@ -4008,7 +4009,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(error_of("MATCH (n) RETURN n:$(['Q', '']) AS t"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH ()-[r]->() RETURN r:$('A') AS t"), "Only nodes have labels.");
   if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {  // disk storage has no enums
-    this->Interpret("CREATE ENUM Status VALUES { Good }");
+    Interpret("CREATE ENUM Status VALUES { Good }");
     EXPECT_EQ(error_of("MATCH (n) RETURN n:$(Status::Good) AS t"), not_a_name + "enum.");
   }
   EXPECT_EQ(rows("OPTIONAL MATCH (n:Nope) RETURN n:$(42) AS t"), (Rows{"null"}));
@@ -4098,33 +4099,34 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
 }
 
 // A static label of the pattern still picks the scan; the dynamic rest is a filter on its rows.
-TYPED_TEST(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
-  this->Interpret("CREATE (:A {n: 'a', p: 1}), (:A:B {n: 'ab', p: 1}), (:B {n: 'b', p: 1})");
+TEST_F(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
+  Interpret("CREATE (:A {n: 'a', p: 1}), (:A:B {n: 'ab', p: 1}), (:B {n: 'b', p: 1})");
   auto check = [&](const std::string &query, const std::string &scan) {
     std::string plan;
-    for (const auto &row : this->Interpret("EXPLAIN " + query).GetResults()) {
+    for (const auto &row : Interpret("EXPLAIN " + query).GetResults()) {
       plan += std::string{row[0].ValueString()} + "\n";
     }
     EXPECT_NE(plan.find(scan), std::string::npos) << plan;
     EXPECT_NE(plan.find("Generic {n, x}"), std::string::npos) << plan;
-    auto results = this->Interpret(query).GetResults();
+    auto results = Interpret(query).GetResults();
     ASSERT_EQ(results.size(), 1U) << query;
     EXPECT_EQ(results[0][0].ValueString(), "ab") << query;
   };
-  this->Interpret("CREATE INDEX ON :A");
+  Interpret("CREATE INDEX ON :A");
   check("WITH 'B' AS x MATCH (n:A:$(x)) RETURN n.n", "ScanAllByLabel (n :A)");
-  this->Interpret("CREATE INDEX ON :A(p)");
+  Interpret("CREATE INDEX ON :A(p)");
   check("WITH 'B' AS x MATCH (n:A:$(x) {p: 1}) RETURN n.n", "ScanAllByLabelProperties (n :A {p})");
 }
 
 // The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
-// syntax error. So each quantifier spelling the stripper does not hold back is named `$<word>` by the user,
-// and loses its syntax error to `Parameter $<word> not provided.`.
-TEST_F(InterpreterTest, DynamicLabelQuantifierSpellingReportsSyntax) {
+// syntax error. So it holds `$all(` and `$any(` back, and each reaches the parser as written.
+TEST_F(InterpreterTest, DynamicLabelQuantifierSpellingReachesTheParser) {
   for (const auto *query :
-       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) SET n:$all(['X'])"}) {
-    EXPECT_THROW(Interpret(query), memgraph::query::SyntaxException) << query;
+       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) RETURN n:$any(['A']) AS t"}) {
+    EXPECT_NO_THROW(Interpret(query)) << query;
   }
+  // SET and REMOVE take no quantifier, so the parser reports the syntax error.
+  EXPECT_THROW(Interpret("MATCH (n) SET n:$all(['X'])"), memgraph::query::SyntaxException);
   // Both words stay parameter names where no `(` follows.
   using EPV = memgraph::storage::ExternalPropertyValue;
   auto stream = Interpret("RETURN $any AS a, $all AS b", {{"any", EPV(int64_t{1})}, {"all", EPV(int64_t{2})}});
