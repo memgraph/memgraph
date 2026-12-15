@@ -1106,13 +1106,10 @@ WalInfo ReadWalInfo(const std::filesystem::path &path) {
 uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
                                const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn) {
   Decoder decoder;
-  const auto version = decoder.Initialize(path, kWalMagic);
-  if (!version || !IsVersionSupported(*version)) {
-    throw RecoveryFailure("WAL file {} has no valid magic and version", path.string());
-  }
+  const auto version = InitializeWalDecoder(decoder, path);
   decoder.SetPosition(info.offset_deltas);
   uint64_t consumed{0};
-  while (consumed < info.num_deltas) consumed += apply_txn(decoder, *version);
+  while (consumed < info.num_deltas) consumed += apply_txn(decoder, version);
   if (consumed != info.num_deltas) {
     throw RecoveryFailure("WAL file {} states {} deltas but {} were consumed; it ends mid-transaction",
                           path.string(),
