@@ -730,13 +730,25 @@ auto FirstClient(MinMemgraph &main) -> ReplicationClient & {
       .registered_replicas_.front();
 }
 
-auto ReachesState(ReplicationClient &client, ReplicationClient::State const expected) -> bool {
-  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
-  while (*client.state_.ReadLock() != expected) {
+auto Eventually(auto const &predicate) -> bool {
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (!predicate()) {
     if (std::chrono::steady_clock::now() > deadline) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds{10});
   }
   return true;
+}
+
+auto ReachesState(ReplicationClient &client, ReplicationClient::State const expected) -> bool {
+  return Eventually([&] { return *client.state_.ReadLock() == expected; });
+}
+
+// Two more completed checks guarantee one check started after the caller's last write.
+auto CompletesACheck(ReplicationClient &client) -> bool {
+  auto const completed = [&] {
+    return client.metrics_.handles().frequent_heartbeat_rpc_seconds.Collect().histogram.sample_count;
+  };
+  return Eventually([&, start = completed()] { return completed() >= start + 2; });
 }
 
 TEST_F(ReplicationTest, UnregisterReplicaUnderSystemTransactionDoesNotDeadlockWithRecovery) {
@@ -759,7 +771,7 @@ TEST_F(ReplicationTest, UnregisterReplicaUnderSystemTransactionDoesNotDeadlockWi
   ASSERT_TRUE(system_txn);
   auto &client = FirstClient(main);
   client.state_.WithLock([](auto &state) { state = ReplicationClient::State::BEHIND; });
-  ASSERT_TRUE(ReachesState(client, ReplicationClient::State::RECOVERY));
+  ASSERT_TRUE(CompletesACheck(client));
 
   auto unregister = std::async(std::launch::async, [&] { return main.repl_handler.UnregisterReplica(replicas[0]); });
   auto const finished = unregister.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
@@ -787,9 +799,9 @@ TEST_F(ReplicationTest, SystemRecoveryResumesOnceSystemTransactionEnds) {
   ASSERT_TRUE(system_txn);
   auto &client = FirstClient(main);
   client.state_.WithLock([](auto &state) { state = ReplicationClient::State::BEHIND; });
-  ASSERT_TRUE(ReachesState(client, ReplicationClient::State::RECOVERY));
   // The checker cannot take the system lock, so it leaves the client to retry
-  ASSERT_TRUE(ReachesState(client, ReplicationClient::State::BEHIND));
+  ASSERT_TRUE(CompletesACheck(client));
+  ASSERT_EQ(*client.state_.ReadLock(), ReplicationClient::State::BEHIND);
 
   system_txn.reset();
   ASSERT_TRUE(ReachesState(client, ReplicationClient::State::READY));

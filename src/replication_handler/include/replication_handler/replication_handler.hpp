@@ -55,8 +55,23 @@ template <bool REQUIRE_LOCK = false>
 void SystemRestore(ReplicationClient &client, system::System &system, dbms::DbmsHandler &dbms_handler,
                    const utils::UUID &main_uuid, parameters::Parameters &parameters) {
 #endif
-  // If the state was BEHIND, change it to RECOVERY, do the recovery process and change it to READY.
-  // If the state was something else than BEHIND, return immediately.
+  if (*client.state_.ReadLock() != ReplicationClient::State::BEHIND) {
+    return;
+  }
+
+  // Held until the stream is built so a later system tx cannot send its deltas before the recovery request.
+  // Bounded, because threads that join this checker may hold the system lock, or hold state a system-lock holder
+  // waits on.
+  auto guard = std::optional<system::TransactionGuard>{};
+  if constexpr (REQUIRE_LOCK) {
+    guard = system.TryGenTransactionGuard();
+    if (!guard) {
+      spdlog::debug("Replica {}: system lock busy, retrying system recovery on the next check.", client.name_);
+      return;
+    }
+  }
+
+  // If the state is still BEHIND, change it to RECOVERY, do the recovery process and change it to READY.
   if (!client.state_.WithLock([](auto &state) {
         bool const is_behind = state == ReplicationClient::State::BEHIND;
         if (is_behind) {
@@ -85,18 +100,6 @@ void SystemRestore(ReplicationClient &client, system::System &system, dbms::Dbms
   };
 
   const auto is_enterprise = license::global_license_checker.IsEnterpriseValidFast();
-
-  // Held until the stream is built so a later system tx cannot send its deltas before the recovery request.
-  // Bounded, because threads that join this checker may hold the system lock, or hold state a system-lock holder
-  // waits on.
-  auto guard = std::optional<system::TransactionGuard>{};
-  if constexpr (REQUIRE_LOCK) {
-    guard = system.TryGenTransactionGuard();
-    if (!guard) {
-      spdlog::debug("Replica {}: system lock busy, retrying system recovery on the next check.", client.name_);
-      return;
-    }
-  }
 
   DbInfo db_info = std::invoke([&] {
     if (is_enterprise) {
