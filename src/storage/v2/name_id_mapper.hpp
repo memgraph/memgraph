@@ -134,7 +134,7 @@ class NameIdMapper {
     return result->name;
   }
 
-  static constexpr size_t kHitCacheSlots = 256;
+  static constexpr size_t kHitCacheSlots = 4096;
   using HitSlot = std::atomic<const MapNameToId *>;
 
   HitSlot &SlotOf(std::string_view name) const {
@@ -148,9 +148,9 @@ class NameIdMapper {
   }
 
   std::atomic<uint64_t> counter_{0};
-  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor. A read-only
-  // lookup fills it too, hence mutable.
-  mutable std::array<HitSlot, kHitCacheSlots> hit_cache_{};
+  // Points at name->id entries, freed only by Clear(); a hit needs no SkipList accessor. Reads fill it (mutable).
+  // Own cache lines: a SkipList miss writes accessor counters in the members around it.
+  alignas(64) mutable std::array<HitSlot, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
   utils::SkipListDb<MapIdToName> id_to_name_;
 };
