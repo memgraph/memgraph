@@ -82,6 +82,9 @@ struct ConstantDynamicLabels {
   }
 };
 
+/// The names a leaf holds on every row, or nullopt for one that reads the row or that the per-row check refuses.
+std::optional<std::vector<std::string>> ConstantLabelNames(const Expression &expression, const Parameters &parameters);
+
 /// Resolves the plan's constant dynamic label leaves once per execution; null when it has none. Interns nothing.
 std::shared_ptr<const ConstantDynamicLabels> ResolveConstantDynamicLabels(const AstStorage &ast_storage,
                                                                           const Parameters &parameters,

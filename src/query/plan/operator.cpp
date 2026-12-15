@@ -1395,12 +1395,36 @@ ScanAll::ScanAll(const std::shared_ptr<LogicalOperator> &input, Symbol output_sy
 
 ACCEPT_WITH_INPUT(ScanAll)
 
+namespace {
+
+// The vertices a label hint allows: none when a name is missing (no vertex carries it), else the smallest ready label
+// index among its names, else all.
+std::optional<VerticesIterable> HintedVertices(const Expression &hint, storage::View view, ExecutionContext &context) {
+  auto *db = context.db_accessor;
+  const auto names = ConstantLabelNames(hint, context.evaluation_context.parameters);
+  std::optional<storage::LabelId> best;
+  int64_t best_count = 0;
+  for (const auto &name : names.value_or(std::vector<std::string>{})) {
+    const auto label = db->NameToLabelIfExists(name);
+    if (!label) return std::nullopt;
+    if (!db->LabelIndexReady(*label)) continue;
+    const auto count = db->VerticesCount(*label);
+    if (!best || count < best_count) {
+      best = label;
+      best_count = count;
+    }
+  }
+  return best ? db->Vertices(view, *best) : db->Vertices(view);
+}
+
+}  // namespace
+
 UniqueCursorPtr ScanAll::MakeCursor(utils::MemoryResource *mem, metrics::DatabaseMetricHandles &metric_handles) const {
   metric_handles.scan_all_operator.Increment();
 
   auto vertices = [this](Frame &, ExecutionContext &context) {
-    auto *db = context.db_accessor;
-    return std::make_optional(db->Vertices(view_));
+    if (label_hint_ != nullptr) return HintedVertices(*label_hint_, view_, context);
+    return std::make_optional(context.db_accessor->Vertices(view_));
   };
   return MakeUniqueCursorPtr<ScanAllCursor<decltype(vertices)>>(
       mem, *this, output_symbol_, input_->MakeCursor(mem, metric_handles), view_, std::move(vertices), "ScanAll");
@@ -1413,7 +1437,7 @@ std::vector<Symbol> ScanAll::ModifiedSymbols(const SymbolTable &table) const {
 }
 
 std::string ScanAll::ToString(const DbAccessor * /*dba*/) const {
-  return fmt::format("ScanAll ({})", output_symbol_.name());
+  return fmt::format("ScanAll ({}){}", output_symbol_.name(), label_hint_ ? " by a dynamic label index if ready" : "");
 }
 
 std::unique_ptr<LogicalOperator> ScanAll::Clone(AstStorage *storage) const {
@@ -1421,6 +1445,7 @@ std::unique_ptr<LogicalOperator> ScanAll::Clone(AstStorage *storage) const {
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->output_symbol_ = output_symbol_;
   object->view_ = view_;
+  object->label_hint_ = label_hint_ ? label_hint_->Clone(storage) : nullptr;
   return object;
 }
 

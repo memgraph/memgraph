@@ -344,6 +344,26 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return true;
   }
 
+  // The expression of a filter `symbol:$(...)` (or `$all`) whose one leaf names the same labels on every row. Only the
+  // Filters right on the scan count: an operator further up may write the label or cut rows before its filter.
+  Expression *RowIndependentDynamicLabel(const Symbol &symbol) const {
+    for (auto *op : prev_ops_ | std::views::reverse) {
+      if (op->GetTypeInfo() != Filter::kType) break;
+      Filters own;
+      own.AddOperatorFilters(static_cast<Filter *>(op)->expression_, *symbol_table_, *ast_storage_);
+      for (const auto &filter : own) {
+        const auto *test = utils::Downcast<const LabelsTest>(filter.expression);
+        const auto *subject = test ? utils::Downcast<const Identifier>(test->expression_) : nullptr;
+        if (!subject || symbol_table_->at(*subject) != symbol || !test->Term()) continue;
+        const auto *leaf = std::get_if<LabelTerm::Dynamic>(&test->Term()->node);
+        if (leaf && leaf->RequiresEveryLabel() && !leaf->IsPropertyLookup() && leaf->NamesAreRowIndependent()) {
+          return leaf->expression;
+        }
+      }
+    }
+    return nullptr;
+  }
+
   // Replace ScanAll with ScanAllBy<Index> in PostVisit, because removal of
   // ScanAll may remove the last reference and thus free the memory. PostVisit
   // should be the last thing ScanAll::Accept does, so it should be safe.
@@ -376,6 +396,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
     if (indexed_scan) {
       SetOnParent(std::move(indexed_scan));
+    } else {
+      scan.label_hint_ = RowIndependentDynamicLabel(scan.output_symbol_);
     }
     return true;
   }

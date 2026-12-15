@@ -427,9 +427,6 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
   }
 }
 
-namespace {
-
-// The names a leaf holds on every row, or nullopt for one that reads the row or that the per-row check refuses.
 std::optional<std::vector<std::string>> ConstantLabelNames(const Expression &expression, const Parameters &parameters) {
   auto value_of = [&](const Expression *element) -> const storage::ExternalPropertyValue * {
     if (const auto *literal = utils::Downcast<const PrimitiveLiteral>(element)) return &literal->value_;
@@ -458,8 +455,6 @@ std::optional<std::vector<std::string>> ConstantLabelNames(const Expression &exp
   if (!add(value)) return std::nullopt;
   return names;
 }
-
-}  // namespace
 
 std::shared_ptr<const ConstantDynamicLabels> ResolveConstantDynamicLabels(const AstStorage &ast_storage,
                                                                           const Parameters &parameters,

@@ -111,6 +111,16 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 
 }  // namespace
 
+bool LabelTerm::Dynamic::NamesAreRowIndependent() const {
+  auto constant = [](const Expression *element) {
+    return utils::Downcast<const PrimitiveLiteral>(element) != nullptr ||
+           utils::Downcast<const ParameterLookup>(element) != nullptr;
+  };
+  if (const auto *list = utils::Downcast<const ListLiteral>(expression))
+    return std::ranges::all_of(list->elements_, constant);
+  return constant(expression);
+}
+
 std::string LabelTerm::Dynamic::LookupText() const {
   std::vector<std::string> parts;
   const Expression *base = expression;
