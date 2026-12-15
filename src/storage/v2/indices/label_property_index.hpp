@@ -58,6 +58,10 @@ enum class PropertyRangeType { BOUNDED, IS_NOT_NULL, INVALID };
 struct IndexScanEstimate {
   uint64_t rows;
   uint64_t entries;
+  /// Whether any value could satisfy the bounds. False is a claim about what is expressible, and stays false
+  /// however the index changes. Zero rows with this true is a claim about the index at one moment, which a
+  /// caller costing a plan may want to read as one row rather than none.
+  bool satisfiable{true};
 
   friend bool operator==(IndexScanEstimate const &, IndexScanEstimate const &) = default;
 };
@@ -428,9 +432,6 @@ struct LabelPropertyIndexActiveIndices {
 
   virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                       std::span<PropertyValue const> values) const -> uint64_t = 0;
-
-  virtual auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                      std::span<PropertyValueRange const> bounds) const -> uint64_t = 0;
 
   /// Both sides of what a scan of this range will do. `ApproximateVertexCount` above is `rows` alone.
   virtual auto EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,

@@ -318,16 +318,12 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
   return true;
 }
 
-// The row count a planner should work from, given what the descent measured.
-//
-// Never zero, however closely the range was counted: the count describes the index when the plan is made, and the
-// scan runs later. Reading a range as empty would also zero a product of cardinalities and cost every plan alike. A
-// range no value can satisfy is a different claim and answers zero before reaching a walk.
-//
-// Never above what the index holds, which a sample scaled by its layer can otherwise exceed.
+// What the descent measured, as a row count. Never above what the index holds, which a sample scaled by its layer
+// can otherwise exceed. Zero means the index holds nothing in the range now, and a caller deciding what that is
+// worth applies its own floor: how bad an empty range is depends on what the caller does with the number.
 uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t entries_held) {
   auto const counted = count.exact ? count.sampled : count.estimate();
-  return std::max<uint64_t>(std::min(counted, entries_held), 1);
+  return std::min(counted, entries_held);
 }
 
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
@@ -1322,11 +1318,6 @@ uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
   return *result;
 }
 
-uint64_t InMemoryLabelPropertyIndex::ActiveIndices::ApproximateVertexCount(
-    LabelId label, std::span<PropertyPath const> properties, std::span<PropertyValueRange const> bounds) const {
-  return EstimateIndexScan(label, properties, bounds).rows;
-}
-
 auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
                                                                   std::span<PropertyPath const> properties,
                                                                   std::span<PropertyValueRange const> bounds) const
@@ -1334,7 +1325,7 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
   auto result = WithFoundIndex(label, properties, [&](auto &index) -> IndexScanEstimate {
     std::vector<std::optional<utils::Bound<PropertyValue>>> lower;
     std::vector<std::optional<utils::Bound<PropertyValue>>> upper;
-    if (!ValidateBounds(bounds, lower, upper)) return IndexScanEstimate{.rows = 0, .entries = 0};
+    if (!ValidateBounds(bounds, lower, upper)) return IndexScanEstimate{.rows = 0, .entries = 0, .satisfiable = false};
     // A DESC index runs from high to low values, so it starts at the upper bound.
     constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
     auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);

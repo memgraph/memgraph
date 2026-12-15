@@ -130,8 +130,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       SaveStatsFor(scan_all_by_label.output_symbol_, index_stats.value());
     }
     auto const label_population = db_accessor_->VerticesCount(scan_all_by_label.label_);
-    scopes_.back().symbol_population[scan_all_by_label.output_symbol_.position()] =
-        static_cast<double>(label_population);
+    SavePopulationFor(scan_all_by_label.output_symbol_, static_cast<double>(label_population));
     cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, scan_all_by_label.label_)) {
       use_index_hints_ = true;
@@ -145,14 +144,14 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
-    scopes_.back().symbol_population[logical_op.output_symbol_.position()] =
-        static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_));
+    SavePopulationFor(logical_op.output_symbol_,
+                      static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_)));
     auto const scan =
         EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(1.0, ScanWorkCost(scan, logical_op.properties_.size()));
+    IncrementCost(ScanWorkCost(scan, logical_op.properties_.size()));
     cardinality_ *= scan.rows;
     return true;
   }
@@ -234,6 +233,10 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       std::visit([&](auto index_stats) { SaveStatsFor(op.output_symbol_, std::move(index_stats)); },
                  std::move(*last_index_stats_));
     }
+    if (last_population_) {
+      SavePopulationFor(op.output_symbol_, *last_population_);
+      last_population_.reset();
+    }
     return true;
   }
 
@@ -256,7 +259,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabel &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
-    cardinality_ *= db_accessor_->VerticesCount(op.label_);
+    auto const label_population = db_accessor_->VerticesCount(op.label_);
+    last_population_ = static_cast<double>(label_population);
+    cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, op.label_)) {
       use_index_hints_ = true;
     }
@@ -268,11 +273,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabelProperties &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_, op.properties_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
+    last_population_ = static_cast<double>(db_accessor_->VerticesCount(op.label_, op.properties_));
     auto const scan = EstimateLabelPropertiesScan(op.label_, op.properties_, op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCostForWork(1.0, ScanWorkCost(scan, op.properties_.size()));
+    IncrementCost(ScanWorkCost(scan, op.properties_.size()));
     cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
@@ -574,6 +580,8 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   size_t num_threads_{1};
   std::optional<std::variant<storage::LabelIndexStats, storage::LabelPropertyIndexStats>> last_index_stats_{};
+  /// A parallel scan knows the population but not the symbol it will bind; ScanChunk above it owns both.
+  std::optional<double> last_population_{};
 
   // accessor used for cardinality estimates in ScanAll and ScanAllByLabel
   TDbAccessor *db_accessor_;
@@ -583,12 +591,11 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   IndexHints index_hints_;
   bool use_index_hints_{false};
 
-  void IncrementCost(double param) { IncrementCostForWork(param, 1.0); }
-
-  /// An operator whose work is not one unit per row it yields. A scan that rejects entries inside its range does
-  /// `work` steps per input row and yields fewer, so it is charged for the steps and passes on the rows.
-  void IncrementCostForWork(double param, double work) {
-    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_ * work);
+  /// Charges @p param per input row. An operator doing more than one unit of work per row it yields passes the
+  /// work in here, having already multiplied it out: a scan that rejects entries inside its range is charged for
+  /// the steps and passes on the rows.
+  void IncrementCost(double param) {
+    const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_);
     cost_ += delta / num_threads_;
   }
 
@@ -897,11 +904,21 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
       auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
       auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
-      return {.rows = static_cast<double>(scan.rows), .entries = static_cast<double>(scan.entries)};
+      if (!scan.satisfiable) return {.rows = 0.0, .entries = 0.0};
+      auto const rows = FlooredRows(static_cast<double>(scan.rows));
+      return {.rows = rows, .entries = std::max(static_cast<double>(scan.entries), rows)};
     }
+    // No floor here. An IN list is costed per input row, the Unwind above it having already multiplied the
+    // cardinality by the list length, so this is a factor rather than a row count and one is not its minimum.
     auto const rows = EstimateLabelPropertiesCardinality(label, properties, expression_ranges);
     return {.rows = rows, .entries = rows};
   }
+
+  /// A count describes the index when the plan is made, and the scan runs later, so a range that can hold a row
+  /// is never costed at none. Reading one as empty would zero a product of cardinalities and cost every plan
+  /// alike, leaving nothing to choose on. Applied once, to a count of rows, rather than per term of a sum that
+  /// goes on to be divided. A range no value can satisfy is a different claim and does not reach this.
+  static double FlooredRows(double rows) { return std::max(rows, 1.0); }
 
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
@@ -951,7 +968,8 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       auto sum = EstimateInListCardinality(
           label, properties, *expression_ranges[in_slots[0]].membership_list_, in_slots[0], maybe_ranges);
       auto total = sum.value_or(db_accessor_->VerticesCount(label, properties) * CardParam::kFilter);
-      return total / unwind_factor;
+      // Floored over the whole list, then spread across the rows the Unwind feeds in.
+      return FlooredRows(total) / unwind_factor;
     }
 
     // Multiple IN slots: independence assumption. S_0 * S_1 * ... / T^(k-1)
@@ -970,7 +988,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     }
     result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
     result = std::min(result, static_cast<double>(total));
-    return result / unwind_factor;
+    return FlooredRows(result) / unwind_factor;
   }
 
   // Helper function to estimate cardinality for point-based queries.
@@ -995,6 +1013,10 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         .count = index_stats.count,
         .degree = index_stats.avg_degree,
     };
+  }
+
+  void SavePopulationFor(const Symbol &symbol, double population) {
+    scopes_.back().symbol_population[symbol.position()] = population;
   }
 };
 

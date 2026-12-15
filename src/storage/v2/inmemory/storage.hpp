@@ -327,14 +327,6 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, values);
     }
 
-    /// Return approximate number of vertices with the given label and value for
-    /// the given properties in the range defined by provided upper and lower
-    /// bounds.
-    uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                    std::span<PropertyValueRange const> bounds) const override {
-      return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, bounds);
-    }
-
     IndexScanEstimate EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
                                         std::span<PropertyValueRange const> bounds) const override {
       return transaction_.active_indices_->label_properties_->EstimateIndexScan(label, properties, bounds);
