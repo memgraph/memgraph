@@ -1716,6 +1716,22 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIsNotNullSkipsNullSlots) {
   EXPECT_EQ(c.estimate, 80);
 }
 
+// A count describes the index when the plan is made, not when the scan runs, so a range holding nothing
+// now is not a range that will hold nothing then. An estimate over a satisfiable range therefore never
+// claims none, however carefully it looked. Only a range no value could ever satisfy answers zero.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateNeverClaimsAnEmptySatisfiableRange) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  AddVertices(this->storage.get(), this->label1, 100, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+  });
+  // Walked exactly, since 100 entries is under the exact-walk limit, and nothing holds 999.
+  auto const c = Count(this->storage.get(), this->label1, a, {Eq(999)});
+  EXPECT_EQ(c.exact, 0);
+  EXPECT_EQ(c.estimate, 1);
+}
+
 // A range that matches no value estimates 0, as the scan returns no row.
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInvalidRange) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)

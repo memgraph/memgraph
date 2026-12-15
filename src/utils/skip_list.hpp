@@ -877,6 +877,15 @@ class SkipList final : detail::SkipListNode_base {
   /// its value, so the walk is a uniform sample of the list whatever the values do, and each item stands for about
   /// `1 << level()` items. Reading a value needs no wait on `fully_linked`: `insert` constructs the value before it
   /// links the node into any layer. A marked node is skipped, as it is on its way out of the list.
+  /// The next node along a layer that is not on its way out of the list. A marked node is still linked and
+  /// still reachable, so a walk that means to see live items has to step past it.
+  static TNode *next_live(TNode *node, uint32_t layer) {
+    do {
+      node = node->nexts[layer].load(std::memory_order_acquire);
+    } while (node != nullptr && node->marked.load(std::memory_order_acquire));
+    return node;
+  }
+
   class SamplingIterator final {
    private:
     friend class SkipList;
@@ -899,9 +908,7 @@ class SkipList final : detail::SkipListNode_base {
     friend bool operator==(SamplingIterator const &lhs, SamplingIterator const &rhs) { return lhs.node_ == rhs.node_; }
 
     SamplingIterator &operator++() {
-      do {
-        node_ = node_->nexts[level_].load(std::memory_order_acquire);
-      } while (node_ != nullptr && node_->marked.load(std::memory_order_acquire));
+      node_ = next_live(node_, level_);
       return *this;
     }
 
@@ -1736,12 +1743,6 @@ class SkipList final : detail::SkipListNode_base {
     } else {
       preds.fill(head_);
     }
-    auto const next_unmarked = [](TNode *node, int layer) {
-      do {
-        node = node->nexts[layer].load(std::memory_order_acquire);
-      } while (node != nullptr && node->marked.load(std::memory_order_acquire));
-      return node;
-    };
     auto const before_end = [&](TObj const &obj) {
       if (!end_bound) return true;
       return end_bound->IsExclusive() ? obj < end_bound->value() : obj <= end_bound->value();
@@ -1753,8 +1754,9 @@ class SkipList final : detail::SkipListNode_base {
     for (int layer = top_layer;; --layer) {  // Layer 0 always returns.
       uint64_t in_range = 0;
       uint64_t filtered = 0;
-      for (TNode *curr = next_unmarked(preds[layer], layer); curr != nullptr && before_end(curr->obj);
-           curr = next_unmarked(curr, layer)) {
+      for (TNode *curr = next_live(preds[layer], static_cast<uint32_t>(layer));
+           curr != nullptr && before_end(curr->obj);
+           curr = next_live(curr, static_cast<uint32_t>(layer))) {
         ++in_range;
         if (filter(curr->obj)) ++filtered;
         if (in_range > kSkipListCountMaxLayerWalk) break;
@@ -1915,12 +1917,8 @@ class SkipList final : detail::SkipListNode_base {
   /// A walk over about `target_samples` items spread through the list.
   SamplingRange sampling_range(uint64_t target_samples) const {
     auto const level = SkipListLayerForSampleCount(size(), target_samples);
-    // head_ is never marked, so the walk's own skip never runs on the first node.
-    TNode *node = head_->nexts[level].load(std::memory_order_acquire);
-    while (node != nullptr && node->marked.load(std::memory_order_acquire)) {
-      node = node->nexts[level].load(std::memory_order_acquire);
-    }
-    return SamplingRange{SamplingIterator{node, level}, SamplingIterator{}};
+    // head_ is never marked, so stepping from it is what reaches the first live node.
+    return SamplingRange{SamplingIterator{next_live(head_, level), level}, SamplingIterator{}};
   }
 
   /// Creates chunks for parallel processing of the skip list.
