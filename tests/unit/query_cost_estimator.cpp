@@ -421,6 +421,46 @@ TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
   EXPECT_FLOAT_EQ(cost_of("n"), cost_of("something_else"));
 }
 
+// WITH compiles to a Produce, which opens a fresh scope for the query part after it. A symbol the
+// WITH carries forward is the same symbol on both sides, so what an earlier scan learned about it
+// has to survive the crossing. Otherwise expanding after a WITH falls back to a blanket guess.
+TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAProduce) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+  auto const &n = symbol_table_.CreateSymbol("n", true);
+
+  auto const expand_after = [&](bool through_a_produce) {
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, n, label);
+    if (through_a_produce) {
+      auto *ident = storage_.Create<Identifier>("n");
+      ident->symbol_pos_ = static_cast<int32_t>(n.position());
+      auto *carried = storage_.Create<NamedExpression>("n", ident);
+      carried->symbol_pos_ = static_cast<int32_t>(n.position());
+      plan = std::make_shared<Produce>(plan, std::vector<NamedExpression *>{carried});
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    n,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
+}
+
 TEST_F(QueryCostEstimator, Expand) {
   MakeOp<Expand>(last_op_,
                  NextSymbol(),

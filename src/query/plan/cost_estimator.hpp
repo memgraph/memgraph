@@ -433,10 +433,15 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     auto scope = Scope();
 
     // translate all the stats to the scope outside the return
+    auto const &carried_from = scopes_.back().symbol_population;
     for (const auto &symbol : op.ModifiedSymbols(table_)) {
       auto stats = GetStatsFor(symbol);
       if (stats) {
         scope.symbol_stats[symbol.position()] = SymbolStatistics{.count = stats->count, .degree = stats->degree};
+      }
+      // The same symbol on both sides of the boundary, so what its scan found still describes it.
+      if (auto const population = carried_from.find(symbol.position()); population != carried_from.end()) {
+        scope.symbol_population[symbol.position()] = population->second;
       }
     }
 
