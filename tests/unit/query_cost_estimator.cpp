@@ -381,6 +381,46 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
   }
 }
 
+// Two symbols may carry the same name: a symbol table hands out a fresh one per binding and never
+// merges by name. What a scan learned about one symbol therefore has to stay attached to that symbol.
+// Spelling a later, unrelated symbol the same way must leave the earlier one's cost untouched.
+TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
+  AddVertices(100, 30, 20);
+  {
+    // Enough edges that the two scans imply different degrees. The label holds 30 vertices and the
+    // index 20, so 120 edges mean 4 per vertex against 6, which the estimate's floor of one cannot
+    // flatten into agreement.
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // One plan, built twice. The only difference is what the second scan's symbol is called.
+  auto const cost_of = [&](std::string const &second_scan_name) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto const &other = symbol_table_.CreateSymbol(second_scan_name, true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    plan = std::make_shared<ScanAllByLabelProperties>(
+        plan, other, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(cost_of("n"), cost_of("something_else"));
+}
+
 TEST_F(QueryCostEstimator, Expand) {
   MakeOp<Expand>(last_op_,
                  NextSymbol(),

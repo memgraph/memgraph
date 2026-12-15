@@ -43,15 +43,17 @@ struct SymbolStatistics {
 };
 
 /**
- * Scope of the statistics for every scanned symbol in
- * the operator tree.
+ * Scope of the statistics for every scanned symbol in the operator tree.
+ *
+ * Keyed by frame position rather than by name. A symbol table hands out one position per symbol, where a
+ * name can repeat: rebinding in a later query part makes a second symbol spelling the same thing.
  */
 struct Scope {
-  std::unordered_map<std::string, SymbolStatistics> symbol_stats;
+  std::unordered_map<Symbol::Position_t, SymbolStatistics> symbol_stats;
   /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it.
   /// Dividing an edge type's population by this gives an average degree without statistics having been
   /// gathered, and it is readable from the index the scan already uses.
-  std::unordered_map<std::string, double> symbol_population;
+  std::unordered_map<Symbol::Position_t, double> symbol_population;
 };
 
 struct CostEstimation {
@@ -128,7 +130,8 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       SaveStatsFor(scan_all_by_label.output_symbol_, index_stats.value());
     }
     auto const label_population = db_accessor_->VerticesCount(scan_all_by_label.label_);
-    scopes_.back().symbol_population[scan_all_by_label.output_symbol_.name()] = static_cast<double>(label_population);
+    scopes_.back().symbol_population[scan_all_by_label.output_symbol_.position()] =
+        static_cast<double>(label_population);
     cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, scan_all_by_label.label_)) {
       use_index_hints_ = true;
@@ -142,7 +145,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
-    scopes_.back().symbol_population[logical_op.output_symbol_.name()] =
+    scopes_.back().symbol_population[logical_op.output_symbol_.position()] =
         static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_));
     auto const scan =
         EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
@@ -333,7 +336,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   /// since a count over every edge type would answer a different question.
   std::optional<double> AverageDegreeFor(Symbol const &symbol, std::vector<storage::EdgeTypeId> const &edge_types) {
     if (scopes_.empty()) return std::nullopt;
-    auto const population = scopes_.back().symbol_population.find(symbol.name());
+    auto const population = scopes_.back().symbol_population.find(symbol.position());
     if (population == scopes_.back().symbol_population.end() || population->second <= 0) return std::nullopt;
     // Counting one edge type needs an edge-type index. Without one, every edge in the graph is the only
     // number available, which overstates the degree when several types share the graph.
@@ -433,7 +436,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     for (const auto &symbol : op.ModifiedSymbols(table_)) {
       auto stats = GetStatsFor(symbol);
       if (stats) {
-        scope.symbol_stats[symbol.name()] = SymbolStatistics{.count = stats->count, .degree = stats->degree};
+        scope.symbol_stats[symbol.position()] = SymbolStatistics{.count = stats->count, .degree = stats->degree};
       }
     }
 
@@ -627,7 +630,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return std::nullopt;
   }
 
-  bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.name()); }
+  bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.position()); }
 
   // Helper function to estimate cardinality for edge property range queries.
   // Used by both single-threaded and parallel scan operators.
@@ -980,12 +983,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     }
 
     auto &scope = scopes_.back();
-    return scope.symbol_stats[symbol.name()];
+    return scope.symbol_stats[symbol.position()];
   }
 
   template <typename T>
   void SaveStatsFor(const Symbol &symbol, T index_stats) {
-    scopes_.back().symbol_stats[symbol.name()] = SymbolStatistics{
+    scopes_.back().symbol_stats[symbol.position()] = SymbolStatistics{
         .count = index_stats.count,
         .degree = index_stats.avg_degree,
     };
