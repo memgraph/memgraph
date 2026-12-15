@@ -171,6 +171,13 @@ startup_config_dict = {
         "false",
         "If true, snapshots will be created using --storage-snapshot-thread-count number of treads.",
     ),
+    "storage_snapshot_idle_priority": (
+        "false",
+        "false",
+        "If true, single-threaded periodic snapshots and the worker threads of parallel snapshots run at the "
+        "lowest CPU scheduling priority (SCHED_IDLE), so queries get the CPU first. Under heavy load, snapshots take "
+        "longer.",
+    ),
     "storage_parallel_schema_recovery": (
         "false",
         "false",

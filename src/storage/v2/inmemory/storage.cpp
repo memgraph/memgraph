@@ -78,6 +78,7 @@
 #include "utils/scheduler.hpp"
 #include "utils/stat.hpp"
 #include "utils/temporal.hpp"
+#include "utils/thread.hpp"
 #include "utils/variant_helpers.hpp"
 
 import memgraph.utils.aws;
@@ -5231,6 +5232,10 @@ void InMemoryStorage::CreateSnapshotHandler(
   snapshot_runner_.SetInterval(config_.durability.snapshot_interval);
   snapshot_runner_.Run("Snapshot", [this, token = stop_source.get_token()]() {
     const memory::DbArenaScope db_arena_scope{db_arena_};
+    // Under parallel creation this thread only coordinates the workers, which lower their own priority.
+    if (config_.durability.snapshot_idle_priority && !config_.durability.allow_parallel_snapshot_creation) {
+      utils::ThreadSetIdlePriority();
+    }
     // Skip broken databases: they are empty and writing a snapshot would overwrite
     // the operator's untouched corrupt durability files. Skipped silently to avoid
     // per-tick log spam (CreateSnapshot also guards defensively).

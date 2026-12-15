@@ -11,8 +11,12 @@
 
 #include "utils/thread.hpp"
 
+#include <pthread.h>
+#include <sched.h>
 #include <spdlog/spdlog.h>
 #include <sys/prctl.h>
+
+#include <cstring>
 
 #include "utils/logging.hpp"
 
@@ -24,6 +28,13 @@ void ThreadSetName(const std::string &name) {
 
   if (prctl(PR_SET_NAME, name.c_str()) != 0) {
     spdlog::warn("Couldn't set thread name: {}!", name);
+  }
+}
+
+void ThreadSetIdlePriority() {
+  sched_param const param{};
+  if (auto const err = pthread_setschedparam(pthread_self(), SCHED_IDLE, &param); err != 0) {
+    spdlog::warn("Couldn't set idle scheduling priority: {}", std::strerror(err));
   }
 }
 

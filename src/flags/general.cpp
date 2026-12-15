@@ -160,6 +160,13 @@ DEFINE_bool(storage_parallel_snapshot_creation, false,
             "If true, snapshots will be created using --storage-snapshot-thread-count number of treads.");
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(
+    storage_snapshot_idle_priority, false,
+    "If true, single-threaded periodic snapshots and the worker threads of parallel snapshots run at the "
+    "lowest CPU scheduling priority (SCHED_IDLE), so queries get the CPU first. Under heavy load, snapshots take "
+    "longer.");
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_uint64(storage_snapshot_thread_count,
               std::max(static_cast<uint64_t>(memgraph::utils::GetSafeHardwareConcurrency()),
                        memgraph::storage::Config::Durability().snapshot_thread_count),
