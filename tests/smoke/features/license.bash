@@ -51,7 +51,10 @@ license_probe_audit_written() {
 }
 
 license_probe_password_masked() {
-  ! docker logs "$1" 2>&1 | grep -q "$LICENSE_PROBE_PASSWORD"
+  local logs
+  logs="$(docker logs "$1" 2>&1)"
+  grep -q "CREATE USER probe_user" <<<"$logs" || { echo "CREATE USER was not logged" >&2; return 2; }
+  ! grep -q "$LICENSE_PROBE_PASSWORD" <<<"$logs"
 }
 
 # $1: expected state (on|off), $2: feature, the rest: the probe.
