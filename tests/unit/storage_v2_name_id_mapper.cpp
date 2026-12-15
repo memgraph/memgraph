@@ -13,9 +13,11 @@
 #include <barrier>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <fmt/format.h>
@@ -136,4 +138,31 @@ TEST(NameIdMapper, LookupFillsItsSlot) {
   ASSERT_EQ(mapper.NameToId("x"), id);
   ASSERT_NE(slot.load(), nullptr);
   ASSERT_EQ(slot.load()->id, id);
+}
+
+// A read-only lookup fills the name's slot on a hit and leaves it empty on a miss, which a later NameToId may fill.
+TEST(NameIdMapper, LookupIfExistsFillsItsSlotOnHit) {
+  InspectableNameIdMapper mapper;
+  auto slot_of = [&](std::string_view name) -> auto & {
+    return mapper.hit_cache_[std::hash<std::string_view>{}(name) % mapper.hit_cache_.size()];
+  };
+  const auto id = mapper.NameToId("x");
+  slot_of("x").store(nullptr);
+  ASSERT_EQ(mapper.NameToIdIfExists("x"), id);
+  ASSERT_NE(slot_of("x").load(), nullptr);
+  ASSERT_EQ(slot_of("x").load()->id, id);
+
+  ASSERT_NE(&slot_of("missing"), &slot_of("x"));
+  ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
+  ASSERT_EQ(slot_of("missing").load(), nullptr);
+}
+
+// A hit is served from the slot, without a SkipList search.
+TEST(NameIdMapper, LookupIfExistsReadsItsSlot) {
+  InspectableNameIdMapper mapper;
+  mapper.NameToId("x");
+  using Entry = std::remove_const_t<std::remove_pointer_t<decltype(mapper.hit_cache_[0].load())>>;
+  const Entry planted{.name = "x", .id = 99};
+  mapper.hit_cache_[std::hash<std::string_view>{}("x") % mapper.hit_cache_.size()].store(&planted);
+  ASSERT_EQ(mapper.NameToIdIfExists("x"), 99);
 }
