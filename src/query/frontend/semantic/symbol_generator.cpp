@@ -1056,7 +1056,7 @@ bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
   const bool writes_node = scope.in_create || scope.in_merge;
   if (writes_node && node_atom.label_term_ &&
       node_atom.label_term_->AnyDynamic([](const LabelTerm::Dynamic &leaf) { return !leaf.RequiresEveryLabel(); })) {
-    throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+    throw SemanticException("$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   }
   if (writes_node && !labels) {
     throw SemanticException(

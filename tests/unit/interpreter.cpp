@@ -3844,13 +3844,13 @@ TYPED_TEST(InterpreterTest, DynamicLabelErrors) {
   EXPECT_EQ(error_of("MATCH ()-[r:R]->() WITH r, '' AS k SET r:$(k)"), error_of("MATCH ()-[r:R]->() SET r:X"));
   // `$any` names one of several labels, which leaves nothing to write.
   EXPECT_EQ(error_of("CREATE (:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("WITH 'A' AS x CALL { CREATE (n:$(x)) RETURN n } RETURN n"), "Unbound variable: x.");
   EXPECT_EQ(error_of("WITH 'L' AS x CALL { FOREACH (i IN [1] | CREATE (:$(x))) } RETURN 1"), "Unbound variable: x.");
   EXPECT_EQ(error_of("MERGE (n:$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   EXPECT_EQ(error_of("MATCH (m:A) CREATE (:m.l&$any(['X']))"),
-            "$any cannot write labels: CREATE and MERGE need every label. Use $(...).");
+            "$any cannot write labels: CREATE and MERGE need every label. Use $(...) or $all(...).");
   for (const auto &[query, written] :
        std::vector<std::pair<std::string, std::string>>{{"MATCH (m) MATCH (n:m.l) RETURN n", "m.l"},
                                                         {"MATCH (n) WHERE n:x.y RETURN n", "x.y"},
@@ -3907,6 +3907,7 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   // Patterns.
   EXPECT_EQ(rows("WITH 'A' AS x MATCH (n:$(x)) RETURN n.n"), (Rows{"a", "ab"}));
   EXPECT_EQ(rows("MATCH (n:$(['A', 'B'])) RETURN n.n"), (Rows{"ab"}));
+  EXPECT_EQ(rows("MATCH (n:$all(['A', 'A'])) RETURN n.n"), (Rows{"a", "ab"}));
   EXPECT_EQ(rows("MATCH (n:$any(['A', 'C'])) RETURN n.n"), (Rows{"a", "ab", "c"}));
   EXPECT_EQ(rows("MATCH (n:$([])) RETURN n.n"), (Rows{"a", "ab", "b", "c"}));
   EXPECT_EQ(rows("MATCH (n:$any([])) RETURN n.n"), (Rows{}));
@@ -4129,13 +4130,14 @@ TYPED_TEST(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
 }
 
 // The stripper runs before the parser, and reports an unprovided parameter before the parser can report a
-// syntax error. So each quantifier spelling the stripper does not hold back is named `$<word>` by the user,
-// and loses its syntax error to `Parameter $<word> not provided.`.
-TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReportsSyntax) {
+// syntax error. So it holds `$all(` and `$any(` back, and each reaches the parser as written.
+TYPED_TEST(InterpreterTest, DynamicLabelQuantifierSpellingReachesTheParser) {
   for (const auto *query :
-       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) SET n:$all(['X'])"}) {
-    EXPECT_THROW(this->Interpret(query), memgraph::query::SyntaxException) << query;
+       {"MATCH (n:$all(['A'])) RETURN n", "WITH 'A' AS x CREATE (n:$all(x))", "MATCH (n) RETURN n:$any(['A']) AS t"}) {
+    EXPECT_NO_THROW(this->Interpret(query)) << query;
   }
+  // SET and REMOVE take no quantifier, so the parser reports the syntax error.
+  EXPECT_THROW(this->Interpret("MATCH (n) SET n:$all(['X'])"), memgraph::query::SyntaxException);
   // Both words stay parameter names where no `(` follows.
   using EPV = memgraph::storage::ExternalPropertyValue;
   auto stream = this->Interpret("RETURN $any AS a, $all AS b", {{"any", EPV(int64_t{1})}, {"all", EPV(int64_t{2})}});
