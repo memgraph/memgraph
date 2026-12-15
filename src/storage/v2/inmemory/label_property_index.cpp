@@ -286,12 +286,37 @@ bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
 }
 
-// The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step.
+// How many leading slots a seek over these bounds already decides, so that a walk inside that seek range need not
+// check them again.
+//
+// An entry is compared against a seek key over the key's length alone, so a key carrying a bound value in a slot
+// decides that slot for every entry the seek admits. Both seek keys hold the bound values of every leading slot
+// pinned to a single value, and they hold the bound values of the first slot after that prefix as well, so that
+// slot is decided too. Nothing beyond it is: the seek keys there carry the lowest and highest value rather than a
+// bound, and an exclusive bound truncates its key at that slot and drops whatever followed.
+//
+// Exclusivity needs no special case. A truncated exclusive key ends exactly at the slot it came from, and
+// comparing over the key's length makes an entry equal on that slot equal to the key, which the exclusive seek
+// then rejects. A slot with no bound on one side has nothing to decide on that side, and a side holding any bound
+// at all produces a seek key, so a bound is never left unenforced.
+std::size_t SeekGuaranteedPrefix(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
+                                 std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound) {
+  for (std::size_t level = 0; level != lower_bound.size(); ++level) {
+    auto const &lb = lower_bound[level];
+    auto const &ub = upper_bound[level];
+    auto const pinned = lb && ub && lb->IsInclusive() && ub->IsInclusive() && is_eq(lb->value() <=> ub->value());
+    if (!pinned) return level + 1;
+  }
+  return lower_bound.size();
+}
+
+// The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step. Slots below
+// @p from_level are already decided by the caller's seek range; a caller walking the whole index passes 0.
 bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
-                         std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound,
-                         auto const &values) {
+                         std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound, auto const &values,
+                         std::size_t from_level = 0) {
   if (IsPrefixAllNull(values, lower_bound.size())) return false;
-  for (auto level = 0U; level < lower_bound.size(); ++level) {
+  for (auto level = from_level; level < lower_bound.size(); ++level) {
     auto const res = ClassifyAgainstBounds(lower_bound[level], upper_bound[level], values[level]);
     if (res == InBoundResult::UNDER || res == InBoundResult::OVER) return false;
   }
@@ -1327,9 +1352,10 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
     auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
     auto const end_bound = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
-    // The scan's bound check; the estimate ignores value predicates and visibility.
-    // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
-    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
+    // The scan's bound check; the estimate ignores value predicates and visibility. The walk stays inside the seek
+    // range, so the slots that range already decides are not compared again on every entry.
+    auto const guaranteed = SeekGuaranteedPrefix(lower, upper);
+    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values, guaranteed); };
     auto acc = index.skiplist.access();
     auto const count = acc.estimate_filtered_range_count(begin_bound, end_bound, accepts);
     auto const entries_held = acc.size();
