@@ -23,6 +23,10 @@ LICENSE_PROBE_QUERIES=(
   "CREATE USER probe_user IDENTIFIED BY '$LICENSE_PROBE_PASSWORD';"
 )
 
+# Must match kEnterpriseModuleList in src/query/procedure/module.cpp.
+LICENSE_PROBE_MODULES=(community_detection_online katz_centrality_online node2vec_online pagerank_online)
+LICENSE_PROBE_MAGE_MODULES=(betweenness_centrality_online cross_database)
+
 # Returns 0 on success, 1 if refused for lack of a license, 2 on any other error.
 license_probe_query() {
   local out
@@ -33,8 +37,8 @@ license_probe_query() {
 }
 
 license_probe_module_loaded() {
-  license_probe_query "$1" "CALL mg.procedures() YIELD name WHERE name = 'pagerank_online.set' RETURN name;" \
-    --output-format=csv | grep -q pagerank_online.set
+  license_probe_query "$1" "CALL mg.procedures() YIELD name WHERE name STARTS WITH '$2.' RETURN name;" \
+    --output-format=csv | grep -q "$2\."
 }
 
 license_probe_metrics_served() {
@@ -73,10 +77,12 @@ license_expect() {
 }
 
 # $1: container, $2: Bolt port, $3: metrics port, $4: expected state (on|off),
-# the rest: extra docker run arguments.
+# $5: image type (memgraph|mage), the rest: extra docker run arguments.
 license_probe_container() {
-  local name="$1" bolt="$2" metrics="$3" expected="$4" failed=0 query
-  shift 4
+  local name="$1" bolt="$2" metrics="$3" expected="$4" failed=0 query module
+  local modules=("${LICENSE_PROBE_MODULES[@]}")
+  [[ "$5" == mage ]] && modules+=("${LICENSE_PROBE_MAGE_MODULES[@]}")
+  shift 5
   docker_stop_if_there "$name" >/dev/null 2>&1 || true
   docker run -d --rm -p "$bolt:7687" -p "$metrics:9091" --name "$name" "$@" \
     "$MEMGRAPH_DOCKERHUB_IMAGE" $MEMGRAPH_GENERAL_FLAGS $LICENSE_PROBE_FLAGS >/dev/null \
@@ -85,7 +91,9 @@ license_probe_container() {
     || { docker logs "$name" 2>&1 | tail -20; docker_stop_if_there "$name" >/dev/null 2>&1; return 1; }
 
   license_expect "$expected" "HTTP metrics" license_probe_metrics_served "$metrics" || failed=1
-  license_expect "$expected" "enterprise query modules" license_probe_module_loaded "$bolt" || failed=1
+  for module in "${modules[@]}"; do
+    license_expect "$expected" "query module $module" license_probe_module_loaded "$bolt" "$module" || failed=1
+  done
   for query in "${LICENSE_PROBE_QUERIES[@]}"; do
     license_expect "$expected" "'$query'" license_probe_query "$bolt" "$query" || failed=1
   done
@@ -99,10 +107,11 @@ license_probe_container() {
   return $failed
 }
 
+# $1: image type (memgraph|mage).
 test_enterprise_features_need_license() {
   echo "FEATURE: Enterprise features need a license"
   local failed=0
-  license_probe_container memgraph_smoke_unlicensed 8005 9003 off || failed=1
-  license_probe_container memgraph_smoke_licensed 8006 9004 on $MEMGRAPH_ENTERPRISE_DOCKER_ENVS || failed=1
+  license_probe_container memgraph_smoke_unlicensed 8005 9003 off "$1" || failed=1
+  license_probe_container memgraph_smoke_licensed 8006 9004 on "$1" $MEMGRAPH_ENTERPRISE_DOCKER_ENVS || failed=1
   return $failed
 }

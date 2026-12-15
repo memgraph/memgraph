@@ -76,7 +76,7 @@ run_auth_feature_tests "$MODE"
 
 # Starts its own licensed and unlicensed containers, so it is outside
 # run_feature_tests.
-test_enterprise_features_need_license
+test_enterprise_features_need_license "$IMAGE_TYPE"
 
 # NOTE: Kerberos is deliberately outside run_feature_tests: SSO has to be
 # enabled at startup, so this brings up its own memgraph container (from the
