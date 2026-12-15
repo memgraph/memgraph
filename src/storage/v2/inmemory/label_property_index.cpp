@@ -305,8 +305,12 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
 // plan cost the same, so it reports at least one row. That understates a range holding up to `resolution()` passing
 // entries, which is the cost of a sample this size rather than a choice this function can fix.
 uint64_t RowsFromCount(utils::FilteredRangeCount const &count) {
-  if (count.exact) return count.sampled;
-  return std::max<uint64_t>(count.estimate(), 1);
+  // Even a walk that visited every entry describes the index at the moment the plan was made, and the
+  // scan runs later against whatever is there then. So a satisfiable range never reports none, however
+  // closely it was counted. Reading one as empty would also zero a product of cardinalities, which
+  // costs every plan the same and leaves the planner nothing to choose on. A range no value can satisfy
+  // is a different thing and still answers zero, above, without reaching a walk at all.
+  return std::max<uint64_t>(count.exact ? count.sampled : count.estimate(), 1);
 }
 
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
@@ -1322,7 +1326,9 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
     auto const count = index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts);
-    return IndexScanEstimate{.rows = RowsFromCount(count), .entries = count.range_estimate()};
+    // A row cannot come from an entry the scan never walked, so the work is at least the rows.
+    auto const rows = RowsFromCount(count);
+    return IndexScanEstimate{.rows = rows, .entries = std::max(rows, count.range_estimate())};
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));
