@@ -3890,6 +3890,7 @@ TEST_F(FunctionTest, ToUpper) {
   EXPECT_EQ(EvaluateFunction("TOUPPER", "stra\u00DFe").ValueString(), "STRASSE");
   EXPECT_EQ(EvaluateFunction("TOUPPER", "\uFB01").ValueString(), "FI");
   EXPECT_EQ(EvaluateFunction("TOUPPER", "\u0131").ValueString(), "I");
+  EXPECT_EQ(EvaluateFunction("TOUPPER", "a\xFFZ").ValueString(), "A\uFFFDZ");
 }
 
 TEST_F(FunctionTest, ToByteString) {
