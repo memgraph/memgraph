@@ -65,10 +65,8 @@ class NameIdMapper {
 
   /// @throw std::bad_alloc if unable to insert a new mapping
   virtual uint64_t NameToId(const std::string_view name) {
-    auto &slot = hit_cache_[std::hash<std::string_view>{}(name) % kHitCacheSlots];
-    if (const auto *entry = slot.load(std::memory_order_acquire); entry != nullptr && entry->name == name) {
-      return entry->id;
-    }
+    auto &slot = SlotOf(name);
+    if (const auto id = CachedId(slot, name)) return *id;
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
     if (found == name_to_id_acc.end()) {
@@ -82,15 +80,15 @@ class NameIdMapper {
     return found->id;
   }
 
-  /// This method unlike NameToId does not insert the new property id if not found
-  /// but just returns either std::nullopt or the value of the property id if it
-  /// finds it.
+  /// The id of a name the mapper holds, or nullopt; unlike NameToId it inserts nothing.
   virtual std::optional<uint64_t> NameToIdIfExists(const std::string_view name) const {
+    auto &slot = SlotOf(name);
+    if (const auto id = CachedId(slot, name)) return id;
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
-    if (found == name_to_id_acc.end()) {
-      return std::nullopt;
-    }
+    // A miss is not cached: a later NameToId may insert the name.
+    if (found == name_to_id_acc.end()) return std::nullopt;
+    slot.store(&*found, std::memory_order_release);
     return found->id;
   }
 
@@ -110,7 +108,7 @@ class NameIdMapper {
   }
 
   // Resets the mapper to empty, e.g. to scrub a storage after a failed recovery.
-  // Must not run concurrently with NameToId or while IdToName references are held.
+  // Must not run concurrently with a lookup or while IdToName references are held.
   virtual void Clear() {
     for (auto &slot : hit_cache_) slot.store(nullptr, std::memory_order_release);
     name_to_id_.clear();
@@ -137,9 +135,22 @@ class NameIdMapper {
   }
 
   static constexpr size_t kHitCacheSlots = 256;
+  using HitSlot = std::atomic<const MapNameToId *>;
+
+  HitSlot &SlotOf(std::string_view name) const {
+    return hit_cache_[std::hash<std::string_view>{}(name) % kHitCacheSlots];
+  }
+
+  static std::optional<uint64_t> CachedId(const HitSlot &slot, std::string_view name) {
+    const auto *entry = slot.load(std::memory_order_acquire);
+    if (entry == nullptr || entry->name != name) return std::nullopt;
+    return entry->id;
+  }
+
   std::atomic<uint64_t> counter_{0};
-  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor.
-  std::array<std::atomic<const MapNameToId *>, kHitCacheSlots> hit_cache_{};
+  // Points at name->id entries, which are freed only by Clear(); a hit needs no SkipList accessor. A read-only
+  // lookup fills it too, hence mutable.
+  mutable std::array<HitSlot, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
   utils::SkipListDb<MapIdToName> id_to_name_;
 };
