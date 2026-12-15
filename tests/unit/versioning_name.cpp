@@ -20,12 +20,9 @@
 using memgraph::versioning::ValidateBranchName;
 
 namespace {
-constexpr std::string_view kEmptyMsg = "must not be empty";
+constexpr std::string_view kInvalidMsg = "Invalid branch name";
 constexpr std::string_view kReservedMsg = "reserved branch name";
-constexpr std::string_view kLengthMsg = "at most 63 characters";
 constexpr std::string_view kAtMsg = "must not contain '@'";
-constexpr std::string_view kEndsMsg = "start and end with an alphanumeric";
-constexpr std::string_view kCharsetMsg = "may contain only letters, digits, '.', '_' and '-'";
 
 struct Rejection {
   std::string_view input;
@@ -34,27 +31,20 @@ struct Rejection {
 }  // namespace
 
 TEST(VersioningName, InvalidNamesAreRejectedByTheMatchingRule) {
-  constexpr std::array<Rejection, 18> kRejections{{
-      {"", kEmptyMsg},
+  const std::string too_long(64, 'x');
+  const std::array<Rejection, 10> rejections{{
+      {"", kInvalidMsg},
+      {too_long, kInvalidMsg},
+      {" a", kInvalidMsg},
+      {"a ", kInvalidMsg},
+      {"a\nb", kInvalidMsg},
+      {"a\x7f", kInvalidMsg},
       {"main", kReservedMsg},
-      {"a.", kEndsMsg},
-      {".hidden", kEndsMsg},
-      {"feature-", kEndsMsg},
-      {"_x", kEndsMsg},
-      {"x_", kEndsMsg},
-      {"a b", kCharsetMsg},
-      {"a/b", kCharsetMsg},
-      {"a\\", kCharsetMsg},
-      {"a:b", kCharsetMsg},
-      {"a`", kCharsetMsg},
-      {"a{", kCharsetMsg},
-      {"a[", kCharsetMsg},
-      {"a?b", kCharsetMsg},
       {"@", kAtMsg},
       {"a@b", kAtMsg},
-      {"@main", kAtMsg},  // '@' is checked before the alphanumeric-ends rule
+      {"@main", kAtMsg},
   }};
-  for (const auto &[input, message_part] : kRejections) {
+  for (const auto &[input, message_part] : rejections) {
     const auto error = ValidateBranchName(input);
     ASSERT_FALSE(error.has_value()) << "expected '" << input << "' to be rejected";
     EXPECT_NE(error.error().find(message_part), std::string::npos)
@@ -63,37 +53,16 @@ TEST(VersioningName, InvalidNamesAreRejectedByTheMatchingRule) {
 }
 
 TEST(VersioningName, ValidNamesAreAccepted) {
-  // Only exact lowercase "main" is reserved.
-  for (const std::string_view input : {"feature-1",
-                                       "my_branch",
-                                       "release_2026_07",
-                                       "m",
-                                       "mainly-not-main",
-                                       "Main",
-                                       "MAIN",
-                                       "release.1.2",
-                                       "a1",
-                                       "b-1.c_2",
-                                       "a",
-                                       "z",
-                                       "A",
-                                       "Z",
-                                       "0",
-                                       "9",
-                                       "zZ0-9Aa"}) {
+  // Only exact lowercase "main" is reserved; otherwise the database-name rule applies.
+  const std::string longest(63, 'x');
+  for (const std::string_view input : {std::string_view{"feature-1"},
+                                       std::string_view{"Main"},
+                                       std::string_view{"mainly"},
+                                       std::string_view{"a b"},
+                                       std::string_view{".hidden"},
+                                       std::string_view{"a/b"},
+                                       std::string_view{"x_"},
+                                       std::string_view{longest}}) {
     EXPECT_TRUE(ValidateBranchName(input).has_value()) << "input '" << input << "'";
   }
-}
-
-TEST(VersioningName, NameLengthIsBoundedAt63) {
-  std::string ok(63, 'x');
-  ok.front() = 'a';
-  ok.back() = '9';
-  EXPECT_TRUE(ValidateBranchName(ok).has_value()) << "input '" << ok << "'";
-
-  std::string too_long = ok + 'x';
-  ASSERT_EQ(too_long.size(), 64);
-  const auto error = ValidateBranchName(too_long);
-  ASSERT_FALSE(error.has_value()) << "expected the 64-char name to be rejected";
-  EXPECT_NE(error.error().find(kLengthMsg), std::string::npos) << "got message: " << error.error();
 }

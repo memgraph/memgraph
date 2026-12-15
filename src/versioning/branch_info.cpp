@@ -11,40 +11,21 @@
 
 #include "versioning/branch_info.hpp"
 
-#include <fmt/format.h>
+#include "utils/string.hpp"
 
 namespace memgraph::versioning {
 
-namespace {
-// Same shape as a Kubernetes label: max 63, alphanumeric ends, '.', '_', '-' inside. '@' is excluded because it
-// separates <database>@<branch>.
-constexpr size_t kMaxBranchNameLength = 63;
-
-bool IsAlphaNum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
-
-bool IsMiddleChar(char c) { return IsAlphaNum(c) || c == '.' || c == '_' || c == '-'; }
-}  // namespace
-
 std::expected<void, std::string> ValidateBranchName(std::string_view name) {
-  if (name.empty()) {
-    return std::unexpected(std::string{"Branch name must not be empty."});
+  if (!utils::IsValidObjectName(name)) {
+    return std::unexpected(std::string{
+        "Invalid branch name: a name must be 1-63 bytes long, contain no control characters, and not start or end with "
+        "a space."});
   }
   if (name == "main") {
     return std::unexpected(std::string{"'main' is a reserved branch name."});
   }
-  if (name.size() > kMaxBranchNameLength) {
-    return std::unexpected(fmt::format("Branch name must be at most {} characters.", kMaxBranchNameLength));
-  }
   if (name.contains('@')) {
     return std::unexpected(std::string{"Branch name must not contain '@': it names a branch as <database>@<branch>."});
-  }
-  for (const char c : name) {
-    if (!IsMiddleChar(c)) {
-      return std::unexpected(std::string{"Branch name may contain only letters, digits, '.', '_' and '-'."});
-    }
-  }
-  if (!IsAlphaNum(name.front()) || !IsAlphaNum(name.back())) {
-    return std::unexpected(std::string{"Branch name must start and end with an alphanumeric character."});
   }
   return {};
 }

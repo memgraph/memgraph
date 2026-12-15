@@ -100,7 +100,6 @@ std::optional<std::string> KVStore::Get(std::string_view key) const noexcept {
   return value;
 }
 
-#ifdef MG_ENTERPRISE
 std::expected<std::optional<std::string>, std::string> KVStore::GetOrError(std::string_view key) const {
   const OomBlocker oom_blocker;
   std::string value;
@@ -109,7 +108,6 @@ std::expected<std::optional<std::string>, std::string> KVStore::GetOrError(std::
   if (!s.ok()) return std::unexpected(s.ToString());
   return std::optional<std::string>{std::move(value)};
 }
-#endif
 
 bool KVStore::Delete(std::string_view key) {
   const OomBlocker oom_blocker;
