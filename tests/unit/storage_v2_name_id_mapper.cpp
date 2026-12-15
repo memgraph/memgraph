@@ -251,3 +251,11 @@ TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
   // The miss took no id: the next name gets the one after "Seen".
   EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
+
+// Labels, properties and edge types share one name-id space, so a name interned as any of them answers a
+// lookup for all of them. A caller reading nullopt as "no such label" needs the lookup to be kind-aware.
+TEST(NameIdMapper, LabelLookupDoesNotSeeAPropertyName) {
+  memgraph::storage::InMemoryStorage storage;
+  storage.NameToProperty("only_ever_a_property");
+  EXPECT_FALSE(storage.NameToLabelIfExists("only_ever_a_property").has_value());
+}

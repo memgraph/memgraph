@@ -1314,6 +1314,26 @@ TEST_F(ExpressionEvaluatorTest, LabelsTestWholeTerm) {
   EXPECT_TRUE(eval_on(TypedValue(bare), test_of(empty_conjunction)).ValueBool());
 }
 
+// A property-lookup leaf names a label only a write may set, which is the contract `IsPropertyLookup`
+// states. Symbol generation refuses one for a query, so the term here is built the way a rewrite below
+// symbol generation could build it: evaluation must still refuse it rather than read it as `$(m.k)`.
+TEST_F(ExpressionEvaluatorTest, LabelsTestRefusesAPropertyLookupLeaf) {
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("ANIMAL")).has_value());
+  dba.AdvanceCommand();
+
+  auto *identifier = storage.Create<Identifier>("n");
+  auto node_symbol = symbol_table.CreateSymbol("n", true);
+  identifier->MapTo(node_symbol);
+
+  auto *name = storage.Create<PrimitiveLiteral>("ANIMAL");
+  auto *op = LabelsTest::Make(storage, identifier, LabelTerm::Dynamic::PropertyLookup(name));
+
+  auto frame_writer = FrameWriter(frame, nullptr, ctx.memory);
+  frame_writer.Write(node_symbol, TypedValue(vertex));
+  EXPECT_THROW(Eval(op), QueryRuntimeException);
+}
+
 TEST_F(ExpressionEvaluatorTest, EdgeTypesTest) {
   // Setup: Create edge with TYPE_A
   auto from_vertex = dba.InsertVertex();
