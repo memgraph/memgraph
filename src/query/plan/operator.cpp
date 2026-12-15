@@ -748,15 +748,6 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
   return dba->NameToEdgeType(edge_type_name.ValueString());
 }
 
-/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
-storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
-  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
-    return it->second;
-  const auto id = dba.NameToProperty(name);
-  interned.emplace(name, id);
-  return id;
-}
-
 /// Thread-safe shared state for parallel Distinct execution.
 /// Multiple DistinctCursor instances can share this state to ensure
 /// global deduplication across parallel execution threads.
@@ -6817,10 +6808,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
+                                              CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
+      check_prop(context.db_accessor->NameToProperty(key));
     }
   };
 
@@ -6867,7 +6858,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
+                           ExecutionContext *context) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6985,7 +6976,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
+        new_properties.emplace(context->db_accessor->NameToProperty(string_key),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -7046,13 +7037,12 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
                   "Setting node properties failed: missing SET PROPERTY permission on property.");
             }
           };
-          CheckPropertyPermissionsForSetProperties(
-              rhs, self_.op_, lhs.ValueVertex(), context, cached_name_id_, check_prop);
+          CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueVertex(), context, check_prop);
         }
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &vertex) {
-        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7072,11 +7062,11 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
             throw QueryRuntimeException("Setting edge properties failed: missing SET PROPERTY permission on property.");
           }
         };
-        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, cached_name_id_, check_prop);
+        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, check_prop);
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &edge) {
-        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
