@@ -1095,6 +1095,30 @@ TYPED_TEST(TestPlanner, MatchMerge) {
   DeleteListContent(&on_create);
 }
 
+TYPED_TEST(TestPlanner, NoBarrierForAProjectionTheWriteCannotChange) {
+  // Test MATCH (p)-[r]->(q) WITH p, q, q.a AS c SET q.b = 1 RETURN c
+  // The write names a property the projection never read, so no row has to be held back.
+  FakeDbAccessor dba;
+  auto a = dba.Property("a");
+  auto b = dba.Property("b");
+  auto ident_c = IDENT("c");
+  auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"), EDGE("r"), NODE("q"))),
+                                  WITH("p", AS("p"), "q", AS("q"), PROPERTY_LOOKUP(dba, "q", a), AS("c")),
+                                  SET(PROPERTY_LOOKUP(dba, "q", b), LITERAL(1)),
+                                  RETURN(ident_c, AS("c"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto acc = ExpectAccumulate({symbol_table.at(*ident_c)});
+  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectExpand(),
+            ExpectProduce(),
+            ExpectSetProperty(),
+            acc,
+            ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, NoBarrierBetweenAWriteAndAReadItCannotChange) {
   // Test MATCH (p) MATCH (q) SET p.seen = q.b SET q.other = 9 RETURN p
   // The second write names a property the first one never read, so no row has to be held back.

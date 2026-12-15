@@ -352,18 +352,6 @@ class RecordReadFinder final : public HierarchicalTreeVisitor {
   RecordFeatures features_;
 };
 
-/// Whether a projection read anything out of a record, rather than passing symbols or computed values through. Only
-/// such a projection can be contradicted by a later write: `n AS a` holds the record, which a write to it does not
-/// change, and `1 + 1 AS c` holds neither, while `n.p` holds a value a write to `p` would have changed.
-inline bool ProjectionReadsARecord(const query::With &with) {
-  return std::ranges::any_of(with.body_.named_expressions, [](query::NamedExpression *named) {
-    if (named == nullptr || named->expression_ == nullptr) return false;
-    RecordReadFinder finder;
-    named->expression_->Accept(finder);
-    return finder.found();
-  });
-}
-
 /// What @p clause reads out of a record. A write clause's own expressions are evaluated at the newer view, so
 /// such a read can be contradicted by a later write of this command; a read in a pattern or a filter is taken
 /// at the view its own clause stands at and cannot be.
@@ -399,6 +387,20 @@ inline void Merge(RecordFeatures &into, const RecordFeatures &from) {
   into.every_label |= from.every_label;
   into.structure |= from.structure;
   into.properties.insert(from.properties.begin(), from.properties.end());
+}
+
+/// What a projection reads out of a record. `n AS a` holds the record, which a write to it does not change, and
+/// `1 + 1 AS c` holds neither, while `n.p` holds a value a write to `p` would have changed. Naming the properties
+/// and labels rather than only whether there were any is what lets a later write of something else stream past.
+inline RecordFeatures ProjectionReadFeatures(const query::With &with) {
+  RecordFeatures features;
+  for (auto *named : with.body_.named_expressions) {
+    if (named == nullptr || named->expression_ == nullptr) continue;
+    RecordReadFinder finder;
+    named->expression_->Accept(finder);
+    Merge(features, finder.features());
+  }
+  return features;
 }
 
 inline RecordFeatures ReadFeaturesOfClause(query::Clause *clause) {
@@ -822,10 +824,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             CheckSubqueryBodyInvariants(context, wrote_since_the_last_boundary(), /*commit_frequency=*/nullptr);
             // Noted here and paid for at the next write clause: a projection that read a record must not be
             // contradicted by a write that had not run when it read.
-            if (impl::ProjectionReadsARecord(*with)) {
+            if (auto reads = impl::ProjectionReadFeatures(*with); !reads.Empty()) {
               read_at_the_newer_view = command;
-              // A projection is judged whole rather than feature by feature, so it is taken to read everything.
-              features_read_at_the_newer_view.Everything();
+              features_read_at_the_newer_view = std::move(reads);
             }
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
