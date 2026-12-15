@@ -5292,6 +5292,7 @@ uint64_t InMemoryStorage::GetCommitTimestamp() { return timestamp_++; }
 
 #ifdef MG_ENTERPRISE
 void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
+  auto const commit_guard = LockCommitMutexIfNarrowing();
   auto guard = std::scoped_lock{engine_lock_};
   auto const ldt = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
   auto const target = std::max(ldt + 1, min_next);

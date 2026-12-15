@@ -18,7 +18,6 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
-#include <mutex>
 
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
@@ -84,15 +83,11 @@ std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InM
   const storage::InMemoryStorage::PauseSnapshotsScope no_snapshots{storage};
 
   try {
-    pin_due(tail.reached_timestamp + 1);
     for (const auto &file : tail.wal_files) {
       const auto info = storage::durability::ReadWalContents(file);
       const auto ldt_before = LastDurableTimestamp(storage);
-      if (info.to_timestamp <= ldt_before) continue;
       ReplayWalFile(storage, file, info, pin_due);
       if (const auto ldt_after = LastDurableTimestamp(storage); ldt_after != ldt_before) {
-        // CreateSnapshot reads the epoch and history under engine_lock_, and its runner starts with the storage.
-        const auto engine_guard = std::scoped_lock{storage.engine_lock_};
         storage.repl_storage_state_.RecordWalEpoch(info.epoch_id, ldt_after);
       }
     }

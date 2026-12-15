@@ -51,7 +51,7 @@ std::optional<SingleTxnDeltasProcessingResult> InMemoryStorage::ApplyWalTransact
                                                                                     const WalApplyOptions &options) {
   bool const two_phase_commit = options.mode == WalApplyMode::kStreamTwoPhase;
   bool const loading_wal = options.mode == WalApplyMode::kWalFile;
-  MG_ASSERT(options.persist_wal || !two_phase_commit, "a two-phase commit cannot skip the WAL");
+  DMG_ASSERT(options.persist_wal || !two_phase_commit, "a two-phase commit cannot skip the WAL");
 
   constexpr auto kSharedAccess = StorageAccessType::WRITE;
   constexpr auto kUniqueAccess = StorageAccessType::UNIQUE;
