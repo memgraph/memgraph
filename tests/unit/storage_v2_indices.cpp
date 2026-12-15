@@ -1637,7 +1637,62 @@ PropertyValueRange Above(int64_t lo) {
 }
 
 PropertyValueRange Eq(int64_t v) { return Between(v, v); }
+
+PropertyValueRange AtLeast(int64_t lo) {
+  return PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue(lo)), std::nullopt);
+}
+
+PropertyValueRange AtMost(int64_t hi) {
+  return PropertyValueRange::Bounded(std::nullopt, MakeBoundInclusive(PropertyValue(hi)));
+}
 }  // namespace count_estimate
+
+// An index small enough to be walked on layer 0 is counted exactly, so the estimate has to agree with the scan on
+// every combination of bounds. The walk skips the slots its seek range already decides, and this is what says it
+// skips only those: a slot wrongly treated as decided stops rejecting the entries it should, and the count comes
+// out above the scan's.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateAgreesWithTheScanOnEveryBoundShape) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const abc{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, abc);
+  CreateLabelPropertyIndex(this->storage.get(), this->label2, abc, IndexOrder::DESC);
+  Seed(11);
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 5)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i % 7)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_c, PropertyValue(i % 3)).has_value());
+  };
+  // Under the threshold at which the descent samples, so the walk reaches layer 0 and counts exactly.
+  AddVertices(this->storage.get(), this->label1, 300, set);
+  AddVertices(this->storage.get(), this->label2, 300, set);
+
+  // Inclusive and exclusive forms of each shape, since only the inclusive ones can be left to the seek range.
+  std::vector<std::pair<char const *, PropertyValueRange>> const options{
+      {"none", PropertyValueRange::IsNotNull()},
+      {"eq", Eq(2)},
+      {"between", Between(1, 3)},
+      {"above", Above(1)},
+      {"below", Below(3)},
+      {"atleast", AtLeast(1)},
+      {"atmost", AtMost(3)},
+  };
+
+  auto *s = this->storage.get();
+  for (auto const &[n0, r0] : options) {
+    for (auto const &[n1, r1] : options) {
+      for (auto const &[n2, r2] : options) {
+        std::vector const ranges{r0, r1, r2};
+        auto const asc = Count(s, this->label1, abc, ranges);
+        auto const desc = Count(s, this->label2, abc, ranges, IndexOrder::DESC);
+        // An exact walk still reports one row for an empty range, so that a plan is not costed at zero.
+        auto const want_asc = std::max<uint64_t>(asc.exact, 1);
+        auto const want_desc = std::max<uint64_t>(desc.exact, 1);
+        EXPECT_EQ(asc.estimate, want_asc) << "ASC " << n0 << "/" << n1 << "/" << n2;
+        EXPECT_EQ(desc.estimate, want_desc) << "DESC " << n0 << "/" << n1 << "/" << n2;
+      }
+    }
+  }
+}
 
 // An exclusive leading slot skips its whole run, whatever the later slots hold: 9900 entries on (5, 0..9).
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateExclusiveLeadingSlot) {
