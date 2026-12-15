@@ -9,11 +9,10 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// What the planner pays for one ranged count. A plan costs a handful of these, and the query waits on
-// all of them, so the figure that matters is the time for a single call rather than a throughput.
+// What the planner pays for one ranged count. A plan costs a handful of these and waits on all of them, so the
+// figure that matters is one call's time rather than a throughput.
 //
-// The sweep covers what the descent reacts to: how many entries the index holds, how much of it the
-// range admits, how wide a key is, and the case where the walk gives up.
+// The sweep covers what the descent reacts to: entries held, how much of them the range admits, and key width.
 
 #include <benchmark/benchmark.h>
 #include <spdlog/spdlog.h>

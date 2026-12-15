@@ -286,19 +286,14 @@ bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
 }
 
-// How many leading slots a seek over these bounds already decides, so that a walk inside that seek range need not
-// check them again.
+// How many leading slots the seek range already decides, so a walk inside it need not check them again.
 //
-// An entry is compared against a seek key over the key's length alone, so a key carrying a bound value in a slot
-// decides that slot for every entry the seek admits. Both seek keys hold the bound values of every leading slot
-// pinned to a single value, and they hold the bound values of the first slot after that prefix as well, so that
-// slot is decided too. Nothing beyond it is: the seek keys there carry the lowest and highest value rather than a
-// bound, and an exclusive bound truncates its key at that slot and drops whatever followed.
+// An entry is compared against a seek key over the key's length alone, so a key holding a bound value in a slot
+// decides that slot: the leading slots both bounds pin to one value, and the first slot after them. Past that the
+// keys carry the lowest and highest value instead, and an exclusive bound truncates its key there.
 //
-// Exclusivity needs no special case. A truncated exclusive key ends exactly at the slot it came from, and
-// comparing over the key's length makes an entry equal on that slot equal to the key, which the exclusive seek
-// then rejects. A slot with no bound on one side has nothing to decide on that side, and a side holding any bound
-// at all produces a seek key, so a bound is never left unenforced.
+// Exclusivity needs no case of its own, though the opposite looks true: a truncated exclusive key ends at its own
+// slot, and comparing over the key's length makes an entry equal there equal to the key, which the seek rejects.
 std::size_t SeekGuaranteedPrefix(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
                                  std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound) {
   for (std::size_t level = 0; level != lower_bound.size(); ++level) {
@@ -311,7 +306,7 @@ std::size_t SeekGuaranteedPrefix(std::vector<std::optional<utils::Bound<Property
 }
 
 // The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step. Slots below
-// @p from_level are already decided by the caller's seek range; a caller walking the whole index passes 0.
+// @p from_level are left to the caller's seek range.
 bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
                          std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound, auto const &values,
                          std::size_t from_level = 0) {
@@ -325,20 +320,12 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
 
 // The row count a planner should work from, given what the descent measured.
 //
-// An exact count is the answer, zero included: the range really is empty. A sampled one cannot tell a few passing
-// entries from none, and reading an unresolved range as empty would zero a product of cardinalities and make every
-// plan cost the same, so it reports at least one row. That understates a range holding up to `resolution()` passing
-// entries, which is the cost of a sample this size rather than a choice this function can fix.
+// Never zero, however closely the range was counted: the count describes the index when the plan is made, and the
+// scan runs later. Reading a range as empty would also zero a product of cardinalities and cost every plan alike. A
+// range no value can satisfy is a different claim and answers zero before reaching a walk.
+//
+// Never above what the index holds, which a sample scaled by its layer can otherwise exceed.
 uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t entries_held) {
-  // Even a walk that visited every entry describes the index at the moment the plan was made, and the
-  // scan runs later against whatever is there then. So a satisfiable range never reports none, however
-  // closely it was counted. Reading one as empty would also zero a product of cardinalities, which
-  // costs every plan the same and leaves the planner nothing to choose on. A range no value can satisfy
-  // is a different thing and still answers zero, above, without reaching a walk at all.
-  //
-  // Scaling a sample by its layer can also land above the number of entries the sample was drawn from. The
-  // index knows how many it holds, so the cap comes first and the floor second: one bounds the present, the
-  // other allows for the future.
   auto const counted = count.exact ? count.sampled : count.estimate();
   return std::max<uint64_t>(std::min(counted, entries_held), 1);
 }
@@ -1352,8 +1339,7 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     constexpr bool kDesc = std::remove_cvref_t<decltype(index)>::EntryType::kOrder == IndexOrder::DESC;
     auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
     auto const end_bound = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
-    // The scan's bound check; the estimate ignores value predicates and visibility. The walk stays inside the seek
-    // range, so the slots that range already decides are not compared again on every entry.
+    // The scan's bound check; the estimate ignores value predicates and visibility.
     auto const guaranteed = SeekGuaranteedPrefix(lower, upper);
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values, guaranteed); };
     auto acc = index.skiplist.access();

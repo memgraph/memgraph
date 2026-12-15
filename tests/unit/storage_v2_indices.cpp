@@ -1738,13 +1738,12 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateClosesBoundsByType) {
   EXPECT_EQ(c.estimate, 320);
 }
 
-// The rows a scan yields and the entries it steps over to find them are different numbers. A selective later slot
-// makes them differ by an order of magnitude, and a caller costing the scan needs the second.
+// A selective later slot makes the rows and the entries walked differ by an order of magnitude.
 TYPED_TEST(IndexTest, IndexScanEstimateSeparatesRowsFromEntriesScanned) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)
   std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
   CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
-  // 400 entries, so the walk is exact and both numbers are counts rather than estimates.
+  // Under the exact-walk limit, so both numbers are counts rather than estimates.
   AddVertices(this->storage.get(), this->label1, 400, [&](VertexAccessor &v, int64_t i) {
     MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 40)).has_value());
     MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 40)).has_value());
@@ -1865,8 +1864,8 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIgnoresValuePredicate) {
   EXPECT_EQ(c.estimate, 50);
 }
 
-// A selective later slot under a wide leading range: 100 matches spread over 10 000 entries. The descent stops on
-// kSkipListCountSampleRange range nodes, ~12 matches, so most seeds land within 2x instead of on the floor.
+// A selective later slot under a wide leading range. The descent stops on kSkipListCountSampleRange range nodes
+// holding a handful of matches, enough that most seeds scale up near the true count instead of hitting the floor.
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSparseLaterSlot) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)
   int within_twice = 0;

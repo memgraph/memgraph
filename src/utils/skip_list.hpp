@@ -198,7 +198,7 @@ size_t SkipListNodeSize(const SkipListNode<TObj> &node) {
   return sizeof(node) + node.height * sizeof(std::atomic<SkipListNode<TObj> *>);
 }
 
-/// The filtered range count stops on the first layer that samples this many matches (q99 error about 1.37x)...
+/// The filtered range count stops on the first layer sampling this many matches, enough to scale up tightly...
 constexpr uint64_t kSkipListCountSampleMatches = 64;
 /// ...or this many range nodes, so a sparse filter's walk stays bounded.
 constexpr uint64_t kSkipListCountSampleRange = 1024;
@@ -873,10 +873,6 @@ class SkipList final : detail::SkipListNode_base {
   /// Provides access to all chunks and allows iteration over them.
   using ChunkCollection = std::vector<Chunk>;
 
-  /// A walk over one skip-list layer, in list order. A node sits on layer L with probability 2^-L independently of
-  /// its value, so the walk is a uniform sample of the list whatever the values do, and each item stands for about
-  /// `1 << level()` items. Reading a value needs no wait on `fully_linked`: `insert` constructs the value before it
-  /// links the node into any layer. A marked node is skipped, as it is on its way out of the list.
   /// The next node along a layer that is not on its way out of the list. A marked node is still linked and
   /// still reachable, so a walk that means to see live items has to step past it.
   static TNode *next_live(TNode *node, uint32_t layer) {
@@ -886,6 +882,10 @@ class SkipList final : detail::SkipListNode_base {
     return node;
   }
 
+  /// A walk over one skip-list layer, in list order. A node sits on layer L with probability 2^-L independently of
+  /// its value, so the walk is a uniform sample of the list whatever the values do, and each item stands for about
+  /// `1 << level()` items. Reading a value needs no wait on `fully_linked`: `insert` constructs the value before it
+  /// links the node into any layer.
   class SamplingIterator final {
    private:
     friend class SkipList;
@@ -998,9 +998,8 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    /// A walk over about @p target_samples items spread through the list, for a caller that wants the shape of the
-    /// list rather than its contents: the value fenceposts of a parallel split, or a distribution. See SamplingRange
-    /// for how many items each one stands for.
+    /// A walk over about @p target_samples items spread through the list, for a caller wanting the shape of the list
+    /// rather than its contents: fenceposts for a parallel split, or a distribution. See SamplingRange.
     SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
@@ -1218,9 +1217,8 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    /// A walk over about @p target_samples items spread through the list, for a caller that wants the shape of the
-    /// list rather than its contents: the value fenceposts of a parallel split, or a distribution. See SamplingRange
-    /// for how many items each one stands for.
+    /// A walk over about @p target_samples items spread through the list, for a caller wanting the shape of the list
+    /// rather than its contents: fenceposts for a parallel split, or a distribution. See SamplingRange.
     SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
