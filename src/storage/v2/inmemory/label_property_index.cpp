@@ -304,13 +304,18 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
 // entries from none, and reading an unresolved range as empty would zero a product of cardinalities and make every
 // plan cost the same, so it reports at least one row. That understates a range holding up to `resolution()` passing
 // entries, which is the cost of a sample this size rather than a choice this function can fix.
-uint64_t RowsFromCount(utils::FilteredRangeCount const &count) {
+uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t entries_held) {
   // Even a walk that visited every entry describes the index at the moment the plan was made, and the
   // scan runs later against whatever is there then. So a satisfiable range never reports none, however
   // closely it was counted. Reading one as empty would also zero a product of cardinalities, which
   // costs every plan the same and leaves the planner nothing to choose on. A range no value can satisfy
   // is a different thing and still answers zero, above, without reaching a walk at all.
-  return std::max<uint64_t>(count.exact ? count.sampled : count.estimate(), 1);
+  //
+  // Scaling a sample by its layer can also land above the number of entries the sample was drawn from. The
+  // index knows how many it holds, so the cap comes first and the floor second: one bounds the present, the
+  // other allows for the future.
+  auto const counted = count.exact ? count.sampled : count.estimate();
+  return std::max<uint64_t>(std::min(counted, entries_held), 1);
 }
 
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
@@ -1325,10 +1330,12 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     // The scan's bound check; the estimate ignores value predicates and visibility.
     // TODO(ivan): skip the check when every slot before the last bounded one is a point: the key range then equals it.
     auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values); };
-    auto const count = index.skiplist.access().estimate_filtered_range_count(begin_bound, end_bound, accepts);
+    auto acc = index.skiplist.access();
+    auto const count = acc.estimate_filtered_range_count(begin_bound, end_bound, accepts);
+    auto const entries_held = acc.size();
     // A row cannot come from an entry the scan never walked, so the work is at least the rows.
-    auto const rows = RowsFromCount(count);
-    return IndexScanEstimate{.rows = rows, .entries = std::max(rows, count.range_estimate())};
+    auto const rows = RowsFromCount(count, entries_held);
+    return IndexScanEstimate{.rows = rows, .entries = std::max(rows, std::min(count.range_estimate(), entries_held))};
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

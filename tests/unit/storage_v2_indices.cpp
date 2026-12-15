@@ -1732,6 +1732,24 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateNeverClaimsAnEmptySatisfiab
   EXPECT_EQ(c.estimate, 1);
 }
 
+// Scaling a sample by its layer can land above the number of entries the sample was drawn from. The
+// index knows how many it holds, so an estimate above that is a nonsense the index itself rules out.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateNeverExceedsTheIndex) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  constexpr int64_t kEntries = 20000;
+  std::vector const a{PropertyPath{this->prop_a}};
+  for (uint32_t seed = 0; seed < 10; ++seed) {
+    this->SetUp();  // a fresh storage, so each seed draws its own heights
+    CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+    Seed(seed);
+    AddVertices(this->storage.get(), this->label1, kEntries, [&](VertexAccessor &v, int64_t i) {
+      MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i)).has_value());
+    });
+    auto const c = Count(this->storage.get(), this->label1, a, {PropertyValueRange::IsNotNull()});
+    EXPECT_LE(c.estimate, kEntries) << "seed " << seed;
+  }
+}
+
 // A range that matches no value estimates 0, as the scan returns no row.
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInvalidRange) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)
