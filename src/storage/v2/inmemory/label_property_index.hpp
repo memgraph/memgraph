@@ -454,9 +454,6 @@ class InMemoryLabelPropertyIndex : public storage::LabelPropertyIndex {
     auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                 std::span<PropertyValue const> values) const -> uint64_t override;
 
-    auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                std::span<PropertyValueRange const> bounds) const -> uint64_t override;
-
     auto EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
                            std::span<PropertyValueRange const> bounds) const -> IndexScanEstimate override;
 

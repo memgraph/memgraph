@@ -285,6 +285,26 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite) {
   }
 }
 
+// The floor belongs to the planner, which knows a zero would wipe out a product of cardinalities. Storage
+// reports what it holds. A range an entry could come to satisfy is costed at one row; a range no value can
+// satisfy keeps its zero, and the two shapes have to stay apart here.
+TEST_F(QueryCostEstimator, AnEmptyRangeCostsARowAndAnImpossibleOneCostsNothing) {
+  AddVertices(100, 30, 20);
+  auto const cost_of = [&](ExpressionRange range) {
+    MakeOp<ScanAllByLabelProperties>(
+        nullptr, NextSymbol(), label, std::vector{ms::PropertyPath{prop_a}}, std::vector{std::move(range)});
+    return Cost();
+  };
+
+  // No vertex holds 1000, but one could before the scan runs.
+  auto const absent = InclusiveBound(Literal(1000));
+  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(absent, absent)), ScanCost(1, 1));
+
+  // No value is at once at least an integer and at most a string, whatever the index comes to hold.
+  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(InclusiveBound(Literal(1)), InclusiveBound(Literal("a")))),
+                  1 * CostParam::kMinimumCost);
+}
+
 // A value no entry holds is still a value an entry could hold by the time the scan runs, so the range costs a row
 // rather than nothing. Only a range no value can satisfy costs nothing.
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostsARowWhenNoEntryHoldsTheValue) {
@@ -462,6 +482,55 @@ TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAProduce) {
   };
 
   EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
+}
+
+// A parallel scan has no output symbol of its own; ScanChunk above it owns the symbol. What the scan
+// found therefore has to reach the chunk, as the gathered statistics already do. Otherwise the same
+// expand is costed from a real degree or from a blanket guess, decided by whether the plan happened
+// to be parallelised.
+TEST_F(QueryCostEstimator, WhatAParallelScanLearnedReachesItsChunk) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // One scan of one index, reached two ways. Nothing opens a parallel section, so both plans are
+  // costed over one thread and only the binding operator differs.
+  auto const expand_after = [&](bool parallel) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto const &state = symbol_table_.CreateSymbol("state", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (parallel) {
+      plan = std::make_shared<ScanParallelByLabelProperties>(plan,
+                                                             ms::View::OLD,
+                                                             1,
+                                                             state,
+                                                             label,
+                                                             std::vector{ms::PropertyPath{prop_a}},
+                                                             std::vector{ExpressionRange::IsNotNull()});
+      plan = std::make_shared<ScanChunk>(plan, scanned, ms::View::OLD, state);
+    } else {
+      plan = std::make_shared<ScanAllByLabelProperties>(
+          plan, scanned, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(true), expand_after(false));
 }
 
 TEST_F(QueryCostEstimator, Expand) {

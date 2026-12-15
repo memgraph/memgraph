@@ -1503,11 +1503,12 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
-                                        std::array{PropertyPath{this->prop_val}},
-                                        std::array{memgraph::storage::PropertyValueRange::Bounded(
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(6)))}),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_val}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(6)))})
+                .rows,
             2 + 3 + 4 + 5 + 6);
 }
 
@@ -1540,17 +1541,17 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(
-      acc->ApproximateVertexCount(
-          this->label1,
-          std::array{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}},
-          std::array{
-              memgraph::storage::PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                                             memgraph::utils::MakeBoundInclusive(PropertyValue(6))),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(6))),
 
-              memgraph::storage::PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(4)),
-                                                             memgraph::utils::MakeBoundInclusive(PropertyValue(10)))}),
-      14);
+                                              memgraph::storage::PropertyValueRange::Bounded(
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(4)),
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(10)))})
+                .rows,
+            14);
 }
 
 TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
@@ -1577,11 +1578,12 @@ TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
-                                        std::array{PropertyPath{this->prop_a, this->prop_b}},
-                                        std::array{memgraph::storage::PropertyValueRange::Bounded(
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(6)))}),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_a, this->prop_b}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(6)))})
+                .rows,
             2 + 3 + 4 + 5 + 6);
 }
 
@@ -1621,7 +1623,7 @@ Counts Count(Storage *storage, LabelId label, std::vector<PropertyPath> const &p
   auto acc = storage->Access(memgraph::storage::READ);
   uint64_t exact = 0;
   for ([[maybe_unused]] auto const &vertex : acc->Vertices(label, properties, ranges, View::OLD, order)) ++exact;
-  return {.estimate = acc->ApproximateVertexCount(label, properties, ranges), .exact = exact};
+  return {.estimate = acc->EstimateIndexScan(label, properties, ranges).rows, .exact = exact};
 }
 
 PropertyValueRange Between(int64_t lo, int64_t hi) {
@@ -1770,20 +1772,26 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIsNotNullSkipsNullSlots) {
   EXPECT_EQ(c.estimate, 80);
 }
 
-// A count describes the index when the plan is made, not when the scan runs, so a range holding nothing
-// now is not a range that will hold nothing then. An estimate over a satisfiable range therefore never
-// claims none, however carefully it looked. Only a range no value could ever satisfy answers zero.
-TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateNeverClaimsAnEmptySatisfiableRange) {
+// The estimate reports what the index holds, and separately whether the bounds could ever be satisfied. An
+// empty range and an impossible one both count zero rows, and only the second is empty for good. A caller
+// costing a plan treats them differently, so the two have to arrive apart.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSeparatesEmptyFromImpossible) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)
   std::vector const a{PropertyPath{this->prop_a}};
   CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
   AddVertices(this->storage.get(), this->label1, 100, [&](VertexAccessor &v, int64_t i) {
     MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
   });
+  auto acc = this->storage->Access(memgraph::storage::READ);
+
   // Walked exactly, since 100 entries is under the exact-walk limit, and nothing holds 999.
-  auto const c = Count(this->storage.get(), this->label1, a, {Eq(999)});
-  EXPECT_EQ(c.exact, 0);
-  EXPECT_EQ(c.estimate, 1);
+  auto const empty = acc->EstimateIndexScan(this->label1, a, std::vector{Eq(999)});
+  EXPECT_EQ(empty.rows, 0);
+  EXPECT_TRUE(empty.satisfiable);
+
+  auto const impossible = acc->EstimateIndexScan(this->label1, a, std::vector{PropertyValueRange::Empty()});
+  EXPECT_EQ(impossible.rows, 0);
+  EXPECT_FALSE(impossible.satisfiable);
 }
 
 // Scaling a sample by its layer can land above the number of entries the sample was drawn from. The

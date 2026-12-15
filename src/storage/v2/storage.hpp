@@ -721,9 +721,6 @@ class Accessor {
   virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                           std::span<PropertyValue const> values) const = 0;
 
-  virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                          std::span<PropertyValueRange const> bounds) const = 0;
-
   /// Rows the scan will yield, and entries it will step over to yield them. The two differ whenever the bounds
   /// reject entries inside the range, and a caller costing the scan wants the second.
   virtual IndexScanEstimate EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
