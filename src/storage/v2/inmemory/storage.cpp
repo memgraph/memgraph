@@ -5753,6 +5753,11 @@ void InMemoryStorage::InMemoryAccessor::DropAllIndexes() {
     [[maybe_unused]] auto maybe_error = DropTextIndex(text_index_spec.index_name);
   }
 
+  // Node and edge text indices share one namespace, so DropTextIndex resolves either kind by name.
+  for (const auto &text_edge_index_spec : indices_info.text_edge_indices) {
+    [[maybe_unused]] auto maybe_error = DropTextIndex(text_edge_index_spec.index_name);
+  }
+
   for (const auto &vector_index_spec : indices_info.vector_indices_spec) {
     [[maybe_unused]] auto maybe_error = DropVectorIndex(vector_index_spec.index_name);
   }
