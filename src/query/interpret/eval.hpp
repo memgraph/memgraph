@@ -72,18 +72,19 @@ void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
   }
 }
 
-/// Test a label term against one already-fetched vertex. `has_label` answers for a single label and
-/// `has_any_label` for the `%` wildcard; both read the vertex the caller evaluated once.
-/// An `And` with no operands comes from a `$param` bound to an empty list and holds.
-template <typename HasLabel, typename HasAnyLabel>
-bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAnyLabel &has_any_label) {
-  auto holds = [&](const LabelTerm &operand) { return EvalLabelTerm(operand, has_label, has_any_label); };
+/// Test a label term against one vertex the caller fetched once: `has_label` answers for a label, `has_any_label`
+/// for the `%` wildcard and `has_dynamic` for a label named by an expression.
+template <typename HasLabel, typename HasAnyLabel, typename HasDynamic>
+bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAnyLabel &has_any_label,
+                   const HasDynamic &has_dynamic) {
+  auto holds = [&](const LabelTerm &operand) { return EvalLabelTerm(operand, has_label, has_any_label, has_dynamic); };
   return std::visit(
       utils::Overloaded{
           [&](const LabelTerm::Label &leaf) -> bool { return has_label(leaf.label); },
-          [](const LabelTerm::Dynamic &leaf) -> bool { throw QueryRuntimeException(leaf.ReadRefusal()); },
+          [&](const LabelTerm::Dynamic &leaf) -> bool { return has_dynamic(leaf); },
           [&](const LabelTerm::Wildcard &) -> bool { return has_any_label(); },
           [&](const LabelTerm::Not &negation) -> bool { return !holds(*negation.operand); },
+          // An `And` with no operands comes from a `$param` bound to an empty list, and holds.
           [&](const LabelTerm::And &conjunction) -> bool { return std::ranges::all_of(conjunction.operands, holds); },
           [&](const LabelTerm::Or &disjunction) -> bool { return std::ranges::any_of(disjunction.operands, holds); },
       },
@@ -727,7 +728,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
           return TypedValue(EvalLabelTerm(
                                 *term,
                                 [&](const LabelIx &label) { return HasLabel(vertex, label); },
-                                [&] { return HasAnyLabel(vertex); }),
+                                [&] { return HasAnyLabel(vertex); },
+                                [&](const LabelTerm::Dynamic &leaf) { return HasDynamicLabels(vertex, leaf); }),
                             ctx_->memory);
         }
         const auto &cnf = *labels_test.Cnf();
@@ -1360,13 +1362,29 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   // when returning an `OLD` view: `return old ? old : new`. That means that if the `OLD` view didn't exist, it
   // returned the NEW view. With this hack we simulate that behavior.
   // TODO: Remove once MERGE is reimplemented.
-  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const {
-    auto result = vertex.HasLabel(view_, GetLabel(label));
+  bool HasLabel(const VertexAccessor &vertex, storage::LabelId label) const {
+    auto result = vertex.HasLabel(view_, label);
     if (result == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
-      result = vertex.HasLabel(storage::View::NEW, GetLabel(label));
+      result = vertex.HasLabel(storage::View::NEW, label);
     }
     if (!result) ThrowLabelReadError(result.error());
     return *result;
+  }
+
+  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const { return HasLabel(vertex, GetLabel(label)); }
+
+  /// Whether the vertex carries every label (`$()`, `$all`) or one label (`$any`) the leaf names on this row.
+  /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
+  bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
+    const bool all = leaf.RequiresEveryLabel();
+    std::optional<bool> decided;  // set by the first name that settles the answer
+    ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
+      if (!name || name->empty()) throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
+      if (decided) return;
+      const auto label = dba_->NameToLabelIfExists(*name);
+      if ((label && HasLabel(vertex, *label)) != all) decided = !all;
+    });
+    return decided.value_or(all);
   }
 
   /// Whether the vertex carries any label, which is what `%` asks. The same MERGE hack applies.

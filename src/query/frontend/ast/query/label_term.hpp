@@ -17,7 +17,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -71,16 +70,6 @@ struct LabelTerm {
     /// The `variable.prop.sub` a property-lookup leaf was written as, rebuilt from its lookup chain. Empty
     /// when the expression is not a lookup chain over a variable, which no property-lookup leaf holds.
     std::string LookupText() const;
-
-    /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
-    /// it for a term built after symbol generation, which no query produces.
-    constexpr std::string_view ReadRefusal() const {
-      return IsPropertyLookup()
-                 ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
-                   "For a label whose name contains a dot, put the name in backticks."
-                 : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
-                   "CREATE, SET and REMOVE.";
-    }
 
     Expression *expression{nullptr};
     Spelling spelling{Spelling::kAll};
