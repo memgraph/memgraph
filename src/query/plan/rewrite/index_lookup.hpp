@@ -1464,8 +1464,11 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         continue;
       }
 
-      if (int cmp_res = compare_indices(found, new_stats, vertex_count);
-          cmp_res == -1 ||
+      // An average group size says how many rows one equality yields. Where every candidate's bounds could
+      // be counted, that count already says how many rows this scan yields, whatever the filter is, so it
+      // decides. Statistics rank only what no count could reach, which is a list read an element per row.
+      int const cmp_res = admitted.empty() ? compare_indices(found, new_stats, vertex_count) : 0;
+      if (cmp_res == -1 ||
           (cmp_res == 0 && (vertex_count < found->vertex_count ||
                             (vertex_count == found->vertex_count && is_better_type(candidate.filters_, *found))))) {
         found = make_label_property_index();
