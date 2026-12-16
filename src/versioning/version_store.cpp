@@ -40,43 +40,81 @@ std::string DescribeUnavailableBranch(std::string_view name, std::string_view re
       directory.string());
 }
 
-// Clears what an earlier branch of this id left (a failed create, a lost ledger) so a new branch never replays its WAL,
-// and creates the WAL directory: a recovery finding it missing knows the branch's files are gone.
-std::expected<void, std::string> ResetBranchDirectory(const std::filesystem::path &directory) {
+// A lost or restored ledger reuses ids, so `directory` may already exist: set it aside under `.old/`, never delete what
+// this call did not create. Then creates the WAL directory: a recovery finding it missing knows the files are gone.
+std::expected<void, std::string> PrepareBranchDirectory(const std::filesystem::path &directory) {
+  namespace fs = std::filesystem;
   std::error_code ec;
-  std::filesystem::remove_all(directory, ec);
-  if (ec) return std::unexpected(fmt::format("Cannot clear '{}': {}", directory.string(), ec.message()));
-  std::filesystem::create_directories(directory / storage::durability::kWalDirectory, ec);
-  if (ec)
-    return std::unexpected(
-        fmt::format("Cannot create '{}': {}", (directory / storage::durability::kWalDirectory).string(), ec.message()));
+  const auto status = fs::symlink_status(directory, ec);
+  if (status.type() == fs::file_type::not_found) {
+    ec.clear();
+  } else if (ec) {
+    return std::unexpected(fmt::format("Cannot inspect '{}': {}", directory.string(), ec.message()));
+  } else {
+    const auto old_root = directory.parent_path() / ".old";
+    fs::create_directories(old_root, ec);
+    if (ec) return std::unexpected(fmt::format("Cannot create '{}': {}", old_root.string(), ec.message()));
+    const auto seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto stem = fmt::format("{}-{}", directory.filename().string(), seconds);
+    auto target = old_root / stem;
+    for (int n = 1; fs::exists(fs::symlink_status(target, ec)); ++n) target = old_root / fmt::format("{}.{}", stem, n);
+    fs::rename(directory, target, ec);
+    if (ec) {
+      return std::unexpected(
+          fmt::format("Cannot move '{}' aside to '{}': {}", directory.string(), target.string(), ec.message()));
+    }
+    spdlog::warn("Graph Versioning: found an unexpected directory at '{}'; moved it to '{}'",
+                 directory.string(),
+                 target.string());
+  }
+  const auto wal = directory / storage::durability::kWalDirectory;
+  fs::create_directories(wal, ec);
+  if (ec) {
+    const auto message = fmt::format("Cannot create '{}': {}", wal.string(), ec.message());
+    fs::remove_all(directory, ec);
+    return std::unexpected(message);
+  }
   return {};
 }
 }  // namespace
 
-Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::filesystem::path directory,
-               std::function<void(uint64_t)> release_pin)
+void ForkPinGuard::Release() noexcept {
+  if (!release_) return;
+  const auto release = std::exchange(release_, nullptr);
+  try {
+    release(ts_);
+  } catch (const std::exception &e) {
+    spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", ts_, e.what());
+  } catch (...) {
+    spdlog::error("Graph Versioning: releasing fork pin {} failed", ts_);
+  }
+}
+
+Branch::Branch(std::string name, BranchInfo info, ForkPinGuard pin, std::filesystem::path directory,
+               std::shared_ptr<std::atomic<size_t>> live_branches)
     : name_{std::move(name)},
       info_{info},
-      fork_ts_{fork_ts},
       directory_{std::move(directory)},
-      release_pin_{std::move(release_pin)} {}
+      pin_{std::move(pin)},
+      live_branches_{std::move(live_branches)} {
+  live_branches_->fetch_add(1, std::memory_order_relaxed);
+}
 
 Branch::~Branch() {
-  try {
-    release_pin_(fork_ts_);
-    if (dropped() && !directory_.empty()) {
+  pin_.Release();
+  if (dropped() && !directory_.empty()) {
+    try {
       std::error_code ec;
       std::filesystem::remove_all(directory_, ec);
       if (ec) {
         spdlog::warn("Graph Versioning: cannot remove branch directory {}: {}", directory_.string(), ec.message());
       }
+    } catch (...) {
+      spdlog::error("Graph Versioning: removing the directory of branch '{}' failed", name_);
     }
-  } catch (const std::exception &e) {
-    spdlog::error("Graph Versioning: releasing branch '{}' failed: {}", name_, e.what());
-  } catch (...) {
-    spdlog::error("Graph Versioning: releasing branch '{}' failed", name_);
   }
+  live_branches_->fetch_sub(1, std::memory_order_release);
 }
 
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
@@ -94,29 +132,41 @@ VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function
   DMG_ASSERT(next_branch_id_ >= 2, "branch id 1 is main; the first branch is 2");
   for (const auto &[ledger_branch, runtime_pin] : restored) {
     const auto &[name, info] = ledger_branch;
-    branches_.try_emplace(name, name, info, runtime_pin, branches_root_ / std::to_string(info.id), release_pin_);
+    branches_.try_emplace(name,
+                          std::make_shared<Branch>(name,
+                                                   info,
+                                                   ForkPinGuard{runtime_pin, release_pin_},
+                                                   branches_root_ / std::to_string(info.id),
+                                                   live_branches_));
   }
   memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches_.size()));
   PublishRetentionFloor_();
 }
 
+BranchCheckout::BranchCheckout(std::shared_ptr<Branch> branch) : branch_{std::move(branch)} {
+  // Relaxed: the shared lock held by Checkout orders this against DropBranch's exclusive-lock check of the count.
+  branch_->sessions_.fetch_add(1, std::memory_order_relaxed);
+  memgraph::metrics::Metrics().global.versioning_active_sessions->Increment();
+}
+
 void BranchCheckout::reset() {
-  if (branch_ != nullptr) store_->Release(std::exchange(branch_, nullptr));
-  store_ = nullptr;
+  if (!branch_) return;
+  branch_->sessions_.fetch_sub(1, std::memory_order_release);
+  memgraph::metrics::Metrics().global.versioning_active_sessions->Decrement();
+  branch_.reset();
 }
 
 VersionStore::~VersionStore() {
-  DMG_ASSERT(dropped_.empty() &&
-                 std::ranges::all_of(
-                     branches_, [](const auto &e) { return e.second.sessions_.load(std::memory_order_relaxed) == 0; }),
-             "VersionStore destroyed with live checkouts");
-  memgraph::metrics::Metrics().global.versioning_active_branches->Decrement(static_cast<double>(branches_.size()));
+  const auto registered = branches_.size();
+  branches_.clear();
+  DMG_ASSERT(live_branches_->load(std::memory_order_acquire) == 0, "VersionStore destroyed with live checkouts");
+  memgraph::metrics::Metrics().global.versioning_active_branches->Decrement(static_cast<double>(registered));
 }
 
 void VersionStore::PublishRetentionFloor_() const {
   uint64_t floor = storage::durability::kNoRetentionFloor;
   for (const auto &[_, branch] : branches_) {
-    floor = std::min(floor, storage::durability::RecoverableBelow(branch.info().fork.durable_fork_ts));
+    floor = std::min(floor, storage::durability::RecoverableBelow(branch->info().fork.durable_fork_ts));
   }
   set_retention_floor_(floor);
 }
@@ -125,7 +175,7 @@ LedgerContents VersionStore::CreateSnapshot_() const {
   LedgerContents out;
   out.next_branch_id = next_branch_id_;
   out.branches.reserve(branches_.size());
-  for (const auto &[name, branch] : branches_) out.branches.push_back({.name = name, .info = branch.info()});
+  for (const auto &[name, branch] : branches_) out.branches.push_back({.name = name, .info = branch->info()});
   std::ranges::sort(out.branches, std::less{}, [](const auto &b) { return b.info.id; });
   return out;
 }
@@ -145,46 +195,55 @@ std::expected<void, std::string> VersionStore::PersistLedger_() {
 
 void VersionStore::MarkUnavailable(uint64_t id, std::string reason) {
   const std::unique_lock guard{mutex_};
-  const auto it = std::ranges::find(branches_, id, [](const auto &entry) { return entry.second.info().id; });
-  if (it != branches_.end()) it->second.SetUnavailable(std::move(reason));
+  const auto it = std::ranges::find(branches_, id, [](const auto &entry) { return entry.second->info().id; });
+  if (it != branches_.end()) it->second->SetUnavailable(std::move(reason));
 }
 
 std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string name) {
   // Declared before the lock so a failed create's ~Branch (which releases the pin) runs after unlock.
-  BranchNode failed;
+  std::shared_ptr<Branch> branch;
+  ForkPinGuard pin;
   const std::unique_lock guard{mutex_};
   if (branches_.contains(name)) return std::unexpected(fmt::format("Branch '{}' already exists.", name));
 
-  if (auto prepared = ResetBranchDirectory(branches_root_ / std::to_string(next_branch_id_)); !prepared) {
+  const auto directory = branches_root_ / std::to_string(next_branch_id_);
+  if (auto prepared = PrepareBranchDirectory(directory); !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
+  const auto remove_created_directory = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+  };
 
-  const auto fork = acquire_pin_();
-  const auto id = next_branch_id_++;
-  const auto created_at_us = static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
-          .count());
-  const BranchInfo info{.id = id, .fork = fork, .created_at_us = created_at_us};
-
-  BranchMap::iterator it;
+  // Copied before the pin exists, so no throw can separate acquiring it from guarding it.
+  auto release = release_pin_;
+  BranchInfo info{.id = next_branch_id_};
   try {
-    it =
-        branches_.try_emplace(name, name, info, fork.durable_fork_ts, branches_root_ / std::to_string(id), release_pin_)
-            .first;
+    const auto fork = acquire_pin_();
+    pin = ForkPinGuard{fork.durable_fork_ts, std::move(release)};
+    info.fork = fork;
+    info.created_at_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    branch = std::make_shared<Branch>(name, info, std::move(pin), directory, live_branches_);
+    branches_.try_emplace(name, branch);
   } catch (...) {
-    --next_branch_id_;
-    // No Branch owns the pin yet. Mirror ~Branch: a throw here must not replace the one in flight.
+    // A throw here must not replace the one in flight.
     try {
-      release_pin_(fork.durable_fork_ts);
+      branch.reset();
+      pin.Release();
+      remove_created_directory();
       PublishRetentionFloor_();
     } catch (...) {
-      spdlog::error("Graph Versioning: releasing the pin of branch '{}' failed", name);
+      spdlog::error("Graph Versioning: cleaning up the failed create of branch '{}' failed", name);
     }
     throw;
   }
+  ++next_branch_id_;
   if (auto written = PersistLedger_(); !written) {
-    failed = branches_.extract(it);
+    branches_.erase(branches_.find(name));
     --next_branch_id_;
+    remove_created_directory();
     PublishRetentionFloor_();
     return std::unexpected(std::move(written.error()));
   }
@@ -196,24 +255,22 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
 }
 
 std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view name, bool force) {
-  // Declared before the lock: unless parked, destroyed after unlock, removing the directory.
-  BranchNode doomed;
+  // Declared before the lock: the last owner is destroyed after unlock, removing the directory.
+  std::shared_ptr<Branch> doomed;
   const std::unique_lock guard{mutex_};
   const auto it = branches_.find(name);
   if (it == branches_.end()) return DropResult::kNotFound;
-  const bool parked = it->second.sessions_.load(std::memory_order_relaxed) > 0;
-  if (parked && !force) return DropResult::kInUse;
-  // Reserved before the ledger write: an OOM afterwards must not destroy a branch that has live sessions.
-  if (parked) dropped_.reserve(dropped_.size() + 1);
+  if (!force && it->second->sessions_.load(std::memory_order_acquire) > 0) return DropResult::kInUse;
 
-  doomed = branches_.extract(it);
+  // A node, so a failed ledger write can reinsert it without allocating.
+  auto node = branches_.extract(it);
+  doomed = node.mapped();
   if (auto written = PersistLedger_(); !written) {
-    branches_.insert(std::move(doomed));
+    branches_.insert(std::move(node));
     return std::unexpected(std::move(written.error()));
   }
 
-  doomed.mapped().dropped_.store(true, std::memory_order_release);
-  if (parked) dropped_.push_back(std::move(doomed));
+  doomed->dropped_.store(true, std::memory_order_release);
   auto &global = memgraph::metrics::Metrics().global;
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();
@@ -233,7 +290,7 @@ std::optional<VersionStore::Listing> VersionStore::Get(std::string_view name) co
   const std::shared_lock guard{mutex_};
   const auto it = branches_.find(name);
   if (it == branches_.end()) return std::nullopt;
-  return Describe_(it->first, it->second);
+  return Describe_(it->first, *it->second);
 }
 
 std::vector<VersionStore::Listing> VersionStore::List() const {
@@ -241,7 +298,7 @@ std::vector<VersionStore::Listing> VersionStore::List() const {
   {
     const std::shared_lock guard{mutex_};
     result.reserve(branches_.size());
-    for (const auto &[name, branch] : branches_) result.push_back(Describe_(name, branch));
+    for (const auto &[name, branch] : branches_) result.push_back(Describe_(name, *branch));
   }
   std::ranges::sort(result, std::less{}, [](const auto &l) { return l.info.id; });
   return result;
@@ -261,33 +318,11 @@ std::expected<BranchCheckout, std::string> VersionStore::Checkout(std::string_vi
   const std::shared_lock guard{mutex_};
   const auto it = branches_.find(name);
   if (it == branches_.end()) return std::unexpected(fmt::format("Branch '{}' does not exist.", name));
-  Branch &branch = it->second;
+  Branch &branch = *it->second;
   if (const auto &reason = branch.unavailable_reason()) {
     return std::unexpected(DescribeUnavailableBranch(name, *reason, branch.directory_));
   }
-  // Relaxed: the shared lock orders this against DropBranch's exclusive-lock check of the count.
-  branch.sessions_.fetch_add(1, std::memory_order_relaxed);
-  memgraph::metrics::Metrics().global.versioning_active_sessions->Increment();
-  return BranchCheckout{this, &branch};
-}
-
-void VersionStore::Release(Branch *branch) {
-  // Destroyed after the lock is released: removes the directory of a dropped branch.
-  BranchNode doomed;
-  {
-    std::shared_lock shared{mutex_};
-    // acq_rel: the thread seeing 1 must observe every other releaser's use of the branch before destroying it.
-    const auto previous = branch->sessions_.fetch_sub(1, std::memory_order_acq_rel);
-    memgraph::metrics::Metrics().global.versioning_active_sessions->Decrement();
-    // dropped_ was set under DropBranch's exclusive lock, which this shared lock was acquired after, so it is visible.
-    if (previous != 1 || !branch->dropped()) return;
-    // A dropped branch is outside branches_: nobody can check it out again, and no other release is pending.
-    shared.unlock();
-    const std::unique_lock exclusive{mutex_};
-    const auto it = std::ranges::find_if(dropped_, [&](auto &node) { return &node.mapped() == branch; });
-    doomed = std::move(*it);
-    dropped_.erase(it);
-  }
+  return BranchCheckout{it->second};
 }
 
 }  // namespace memgraph::versioning

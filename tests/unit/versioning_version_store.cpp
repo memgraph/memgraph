@@ -196,7 +196,7 @@ TEST_F(VersionStoreTest, FailedCreateRestoresTheIdCounter) {
   EXPECT_EQ(c->id, 3) << "the failed create gave its id back";
 }
 
-TEST_F(VersionStoreTest, CreateMakesTheWalDirectoryAndClearsWhatAnOlderBranchLeftUnderTheId) {
+TEST_F(VersionStoreTest, CreateMovesADirectoryFoundUnderTheIdToOldAndMakesAFreshWal) {
   auto store = MakeStore();
   const auto stale = BranchDir(2) / "wal" / "stale_wal_file";
   std::filesystem::create_directories(stale.parent_path());
@@ -206,6 +206,20 @@ TEST_F(VersionStoreTest, CreateMakesTheWalDirectoryAndClearsWhatAnOlderBranchLef
   ASSERT_EQ(a->id, 2);
   EXPECT_TRUE(std::filesystem::is_directory(BranchDir(2) / "wal"));
   EXPECT_FALSE(std::filesystem::exists(stale));
+
+  std::vector<std::filesystem::path> moved;
+  for (const auto &entry : std::filesystem::directory_iterator{root_ / ".old"}) moved.push_back(entry.path());
+  ASSERT_EQ(moved.size(), 1);
+  EXPECT_THAT(moved[0].filename().string(), testing::StartsWith("2-"));
+  EXPECT_TRUE(std::filesystem::exists(moved[0] / "wal" / "stale_wal_file"));
+  EXPECT_TRUE(std::filesystem::is_empty(BranchDir(2) / "wal"));
+}
+
+TEST_F(VersionStoreTest, CreateWithFailedLedgerWriteLeavesNoDirectoryAndNothingUnderOld) {
+  auto store = MakeBrokenStore();
+  ASSERT_FALSE(store->CreateBranch("c"));
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
+  EXPECT_FALSE(std::filesystem::exists(root_ / ".old"));
 }
 
 TEST_F(VersionStoreTest, DropUnknownIsNotFound) {
