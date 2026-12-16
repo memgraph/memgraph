@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -33,12 +34,47 @@ namespace memgraph::versioning {
 
 enum class DropResult : uint8_t { kDropped, kNotFound, kInUse };
 
-// A registered branch: its metadata and fork pin. Owned by the VersionStore; sessions reach it
-// through a BranchCheckout. Destroying it releases the pin and, if the branch was dropped, removes its directory.
+// Holds one runtime MVCC fork pin and releases it exactly once, on destruction or Release().
+class ForkPinGuard {
+ public:
+  ForkPinGuard() = default;
+
+  ForkPinGuard(uint64_t ts, std::function<void(uint64_t)> release) : release_{std::move(release)}, ts_{ts} {}
+
+  ForkPinGuard(const ForkPinGuard &) = delete;
+  ForkPinGuard &operator=(const ForkPinGuard &) = delete;
+
+  ForkPinGuard(ForkPinGuard &&other) noexcept
+      : release_{std::exchange(other.release_, nullptr)}, ts_{std::exchange(other.ts_, 0)} {}
+
+  ForkPinGuard &operator=(ForkPinGuard &&other) noexcept {
+    if (this != &other) {
+      Release();
+      release_ = std::exchange(other.release_, nullptr);
+      ts_ = std::exchange(other.ts_, 0);
+    }
+    return *this;
+  }
+
+  ~ForkPinGuard() { Release(); }
+
+  // Idempotent. A throwing callback is logged, never propagated.
+  void Release() noexcept;
+
+  uint64_t ts() const { return ts_; }
+
+ private:
+  std::function<void(uint64_t)> release_;
+  uint64_t ts_{0};
+};
+
+// A registered branch and the resources it owns: fork pin, directory, session count. Shared by the VersionStore and
+// every checkout; the last owner destroys it, releasing the pin and, if the branch was dropped, removing its directory.
 class Branch {
  public:
-  Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::filesystem::path directory,
-         std::function<void(uint64_t)> release_pin);
+  // `live_branches` is incremented for the branch's lifetime so the store can check nothing outlives it.
+  Branch(std::string name, BranchInfo info, ForkPinGuard pin, std::filesystem::path directory,
+         std::shared_ptr<std::atomic<size_t>> live_branches);
 
   Branch(const Branch &) = delete;
   Branch &operator=(const Branch &) = delete;
@@ -52,7 +88,7 @@ class Branch {
 
   // The runtime MVCC pin registered in this process; drives visibility and GC. Equals info().fork.durable_fork_ts only
   // for a branch created in this process.
-  uint64_t fork_ts() const { return fork_ts_; }
+  uint64_t fork_ts() const { return pin_.ts(); }
 
   // Why startup recovery could not restore the branch's files; runtime only, never persisted. Such a branch keeps its
   // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
@@ -62,23 +98,21 @@ class Branch {
 
  private:
   friend class VersionStore;
+  friend class BranchCheckout;
 
   // Startup only, before the branch is shared.
   void SetUnavailable(std::string reason) { unavailable_reason_ = std::move(reason); }
 
   std::string name_;
   BranchInfo info_;
-  uint64_t fork_ts_;
   std::optional<std::string> unavailable_reason_;
   std::filesystem::path directory_;
-  // Copy of the store's callback, so ~Branch releases the pin without reaching the store.
-  std::function<void(uint64_t)> release_pin_;
+  ForkPinGuard pin_;
+  std::shared_ptr<std::atomic<size_t>> live_branches_;
   std::atomic<bool> dropped_{false};
-  // Checkouts held. Changed under VersionStore::mutex_ (shared); compared against zero under it exclusively.
+  // Checkouts held. Incremented under VersionStore::mutex_ (shared); compared against zero under it exclusively.
   std::atomic<size_t> sessions_{0};
 };
-
-class VersionStore;
 
 // A session's hold on a branch: the branch stays alive, even if force-dropped, until the handle is destroyed.
 class BranchCheckout {
@@ -88,14 +122,12 @@ class BranchCheckout {
   BranchCheckout(const BranchCheckout &) = delete;
   BranchCheckout &operator=(const BranchCheckout &) = delete;
 
-  BranchCheckout(BranchCheckout &&other) noexcept
-      : store_{std::exchange(other.store_, nullptr)}, branch_{std::exchange(other.branch_, nullptr)} {}
+  BranchCheckout(BranchCheckout &&other) noexcept = default;
 
   BranchCheckout &operator=(BranchCheckout &&other) noexcept {
     if (this != &other) {
       reset();
-      store_ = std::exchange(other.store_, nullptr);
-      branch_ = std::exchange(other.branch_, nullptr);
+      branch_ = std::move(other.branch_);
     }
     return *this;
   }
@@ -104,9 +136,9 @@ class BranchCheckout {
 
   void reset();
 
-  Branch *get() const { return branch_; }
+  Branch *get() const { return branch_.get(); }
 
-  Branch *operator->() const { return branch_; }
+  Branch *operator->() const { return branch_.get(); }
 
   Branch &operator*() const { return *branch_; }
 
@@ -115,10 +147,9 @@ class BranchCheckout {
  private:
   friend class VersionStore;
 
-  BranchCheckout(VersionStore *store, Branch *branch) : store_{store}, branch_{branch} {}
+  explicit BranchCheckout(std::shared_ptr<Branch> branch);
 
-  VersionStore *store_{nullptr};
-  Branch *branch_{nullptr};
+  std::shared_ptr<Branch> branch_;
 };
 
 // Per-Database registry of branches, persisted to a BranchLedger. Fork pins and the retention floor are injected
@@ -151,16 +182,17 @@ class VersionStore {
   VersionStore &operator=(const VersionStore &) = delete;
   VersionStore(VersionStore &&) = delete;
   VersionStore &operator=(VersionStore &&) = delete;
-  // Withdraws this store's branches from the process-wide active gauge. All checkouts must be released.
+  // Releases the registry's branches and withdraws them from the process-wide active gauge. All checkouts must be
+  // released.
   ~VersionStore();
 
   // Startup only, after construction. Sets the branch `id` aside: it stays registered (pin, retention, ledger entry)
   // but cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`: no-op.
   void MarkUnavailable(uint64_t id, std::string reason);
 
-  // Creates `name` forked from main. `name` must be new. Replaces any directory left under the new id with one holding
-  // an empty `wal/`. On success holds the fork pin; on failure (including a directory or ledger write failure) returns
-  // a user-facing message and changes no state (no pin held).
+  // Creates `name` forked from main. `name` must be new. Moves any directory found under the new id to
+  // `<branches>/.old/` and makes one holding an empty `wal/`. On success holds the fork pin; on failure (including a
+  // directory or ledger write failure) returns a user-facing message and changes no state (no pin held).
   std::expected<BranchInfo, std::string> CreateBranch(std::string name);
 
   // Drops `name`: kInUse while a session holds it unless `force`. Forced, sessions keep working on the dropped branch
@@ -183,10 +215,7 @@ class VersionStore {
   std::expected<BranchCheckout, std::string> Checkout(std::string_view name);
 
  private:
-  friend class BranchCheckout;
-
-  using BranchMap = std::map<std::string, Branch, std::less<>>;
-  using BranchNode = BranchMap::node_type;
+  using BranchMap = std::map<std::string, std::shared_ptr<Branch>, std::less<>>;
 
   // Internal helpers: call with mutex_ held.
   // Writes the registry as the maps now hold it. Any failure, including a throw, is returned as an error so the caller
@@ -195,8 +224,6 @@ class VersionStore {
   LedgerContents CreateSnapshot_() const;
   void PublishRetentionFloor_() const;
   static Listing Describe_(const std::string &name, const Branch &branch);
-  // BranchCheckout's release. A dropped branch is destroyed here once its last checkout is gone.
-  void Release(Branch *branch);
 
   std::function<ForkPoint()> acquire_pin_;
   std::function<void(uint64_t)> release_pin_;
@@ -205,12 +232,13 @@ class VersionStore {
   // One directory per branch id.
   std::filesystem::path branches_root_;
 
+  // Branches alive anywhere, registered or held by a checkout.
+  std::shared_ptr<std::atomic<size_t>> live_branches_{std::make_shared<std::atomic<size_t>>(0)};
+
   // The only lock; held across the ledger write and the callbacks, never across Branch destruction. Shared for
-  // checkout/release/reads, exclusive for anything that changes the registry.
+  // checkout/reads, exclusive for anything that changes the registry.
   mutable std::shared_mutex mutex_;
   BranchMap branches_;
-  // Force-dropped branches that still have checkouts. Extracted nodes keep their address, so checkouts stay valid.
-  std::vector<BranchNode> dropped_;
   uint64_t next_branch_id_{2};
 };
 
