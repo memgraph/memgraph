@@ -116,7 +116,6 @@ void CheckEdgeCountBetween(const MgpVertexPtr &from, const MgpVertexPtr &to, con
 }
 }  // namespace
 
-template <typename StorageType>
 class MgpGraphTest : public ::testing::Test {
  public:
   mgp_graph CreateGraph(const memgraph::storage::View view = memgraph::storage::View::NEW) {
@@ -149,16 +148,15 @@ class MgpGraphTest : public ::testing::Test {
 
   void GetFirstOutEdge(mgp_graph &graph, memgraph::storage::Gid vertex_id, MgpEdgePtr &edge) {
     MgpVertexPtr from{EXPECT_MGP_NO_ERROR(
-        mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+        mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
     ASSERT_NE(from, nullptr);
 
-    MgpEdgesIteratorPtr it{
-        EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &this->memory)};
+    MgpEdgesIteratorPtr it{EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &memory)};
     ASSERT_NE(it, nullptr);
     auto *edge_from_it = EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edges_iterator_get, it.get());
     ASSERT_NE(edge_from_it, nullptr);
     // Copy is used to get a non const pointer because mgp_edges_iterator_get_mutable doesn't work with immutable graph
-    edge.reset(EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edge_copy, edge_from_it, &this->memory));
+    edge.reset(EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edge_copy, edge_from_it, &memory));
     ASSERT_NE(edge, nullptr);
   }
 
@@ -171,7 +169,7 @@ class MgpGraphTest : public ::testing::Test {
   void TearDown() override {}
 
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> storage{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> storage{new memgraph::storage::InMemoryStorage(config)};
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
 
  private:
@@ -180,22 +178,19 @@ class MgpGraphTest : public ::testing::Test {
   std::unique_ptr<memgraph::query::ExecutionContext> ctx_ = std::make_unique<memgraph::query::ExecutionContext>();
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(MgpGraphTest, StorageTypes);
-
-TYPED_TEST(MgpGraphTest, IsMutable) {
-  mgp_graph immutable_graph = this->CreateGraph(memgraph::storage::View::OLD);
+TEST_F(MgpGraphTest, IsMutable) {
+  mgp_graph immutable_graph = CreateGraph(memgraph::storage::View::OLD);
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_graph_is_mutable, &immutable_graph), 0);
-  mgp_graph mutable_graph = this->CreateGraph(memgraph::storage::View::NEW);
+  mgp_graph mutable_graph = CreateGraph(memgraph::storage::View::NEW);
   EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_graph_is_mutable, &mutable_graph), 0);
 }
 
-TYPED_TEST(MgpGraphTest, CreateVertex) {
-  mgp_graph graph = this->CreateGraph();
-  auto read_uncommited_accessor = this->storage->Access(
+TEST_F(MgpGraphTest, CreateVertex) {
+  mgp_graph graph = CreateGraph();
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 0);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_create_vertex, &graph, &this->memory)};
+  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_create_vertex, &graph, &memory)};
   EXPECT_NE(vertex, nullptr);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
   const auto vertex_id = EXPECT_MGP_NO_ERROR(mgp_vertex_id, mgp_vertex_get_id, vertex.get());
@@ -203,75 +198,74 @@ TYPED_TEST(MgpGraphTest, CreateVertex) {
                                                    memgraph::storage::View::NEW));
 }
 
-TYPED_TEST(MgpGraphTest, DeleteVertex) {
+TEST_F(MgpGraphTest, DeleteVertex) {
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     const auto vertex = accessor.InsertVertex();
     vertex_id = vertex.Gid();
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  mgp_graph graph = this->CreateGraph();
-  auto read_uncommited_accessor = this->storage->Access(
+  mgp_graph graph = CreateGraph();
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+  MgpVertexPtr vertex{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   EXPECT_NE(vertex, nullptr);
   EXPECT_SUCCESS(mgp_graph_delete_vertex(&graph, vertex.get()));
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 0);
 }
 
-TYPED_TEST(MgpGraphTest, DetachDeleteVertex) {
-  const auto vertex_ids = this->CreateEdge();
-  auto graph = this->CreateGraph();
-  auto read_uncommited_accessor = this->storage->Access(
+TEST_F(MgpGraphTest, DetachDeleteVertex) {
+  const auto vertex_ids = CreateEdge();
+  auto graph = CreateGraph();
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 2);
   MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids.front().AsInt()}, &this->memory)};
+      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids.front().AsInt()}, &memory)};
   EXPECT_EQ(mgp_graph_delete_vertex(&graph, vertex.get()), mgp_error::MGP_ERROR_LOGIC_ERROR);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 2);
   EXPECT_SUCCESS(mgp_graph_detach_delete_vertex(&graph, vertex.get()));
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
 }
 
-TYPED_TEST(MgpGraphTest, CreateDeleteWithImmutableGraph) {
+TEST_F(MgpGraphTest, CreateDeleteWithImmutableGraph) {
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     const auto vertex = accessor.InsertVertex();
     vertex_id = vertex.Gid();
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto read_uncommited_accessor = this->storage->Access(
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
 
-  mgp_graph immutable_graph = this->CreateGraph(memgraph::storage::View::OLD);
+  mgp_graph immutable_graph = CreateGraph(memgraph::storage::View::OLD);
   mgp_vertex *raw_vertex{nullptr};
-  EXPECT_EQ(mgp_graph_create_vertex(&immutable_graph, &this->memory, &raw_vertex),
-            mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
+  EXPECT_EQ(mgp_graph_create_vertex(&immutable_graph, &memory, &raw_vertex), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
   MgpVertexPtr created_vertex{raw_vertex};
   EXPECT_EQ(created_vertex, nullptr);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
   MgpVertexPtr vertex_to_delete{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &immutable_graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+      mgp_vertex *, mgp_graph_get_vertex_by_id, &immutable_graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   ASSERT_NE(vertex_to_delete, nullptr);
   EXPECT_EQ(mgp_graph_delete_vertex(&immutable_graph, vertex_to_delete.get()), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
 }
 
-TYPED_TEST(MgpGraphTest, VerticesIterator) {
+TEST_F(MgpGraphTest, VerticesIterator) {
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     accessor.InsertVertex();
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   auto check_vertices_iterator = [this](const memgraph::storage::View view) {
-    mgp_graph graph = this->CreateGraph(view);
+    mgp_graph graph = CreateGraph(view);
     MgpVerticesIteratorPtr vertices_iter{
-        EXPECT_MGP_NO_ERROR(mgp_vertices_iterator *, mgp_graph_iter_vertices, &graph, &this->memory)};
+        EXPECT_MGP_NO_ERROR(mgp_vertices_iterator *, mgp_graph_iter_vertices, &graph, &memory)};
     ASSERT_NE(vertices_iter, nullptr);
     EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_vertices_iterator_get, vertices_iter.get());
     if (view == memgraph::storage::View::NEW) {
@@ -290,21 +284,21 @@ TYPED_TEST(MgpGraphTest, VerticesIterator) {
   }
 }
 
-TYPED_TEST(MgpGraphTest, VertexIsMutable) {
-  auto graph = this->CreateGraph(memgraph::storage::View::NEW);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_create_vertex, &graph, &this->memory)};
+TEST_F(MgpGraphTest, VertexIsMutable) {
+  auto graph = CreateGraph(memgraph::storage::View::NEW);
+  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_create_vertex, &graph, &memory)};
   ASSERT_NE(vertex.get(), nullptr);
   EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_vertex_underlying_graph_is_mutable, vertex.get()), 0);
   graph.view = memgraph::storage::View::OLD;
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_vertex_underlying_graph_is_mutable, vertex.get()), 0);
 }
 
-TYPED_TEST(MgpGraphTest, VertexSetProperty) {
+TEST_F(MgpGraphTest, VertexSetProperty) {
   static constexpr std::string_view property_to_update{"to_update"};
   static constexpr std::string_view property_to_set{"to_set"};
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     auto vertex = accessor.InsertVertex();
     vertex_id = vertex.Gid();
     const auto result =
@@ -312,13 +306,13 @@ TYPED_TEST(MgpGraphTest, VertexSetProperty) {
     ASSERT_TRUE(result.has_value());
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto read_uncommited_accessor = this->storage->Access(
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
   EXPECT_EQ(CountVertices(*read_uncommited_accessor, memgraph::storage::View::NEW), 1);
 
-  mgp_graph graph = this->CreateGraph(memgraph::storage::View::NEW);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+  mgp_graph graph = CreateGraph(memgraph::storage::View::NEW);
+  MgpVertexPtr vertex{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   ASSERT_NE(vertex, nullptr);
 
   auto vertex_acc = read_uncommited_accessor->FindVertex(vertex_id, memgraph::storage::View::NEW);
@@ -329,7 +323,7 @@ TYPED_TEST(MgpGraphTest, VertexSetProperty) {
     SCOPED_TRACE("Update the property");
     static constexpr int64_t numerical_value_to_update_to{69};
     MgpValuePtr value_to_update_to{
-        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, numerical_value_to_update_to, &this->memory)};
+        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, numerical_value_to_update_to, &memory)};
     ASSERT_NE(value_to_update_to, nullptr);
     EXPECT_SUCCESS(mgp_vertex_set_property(vertex.get(), property_to_update.data(), value_to_update_to.get()));
 
@@ -339,7 +333,7 @@ TYPED_TEST(MgpGraphTest, VertexSetProperty) {
   }
   {
     SCOPED_TRACE("Remove the property");
-    MgpValuePtr null_value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_null, &this->memory)};
+    MgpValuePtr null_value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_null, &memory)};
     ASSERT_NE(null_value, nullptr);
     EXPECT_SUCCESS(mgp_vertex_set_property(vertex.get(), property_to_update.data(), null_value.get()));
 
@@ -350,8 +344,7 @@ TYPED_TEST(MgpGraphTest, VertexSetProperty) {
   {
     SCOPED_TRACE("Add a property");
     static constexpr double numerical_value_to_set{3.5};
-    MgpValuePtr value_to_set{
-        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_double, numerical_value_to_set, &this->memory)};
+    MgpValuePtr value_to_set{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_double, numerical_value_to_set, &memory)};
     ASSERT_NE(value_to_set, nullptr);
     EXPECT_SUCCESS(mgp_vertex_set_property(vertex.get(), property_to_set.data(), value_to_set.get()));
     const auto maybe_prop = vertex_acc->GetProperty(read_uncommited_accessor->NameToProperty(property_to_set),
@@ -361,25 +354,25 @@ TYPED_TEST(MgpGraphTest, VertexSetProperty) {
   }
 }
 
-TYPED_TEST(MgpGraphTest, VertexAddLabel) {
+TEST_F(MgpGraphTest, VertexAddLabel) {
   static constexpr std::string_view label = "test_label";
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     const auto vertex = accessor.InsertVertex();
     vertex_id = vertex.Gid();
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  mgp_graph graph = this->CreateGraph(memgraph::storage::View::NEW);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+  mgp_graph graph = CreateGraph(memgraph::storage::View::NEW);
+  MgpVertexPtr vertex{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   EXPECT_SUCCESS(mgp_vertex_add_label(vertex.get(), mgp_label{label.data()}));
 
   auto check_label = [&]() {
     EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_vertex_has_label_named, vertex.get(), label.data()), 0);
 
-    auto read_uncommited_accessor = this->storage->Access(
+    auto read_uncommited_accessor = storage->Access(
         memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
     const auto maybe_vertex = read_uncommited_accessor->FindVertex(vertex_id, memgraph::storage::View::NEW);
     ASSERT_TRUE(maybe_vertex);
@@ -393,11 +386,11 @@ TYPED_TEST(MgpGraphTest, VertexAddLabel) {
   ASSERT_NO_FATAL_FAILURE(check_label());
 }
 
-TYPED_TEST(MgpGraphTest, VertexRemoveLabel) {
+TEST_F(MgpGraphTest, VertexRemoveLabel) {
   static constexpr std::string_view label = "test_label";
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     auto vertex = accessor.InsertVertex();
     const auto result = vertex.AddLabel(accessor.NameToLabel(label));
     ASSERT_TRUE(result.has_value());
@@ -406,15 +399,15 @@ TYPED_TEST(MgpGraphTest, VertexRemoveLabel) {
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  mgp_graph graph = this->CreateGraph(memgraph::storage::View::NEW);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+  mgp_graph graph = CreateGraph(memgraph::storage::View::NEW);
+  MgpVertexPtr vertex{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   EXPECT_SUCCESS(mgp_vertex_remove_label(vertex.get(), mgp_label{label.data()}));
 
   auto check_label = [&]() {
     EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_vertex_has_label_named, vertex.get(), label.data()), 0);
 
-    auto read_uncommited_accessor = this->storage->Access(
+    auto read_uncommited_accessor = storage->Access(
         memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
     const auto maybe_vertex = read_uncommited_accessor->FindVertex(vertex_id, memgraph::storage::View::NEW);
     ASSERT_TRUE(maybe_vertex);
@@ -427,58 +420,58 @@ TYPED_TEST(MgpGraphTest, VertexRemoveLabel) {
   ASSERT_NO_FATAL_FAILURE(check_label());
 }
 
-TYPED_TEST(MgpGraphTest, ModifyImmutableVertex) {
+TEST_F(MgpGraphTest, ModifyImmutableVertex) {
   static constexpr std::string_view label_to_remove{"label_to_remove"};
   memgraph::storage::Gid vertex_id{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     auto vertex = accessor.InsertVertex();
     vertex_id = vertex.Gid();
     ASSERT_TRUE(vertex.AddLabel(accessor.NameToLabel(label_to_remove)).has_value());
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto graph = this->CreateGraph(memgraph::storage::View::OLD);
-  MgpVertexPtr vertex{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &this->memory)};
+  auto graph = CreateGraph(memgraph::storage::View::OLD);
+  MgpVertexPtr vertex{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_id.AsInt()}, &memory)};
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_vertex_underlying_graph_is_mutable, vertex.get()), 0);
 
   EXPECT_EQ(mgp_vertex_add_label(vertex.get(), mgp_label{"label"}), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
   EXPECT_EQ(mgp_vertex_remove_label(vertex.get(), mgp_label{label_to_remove.data()}),
             mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
-  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 4, &this->memory)};
+  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 4, &memory)};
   EXPECT_EQ(mgp_vertex_set_property(vertex.get(), "property", value.get()), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 }
 
-TYPED_TEST(MgpGraphTest, CreateDeleteEdge) {
+TEST_F(MgpGraphTest, CreateDeleteEdge) {
   std::array<memgraph::storage::Gid, 2> vertex_ids{};
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     for (auto i = 0; i < 2; ++i) {
       vertex_ids[i] = accessor.InsertVertex().Gid();
     }
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto graph = this->CreateGraph();
+  auto graph = CreateGraph();
   MgpVertexPtr from{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[0].AsInt()}, &this->memory)};
+      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[0].AsInt()}, &memory)};
   MgpVertexPtr to{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[1].AsInt()}, &this->memory)};
+      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[1].AsInt()}, &memory)};
   ASSERT_NE(from, nullptr);
   ASSERT_NE(to, nullptr);
   CheckEdgeCountBetween(from, to, 0);
   MgpEdgePtr edge{EXPECT_MGP_NO_ERROR(
-      mgp_edge *, mgp_graph_create_edge, &graph, from.get(), to.get(), mgp_edge_type{"EDGE"}, &this->memory)};
+      mgp_edge *, mgp_graph_create_edge, &graph, from.get(), to.get(), mgp_edge_type{"EDGE"}, &memory)};
   CheckEdgeCountBetween(from, to, 1);
   ASSERT_NE(edge, nullptr);
   EXPECT_SUCCESS(mgp_graph_delete_edge(&graph, edge.get()));
   CheckEdgeCountBetween(from, to, 0);
 }
 
-TYPED_TEST(MgpGraphTest, CreateDeleteEdgeWithImmutableGraph) {
+TEST_F(MgpGraphTest, CreateDeleteEdgeWithImmutableGraph) {
   memgraph::storage::Gid from_id;
   memgraph::storage::Gid to_id;
   {
-    auto accessor = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto accessor = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
     auto from = accessor.InsertVertex();
     auto to = accessor.InsertVertex();
     from_id = from.Gid();
@@ -486,51 +479,51 @@ TYPED_TEST(MgpGraphTest, CreateDeleteEdgeWithImmutableGraph) {
     ASSERT_TRUE(accessor.InsertEdge(&from, &to, accessor.NameToEdgeType("EDGE_TYPE_TO_REMOVE")).has_value());
     ASSERT_TRUE(accessor.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto graph = this->CreateGraph(memgraph::storage::View::OLD);
-  MgpVertexPtr from{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{from_id.AsInt()}, &this->memory)};
-  MgpVertexPtr to{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{to_id.AsInt()}, &this->memory)};
+  auto graph = CreateGraph(memgraph::storage::View::OLD);
+  MgpVertexPtr from{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{from_id.AsInt()}, &memory)};
+  MgpVertexPtr to{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{to_id.AsInt()}, &memory)};
   ASSERT_NE(from, nullptr);
   ASSERT_NE(to, nullptr);
   CheckEdgeCountBetween(from, to, 1);
   mgp_edge *edge{nullptr};
-  EXPECT_EQ(mgp_graph_create_edge(
-                &graph, from.get(), to.get(), mgp_edge_type{"NEWLY_CREATED_EDGE_TYPE"}, &this->memory, &edge),
-            mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
+  EXPECT_EQ(
+      mgp_graph_create_edge(&graph, from.get(), to.get(), mgp_edge_type{"NEWLY_CREATED_EDGE_TYPE"}, &memory, &edge),
+      mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
   CheckEdgeCountBetween(from, to, 1);
 
   MgpEdgesIteratorPtr edges_it{
-      EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &this->memory)};
+      EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &memory)};
   auto *edge_from_it = EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edges_iterator_get, edges_it.get());
   ASSERT_NE(edge_from_it, nullptr);
   EXPECT_EQ(mgp_graph_delete_edge(&graph, edge_from_it), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
-  MgpEdgePtr edge_copy_of_immutable{EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edge_copy, edge_from_it, &this->memory)};
+  MgpEdgePtr edge_copy_of_immutable{EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edge_copy, edge_from_it, &memory)};
   EXPECT_EQ(mgp_graph_delete_edge(&graph, edge_copy_of_immutable.get()), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
   CheckEdgeCountBetween(from, to, 1);
 }
 
-TYPED_TEST(MgpGraphTest, EdgeIsMutable) {
-  const auto vertex_ids = this->CreateEdge();
-  auto graph = this->CreateGraph();
+TEST_F(MgpGraphTest, EdgeIsMutable) {
+  const auto vertex_ids = CreateEdge();
+  auto graph = CreateGraph();
   MgpEdgePtr edge{};
-  ASSERT_NO_FATAL_FAILURE(this->GetFirstOutEdge(graph, vertex_ids[0], edge));
+  ASSERT_NO_FATAL_FAILURE(GetFirstOutEdge(graph, vertex_ids[0], edge));
   EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_edge_underlying_graph_is_mutable, edge.get()), 0);
   graph.view = memgraph::storage::View::OLD;
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_edge_underlying_graph_is_mutable, edge.get()), 0);
 }
 
-TYPED_TEST(MgpGraphTest, MutableFromTo) {
+TEST_F(MgpGraphTest, MutableFromTo) {
   memgraph::storage::Gid from_vertex_id{};
   {
-    const auto vertex_ids = this->CreateEdge();
+    const auto vertex_ids = CreateEdge();
     from_vertex_id = vertex_ids[0];
   }
   auto check_edges_iterator = [this, from_vertex_id](const memgraph::storage::View view) {
-    mgp_graph graph = this->CreateGraph(view);
+    mgp_graph graph = CreateGraph(view);
 
     MgpEdgePtr edge{};
-    ASSERT_NO_FATAL_FAILURE(this->GetFirstOutEdge(graph, from_vertex_id, edge));
+    ASSERT_NO_FATAL_FAILURE(GetFirstOutEdge(graph, from_vertex_id, edge));
     auto *from = EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_edge_get_from, edge.get());
     auto *to = EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_edge_get_from, edge.get());
     auto check_is_mutable = [&edge, from, to](bool is_mutable) {
@@ -554,19 +547,18 @@ TYPED_TEST(MgpGraphTest, MutableFromTo) {
   }
 }
 
-TYPED_TEST(MgpGraphTest, EdgesIterator) {
+TEST_F(MgpGraphTest, EdgesIterator) {
   memgraph::storage::Gid from_vertex_id{};
   {
-    const auto vertex_ids = this->CreateEdge();
+    const auto vertex_ids = CreateEdge();
     from_vertex_id = vertex_ids[0];
   }
   auto check_edges_iterator = [this, from_vertex_id](const memgraph::storage::View view) {
-    mgp_graph graph = this->CreateGraph(view);
+    mgp_graph graph = CreateGraph(view);
 
     MgpVertexPtr from{EXPECT_MGP_NO_ERROR(
-        mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{from_vertex_id.AsInt()}, &this->memory)};
-    MgpEdgesIteratorPtr iter{
-        EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &this->memory)};
+        mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{from_vertex_id.AsInt()}, &memory)};
+    MgpEdgesIteratorPtr iter{EXPECT_MGP_NO_ERROR(mgp_edges_iterator *, mgp_vertex_iter_out_edges, from.get(), &memory)};
     auto *edge = EXPECT_MGP_NO_ERROR(mgp_edge *, mgp_edges_iterator_get, iter.get());
     auto check_is_mutable = [&edge, &iter](bool is_mutable) {
       EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_edges_iterator_underlying_graph_is_mutable, iter.get()) != 0, is_mutable);
@@ -588,7 +580,7 @@ TYPED_TEST(MgpGraphTest, EdgesIterator) {
   }
 }
 
-TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
+TEST_F(MgpGraphTest, EdgeSetProperty) {
   static constexpr std::string_view property_to_update{"to_update"};
   static constexpr std::string_view property_to_set{"to_set"};
 
@@ -600,11 +592,11 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
     return from->OutEdges(memgraph::storage::View::NEW).value().edges.At(0);
   };
   {
-    const auto vertex_ids = this->CreateEdge();
+    const auto vertex_ids = CreateEdge();
     from_vertex_id = vertex_ids[0];
-    auto accessor = this->storage->Access(memgraph::storage::StorageAccessType::WRITE,
-                                          memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION,
-                                          std::nullopt);
+    auto accessor = storage->Access(memgraph::storage::StorageAccessType::WRITE,
+                                    memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION,
+                                    std::nullopt);
     auto edge = get_edge(accessor.get());
     const auto result =
         edge.SetProperty(accessor->NameToProperty(property_to_update), memgraph::storage::PropertyValue(42));
@@ -612,12 +604,12 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
     ASSERT_TRUE(accessor->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto read_uncommited_accessor = this->storage->Access(
+  auto read_uncommited_accessor = storage->Access(
       memgraph::storage::StorageAccessType::WRITE, memgraph::storage::IsolationLevel::READ_UNCOMMITTED, std::nullopt);
 
-  mgp_graph graph = this->CreateGraph(memgraph::storage::View::NEW);
+  mgp_graph graph = CreateGraph(memgraph::storage::View::NEW);
   MgpEdgePtr edge;
-  ASSERT_NO_FATAL_FAILURE(this->GetFirstOutEdge(graph, from_vertex_id, edge));
+  ASSERT_NO_FATAL_FAILURE(GetFirstOutEdge(graph, from_vertex_id, edge));
   const auto edge_acc = get_edge(read_uncommited_accessor.get());
 
   const auto property_id_to_update = read_uncommited_accessor->NameToProperty(property_to_update);
@@ -626,7 +618,7 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
     SCOPED_TRACE("Update the property");
     static constexpr int64_t numerical_value_to_update_to{69};
     MgpValuePtr value_to_update_to{
-        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, numerical_value_to_update_to, &this->memory)};
+        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, numerical_value_to_update_to, &memory)};
     ASSERT_NE(value_to_update_to, nullptr);
     EXPECT_SUCCESS(mgp_edge_set_property(edge.get(), property_to_update.data(), value_to_update_to.get()));
 
@@ -636,7 +628,7 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
   }
   {
     SCOPED_TRACE("Remove the property");
-    MgpValuePtr null_value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_null, &this->memory)};
+    MgpValuePtr null_value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_null, &memory)};
     ASSERT_NE(null_value, nullptr);
     EXPECT_SUCCESS(mgp_edge_set_property(edge.get(), property_to_update.data(), null_value.get()));
 
@@ -647,8 +639,7 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
   {
     SCOPED_TRACE("Add a property");
     static constexpr double numerical_value_to_set{3.5};
-    MgpValuePtr value_to_set{
-        EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_double, numerical_value_to_set, &this->memory)};
+    MgpValuePtr value_to_set{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_double, numerical_value_to_set, &memory)};
     ASSERT_NE(value_to_set, nullptr);
     EXPECT_SUCCESS(mgp_edge_set_property(edge.get(), property_to_set.data(), value_to_set.get()));
     const auto maybe_prop =
@@ -658,22 +649,22 @@ TYPED_TEST(MgpGraphTest, EdgeSetProperty) {
   }
 }
 
-TYPED_TEST(MgpGraphTest, EdgeSetPropertyWithImmutableGraph) {
+TEST_F(MgpGraphTest, EdgeSetPropertyWithImmutableGraph) {
   memgraph::storage::Gid from_vertex_id{};
   {
-    const auto vertex_ids = this->CreateEdge();
+    const auto vertex_ids = CreateEdge();
     from_vertex_id = vertex_ids[0];
   }
-  auto graph = this->CreateGraph(memgraph::storage::View::OLD);
+  auto graph = CreateGraph(memgraph::storage::View::OLD);
   MgpEdgePtr edge;
-  ASSERT_NO_FATAL_FAILURE(this->GetFirstOutEdge(graph, from_vertex_id, edge));
-  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 65, &this->memory)};
+  ASSERT_NO_FATAL_FAILURE(GetFirstOutEdge(graph, from_vertex_id, edge));
+  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 65, &memory)};
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_edge_underlying_graph_is_mutable, edge.get()), 0);
   EXPECT_EQ(mgp_edge_set_property(edge.get(), "property", value.get()), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 }
 
-TYPED_TEST(MgpGraphTest, VirtualOnlyScopeHidesRealVerticesAndEdges) {
-  auto &dba = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+TEST_F(MgpGraphTest, VirtualOnlyScopeHidesRealVerticesAndEdges) {
+  auto &dba = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
   auto v1 = dba.InsertVertex();
   auto v2 = dba.InsertVertex();
   ASSERT_TRUE(dba.InsertEdge(&v1, &v2, dba.NameToEdgeType("REAL")).has_value());
@@ -695,15 +686,15 @@ TYPED_TEST(MgpGraphTest, VirtualOnlyScopeHidesRealVerticesAndEdges) {
   EXPECT_EQ(vcount, 2);
   EXPECT_EQ(ecount, 0);
 
-  MgpVertexPtr by_real{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{v1.Gid().AsInt()}, &this->memory)};
+  MgpVertexPtr by_real{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{v1.Gid().AsInt()}, &memory)};
   EXPECT_EQ(by_real, nullptr);
-  MgpVertexPtr by_synth{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{synth1.AsInt()}, &this->memory)};
+  MgpVertexPtr by_synth{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{synth1.AsInt()}, &memory)};
   ASSERT_NE(by_synth, nullptr);
   EXPECT_TRUE(by_synth->IsVirtual());
 
-  auto *it = EXPECT_MGP_NO_ERROR(mgp_vertices_iterator *, mgp_graph_iter_vertices, &graph, &this->memory);
+  auto *it = EXPECT_MGP_NO_ERROR(mgp_vertices_iterator *, mgp_graph_iter_vertices, &graph, &memory);
   auto *first = EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_vertices_iterator_get, it);
   ASSERT_NE(first, nullptr);
   EXPECT_TRUE(first->IsVirtual());
@@ -714,22 +705,22 @@ TYPED_TEST(MgpGraphTest, VirtualOnlyScopeHidesRealVerticesAndEdges) {
   mgp_vertices_iterator_destroy(it);
 }
 
-TYPED_TEST(MgpGraphTest, RealEntitiesReportNotVirtual) {
-  const auto vertex_ids = this->CreateEdge();
-  auto graph = this->CreateGraph();
+TEST_F(MgpGraphTest, RealEntitiesReportNotVirtual) {
+  const auto vertex_ids = CreateEdge();
+  auto graph = CreateGraph();
 
   MgpVertexPtr v{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[0].AsInt()}, &this->memory)};
+      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{vertex_ids[0].AsInt()}, &memory)};
   ASSERT_NE(v, nullptr);
   EXPECT_FALSE(v->IsVirtual());
 
   MgpEdgePtr e;
-  ASSERT_NO_FATAL_FAILURE(this->GetFirstOutEdge(graph, vertex_ids[0], e));
+  ASSERT_NO_FATAL_FAILURE(GetFirstOutEdge(graph, vertex_ids[0], e));
   EXPECT_FALSE(e->IsVirtual());
 }
 
-TYPED_TEST(MgpGraphTest, VirtualGraphRejectsMutations) {
-  auto &dba = this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
+TEST_F(MgpGraphTest, VirtualGraphRejectsMutations) {
+  auto &dba = CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION);
   memgraph::query::VirtualGraph vg(memgraph::utils::NewDeleteResource());
   const auto synth_gid = vg.InsertNode(memgraph::query::VirtualNode({}, {})).Gid();
   memgraph::query::VirtualGraphDbAccessor vg_acc(dba, &vg);
@@ -741,12 +732,12 @@ TYPED_TEST(MgpGraphTest, VirtualGraphRejectsMutations) {
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_graph_is_mutable, &graph), 0);
 
   mgp_vertex *raw_vertex{};
-  EXPECT_EQ(mgp_graph_create_vertex(&graph, &this->memory, &raw_vertex), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
+  EXPECT_EQ(mgp_graph_create_vertex(&graph, &memory, &raw_vertex), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 
-  MgpVertexPtr v{EXPECT_MGP_NO_ERROR(
-      mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{synth_gid.AsInt()}, &this->memory)};
+  MgpVertexPtr v{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{synth_gid.AsInt()}, &memory)};
   ASSERT_NE(v, nullptr);
-  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 42, &this->memory)};
+  MgpValuePtr value{EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 42, &memory)};
   EXPECT_EQ(mgp_vertex_set_property(v.get(), "x", value.get()), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 
   int int_result = 0;
@@ -759,13 +750,12 @@ TYPED_TEST(MgpGraphTest, VirtualGraphRejectsMutations) {
   EXPECT_EQ(mgp_graph_has_text_index(&graph, "idx", &int_result), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 
   mgp_list *list_result = nullptr;
-  EXPECT_EQ(mgp_list_all_label_indices(&graph, &this->memory, &list_result), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
-  EXPECT_EQ(mgp_list_all_vertex_property_indices(&graph, &this->memory, &list_result),
-            mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
+  EXPECT_EQ(mgp_list_all_label_indices(&graph, &memory, &list_result), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
+  EXPECT_EQ(mgp_list_all_vertex_property_indices(&graph, &memory, &list_result), mgp_error::MGP_ERROR_IMMUTABLE_OBJECT);
 }
 
-TYPED_TEST(MgpGraphTest, GetStartTimestamp) {
-  mgp_graph graph = this->CreateGraph();
+TEST_F(MgpGraphTest, GetStartTimestamp) {
+  mgp_graph graph = CreateGraph();
   int64_t start_ts{0};
   EXPECT_SUCCESS(mgp_graph_get_start_timestamp(&graph, &start_ts));
   // Repeated calls must return the same value — the per-query identifier is
@@ -780,8 +770,8 @@ TYPED_TEST(MgpGraphTest, GetStartTimestamp) {
 // to report rather than read through nothing, and the routes are not all the same: most of the C API
 // reads the variant directly to tell the three accessor kinds apart, and never touches the accessor
 // whose own check would have caught this.
-TYPED_TEST(MgpGraphTest, GraphlessGraphRefusesEveryRouteToTheGraph) {
-  mgp_graph graph = this->CreateGraphlessGraph();
+TEST_F(MgpGraphTest, GraphlessGraphRefusesEveryRouteToTheGraph) {
+  mgp_graph graph = CreateGraphlessGraph();
 
   // Through the accessor.
   int64_t start_ts{0};
@@ -789,22 +779,21 @@ TYPED_TEST(MgpGraphTest, GraphlessGraphRefusesEveryRouteToTheGraph) {
 
   // Through the variant, which is the wider set.
   mgp_vertex *vertex{nullptr};
-  EXPECT_EQ(mgp_graph_get_vertex_by_id(&graph, mgp_vertex_id{0}, &this->memory, &vertex),
-            mgp_error::MGP_ERROR_LOGIC_ERROR);
+  EXPECT_EQ(mgp_graph_get_vertex_by_id(&graph, mgp_vertex_id{0}, &memory, &vertex), mgp_error::MGP_ERROR_LOGIC_ERROR);
   mgp_vertices_iterator *vertices{nullptr};
-  EXPECT_EQ(mgp_graph_iter_vertices(&graph, &this->memory, &vertices), mgp_error::MGP_ERROR_LOGIC_ERROR);
+  EXPECT_EQ(mgp_graph_iter_vertices(&graph, &memory, &vertices), mgp_error::MGP_ERROR_LOGIC_ERROR);
   size_t count{0};
   EXPECT_EQ(mgp_graph_approximate_vertex_count(&graph, &count), mgp_error::MGP_ERROR_LOGIC_ERROR);
 
   // Writing through it is refused by the same check rather than by mutability.
   mgp_vertex *created{nullptr};
-  EXPECT_EQ(mgp_graph_create_vertex(&graph, &this->memory, &created), mgp_error::MGP_ERROR_LOGIC_ERROR);
+  EXPECT_EQ(mgp_graph_create_vertex(&graph, &memory, &created), mgp_error::MGP_ERROR_LOGIC_ERROR);
 }
 
 // The check is on reaching the graph, not on holding the argument: what a procedure can answer without
 // one it still answers.
-TYPED_TEST(MgpGraphTest, GraphlessGraphStillAnswersWhatNeedsNoGraph) {
-  mgp_graph graph = this->CreateGraphlessGraph();
+TEST_F(MgpGraphTest, GraphlessGraphStillAnswersWhatNeedsNoGraph) {
+  mgp_graph graph = CreateGraphlessGraph();
   int is_transactional{0};
   EXPECT_SUCCESS(mgp_graph_is_transactional(&graph, &is_transactional));
   EXPECT_NE(is_transactional, 0);
