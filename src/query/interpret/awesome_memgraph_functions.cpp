@@ -584,10 +584,7 @@ TypedValue PropertySize(const TypedValue *args, int64_t nargs, const FunctionCon
   auto *dba = ctx.db_accessor;
 
   const auto &property_name = args[1].ValueString();
-  // Constant folding evaluates functions without a query context, and resolves a name
-  // once rather than per row, so it has no cache to use.
-  const auto maybe_property_id = ctx.exec_ctx != nullptr ? NameToPropertyIfExists(*ctx.exec_ctx, property_name)
-                                                         : dba->NameToPropertyIfExists(property_name);
+  const auto maybe_property_id = NameResolver{dba, ctx.name_cache}.ToPropertyIfExists(property_name);
 
   if (!maybe_property_id) {
     return TypedValue(0, ctx.memory);

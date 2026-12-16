@@ -19,36 +19,81 @@
 
 namespace memgraph::query {
 
-/// Resolving a name is a per-row operation, so these stay inline: an out-of-line call
-/// here costs more than the SkipList search the cache exists to avoid.
+/// Resolves the names one query uses, through its cache.
 ///
-/// Labels, properties and edge types share one id space in the mapper, so one cache
-/// answers all three.
-inline storage::NameLookupCache &NameCacheOf(ExecutionContext const &context) {
+/// Carries the cache rather than the context it lives on, so a caller that only needs
+/// to resolve a name does not have to be handed the whole execution context.
+///
+/// The cache is optional: constant folding evaluates expressions with no query behind
+/// them, and resolves a name once rather than per row. A resolver built without one
+/// goes to the mapper, which is where every name resolution went before the cache
+/// existed. Holding that choice here keeps it out of the call sites.
+///
+/// Everything is inline because resolving a name is a per-row operation, and an
+/// out-of-line call costs more than the SkipList search the cache exists to avoid.
+class NameResolver {
+ public:
+  NameResolver() = default;
+
+  NameResolver(DbAccessor *dba, storage::NameLookupCache *cache) : dba_{dba}, cache_{cache} {}
+
+  /// The cache itself, for handing to something that cannot take a resolver.
+  [[nodiscard]] storage::NameLookupCache *Cache() const { return cache_; }
+
+  /// Labels, properties and edge types share one id space in the mapper, so one cache
+  /// answers all three.
+  storage::PropertyId ToProperty(std::string_view name) const { return storage::PropertyId::FromUint(ToId(name)); }
+
+  storage::LabelId ToLabel(std::string_view name) const { return storage::LabelId::FromUint(ToId(name)); }
+
+  storage::EdgeTypeId ToEdgeType(std::string_view name) const { return storage::EdgeTypeId::FromUint(ToId(name)); }
+
+  /// The id of a name the mapper already holds, interning nothing.
+  std::optional<storage::PropertyId> ToPropertyIfExists(std::string_view name) const {
+    if (cache_ == nullptr) [[unlikely]]
+      return dba_->NameToPropertyIfExists(name);
+    const auto id = cache_->NameToIdIfExists(name);
+    if (!id.has_value()) return std::nullopt;
+    return storage::PropertyId::FromUint(*id);
+  }
+
+ private:
+  uint64_t ToId(std::string_view name) const {
+    if (cache_ == nullptr) [[unlikely]] {
+      return dba_->GetStorageAccessor()->GetNameIdMapper()->NameToId(name);
+    }
+    return cache_->NameToId(name);
+  }
+
+  DbAccessor *dba_{nullptr};
+  storage::NameLookupCache *cache_{nullptr};
+};
+
+/// Binds the query's cache once, here rather than on each lookup, because a context is
+/// built before it has an accessor and a graph-free query never gets one.
+///
+/// A parallel branch runs on its own copy of the context, so no two threads reach one
+/// cache. Anything callable from a thread the query did not create, such as the
+/// procedure API, must not use this.
+inline NameResolver ResolverOf(ExecutionContext const &context) {
+  if (context.db_accessor == nullptr) [[unlikely]]
+    return NameResolver{nullptr, nullptr};
   if (!context.name_cache) [[unlikely]] {
     context.name_cache.emplace(*context.db_accessor->GetStorageAccessor()->GetNameIdMapper());
   }
-  return *context.name_cache;
+  return NameResolver{context.db_accessor, &*context.name_cache};
 }
 
 inline storage::PropertyId NameToProperty(ExecutionContext const &context, std::string_view name) {
-  return storage::PropertyId::FromUint(NameCacheOf(context).NameToId(name));
+  return ResolverOf(context).ToProperty(name);
 }
 
 inline storage::LabelId NameToLabel(ExecutionContext const &context, std::string_view name) {
-  return storage::LabelId::FromUint(NameCacheOf(context).NameToId(name));
+  return ResolverOf(context).ToLabel(name);
 }
 
 inline storage::EdgeTypeId NameToEdgeType(ExecutionContext const &context, std::string_view name) {
-  return storage::EdgeTypeId::FromUint(NameCacheOf(context).NameToId(name));
-}
-
-/// Resolves only a name the mapper already holds, and interns nothing.
-inline std::optional<storage::PropertyId> NameToPropertyIfExists(ExecutionContext const &context,
-                                                                 std::string_view name) {
-  const auto id = NameCacheOf(context).NameToIdIfExists(name);
-  if (!id.has_value()) return std::nullopt;
-  return storage::PropertyId::FromUint(*id);
+  return ResolverOf(context).ToEdgeType(name);
 }
 
 }  // namespace memgraph::query
