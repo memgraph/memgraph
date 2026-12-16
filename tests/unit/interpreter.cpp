@@ -4109,6 +4109,75 @@ TYPED_TEST(InterpreterTest, DynamicLabelReads) {
   EXPECT_EQ(rows("MERGE (x:$('Z')) ON CREATE SET x.d = size([(x)-->(o) | 1]) RETURN x.d"), (Rows{"0"}));
 }
 
+// A leaf naming the same labels on every row (a literal, a parameter, a list literal of those) is resolved once per
+// execution; it must answer, refuse and see later-created names exactly as a leaf evaluated per row.
+TYPED_TEST(InterpreterTest, DynamicLabelReadsConstantNames) {
+  this->Interpret("CREATE (:A {n: 'a'}), (:B {n: 'b'}), (:A:B {n: 'ab'}), (:C {n: 'c'})");
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  using Rows = std::vector<std::string>;
+  auto run = [this](const std::string &query, const EPV::map_t &params = {}) -> Rows {
+    Rows out;
+    try {
+      auto stream = this->Interpret(query, params);
+      for (const auto &row : stream.GetResults()) {
+        const auto &value = row[0];
+        if (value.IsString())
+          out.emplace_back(value.ValueString());
+        else if (value.IsBool())
+          out.emplace_back(value.ValueBool() ? "true" : "false");
+        else if (value.IsInt())
+          out.emplace_back(std::to_string(value.ValueInt()));
+        else
+          out.emplace_back("?");
+      }
+    } catch (const memgraph::query::QueryException &e) {
+      return {e.what()};
+    }
+    std::ranges::sort(out);
+    return out;
+  };
+  auto p = [](EPV value) { return EPV::map_t{{"p", std::move(value)}}; };
+  auto list = [](std::initializer_list<EPV> items) { return EPV(std::vector<EPV>(items)); };
+  // One cached plan, several parameter values; each reads its own names.
+  EXPECT_EQ(run("MATCH (n:$($p)) RETURN n.n", p(EPV("A"))), (Rows{"a", "ab"}));
+  EXPECT_EQ(run("MATCH (n:$($p)) RETURN n.n", p(EPV("C"))), (Rows{"c"}));
+  EXPECT_EQ(run("MATCH (n:$($p)) RETURN n.n", p(list({EPV("A"), EPV("B")}))), (Rows{"ab"}));
+  EXPECT_EQ(run("MATCH (n:$any($p)) RETURN n.n", p(list({EPV("Q"), EPV("C")}))), (Rows{"c"}));
+  EXPECT_EQ(run("MATCH (n:$($p)) RETURN n.n", p(list({}))), (Rows{"a", "ab", "b", "c"}));
+  EXPECT_EQ(run("MATCH (n:$any($p)) RETURN n.n", p(list({}))), (Rows{}));
+  EXPECT_EQ(run("MATCH (n:!$($p)|C) RETURN n.n", p(list({EPV("A"), EPV("B")}))), (Rows{"a", "b", "c"}));
+  EXPECT_EQ(run("MATCH (n:$(['A', $p])) RETURN n.n", p(EPV("B"))), (Rows{"ab"}));
+  // A read does not grow the name map.
+  EXPECT_EQ(run("MATCH (n:$($p)) RETURN n.n", p(EPV("NeverReadParam"))), (Rows{}));
+  EXPECT_FALSE(this->db->storage()->NameToLabelIfExists("NeverReadParam").has_value());
+  // A value the per-row check refuses keeps its text, and raises only when a row reaches it.
+  const std::string not_a_name = "A dynamic label must be a STRING or a LIST of STRINGs, got ";
+  const std::string empty = "A dynamic label must not be empty.";
+  EXPECT_EQ(run("MATCH (n) RETURN n:$($p) AS t", p(EPV())), (Rows{not_a_name + "null."}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$($p) AS t", p(EPV(""))), (Rows{empty}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$($p) AS t", p(EPV(int64_t{42}))), (Rows{not_a_name + "int."}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$($p) AS t", p(list({EPV("A"), EPV(int64_t{1})}))),
+            (Rows{not_a_name + "a LIST holding int."}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$($p) AS t", p(list({EPV("A"), EPV()}))),
+            (Rows{not_a_name + "a LIST holding null."}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$any($p) AS t", p(list({EPV("A"), EPV("")}))), (Rows{empty}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$(['', 1 / 0]) AS t").size(), 1U);
+  EXPECT_NE(run("MATCH (n) RETURN n:$(['', 1 / 0]) AS t"), (Rows{empty}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$([null, '']) AS t"), (Rows{not_a_name + "a LIST holding null."}));
+  EXPECT_EQ(run("MATCH (n:Nope) WHERE n:$('') RETURN n.n"), (Rows{}));
+  EXPECT_EQ(run("MATCH (n) RETURN n:$('NeverHeld')&$(42) AS t"), (Rows{"false", "false", "false", "false"}));
+  EXPECT_EQ(run("MATCH (n {n: 'a'}) RETURN n:$('A')&$(42) AS t"), (Rows{not_a_name + "int."}));
+  // A name no label has when the query starts is looked up again on every row: a clause may create it.
+  EXPECT_EQ(run("UNWIND ['LateX', 'LateRead'] AS l CREATE (m:$(l)) WITH m WHERE m:$('LateRead') RETURN labels(m)[0]"),
+            (Rows{"LateRead"}));
+  EXPECT_EQ(run("UNWIND [1, 2] AS i MERGE (m:$('MergedOnce')) RETURN i"), (Rows{"1", "2"}));
+  EXPECT_EQ(run("MATCH (m:MergedOnce) RETURN count(m)"), (Rows{"1"}));
+  EXPECT_EQ(run("UNWIND [1, 2] AS i MERGE (m:$(['MergedList'])) RETURN i"), (Rows{"1", "2"}));
+  EXPECT_EQ(run("MATCH (m:MergedList) RETURN count(m)"), (Rows{"1"}));
+  // A leaf that reads the row stays per row.
+  EXPECT_EQ(run("UNWIND ['A', 'C'] AS l MATCH (n:$([l])) RETURN l + n.n"), (Rows{"Aa", "Aab", "Cc"}));
+}
+
 // A static label of the pattern still picks the scan; the dynamic rest is a filter on its rows.
 TYPED_TEST(InterpreterTest, DynamicLabelKeepsTheStaticLabelIndex) {
   this->Interpret("CREATE (:A {n: 'a', p: 1}), (:A:B {n: 'ab', p: 1}), (:B {n: 'b', p: 1})");

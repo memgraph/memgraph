@@ -12,6 +12,7 @@
 #include "query/interpret/eval.hpp"
 
 #include "query/auth_checker.hpp"
+#include "query/frontend/ast/ast_storage.hpp"
 #include "query/graph.hpp"
 #include "query/virtual_graph.hpp"
 
@@ -424,6 +425,69 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
       throw QueryRuntimeException(
           "Only nodes, edges, maps, temporal types and graphs have properties to be looked up.");
   }
+}
+
+namespace {
+
+// The names a leaf holds on every row, or nullopt for one that reads the row or that the per-row check refuses.
+std::optional<std::vector<std::string>> ConstantLabelNames(const Expression &expression, const Parameters &parameters) {
+  auto value_of = [&](const Expression *element) -> const storage::ExternalPropertyValue * {
+    if (const auto *literal = utils::Downcast<const PrimitiveLiteral>(element)) return &literal->value_;
+    if (const auto *parameter = utils::Downcast<const ParameterLookup>(element)) {
+      return parameters.MaybeAtTokenPosition(parameter->token_position_);
+    }
+    return nullptr;
+  };
+  std::vector<std::string> names;
+  auto add = [&](const storage::ExternalPropertyValue *value) {
+    if (value == nullptr || !value->IsString() || value->ValueString().empty()) return false;
+    names.emplace_back(value->ValueString());
+    return true;
+  };
+  if (const auto *list = utils::Downcast<const ListLiteral>(&expression)) {
+    if (!std::ranges::all_of(list->elements_, [&](const Expression *element) { return add(value_of(element)); })) {
+      return std::nullopt;
+    }
+    return names;
+  }
+  const auto *value = value_of(&expression);
+  if (value != nullptr && value->IsList()) {
+    if (!std::ranges::all_of(value->ValueList(), [&](const auto &item) { return add(&item); })) return std::nullopt;
+    return names;
+  }
+  if (!add(value)) return std::nullopt;
+  return names;
+}
+
+}  // namespace
+
+std::shared_ptr<const ConstantDynamicLabels> ResolveConstantDynamicLabels(const AstStorage &ast_storage,
+                                                                          const Parameters &parameters,
+                                                                          DbAccessor *dba) {
+  ConstantDynamicLabels resolved;
+  resolved.mapper = dba->GetStorageAccessor()->GetNameIdMapper();
+  resolved.finished_inserts = resolved.mapper->FinishedInserts();  // before the lookups below
+  for (const auto &tree : ast_storage.storage_) {
+    const auto *labels_test = utils::Downcast<const LabelsTest>(tree.get());
+    const auto *term = labels_test != nullptr ? labels_test->Term() : nullptr;
+    if (term == nullptr) continue;
+    term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) {
+      auto names = ConstantLabelNames(*leaf.expression, parameters);
+      if (!names) return;
+      auto &out = resolved.leaves.emplace_back(ConstantDynamicLabels::Leaf{.expression = leaf.expression, .names = {}});
+      for (auto &name : *names) {
+        auto label = dba->NameToLabelIfExists(name);
+        out.names.push_back({.name = std::move(name), .label = label});
+      }
+    });
+  }
+  if (resolved.leaves.empty()) return nullptr;
+  // A term split across several tests shares its leaves.
+  std::ranges::sort(resolved.leaves, std::less{}, &ConstantDynamicLabels::Leaf::expression);
+  const auto duplicates =
+      std::ranges::unique(resolved.leaves, std::equal_to{}, &ConstantDynamicLabels::Leaf::expression);
+  resolved.leaves.erase(duplicates.begin(), duplicates.end());
+  return std::make_shared<const ConstantDynamicLabels>(std::move(resolved));
 }
 
 }  // namespace memgraph::query

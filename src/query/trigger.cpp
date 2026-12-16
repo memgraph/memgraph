@@ -23,6 +23,7 @@
 #include "query/db_accessor.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query/interpret/awesome_memgraph_functions.hpp"
+#include "query/interpret/eval.hpp"
 #include "query/interpret/frame.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan_v2/frontend/egraph_converter.hpp"
@@ -270,6 +271,8 @@ void Trigger::Execute(DbAccessor *dba, dbms::DatabaseAccess db_acc, utils::Memor
   ctx.evaluation_context.properties = NamesToProperties(plan.ast_storage().properties_, dba);
   ctx.evaluation_context.labels = NamesToLabels(plan.ast_storage().labels_, dba);
   ctx.evaluation_context.edgetypes = NamesToEdgeTypes(plan.ast_storage().edge_types_, dba);
+  ctx.evaluation_context.constant_dynamic_labels =
+      ResolveConstantDynamicLabels(plan.ast_storage(), ctx.evaluation_context.parameters, dba);
   ctx.evaluation_context.resolved_user_functions = ResolveUserFunctions(plan.ast_storage().user_functions_);
   ctx.stopping_context = {
       .transaction_status = transaction_status,

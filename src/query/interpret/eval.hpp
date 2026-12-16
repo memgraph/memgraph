@@ -16,8 +16,10 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -48,9 +50,42 @@
 
 namespace memgraph::query {
 
+class AstStorage;
+
 inline constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
 inline constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
 inline constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// Each dynamic label leaf whose names are a literal, a parameter or a list literal of those, all valid STRINGs.
+/// A name no label had at resolution is kept as a name: a later clause may create it.
+struct ConstantDynamicLabels {
+  struct Name {
+    std::string name;
+    std::optional<storage::LabelId> label;
+  };
+
+  struct Leaf {
+    const Expression *expression;
+    std::vector<Name> names;
+  };
+
+  std::vector<Leaf> leaves;  // sorted by expression
+  // A missed name stays missing while the mapper starts no insert after the resolution read it.
+  const storage::NameIdMapper *mapper{nullptr};
+  uint64_t finished_inserts{0};
+
+  bool MissStillHolds() const { return mapper->NoInsertStartedSince(finished_inserts); }
+
+  const std::vector<Name> *Find(const Expression *expression) const {
+    auto it = std::ranges::lower_bound(leaves, expression, std::less{}, &Leaf::expression);
+    return it != leaves.end() && it->expression == expression ? &it->names : nullptr;
+  }
+};
+
+/// Resolves the plan's constant dynamic label leaves once per execution; null when it has none. Interns nothing.
+std::shared_ptr<const ConstantDynamicLabels> ResolveConstantDynamicLabels(const AstStorage &ast_storage,
+                                                                          const Parameters &parameters,
+                                                                          DbAccessor *dba);
 
 /// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
 /// cannot name a label raises at once. Reads and writes share it.
@@ -1377,6 +1412,16 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
   bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
     const bool all = leaf.RequiresEveryLabel();
+    if (const auto *names =
+            ctx_->constant_dynamic_labels ? ctx_->constant_dynamic_labels->Find(leaf.expression) : nullptr) {
+      // Checked once per execution; a miss is looked up again once some clause may have created the name.
+      for (const auto &[name, label] : *names) {
+        const auto id =
+            label || ctx_->constant_dynamic_labels->MissStillHolds() ? label : dba_->NameToLabelIfExists(name);
+        if ((id && HasLabel(vertex, *id)) != all) return !all;
+      }
+      return all;
+    }
     std::optional<bool> decided;  // set by the first name that settles the answer
     ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
       if (!name || name->empty()) throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
