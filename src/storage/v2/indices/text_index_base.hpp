@@ -30,12 +30,11 @@
 
 namespace memgraph::storage {
 
-/// The half of a text index that does not depend on what it indexes. `Data` is the per-index state
-/// (a tantivy context, the scope it covers and the properties it holds); `Spec` is the description
-/// of one index, constructible from a name, a scope and a property list in that order.
+/// The half of a text index that does not depend on what it indexes. `Data` is one index's state;
+/// `Spec` describes one index and is built positionally from a name, a scope and a property list.
 ///
-/// Templates rather than virtual calls because `GetIndicesMatchingProperties` below runs once per
-/// vertex or edge a transaction touches.
+/// Templates rather than virtual calls: `GetIndicesMatchingProperties` runs per record a
+/// transaction touches.
 template <typename Spec, typename Data>
 class TextIndexStore {
  public:
@@ -50,30 +49,25 @@ class TextIndexStore {
   TextIndexStore &operator=(TextIndexStore &&) = delete;
   ~TextIndexStore() = default;
 
-  /// Removes the index from the live container and returns the evicted entry. The caller MUST keep
-  /// the returned shared_ptr until commit time and only then flip its `deferred_drop` flag — doing
-  /// so earlier (or here) would destroy the on-disk tantivy directory if the DDL transaction later
-  /// aborts, because existing ActiveIndices snapshots still alias the same entry.
+  /// Evicts the index and returns it. The caller must hold the returned pointer until its DDL
+  /// transaction commits and flip `deferred_drop` only then: flipping earlier unlinks the on-disk
+  /// tantivy directory, which an abort would need back and which live snapshots still alias.
   [[nodiscard]] std::shared_ptr<Data> DropIndex(const std::string &index_name) {
     auto it = index_->find(index_name);
     if (it == index_->end()) {
       throw TextSearchException("Text index {} doesn't exist.", index_name);
     }
-    auto evicted = it->second;  // Keep alive until the caller's commit callback.
+    auto evicted = it->second;
 
     auto new_map = std::make_shared<IndexContainer>(*index_);
     new_map->erase(index_name);
     index_ = std::move(new_map);
 
-    // deferred_drop stays false here on purpose. The caller flips it only after the DDL transaction
-    // commits; if the transaction aborts, the flag stays false and the entry's destructor leaves
-    // the on-disk tantivy directory intact.
     return evicted;
   }
 
-  /// Re-installs an entry previously evicted by DropIndex. Used by abort rollback of DROP TEXT
-  /// INDEX when the evicted shared_ptr was captured in the abort closure. No-op if a re-created
-  /// entry with the same name already exists.
+  /// Re-installs an entry evicted by DropIndex, for the abort rollback of DROP TEXT INDEX, which
+  /// captured the evicted pointer in its closure.
   void RestoreIndex(std::string const &index_name, std::shared_ptr<Data> data) {
     if (!data) return;
     if (index_->contains(index_name)) return;
@@ -84,7 +78,7 @@ class TextIndexStore {
 
   bool IndexExists(const std::string &index_name) const { return index_->contains(index_name); }
 
-  /// ListIndices on the owning class (for snapshot creation, outside transaction context).
+  /// For snapshot creation, outside a transaction.
   std::vector<Spec> ListIndices() const {
     std::vector<Spec> ret;
     ret.reserve(index_->size());
@@ -94,13 +88,9 @@ class TextIndexStore {
     return ret;
   }
 
-  /// Empties the live container and returns the evicted entries. The caller owns the
-  /// flip-and-publish contract: match DropIndex and only flip `deferred_drop` on each returned
-  /// entry when it's safe to unlink the on-disk tantivy directory (i.e. from a commit callback, or
-  /// from IN_MEMORY_ANALYTICAL DropGraph where aborts can't happen), so a Clear() from a
-  /// transactional caller would not unlink anything before the transaction commits. Readers holding
-  /// older ActiveIndices snapshots continue to alias the same entries safely. Does NOT publish to
-  /// ActiveIndicesStore — the caller is responsible for that too.
+  /// Evicts every index and returns them, under DropIndex's contract: the caller flips
+  /// `deferred_drop` only where no abort can follow, such as a commit callback or an
+  /// IN_MEMORY_ANALYTICAL DropGraph. Publishing to ActiveIndicesStore is the caller's too.
   [[nodiscard]] std::vector<std::shared_ptr<Data>> Clear() {
     std::vector<std::shared_ptr<Data>> evicted;
     evicted.reserve(index_->size());
@@ -113,13 +103,10 @@ class TextIndexStore {
 
  protected:
   std::filesystem::path text_index_storage_dir_;
-  // Invariant: `index_` is only mutated under UNIQUE storage access (see the MG_ASSERTs in
-  // Storage::Accessor::CreateTextIndex / CreateTextEdgeIndex / DropTextIndex and in
-  // DropGraphClearIndices), and every mutation is copy-on-write so that snapshots already handed
-  // out keep the map they were built from. Reads from other contexts (regular READ/WRITE
-  // accessors, DatabaseInfoQuery) MUST go through the published snapshot in `ActiveIndicesStore`
-  // -- UNIQUE excludes READ/WRITE, which is what makes direct access to `index_` from commit-time
-  // hot paths race-free.
+  // `index_` is mutated only under UNIQUE storage access, and copy-on-write, so snapshots already
+  // handed out keep the map they were built from. UNIQUE excludes READ/WRITE, which is what makes
+  // direct access race-free at commit time; every other context must read the published snapshot
+  // in `ActiveIndicesStore`.
   std::shared_ptr<IndexContainer> index_;
 };
 
@@ -162,8 +149,8 @@ struct TextIndexSnapshot : Interface {
     } catch (const std::exception &e) {
       throw TextSearchException("Tantivy error: {}", e.what());
     }
-    // The CXX .data() method (https://cxx.rs/binding/string.html) may overestimate string length, causing JSON parsing
-    // errors downstream. We prevent this by resizing the converted string with the correctly-working .length() method.
+    // CXX's .data() may overestimate the length, and an overlong string breaks JSON parsing
+    // downstream; .length() is correct.
     std::string result_string(aggregation_result.data.data(), aggregation_result.data.length());
     return result_string;
   }
@@ -177,8 +164,7 @@ struct TextIndexSnapshot : Interface {
     return std::nullopt;
   }
 
-  /// Narrows indices already known to cover the record's scope down to those that also hold at
-  /// least one of `properties`. Runs per record a transaction touches.
+  /// Runs per record a transaction touches, so it must stay a compile-time call.
   static std::vector<Data *> GetIndicesMatchingProperties(std::span<Data *const> scope_indices,
                                                           std::span<const PropertyId> properties) {
     std::vector<Data *> result;
