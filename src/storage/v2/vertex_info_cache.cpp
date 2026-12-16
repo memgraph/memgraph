@@ -71,16 +71,18 @@ struct VertexInfoCache::Caches {
 };
 
 struct VertexInfoCache::Impl {
-  Caches old_;
-  Caches new_;
+  /// Keyed by the coordinate the entries in it were read at.
+  boost::unordered_flat_map<uint64_t, Caches> by_coordinate_;
 };
 
 /// Helpers to reduce typo errors
 template <typename Ret, typename Func, typename... Keys>
-auto FetchHelper(VertexInfoCache const &caches, Func &&getCache, View view, Keys &&...keys)
+auto FetchHelper(VertexInfoCache const &caches, Func &&getCache, BeforeCommand coordinate, Keys &&...keys)
     -> std::optional<std::conditional_t<std::is_trivially_copyable_v<Ret>, Ret, std::reference_wrapper<Ret const>>> {
   if (!caches.impl_) return std::nullopt;
-  auto const &cache = (view == View::OLD) ? getCache(caches.impl_->old_) : getCache(caches.impl_->new_);
+  auto const bucket = caches.impl_->by_coordinate_.find(coordinate.command);
+  if (bucket == caches.impl_->by_coordinate_.end()) return std::nullopt;
+  auto const &cache = getCache(bucket->second);
   // check empty first, cheaper than the relative cost of doing an actual hash + find
   if (cache.empty()) return std::nullopt;
 
@@ -98,9 +100,9 @@ auto FetchHelper(VertexInfoCache const &caches, Func &&getCache, View view, Keys
 }
 
 template <typename Value, typename Func, typename... Keys>
-void Store(Value &&value, VertexInfoCache &caches, Func &&getCache, View view, Keys &&...keys) {
+void Store(Value &&value, VertexInfoCache &caches, Func &&getCache, BeforeCommand coordinate, Keys &&...keys) {
   if (!caches.impl_) caches.impl_ = std::make_unique<VertexInfoCache::Impl>();
-  auto &cache = (view == View::OLD) ? getCache(caches.impl_->old_) : getCache(caches.impl_->new_);
+  auto &cache = getCache(caches.impl_->by_coordinate_[coordinate.command]);
   using key_type = typename std::remove_cvref_t<decltype(cache)>::key_type;
   cache.emplace(key_type{std::forward<Keys>(keys)...}, std::forward<Value>(value));
 }
@@ -110,155 +112,179 @@ VertexInfoCache::~VertexInfoCache() = default;
 VertexInfoCache::VertexInfoCache(VertexInfoCache &&) noexcept = default;
 VertexInfoCache &VertexInfoCache::operator=(VertexInfoCache &&) noexcept = default;
 
-auto VertexInfoCache::GetExists(View view, Vertex const *vertex) const -> std::optional<bool> {
-  return FetchHelper<bool>(*this, std::mem_fn(&Caches::existsCache_), view, vertex);
+auto VertexInfoCache::GetExists(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<bool> {
+  return FetchHelper<bool>(*this, std::mem_fn(&Caches::existsCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreExists(View view, Vertex const *vertex, bool res) {
-  Store(res, *this, std::mem_fn(&Caches::existsCache_), view, vertex);
+void VertexInfoCache::StoreExists(BeforeCommand coordinate, Vertex const *vertex, bool res) {
+  Store(res, *this, std::mem_fn(&Caches::existsCache_), coordinate, vertex);
 }
 
-auto VertexInfoCache::GetDeleted(View view, Vertex const *vertex) const -> std::optional<bool> {
-  return FetchHelper<bool>(*this, std::mem_fn(&Caches::deletedCache_), view, vertex);
+auto VertexInfoCache::GetDeleted(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<bool> {
+  return FetchHelper<bool>(*this, std::mem_fn(&Caches::deletedCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreDeleted(View view, Vertex const *vertex, bool res) {
-  Store(res, *this, std::mem_fn(&Caches::deletedCache_), view, vertex);
+void VertexInfoCache::StoreDeleted(BeforeCommand coordinate, Vertex const *vertex, bool res) {
+  Store(res, *this, std::mem_fn(&Caches::deletedCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::Invalidate(Vertex const *vertex) {
+/// Apply `fn` to every coordinate this command's writes can still change. A coordinate at or below
+/// the current command names a set of deltas no later write can join, so its entries stand.
+template <typename Fn>
+void VertexInfoCache::ForEachOpen(BeforeCommand open, Fn &&fn) {
   if (!impl_) return;
-  auto &fresh = impl_->new_;
-  fresh.existsCache_.erase(vertex);
-  fresh.deletedCache_.erase(vertex);
-  fresh.labelCache_.erase(vertex);
-  fresh.propertiesCache_.erase(vertex);
-  fresh.inDegreeCache_.erase(vertex);
-  fresh.outDegreeCache_.erase(vertex);
-
-  // aggressive cache invalidation, TODO: be smarter
-  fresh.hasLabelCache_.clear();
-  fresh.propertyValueCache_.clear();
-  fresh.inEdgesCache_.clear();
-  fresh.outEdgesCache_.clear();
+  for (auto &[coordinate, caches] : impl_->by_coordinate_) {
+    if (coordinate >= open.command) fn(caches);
+  }
 }
 
-auto VertexInfoCache::GetLabels(View view, Vertex const *vertex) const
+void VertexInfoCache::Invalidate(BeforeCommand open, Vertex const *vertex) {
+  ForEachOpen(open, [vertex](Caches &fresh) {
+    fresh.existsCache_.erase(vertex);
+    fresh.deletedCache_.erase(vertex);
+    fresh.labelCache_.erase(vertex);
+    fresh.propertiesCache_.erase(vertex);
+    fresh.inDegreeCache_.erase(vertex);
+    fresh.outDegreeCache_.erase(vertex);
+
+    // The compound keys cannot be searched by vertex alone, so they go wholesale.
+    fresh.hasLabelCache_.clear();
+    fresh.propertyValueCache_.clear();
+    fresh.inEdgesCache_.clear();
+    fresh.outEdgesCache_.clear();
+  });
+}
+
+auto VertexInfoCache::GetLabels(BeforeCommand coordinate, Vertex const *vertex) const
     -> std::optional<std::reference_wrapper<VertexKey const>> {
-  return FetchHelper<VertexKey>(*this, std::mem_fn(&VertexInfoCache::Caches::labelCache_), view, vertex);
+  return FetchHelper<VertexKey>(*this, std::mem_fn(&VertexInfoCache::Caches::labelCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreLabels(View view, Vertex const *vertex, std::span<LabelId const> res) {
-  Store(res, *this, std::mem_fn(&Caches::labelCache_), view, vertex);
+void VertexInfoCache::StoreLabels(BeforeCommand coordinate, Vertex const *vertex, std::span<LabelId const> res) {
+  Store(res, *this, std::mem_fn(&Caches::labelCache_), coordinate, vertex);
 }
 
-auto VertexInfoCache::GetHasLabel(View view, Vertex const *vertex, LabelId label) const -> std::optional<bool> {
-  return FetchHelper<bool>(*this, std::mem_fn(&Caches::hasLabelCache_), view, vertex, label);
+auto VertexInfoCache::GetHasLabel(BeforeCommand coordinate, Vertex const *vertex, LabelId label) const
+    -> std::optional<bool> {
+  return FetchHelper<bool>(*this, std::mem_fn(&Caches::hasLabelCache_), coordinate, vertex, label);
 }
 
-void VertexInfoCache::StoreHasLabel(View view, Vertex const *vertex, LabelId label, bool res) {
-  Store(res, *this, std::mem_fn(&Caches::hasLabelCache_), view, vertex, label);
+void VertexInfoCache::StoreHasLabel(BeforeCommand coordinate, Vertex const *vertex, LabelId label, bool res) {
+  Store(res, *this, std::mem_fn(&Caches::hasLabelCache_), coordinate, vertex, label);
 }
 
-void VertexInfoCache::Invalidate(Vertex const *vertex, LabelId label) {
-  if (!impl_) return;
-  auto &fresh = impl_->new_;
-  fresh.labelCache_.erase(vertex);
-  fresh.hasLabelCache_.erase(std::tuple{vertex, label});
+void VertexInfoCache::Invalidate(BeforeCommand open, Vertex const *vertex, LabelId label) {
+  ForEachOpen(open, [vertex, label](Caches &fresh) {
+    fresh.labelCache_.erase(vertex);
+    fresh.hasLabelCache_.erase(std::tuple{vertex, label});
+  });
 }
 
-auto VertexInfoCache::GetProperty(View view, Vertex const *vertex, PropertyId property) const
+auto VertexInfoCache::GetProperty(BeforeCommand coordinate, Vertex const *vertex, PropertyId property) const
     -> std::optional<std::reference_wrapper<PropertyValue const>> {
-  return FetchHelper<PropertyValue>(*this, std::mem_fn(&Caches::propertyValueCache_), view, vertex, property);
+  return FetchHelper<PropertyValue>(*this, std::mem_fn(&Caches::propertyValueCache_), coordinate, vertex, property);
 }
 
-void VertexInfoCache::StoreProperty(View view, Vertex const *vertex, PropertyId property, PropertyValue value) {
-  Store(std::move(value), *this, std::mem_fn(&Caches::propertyValueCache_), view, vertex, property);
+void VertexInfoCache::StoreProperty(BeforeCommand coordinate, Vertex const *vertex, PropertyId property,
+                                    PropertyValue value) {
+  Store(std::move(value), *this, std::mem_fn(&Caches::propertyValueCache_), coordinate, vertex, property);
 }
 
-auto VertexInfoCache::GetProperties(View view, Vertex const *vertex) const
+auto VertexInfoCache::GetProperties(BeforeCommand coordinate, Vertex const *vertex) const
     -> std::optional<std::reference_wrapper<std::map<PropertyId, PropertyValue> const>> {
-  return FetchHelper<std::map<PropertyId, PropertyValue>>(*this, std::mem_fn(&Caches::propertiesCache_), view, vertex);
+  return FetchHelper<std::map<PropertyId, PropertyValue>>(
+      *this, std::mem_fn(&Caches::propertiesCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreProperties(View view, Vertex const *vertex, std::map<PropertyId, PropertyValue> properties) {
-  Store(std::move(properties), *this, std::mem_fn(&Caches::propertiesCache_), view, vertex);
+void VertexInfoCache::StoreProperties(BeforeCommand coordinate, Vertex const *vertex,
+                                      std::map<PropertyId, PropertyValue> properties) {
+  Store(std::move(properties), *this, std::mem_fn(&Caches::propertiesCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::Invalidate(Vertex const *vertex, PropertyId property_key) {
-  if (!impl_) return;
-  auto &fresh = impl_->new_;
-  fresh.propertiesCache_.erase(vertex);
-  fresh.propertyValueCache_.erase(std::tuple{vertex, property_key});
+void VertexInfoCache::Invalidate(BeforeCommand open, Vertex const *vertex, PropertyId property_key) {
+  ForEachOpen(open, [vertex, property_key](Caches &fresh) {
+    fresh.propertiesCache_.erase(vertex);
+    fresh.propertyValueCache_.erase(std::tuple{vertex, property_key});
+  });
 }
 
-auto VertexInfoCache::GetInEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+auto VertexInfoCache::GetInEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                                  const std::vector<EdgeTypeId> &edge_types) const
     -> std::optional<std::reference_wrapper<EdgeStore const>> {
-  return FetchHelper<EdgeStore>(*this, std::mem_fn(&Caches::inEdgesCache_), view, src_vertex, dst_vertex, edge_types);
+  return FetchHelper<EdgeStore>(
+      *this, std::mem_fn(&Caches::inEdgesCache_), coordinate, src_vertex, dst_vertex, edge_types);
 }
 
-void VertexInfoCache::StoreInEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+void VertexInfoCache::StoreInEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                                    std::vector<EdgeTypeId> edge_types, EdgeStore in_edges) {
   Store(std::move(in_edges),
         *this,
         std::mem_fn(&Caches::inEdgesCache_),
-        view,
+        coordinate,
         src_vertex,
         dst_vertex,
         std::move(edge_types));
 }
 
-auto VertexInfoCache::GetOutEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+auto VertexInfoCache::GetOutEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                                   const std::vector<EdgeTypeId> &edge_types) const
     -> std::optional<std::reference_wrapper<const EdgeStore>> {
-  return FetchHelper<EdgeStore>(*this, std::mem_fn(&Caches::outEdgesCache_), view, src_vertex, dst_vertex, edge_types);
+  return FetchHelper<EdgeStore>(
+      *this, std::mem_fn(&Caches::outEdgesCache_), coordinate, src_vertex, dst_vertex, edge_types);
 }
 
-void VertexInfoCache::StoreOutEdges(View view, Vertex const *src_vertex, Vertex const *dst_vertex,
+void VertexInfoCache::StoreOutEdges(BeforeCommand coordinate, Vertex const *src_vertex, Vertex const *dst_vertex,
                                     std::vector<EdgeTypeId> edge_types, EdgeStore out_edges) {
   Store(std::move(out_edges),
         *this,
         std::mem_fn(&Caches::outEdgesCache_),
-        view,
+        coordinate,
         src_vertex,
         dst_vertex,
         std::move(edge_types));
 }
 
-auto VertexInfoCache::GetInDegree(View view, Vertex const *vertex) const -> std::optional<std::size_t> {
-  return FetchHelper<std::size_t>(*this, std::mem_fn(&Caches::inDegreeCache_), view, vertex);
+auto VertexInfoCache::GetInDegree(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<std::size_t> {
+  return FetchHelper<std::size_t>(*this, std::mem_fn(&Caches::inDegreeCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreInDegree(View view, Vertex const *vertex, std::size_t in_degree) {
-  Store(in_degree, *this, std::mem_fn(&Caches::inDegreeCache_), view, vertex);
+void VertexInfoCache::StoreInDegree(BeforeCommand coordinate, Vertex const *vertex, std::size_t in_degree) {
+  Store(in_degree, *this, std::mem_fn(&Caches::inDegreeCache_), coordinate, vertex);
 }
 
-auto VertexInfoCache::GetOutDegree(View view, Vertex const *vertex) const -> std::optional<std::size_t> {
-  return FetchHelper<std::size_t>(*this, std::mem_fn(&Caches::outDegreeCache_), view, vertex);
+auto VertexInfoCache::GetOutDegree(BeforeCommand coordinate, Vertex const *vertex) const -> std::optional<std::size_t> {
+  return FetchHelper<std::size_t>(*this, std::mem_fn(&Caches::outDegreeCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::StoreOutDegree(View view, Vertex const *vertex, std::size_t out_degree) {
-  Store(out_degree, *this, std::mem_fn(&Caches::outDegreeCache_), view, vertex);
+void VertexInfoCache::StoreOutDegree(BeforeCommand coordinate, Vertex const *vertex, std::size_t out_degree) {
+  Store(out_degree, *this, std::mem_fn(&Caches::outDegreeCache_), coordinate, vertex);
 }
 
-void VertexInfoCache::Invalidate(Vertex const *vertex, EdgeTypeId /*unused*/, EdgeDirection direction) {
+void VertexInfoCache::Invalidate(BeforeCommand open, Vertex const *vertex, EdgeTypeId /*unused*/,
+                                 EdgeDirection direction) {
+  // The edge type could narrow this further, since only entries asking for a list containing it can
+  // have changed.
+  ForEachOpen(open, [vertex, direction](Caches &fresh) {
+    if (direction == EdgeDirection::IN) {
+      fresh.inDegreeCache_.erase(vertex);
+      fresh.inEdgesCache_.clear();
+    } else {
+      fresh.outDegreeCache_.erase(vertex);
+      fresh.outEdgesCache_.clear();
+    }
+  });
+}
+
+void VertexInfoCache::RetireBelow(uint64_t command) {
   if (!impl_) return;
-  auto &fresh = impl_->new_;
-  // EdgeTypeId is currently unused but could be used to be more precise in future
-  if (direction == EdgeDirection::IN) {
-    fresh.inDegreeCache_.erase(vertex);
-    fresh.inEdgesCache_.clear();  // TODO: be more precise
-  } else {
-    fresh.outDegreeCache_.erase(vertex);
-    fresh.outEdgesCache_.clear();  // TODO: be more precise
+  for (auto it = impl_->by_coordinate_.begin(); it != impl_->by_coordinate_.end();) {
+    it = (it->first < command) ? impl_->by_coordinate_.erase(it) : std::next(it);
   }
 }
 
 void VertexInfoCache::Clear() {
   if (!impl_) return;
-  impl_->old_.Clear();
-  impl_->new_.Clear();
+  impl_->by_coordinate_.clear();
 }
 
 void VertexInfoCache::Caches::Clear() {

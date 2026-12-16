@@ -141,17 +141,18 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
   if (delta && transaction->isolation_level != IsolationLevel::READ_UNCOMMITTED) {
     // IsolationLevel::READ_COMMITTED would be tricky to propagate invalidation to
     // so for now only cache for IsolationLevel::SNAPSHOT_ISOLATION
+    auto const coordinate = CoordinateOf(transaction, view);
     auto const useCache = use_cache && transaction->UseCache();
     if (useCache) {
       auto const &cache = transaction->manyDeltasCache;
-      if (auto resError = HasError(view, cache, &vertex, false); resError) return false;
-      auto resLabel = cache.GetHasLabel(view, &vertex, label);
+      if (auto resError = HasError(coordinate, cache, &vertex, false); resError) return false;
+      auto resLabel = cache.GetHasLabel(coordinate, &vertex, label);
       if (resLabel && *resLabel) {
         bool all_matched = true;
         bool all_exist = true;
 
         for (auto &&[pos, property_path, value] : helper.WithPropertyId(values)) {
-          auto resProp = cache.GetProperty(view, &vertex, property_path.get()[0]);
+          auto resProp = cache.GetProperty(coordinate, &vertex, property_path.get()[0]);
           if (resProp) {
             // Only test if so far everything has already matched
             if (all_matched) {
@@ -188,9 +189,9 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
 
     if (useCache && n_processed >= FLAGS_delta_chain_cache_threshold) {
       auto &cache = transaction->manyDeltasCache;
-      cache.StoreExists(view, &vertex, exists);
-      cache.StoreDeleted(view, &vertex, deleted);
-      cache.StoreHasLabel(view, &vertex, label, has_label);
+      cache.StoreExists(coordinate, &vertex, exists);
+      cache.StoreDeleted(coordinate, &vertex, deleted);
+      cache.StoreHasLabel(coordinate, &vertex, label, has_label);
 
       // Caching does not work with nested property indices, because at
       // this point we've discarded the map except for the bottom-most
@@ -198,7 +199,7 @@ bool CurrentVersionHasLabelProperties(const Vertex &vertex, LabelId label, Prope
       // `a.b.c`.
       for (auto &&[pos, property_path, value] : helper.WithPropertyId(values)) {
         if (property_path.get().size() == 1 && current_values_equal_to_value[pos]) {
-          cache.StoreProperty(view, &vertex, property_path.get()[0], value.get());
+          cache.StoreProperty(coordinate, &vertex, property_path.get()[0], value.get());
         }
       }
     }
