@@ -215,5 +215,22 @@ def test_log_message(multi_db):
     assert (success) is True
 
 
+@pytest.mark.parametrize("multi_db", [False, True], indirect=True)
+def test_a_writing_procedure_does_not_reach_an_earlier_projection(multi_db):
+    # A clause reads the graph as the clauses before it left it, and a procedure handed a writable
+    # graph is such a clause. Both symbols range over both records, so without a barrier the second
+    # row's projection would read a property the first row's call has already changed.
+    cursor = multi_db.cursor()
+    execute_and_fetch_all(cursor, "MATCH (n) DETACH DELETE n")
+    execute_and_fetch_all(cursor, "CREATE (:P {b: 1}), (:P {b: 2})")
+    seen = execute_and_fetch_all(
+        cursor,
+        "MATCH (p:P) MATCH (q:P) WITH p, q, q.b AS seen "
+        "CALL write.set_property(q, 'b', 99) "
+        "RETURN seen ORDER BY seen",
+    )
+    assert sorted(row[0] for row in seen) == [1, 1, 2, 2]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))
