@@ -1853,6 +1853,37 @@ TEST_F(TestPlanner, EdgeRangeFilterWIndex5) {
             ExpectProduce());
 }
 
+// Two indexes can answer one query, and the one holding fewer entries need not be the one the scan
+// reads fewer of. A bound admitting a single entry of a large index beats one admitting half of a
+// small index, so the choice follows what the bounds admit rather than what the index holds.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeast) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  dba.SetIndexCount(label, 100000);
+  // The selective index is the larger of the two, and this query's bound admits one of its entries.
+  dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+  // The broad index is half the size, and its bound admits half of what it holds.
+  dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(
+      planner.plan(),
+      symbol_table,
+      ExpectScanAllByLabelProperties(
+          label, std::vector{ms::PropertyPath{selective.second}}, std::vector{ExpressionRange::Equal(LITERAL(5))}),
+      ExpectFilter(),
+      ExpectProduce());
+}
+
 TEST_F(TestPlanner, MatchFilterPropIsNotNull) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");

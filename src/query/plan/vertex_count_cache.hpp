@@ -207,6 +207,8 @@ class VertexCountCache {
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return db_->GetStorageAccessor(); }
 
+  auto GetNameIdMapper() const -> storage::NameIdMapper * { return db_->GetNameIdMapper(); }
+
  private:
   using LabelPropertyKey = std::pair<storage::LabelId, storage::PropertyId>;
   using LabelPropertiesKey = std::pair<storage::LabelId, std::vector<storage::PropertyPath>>;

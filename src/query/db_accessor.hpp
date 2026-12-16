@@ -1169,6 +1169,8 @@ class DbAccessor final {
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return accessor_; }
 
+  auto GetNameIdMapper() const -> storage::NameIdMapper * { return accessor_->GetNameIdMapper(); }
+
 #ifdef MG_ENTERPRISE
   // TTL operations - pushed into accessor
   void StartTtl() { accessor_->StartTtl(); }

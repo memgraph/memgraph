@@ -1053,10 +1053,15 @@ class FakeDbAccessor {
     }
   }
 
+  /// How many entries the bounds admit, which a test sets separately from how many the index holds. Falls back to
+  /// the whole index where a test has not said, so an index of a given size still answers its size.
   int64_t VerticesCount(memgraph::storage::LabelId label, std::span<memgraph::storage::PropertyPath const> properties,
                         std::span<memgraph::storage::PropertyValueRange const> bounds) const {
-    // Stub implementation - returns 0
-    return 0;
+    auto it = std::ranges::find_if(label_properties_admitted_, [&](auto const &each) {
+      return std::get<0>(each) == label && std::ranges::equal(std::get<1>(each), properties);
+    });
+    if (it != label_properties_admitted_.end()) return std::get<2>(*it);
+    return VerticesCount(label, properties);
   }
 
   bool PointIndexExists(memgraph::storage::LabelId label, memgraph::storage::PropertyId property) const {
@@ -1217,6 +1222,19 @@ class FakeDbAccessor {
     }
   }
 
+  /// How many entries a query's bounds admit on this index, as against how many it holds.
+  void SetAdmittedCount(memgraph::storage::LabelId label, std::span<memgraph::storage::PropertyPath const> properties,
+                        int64_t count) {
+    auto it = std::ranges::find_if(label_properties_admitted_, [&](auto const &each) {
+      return std::get<0>(each) == label && std::ranges::equal(std::get<1>(each), properties);
+    });
+    if (it != label_properties_admitted_.end()) {
+      std::get<2>(*it) = count;
+    } else {
+      label_properties_admitted_.emplace_back(label, std::vector(properties.begin(), properties.end()), count);
+    }
+  }
+
   void SetIndexCount(memgraph::storage::EdgeTypeId edge_type, int64_t count) { edge_type_index_[edge_type] = count; }
 
   void SetIndexCount(memgraph::storage::EdgeTypeId edge_type, memgraph::storage::PropertyId property, int64_t count) {
@@ -1288,6 +1306,9 @@ class FakeDbAccessor {
     return 1;
   }
 
+  /// A real mapper, so the planner can resolve a filter's value without a storage accessor.
+  auto GetNameIdMapper() const -> memgraph::storage::NameIdMapper * { return &name_id_mapper_; }
+
   auto GetStorageAccessor() const -> storage::Storage::Accessor * {
     // Stub implementation - returns nullptr
     // This will cause a crash if GetNameIdMapper() is called on the result
@@ -1300,10 +1321,13 @@ class FakeDbAccessor {
   std::unordered_map<std::string, memgraph::storage::EdgeTypeId> edge_types_;
   std::unordered_map<std::string, memgraph::storage::PropertyId> properties_;
 
+  mutable memgraph::storage::NameIdMapper name_id_mapper_;
   std::unordered_map<memgraph::storage::LabelId, int64_t> label_index_;
   std::vector<std::tuple<memgraph::storage::LabelId, std::vector<memgraph::storage::PropertyPath>, int64_t,
                          memgraph::storage::IndexOrder>>
       label_properties_index_;
+  std::vector<std::tuple<memgraph::storage::LabelId, std::vector<memgraph::storage::PropertyPath>, int64_t>>
+      label_properties_admitted_;
   std::unordered_map<memgraph::storage::EdgeTypeId, int64_t> edge_type_index_;
   std::vector<std::tuple<memgraph::storage::EdgeTypeId, memgraph::storage::PropertyId, int64_t>>
       edge_type_property_index_;
