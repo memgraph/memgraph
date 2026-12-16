@@ -397,6 +397,7 @@ struct Delta {
 // reader dereferences it as a plain Null; abort alone distinguishes it, to restore the explicit null instead of
 // erasing the key. Static storage: never slab-allocated, so GC and slab release must not (and do not) free or destroy
 // it (delta_container.hpp registers only vector-index before-images for destruction, and this one is Null).
+// Identity is its meaning: never write to it or move from it.
 inline pmr::PropertyValue kExplicitNullBeforeImage{};
 
 inline bool IsExplicitNullBeforeImage(pmr::PropertyValue const *value) { return value == &kExplicitNullBeforeImage; }

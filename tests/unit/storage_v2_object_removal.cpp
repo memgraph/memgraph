@@ -193,6 +193,24 @@ TEST(BatchedList, SwapExchangesContents) {
   EXPECT_EQ(empty.size(), 1U);
 }
 
+TEST(BatchedList, EraseIfKeepsOrderAcrossBatchesAndDropsEmptyTrailingBatches) {
+  using List = memgraph::storage::BatchedList<Gid>;
+  List list;
+  for (uint64_t i = 0; i != List::kBatchCapacity * 2 + 1; ++i) list.push_back(Gid::FromUint(i));
+  ASSERT_EQ(list.batch_count(), 3U);
+
+  auto const removed = list.erase_if([](Gid gid) { return gid.AsUint() % 2 == 0; });
+
+  EXPECT_EQ(removed, List::kBatchCapacity + 1);
+  EXPECT_EQ(list.size(), List::kBatchCapacity);
+  EXPECT_EQ(list.batch_count(), 1U);
+  EXPECT_TRUE(std::ranges::all_of(list.elements(), [](Gid gid) { return gid.AsUint() % 2 == 1; }));
+  EXPECT_EQ(list.erase_if([](Gid) { return false; }), 0U);
+  EXPECT_EQ(list.erase_if([](Gid) { return true; }), List::kBatchCapacity);
+  EXPECT_TRUE(list.empty());
+  EXPECT_EQ(list.batch_count(), 0U);
+}
+
 TEST(BatchedList, ClearEmptiesTheList) {
   memgraph::storage::BatchedList<Gid> list;
   list.push_back(Gid::FromUint(1));
