@@ -617,6 +617,18 @@ TYPED_TEST(TestPlanner, MatchWithSumWhereReturn) {
   CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), aggr, ExpectProduce(), ExpectFilter(), ExpectProduce());
 }
 
+TYPED_TEST(TestPlanner, AggregationWithCompoundConstantHasNoGroupBy) {
+  // Test MATCH (n) RETURN SUM(n.prop) + (1 + 1) AS result
+  // The constant is not a grouping key, so an empty input still produces a row.
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop), false);
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(ADD(sum, ADD(LITERAL(1), LITERAL(1))), AS("result"))));
+  auto aggr = ExpectAggregate({sum}, {});
+  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), aggr, ExpectProduce());
+}
+
 TYPED_TEST(TestPlanner, MatchReturnSum) {
   // Test MATCH (n) RETURN SUM(n.prop1) AS sum, n.prop2 AS group
   FakeDbAccessor dba;

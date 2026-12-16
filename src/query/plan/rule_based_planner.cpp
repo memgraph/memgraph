@@ -34,10 +34,6 @@ namespace memgraph::query::plan {
 
 namespace {
 
-bool IsConstantLiteral(const Expression *expression) {
-  return utils::Downcast<const PrimitiveLiteral>(expression) || utils::Downcast<const ParameterLookup>(expression);
-}
-
 /// Like UsedSymbolsCollector, but walks a subquery body and a comprehension's filter and result in full. Feeds the
 /// symbols-read-above lists of operators that replay rows below a branch (Accumulate, OrderBy).
 /// A superset of @c SubqueryExpression::external_symbols_ on purpose: a missing symbol loses a value, an extra one
@@ -188,9 +184,9 @@ class SubqueryResultSymbolCollector : public HierarchicalTreeVisitor {
 };
 
 /// Whether @p expression holds the same value for every row of a group, so it is not a grouping key of its own.
-/// Wider than @c IsConstantLiteral, which only knows a bare literal or parameter: `1 + 1`, `[]` and `size([1, 2])`
-/// are equally row-independent. A subquery or comprehension never is: its branch is planned below the Aggregate,
-/// so only a grouping key carries its value past it - on an empty input nothing else ever sets it.
+/// Covers more than a bare literal or parameter: `1 + 1`, `[]` and `size([1, 2])` are equally row-independent.
+/// A subquery or comprehension never is: its branch is planned below the Aggregate, so only a grouping key
+/// carries its value past it - on an empty input nothing else ever sets it.
 bool IsGroupConstant(Expression *expression, const SymbolTable &symbol_table) {
   SubqueryReadSymbolsCollector collector{symbol_table};
   expression->Accept(collector);
@@ -606,10 +602,10 @@ class ReturnBodyContext : public HierarchicalTreeVisitor {
     bool const has_aggr = aggr1 || aggr2;                                                    \
     if (has_aggr && !(aggr1 && aggr2)) {                                                     \
       /* Group by the expression which does not contain aggregation. */                      \
-      if (aggr1 && !IsConstantLiteral(op.expression2_)) {                                    \
+      if (aggr1 && !IsGroupConstant(op.expression2_, symbol_table_)) {                       \
         group_by_.emplace_back(op.expression2_);                                             \
       }                                                                                      \
-      if (aggr2 && !IsConstantLiteral(op.expression1_)) {                                    \
+      if (aggr2 && !IsGroupConstant(op.expression1_, symbol_table_)) {                       \
         group_by_.emplace_back(op.expression1_);                                             \
       }                                                                                      \
     }                                                                                        \
