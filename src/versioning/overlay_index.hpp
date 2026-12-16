@@ -76,8 +76,9 @@ class OverlayIndex : private GidTable<BaseVertexOverlay> {
   }
 
   // Returns the overlay for `gid` (below the floor), creating one if none exists. Only a creating call runs
-  // `read_labels` (the labels at the fork point: `base_vertex` is main's live vertex), before taking the span and
-  // before publishing; later calls ignore both. Racing creators each build one; the first published stands.
+  // `read_labels`, which must return the labels at the fork point (`base_vertex` is main's live vertex), before taking
+  // the span and before publishing; later calls ignore both. Racing creators each build one; the first published
+  // stands.
   // @throw utils::OutOfMemoryException, std::bad_alloc
   template <typename ReadLabels>
     requires std::convertible_to<std::invoke_result_t<ReadLabels>, std::span<const storage::LabelId>>

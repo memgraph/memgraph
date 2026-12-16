@@ -41,7 +41,8 @@ class GidTable {
   static_assert(kDenseCap < kSpanGids);
 
   // `gid_floor`: every gid published is below it. The span array is allocated and zeroed eagerly, ceil(floor / 4096)
-  // entries of 8 B per table (about 19 MB at a floor of 1e10), and each branch holds a vertex and an edge table.
+  // entries of 8 B per table (2 MB per billion gids, a tiny fraction of what main holds for them), and each branch
+  // holds a vertex and an edge table.
   explicit GidTable(uint64_t gid_floor) : floor_(gid_floor), span_count_((gid_floor + kSpanGids - 1) >> kSpanLog2) {
     if (span_count_ == 0) return;
     spans_ = static_cast<std::atomic<uintptr_t> *>(memory::DbAllocateBytes(span_count_ * sizeof(std::atomic<uintptr_t>),

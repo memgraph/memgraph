@@ -57,9 +57,8 @@ class BranchChangeFilters {
 
   void RecordPropertyChange(storage::Gid gid) { property_.Insert(gid); }
 
-  // Gate (id mod 256, no gid): the label was added to or removed from some base vertex. A clear bit lets label scans
-  // and HasLabel skip the per-gid work. A removal needs no gate of its own: an overlay carries the base's full label
-  // set.
+  // Gate (id mod 256, no gid): the label was added to or removed from some base vertex; both must record it. A clear
+  // bit lets label scans and HasLabel skip the per-gid work.
   void RecordLabelTouched(storage::LabelId label) noexcept {
     label_touched_gate_[GateWord(label.AsUint())].fetch_or(GateBit(label.AsUint()), std::memory_order_release);
   }
