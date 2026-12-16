@@ -36,10 +36,6 @@ namespace memgraph::storage {
 ///
 /// Templates rather than virtual calls because `GetIndicesMatchingProperties` below runs once per
 /// vertex or edge a transaction touches.
-
-/// The live container of named indices, owned by the index and only mutated under UNIQUE storage
-/// access. Mutations are copy-on-write so that snapshots already handed out keep the map they were
-/// built from.
 template <typename Spec, typename Data>
 class TextIndexStore {
  public:
@@ -119,10 +115,11 @@ class TextIndexStore {
   std::filesystem::path text_index_storage_dir_;
   // Invariant: `index_` is only mutated under UNIQUE storage access (see the MG_ASSERTs in
   // Storage::Accessor::CreateTextIndex / CreateTextEdgeIndex / DropTextIndex and in
-  // DropGraphClearIndices). Reads from other contexts (regular READ/WRITE accessors,
-  // DatabaseInfoQuery) MUST go through the published snapshot in `ActiveIndicesStore` -- UNIQUE
-  // excludes READ/WRITE, which is what makes direct access to `index_` from commit-time hot paths
-  // race-free.
+  // DropGraphClearIndices), and every mutation is copy-on-write so that snapshots already handed
+  // out keep the map they were built from. Reads from other contexts (regular READ/WRITE
+  // accessors, DatabaseInfoQuery) MUST go through the published snapshot in `ActiveIndicesStore`
+  // -- UNIQUE excludes READ/WRITE, which is what makes direct access to `index_` from commit-time
+  // hot paths race-free.
   std::shared_ptr<IndexContainer> index_;
 };
 
