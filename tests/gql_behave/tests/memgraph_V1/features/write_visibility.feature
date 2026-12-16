@@ -621,3 +621,61 @@ Feature: Write visibility
       | 0 |
       | 0 |
       | 0 |
+
+  Scenario: A write clause's own read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      CREATE (:Rec {v: q.b})
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (r:Rec) WHERE r.v = 99
+      RETURN count(r) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  Scenario: An assignment's read does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {b: 1}), (:P {b: 2})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      SET p.seen = q.b
+      SET q.b = 99
+      WITH count(*) AS ignored
+      MATCH (n:P) WHERE n.seen = 99
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
+
+  # The label a SET applies can be named by an expression, which reads a record as a value does.
+  Scenario: A label named by an expression does not see a later clause's write
+    Given an empty graph
+    And having executed:
+      """
+      CREATE (:P {kind: 'One'}), (:P {kind: 'Two'})
+      """
+    When executing query:
+      """
+      MATCH (p:P) MATCH (q:P)
+      SET p:$(q.kind)
+      SET q.kind = 'Zzz'
+      WITH count(*) AS ignored
+      MATCH (n:Zzz)
+      RETURN count(n) AS leaked
+      """
+    Then the result should be:
+      | leaked |
+      | 0      |
