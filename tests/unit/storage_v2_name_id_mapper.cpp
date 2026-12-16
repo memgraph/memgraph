@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 
 namespace {
@@ -171,4 +172,14 @@ TEST(NameIdMapper, LookupsReadTheirSlot) {
   mapper.SlotOf("x").store(&planted);
   ASSERT_EQ(mapper.NameToId("x"), 99);
   ASSERT_EQ(mapper.NameToIdIfExists("x"), 99);
+}
+
+TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
+  memgraph::storage::InMemoryStorage storage;
+  EXPECT_FALSE(storage.NameToLabelIfExists("Missing").has_value());
+  const auto seen = storage.NameToLabel("Seen");
+  EXPECT_EQ(storage.NameToLabelIfExists("Seen"), seen);
+  EXPECT_FALSE(storage.NameToLabelIfExists("MissingAfterSeen").has_value());
+  // The miss took no id: the next name gets the one after "Seen".
+  EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
