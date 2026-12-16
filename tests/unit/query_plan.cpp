@@ -1884,6 +1884,40 @@ TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeast) {
       ExpectProduce());
 }
 
+// The same choice where the labels are disjoined. Each label is served by its own scan, and each picks the
+// index its bounds read least of rather than the one holding fewest entries.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeastUnderDisjoinedLabels) {
+  FakeDbAccessor dba;
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  std::vector<memgraph::storage::LabelId> labels;
+  for (auto const *name : {"Label1", "Label2"}) {
+    auto label = dba.Label(name);
+    labels.push_back(label);
+    dba.SetIndexCount(label, 100000);
+    // As in the single-label case: the selective index is the larger of the two, and holding fewer entries
+    // is what the broad one has going for it.
+    dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+    dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+  }
+
+  auto *node = NODE_WITH_TERM("n", LABEL_TERM_OR(LABEL_TERM_LEAF("Label1"), LABEL_TERM_LEAF("Label2")));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::UnorderedElementsAre(std::pair{labels[0], std::vector{ms::PropertyPath{selective.second}}},
+                                              std::pair{labels[1], std::vector{ms::PropertyPath{selective.second}}}));
+}
+
 TEST_F(TestPlanner, MatchFilterPropIsNotNull) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");

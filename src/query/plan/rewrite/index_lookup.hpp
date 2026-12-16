@@ -1412,19 +1412,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return to_score(found.filters) < to_score(candidate_filters);
     };
 
-    // Every candidate is ranked by what its bounds admit, or every candidate by what its index holds. Mixing
-    // the two compares unlike numbers, and the candidate that cannot be estimated always loses.
-    std::vector<int64_t> admitted;
-    admitted.reserve(candidate_label_properties_indices.size());
-    for (const auto &[key, candidate] : candidate_label_properties_indices) {
-      auto const estimate =
-          RowsAdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
-      if (!estimate) {
-        admitted.clear();
-        break;
-      }
-      admitted.push_back(*estimate);
-    }
+    auto const admitted = RowsAdmittedByEach(candidate_label_properties_indices | rv::values);
 
     std::size_t candidate_index = 0;
     for (const auto &[key, candidate] : candidate_label_properties_indices) {
@@ -1497,6 +1485,20 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return found;
   }
 
+  /// What each candidate's bounds admit, in the order given, or nothing at all. Ranking is all or nothing:
+  /// every candidate by what its bounds admit, or every candidate by what its index holds. Mixing the two
+  /// compares unlike numbers, and the candidate that cannot be estimated loses every time.
+  auto RowsAdmittedByEach(std::ranges::range auto &&candidates) -> std::vector<int64_t> {
+    std::vector<int64_t> admitted;
+    for (auto const &candidate : candidates) {
+      auto const estimate =
+          RowsAdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
+      if (!estimate) return {};
+      admitted.push_back(*estimate);
+    }
+    return admitted;
+  }
+
   /// How many entries this candidate's own filters admit, which is what its scan would read. How many the index
   /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
   /// small index. Absent when the bounds are not known until the query runs, and for an `IN`, whose scan reads
@@ -1554,11 +1556,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         std::optional<LabelPropertiesIndexCandidate> best_label_property_index;
         bool best_has_hint = false;
         auto indices = indices_with_label(label);
+        auto const admitted = RowsAdmittedByEach(indices);
+        std::size_t at = 0;
 
         // Try to find the best LabelPropertyIndex
         for (const auto &label_prop : indices) {
           auto storage_properties = label_prop.info_.properties_;
-          auto vertex_count = db_->VerticesCount(label_id, storage_properties);
+          auto vertex_count = admitted.empty() ? db_->VerticesCount(label_id, storage_properties) : admitted[at++];
           bool has_hint = index_hints_.HasLabelPropertiesIndex(db_, label_id, storage_properties);
           if (vertex_count < best_vertex_count || (has_hint && !best_has_hint)) {
             if (!best_has_hint && has_hint) {
