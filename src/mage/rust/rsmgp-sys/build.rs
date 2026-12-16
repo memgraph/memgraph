@@ -3,8 +3,8 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    // Bind against memgraph's own C API header rather than a vendored copy, so
-    // the bindings cannot drift from the API the modules are loaded into.
+    // Bind against memgraph's own C API header so the bindings cannot drift
+    // from the API the modules are loaded into.
     // src/mage/rust/rsmgp-sys -> repository root.
     let mg_procedure_path = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../../../../include/mg_procedure.h")
