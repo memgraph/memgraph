@@ -80,6 +80,31 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
   return sum;
 }
 
+/// The range a property filter stands for. An `IN` carries its list separately, since the scan reads one element
+/// per input row rather than the list.
+inline auto FilterToExpressionRange(FilterInfo const &filter, ListLiteral *membership_list = nullptr)
+    -> ExpressionRange {
+  DMG_ASSERT(filter.property_filter);
+  switch (filter.property_filter->type_) {
+    case PropertyFilter::Type::EQUAL:
+      return ExpressionRange::Equal(filter.property_filter->value_);
+    case PropertyFilter::Type::IN:
+      return ExpressionRange::In(filter.property_filter->value_, membership_list);
+    case PropertyFilter::Type::REGEX_MATCH:
+      return ExpressionRange::RegexMatch(filter.property_filter->value_);
+    case PropertyFilter::Type::STARTS_WITH:
+      return ExpressionRange::StartsWith(filter.property_filter->value_);
+    case PropertyFilter::Type::CONTAINS:
+      return ExpressionRange::Contains(filter.property_filter->value_);
+    case PropertyFilter::Type::ENDS_WITH:
+      return ExpressionRange::EndsWith(filter.property_filter->value_);
+    case PropertyFilter::Type::RANGE:
+      return ExpressionRange::Range(filter.property_filter->lower_bound_, filter.property_filter->upper_bound_);
+    case PropertyFilter::Type::IS_NOT_NULL:
+      return ExpressionRange::IsNotNull();
+  }
+}
+
 /// Holds a given query's index hints after sorting them by type
 struct IndexHints {
   IndexHints() = default;
@@ -1331,8 +1356,24 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return to_score(found.filters) < to_score(candidate_filters);
     };
 
+    // Every candidate is ranked by what its bounds admit, or every candidate by what its index holds. Mixing
+    // the two compares unlike numbers, and the candidate that cannot be estimated always loses.
+    std::vector<int64_t> admitted;
+    admitted.reserve(candidate_label_properties_indices.size());
+    for (const auto &[key, candidate] : candidate_label_properties_indices) {
+      auto const estimate =
+          AdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
+      if (!estimate) {
+        admitted.clear();
+        break;
+      }
+      admitted.push_back(*estimate);
+    }
+
+    std::size_t candidate_index = 0;
     for (const auto &[key, candidate] : candidate_label_properties_indices) {
       const auto &[label_ix, prop_ixs] = key;
+      auto const at = candidate_index++;
 
       auto const &storage_label = candidate.info_.label_;
       auto const &storage_properties = candidate.info_.properties_;
@@ -1346,7 +1387,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       // 6. The index with fewer vertices is better (minor tie-breaker)
       // 7. The index with more optimized filter type is better (final tie-breaker)
 
-      int64_t vertex_count = db_->VerticesCount(storage_label, storage_properties);
+      int64_t vertex_count = admitted.empty() ? db_->VerticesCount(storage_label, storage_properties) : admitted[at];
       std::optional<storage::LabelPropertyIndexStats> new_stats = db_->GetIndexStats(storage_label, storage_properties);
       auto const make_label_property_index = [&]() -> LabelPropertyIndex {
         return {
@@ -1398,6 +1439,32 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       }
     }
     return found;
+  }
+
+  /// How many entries this candidate's own filters admit, which is what its scan would read. How many the index
+  /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
+  /// small index. Falls back to the size of the index when the bounds are not known until the query runs, and for
+  /// an `IN`, whose scan reads one element per input row rather than a range.
+  auto AdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                           std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
+    if (filters.size() > properties.size()) return std::nullopt;
+    if (std::ranges::any_of(filters, [](FilterInfo const &f) {
+          return !f.property_filter || f.property_filter->type_ == PropertyFilter::Type::IN;
+        })) {
+      return std::nullopt;
+    }
+    auto *mapper = db_->GetNameIdMapper();
+    std::vector<storage::PropertyValueRange> ranges;
+    ranges.reserve(properties.size());
+    for (auto const &filter : filters) {
+      auto resolved = FilterToExpressionRange(filter).ResolveAtPlantime(parameters_, mapper);
+      if (!resolved) return std::nullopt;
+      ranges.push_back(*std::move(resolved));
+    }
+    // A slot no filter covers is left open by the scan, so leave it open here. Counting the index whole instead
+    // would make an index the query covers in part look worse than one it covers entirely.
+    ranges.resize(properties.size(), storage::PropertyValueRange::IsNotNull());
+    return db_->VerticesCount(label, properties, ranges);
   }
 
   // Find the best index group for the given symbol. Firstly, we prioritize the group with most index hints.
@@ -1813,34 +1880,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return true;
     };
 
-    auto const to_expression_range = [&](auto &&filter, ListLiteral *membership_list = nullptr) -> ExpressionRange {
-      DMG_ASSERT(filter.property_filter);
-      switch (filter.property_filter->type_) {
-        case PropertyFilter::Type::EQUAL: {
-          return ExpressionRange::Equal(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::IN: {
-          return ExpressionRange::In(filter.property_filter->value_, membership_list);
-        }
-        case PropertyFilter::Type::REGEX_MATCH: {
-          return ExpressionRange::RegexMatch(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::STARTS_WITH: {
-          return ExpressionRange::StartsWith(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::CONTAINS: {
-          return ExpressionRange::Contains(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::ENDS_WITH: {
-          return ExpressionRange::EndsWith(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::RANGE: {
-          return ExpressionRange::Range(filter.property_filter->lower_bound_, filter.property_filter->upper_bound_);
-        }
-        case PropertyFilter::Type::IS_NOT_NULL: {
-          return ExpressionRange::IsNotNull();
-        }
-      }
+    auto const to_expression_range = [](auto &&filter, ListLiteral *membership_list = nullptr) -> ExpressionRange {
+      return FilterToExpressionRange(filter, membership_list);
     };
 
     // Lower an `x IN list` filter to a per-element index scan: chain
