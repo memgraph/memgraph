@@ -12,8 +12,7 @@
 // Branch writes of base vertices, per vertex: the first write of a vertex creates its overlay (cold), later ones find
 // it (warm). Main rewrites every vertex `history` times after the fork, which is what a base lookup by gid walks.
 //   SetProperty        a vertex the caller resolved by gid, then one property write
-//   FindStorageVertex  the branch-storage vertex an edge attaches to, by gid alone (recovery, edge creation by gid)
-//   CreateEdge         a branch-created edge between two base vertices, by gid
+//   VertexForWrite     the branch-storage vertex a write goes to, by gid alone (recovery, edge creation by gid)
 
 #include <benchmark/benchmark.h>
 
@@ -50,7 +49,6 @@ struct Fixture {
                                                  nullptr,
                                                  pool.get());
     property = main->NameToProperty("p");
-    edge_type = main->NameToEdgeType("E");
     {
       auto acc = main->Access(ms::WRITE);
       for (int64_t i = 0; i < kVertices; ++i) {
@@ -61,9 +59,9 @@ struct Fixture {
       MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     fork_ts = main->RegisterForkPin();
-    auto built = memgraph::tests::versioning_core::CoreFromFork(*main, fork_ts);
+    auto built = memgraph::tests::versioning_core::BranchFromFork(*main, fork_ts);
     MG_ASSERT(built.has_value());
-    core = std::move(*built);
+    branch = std::move(*built);
     for (int64_t round = 0; round < history; ++round) {
       auto acc = main->Access(ms::WRITE);
       for (auto const gid : gids) {
@@ -75,7 +73,7 @@ struct Fixture {
   }
 
   ~Fixture() {
-    core.reset();
+    branch.reset();
     main->ReleaseForkPin(fork_ts);
     main.reset();
     scope.reset();
@@ -87,7 +85,7 @@ struct Fixture {
 
   // Gives every vertex an overlay, committed.
   void Warm() {
-    auto ctx = core->Access(ms::WRITE);
+    auto ctx = branch->core()->Access(branch, ms::WRITE);
     for (auto const gid : gids) {
       auto v = ctx->ResolveVertex(gid, ms::View::NEW);
       MG_ASSERT(v && ctx->SetProperty(*v, property, ms::PropertyValue{1}).has_value());
@@ -99,10 +97,9 @@ struct Fixture {
   std::unique_ptr<memgraph::memory::ArenaPool> pool;
   std::unique_ptr<memgraph::memory::DbArenaScope> scope;
   std::unique_ptr<ms::InMemoryStorage> main;
-  std::shared_ptr<mv::BranchCore> core;
+  std::shared_ptr<mv::Branch> branch;
   uint64_t fork_ts{0};
   ms::PropertyId property;
-  ms::EdgeTypeId edge_type;
   std::vector<ms::Gid> gids;
 };
 
@@ -110,7 +107,7 @@ struct Fixture {
 void BM_SetProperty(benchmark::State &state) {
   Fixture fixture{state.range(0)};
   if (state.range(1) != 0) fixture.Warm();
-  auto ctx = fixture.core->Access(ms::WRITE);
+  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
   size_t i = 0;
   for (auto _ : state) {
     auto v = ctx->ResolveVertex(fixture.gids[i++], ms::View::NEW);
@@ -119,13 +116,13 @@ void BM_SetProperty(benchmark::State &state) {
   }
 }
 
-void BM_FindStorageVertex(benchmark::State &state) {
+void BM_VertexForWrite(benchmark::State &state) {
   Fixture fixture{state.range(0)};
   if (state.range(1) != 0) fixture.Warm();
-  auto ctx = fixture.core->Access(ms::WRITE);
+  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
   size_t i = 0;
   for (auto _ : state) {
-    auto v = ctx->FindStorageVertex(fixture.gids[i++]);
+    auto v = ctx->VertexForWrite(fixture.gids[i++]);
     benchmark::DoNotOptimize(v);
   }
 }
@@ -140,7 +137,7 @@ void Args(benchmark::internal::Benchmark *bench) {
 }
 
 BENCHMARK(BM_SetProperty)->Apply(Args);
-BENCHMARK(BM_FindStorageVertex)->Apply(Args);
+BENCHMARK(BM_VertexForWrite)->Apply(Args);
 
 }  // namespace
 

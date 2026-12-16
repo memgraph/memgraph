@@ -69,6 +69,12 @@ inline void CopyBaseLabels(storage::Vertex *overlay, std::span<const storage::La
   for (auto const label : base_labels) overlay->labels.push_back(label);
 }
 
+// Whether `transaction` may write the vertex overlay: the stock conflict check, without writing.
+inline bool CanWrite(storage::Transaction *transaction, storage::Vertex *overlay) {
+  auto const guard = std::unique_lock{overlay->lock};
+  return storage::PrepareForWrite(transaction, overlay);
+}
+
 inline bool IsDeleted(const storage::Transaction *transaction, const storage::Vertex *overlay, storage::View view) {
   return !storage::VertexAccessor::IsVisible(overlay, transaction, view);
 }
@@ -120,8 +126,9 @@ decltype(auto) WritesOf(const Writes &writes, const Object &overlay) {
 
 // Writes every (key, value) of `writes` to a vertex overlay as stock UpdateProperties writes a vertex: one lock, one
 // conflict and delete check, then every delta and index update in one block; an empty `writes` only checks. `writes`
-// may be a callable of the overlay's own entries (detail::WritesOf), run after the check. Keeps stock index upkeep but
-// skips schema-info and constraint upkeep. SERIALIZATION_ERROR on a conflicting writer, DELETED_OBJECT on a
+// may be a callable of the overlay's own entries (detail::WritesOf), run after the check. Keeps stock index upkeep;
+// skips schema-info, constraint and vector-conversion upkeep (the branch storage has none) and stock's identical-value
+// delta skip. SERIALIZATION_ERROR on a conflicting writer, DELETED_OBJECT on a
 // marked-deleted overlay. Past the check this transaction holds the overlay, so the old entries are its own view.
 // @throw utils::OutOfMemoryException
 template <typename Writes>
