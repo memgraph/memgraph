@@ -10,7 +10,9 @@
 // licenses/APL.txt.
 
 #include "query/interpret/awesome_memgraph_functions.hpp"
+
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -582,7 +584,7 @@ TypedValue PropertySize(const TypedValue *args, int64_t nargs, const FunctionCon
   auto *dba = ctx.db_accessor;
 
   const auto &property_name = args[1].ValueString();
-  const auto maybe_property_id = dba->NameToPropertyIfExists(property_name);
+  const auto maybe_property_id = NameResolver{dba, ctx.name_cache}.ToPropertyIfExists(property_name);
 
   if (!maybe_property_id) {
     return TypedValue(0, ctx.memory);

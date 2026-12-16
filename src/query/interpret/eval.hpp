@@ -34,6 +34,7 @@
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "query/interpret/frame.hpp"
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
@@ -350,6 +351,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
         symbol_table_(&context.symbol_table),
         ctx_(&context.evaluation_context),
         dba_(context.db_accessor),
+        names_(ResolverOf(context)),
         view_(view),
         frame_change_collector_(frame_change_collector),
         hops_counter_(hops_counter),
@@ -833,6 +835,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
                                   function.function_name_);
     }
     FunctionContext function_ctx{.db_accessor = dba_,
+                                 .name_cache = names_.Cache(),
                                  .memory = ctx_->memory,
                                  .timestamp = ctx_->timestamp,
                                  .counters = &ctx_->counters,
@@ -1239,7 +1242,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   template <class TRecordAccessor>
   TypedValue LazyPropertyValue(const TRecordAccessor &record_accessor, const std::string_view name) {
     auto raw = GetProperty<true>(record_accessor, name);
-    return MakePropertyValue(record_accessor, dba_->NameToProperty(name), std::move(raw));
+    return MakePropertyValue(record_accessor, names_.ToProperty(name), std::move(raw));
   }
 
   template <bool kCompact, class TRecordAccessor>
@@ -1272,7 +1275,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   template <bool kCompact = false, class TRecordAccessor>
   storage::PropertyValue GetProperty(const TRecordAccessor &record_accessor, const std::string_view name) {
     RequireAccessor("Reading a property");
-    auto prop_id = dba_->NameToProperty(name);
+    auto prop_id = names_.ToProperty(name);
     if (!IsPropertyAllowed(record_accessor, prop_id)) return storage::PropertyValue{};
     auto maybe_prop = ReadProperty<kCompact>(record_accessor, view_, prop_id);
     if (maybe_prop == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
@@ -1358,6 +1361,10 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   const SymbolTable *symbol_table_;
   const EvaluationContext *ctx_;
   DbAccessor *dba_;
+  // Resolves a per-row name through the query's cache. The EvaluationContext above is
+  // a member of the same ExecutionContext, so holding that as well would be a second
+  // pointer into one object.
+  NameResolver names_;
   // which switching approach should be used when evaluating
   storage::View view_;
   FrameChangeCollector *frame_change_collector_;

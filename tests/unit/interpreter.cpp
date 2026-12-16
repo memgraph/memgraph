@@ -3600,8 +3600,7 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyErrors) {
   EXPECT_EQ(error_of("MATCH (n:A) SET n.m['q'] = 1"), "Properties can only be set on edges and vertices.");
 }
 
-// `SET n += <map>` names its keys by its own rules, which accept the empty name that `SET n[k]` rejects. Both
-// resolve a name to an id once per cursor and reuse it for later rows.
+// `SET n += <map>` names its keys by its own rules, which accept the empty name that `SET n[k]` rejects.
 TYPED_TEST(InterpreterTest, SetPropertiesAcceptsAMapKeyThatADynamicKeyRejects) {
   using EPV = memgraph::storage::ExternalPropertyValue;
   this->Interpret("CREATE (:A {id: 1}), (:A {id: 2})");
@@ -3616,7 +3615,7 @@ TYPED_TEST(InterpreterTest, SetPropertiesAcceptsAMapKeyThatADynamicKeyRejects) {
   EXPECT_EQ(stream.GetResults()[1][0].ValueString(), "empty");
 }
 
-// One cursor resolves a key for many rows, and each row writes the value its own input produced.
+// Every row resolves the same key, and each row writes the value its own input produced.
 TYPED_TEST(InterpreterTest, DynamicPropertyKeyRepeatedAcrossRows) {
   this->Interpret("CREATE (:A {id: 1}), (:A {id: 2}), (:A {id: 3})");
   this->Interpret("MATCH (n:A) WITH n, 'written' AS k SET n[k] = n.id * 10");
@@ -3670,8 +3669,8 @@ TYPED_TEST(InterpreterTest, DynamicPropertyKeyWritesReachTriggers) {
   this->Interpret("DROP TRIGGER removeLog");
 }
 
-// One cursor sees 'p', 'q', then 'p', 'q' again on the second node: the first two rows fill the key cache with
-// different names, the last two hit it. REMOVE leaves the other properties.
+// One cursor sees 'p', 'q', then 'p', 'q' again on the second node: each row writes the key it evaluated, not an
+// earlier row's. REMOVE leaves the other properties.
 TYPED_TEST(InterpreterTest, DynamicPropertyKeyChangesAcrossRows) {
   this->Interpret("CREATE (:A {keep: 1}), (:A {keep: 2})");
   this->Interpret("MATCH (n:A) UNWIND ['p', 'q'] AS k SET n[k] = k");

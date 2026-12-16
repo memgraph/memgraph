@@ -62,6 +62,7 @@
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
@@ -660,7 +661,7 @@ void ForEachRowLabel(const std::vector<StorageLabelType> &labels, bool node_subj
 
 /// The label ids a write puts on one row, every name interned like the static spelling, REMOVE too.
 std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
+                                             ExpressionEvaluator &evaluator, ExecutionContext const &context) {
   std::vector<storage::LabelId> ids;
   ids.reserve(labels.size());
   ForEachRowLabel(
@@ -668,7 +669,7 @@ std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType>
       node_subject,
       evaluator,
       [&](storage::LabelId id) { ids.emplace_back(id); },
-      [&](std::string_view name) { ids.emplace_back(dba->NameToLabel(name)); });
+      [&](std::string_view name) { ids.emplace_back(NameToLabel(context, name)); });
   return ids;
 }
 
@@ -685,7 +686,7 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
     const bool any_named_by_expression = std::ranges::any_of(
         labels, [](const StorageLabelType &label) { return std::holds_alternative<Expression *>(label); });
     if (!any_named_by_expression) {
-      auto ids = EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+      auto ids = EvaluateLabels(labels, node_subject, evaluator, context);
       if (!context.auth_checker->Has(std::span<storage::LabelId const>{ids}, privilege)) {
         throw QueryRuntimeException(refusal);
       }
@@ -714,12 +715,12 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
       throw QueryRuntimeException(refusal);
     }
     for (std::size_t i = 0; i < ids.size(); ++i) {
-      if (ids[i] == storage::kInvalidLabelId) ids[i] = context.db_accessor->NameToLabel(names[i]);
+      if (ids[i] == storage::kInvalidLabelId) ids[i] = NameToLabel(context, names[i]);
     }
     return ids;
   }
 #endif
-  return EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+  return EvaluateLabels(labels, node_subject, evaluator, context);
 }
 
 /// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
@@ -739,22 +740,20 @@ constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
 }  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
-                                     DbAccessor *dba) {
+                                     ExecutionContext const &context) {
   if (const auto *edge_type_id = std::get_if<storage::EdgeTypeId>(&edge_type)) {
     return *edge_type_id;
   }
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
-  return dba->NameToEdgeType(edge_type_name.ValueString());
+  return NameToEdgeType(context, edge_type_name.ValueString());
 }
 
-/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
-storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
-  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
-    return it->second;
-  const auto id = dba.NameToProperty(name);
-  interned.emplace(name, id);
-  return id;
+/// The cache this query resolves its per-row property names through. Bound on first
+/// use because a context is built before it has an accessor. A parallel branch runs on
+/// its own copy of the context, so no two threads reach one cache.
+storage::PropertyId PropertyOfName(std::string_view name, ExecutionContext &context) {
+  return NameToProperty(context, name);
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -963,7 +962,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   } else {
     auto property_map = evaluator.Visit(*std::get<ParameterLookup *>(node_info.properties));
     for (const auto &[key, value] : property_map.ValueMap()) {
-      properties.emplace(dba.NameToProperty(key),
+      properties.emplace(NameToProperty(context, key),
                          value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
     }
   }
@@ -1119,7 +1118,7 @@ EdgeAccessor CreateEdge(const EdgeCreationInfo &edge_info, const storage::EdgeTy
     } else {
       auto property_map = evaluator->Visit(*std::get<ParameterLookup *>(edge_info.properties));
       for (const auto &[key, value] : property_map.ValueMap()) {
-        properties.emplace(dba->NameToProperty(key),
+        properties.emplace(NameToProperty(context, key),
                            value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
     }
@@ -1175,7 +1174,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
+  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context);
 
 #ifdef MG_ENTERPRISE
   if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
@@ -1186,7 +1185,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
 
   // An existing node is not being labelled, so nothing is checked and nothing of its own is written.
   auto labels = self_.existing_node_
-                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor)
+                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context)
                     : EvaluateAllowedLabels(self_.node_info_.labels,
                                             /*node_subject=*/true,
                                             evaluator,
@@ -6425,8 +6424,7 @@ std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &prope
 /// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
 /// (type checked before the null skip, emptiness after). Empty only for a null subject.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
-                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
-                                                 PropertyKeyIds &key_ids) {
+                                                 ExpressionEvaluator &evaluator, ExecutionContext &context) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
   }
@@ -6435,7 +6433,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  return InternProperty(name, dba, key_ids);
+  return PropertyOfName(name, context);
 }
 }  // namespace
 
@@ -6499,7 +6497,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
@@ -6818,10 +6816,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
+                                              CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
+      check_prop(PropertyOfName(key, context));
     }
   };
 
@@ -6868,7 +6866,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
+                           ExecutionContext *context) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6986,7 +6984,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
+        new_properties.emplace(PropertyOfName(string_key, *context),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -7047,13 +7045,12 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
                   "Setting node properties failed: missing SET PROPERTY permission on property.");
             }
           };
-          CheckPropertyPermissionsForSetProperties(
-              rhs, self_.op_, lhs.ValueVertex(), context, cached_name_id_, check_prop);
+          CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueVertex(), context, check_prop);
         }
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &vertex) {
-        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7073,11 +7070,11 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
             throw QueryRuntimeException("Setting edge properties failed: missing SET PROPERTY permission on property.");
           }
         };
-        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, cached_name_id_, check_prop);
+        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, check_prop);
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &edge) {
-        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7242,7 +7239,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
 

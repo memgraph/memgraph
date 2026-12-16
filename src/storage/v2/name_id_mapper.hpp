@@ -12,6 +12,9 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -62,40 +65,23 @@ class NameIdMapper {
   virtual uint64_t NameToId(const std::string_view name) {
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
-    uint64_t id;
     if (found == name_to_id_acc.end()) {
-      uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
-      // Try to insert the mapping with the `new_id`, but use the id that is in
-      // the object itself. The object that cointains the mapping is designed to
-      // be a map, so that if the inserted name already exists `insert` will
-      // return an iterator to the existing item. This prevents assignment of
-      // two IDs to the same name when the mapping is being inserted
-      // concurrently from two threads. One ID is wasted in that case, though.
-      id = name_to_id_acc.insert({std::string(name), new_id}).first->id;
-    } else {
-      id = found->id;
+      const uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
+      // id->name goes in first, so a visible name->id entry has its id->name entry, and
+      // an existing name needs one search here rather than two. If another thread inserts
+      // the name first, `insert` returns its id; `new_id` and its id->name entry stay in
+      // the list, reachable by no name.
+      id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
+      found = name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first;
     }
-    auto id_to_name_acc = id_to_name_.access();
-    // We have to try to insert the ID to name mapping even if we are not the
-    // one who assigned the ID because we have to make sure that after this
-    // method returns that both mappings exist.
-    if (!id_to_name_acc.contains(id)) {
-      // We first try to find the `id` in the map to avoid making an unnecessary
-      // temporary memory allocation when the object already exists.
-      id_to_name_acc.insert({id, std::string(name)});
-    }
-    return id;
+    return found->id;
   }
 
-  /// This method unlike NameToId does not insert the new property id if not found
-  /// but just returns either std::nullopt or the value of the property id if it
-  /// finds it.
+  /// The id of a name the mapper holds, or nullopt; unlike NameToId it inserts nothing.
   virtual std::optional<uint64_t> NameToIdIfExists(const std::string_view name) const {
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
-    if (found == name_to_id_acc.end()) {
-      return std::nullopt;
-    }
+    if (found == name_to_id_acc.end()) return std::nullopt;
     return found->id;
   }
 
@@ -114,9 +100,9 @@ class NameIdMapper {
     return maybe_name.value();
   }
 
-  // Resets the mapper to its initial empty state. Used when scrubbing a storage
-  // back to empty (e.g. bringing up a broken database after recovery failure).
-  // Must not be called while other threads hold references returned by IdToName.
+  // Resets the mapper to empty, e.g. to scrub a storage after a failed recovery.
+  // Must not run concurrently with a lookup, while IdToName references are held, or
+  // while a NameLookupCache built from this mapper is still in use.
   virtual void Clear() {
     name_to_id_.clear();
     id_to_name_.clear();
