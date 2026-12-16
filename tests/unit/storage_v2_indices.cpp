@@ -1434,6 +1434,56 @@ TYPED_TEST(IndexTest, LabelPropertyIndexFiltering) {
   }
 }
 
+// The rows an exclusive bound admits on a composite index, against a set written out by hand rather than
+// against another estimate of the same scan. A scan seeks past the run of entries equal to an exclusive
+// bound instead of walking and rejecting them, and the key it seeks with ends at the first exclusive slot,
+// so a key that ended one slot earlier would drop rows a later slot still admits.
+TYPED_TEST(IndexTest, CompositeIndexExclusiveBoundsAdmitTheSameRowsInBothOrders) {
+  for (auto const order : {IndexOrder::ASC, IndexOrder::DESC}) {
+    this->SetUp();
+    std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+    {
+      auto acc = this->CreateIndexAccessor();
+      ASSERT_TRUE(acc->CreateIndex(this->label1, ab, order).has_value());
+      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    }
+    // id: (a, b). Ids run in creation order, so each expectation below names its vertices directly.
+    std::vector<std::pair<int64_t, int64_t>> const rows{
+        {4, 1}, {4, 7}, {5, 1}, {5, 3}, {5, 7}, {5, 9}, {6, 1}, {6, 3}, {6, 7}, {7, 3}};
+    {
+      auto acc = this->storage->Access(memgraph::storage::WRITE);
+      for (auto const &[a, b] : rows) {
+        auto v = this->CreateVertex(acc.get());
+        ASSERT_NO_ERROR(v.AddLabel(this->label1));
+        ASSERT_NO_ERROR(v.SetProperty(this->prop_a, PropertyValue(a)));
+        ASSERT_NO_ERROR(v.SetProperty(this->prop_b, PropertyValue(b)));
+      }
+      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    }
+
+    auto acc = this->storage->Access(memgraph::storage::READ);
+    auto const ids = [&](std::array<PropertyValueRange, 2> const &ranges) {
+      return this->GetIds(acc->Vertices(this->label1, ab, ranges, View::OLD, order));
+    };
+    auto const above = [](int64_t v) {
+      return pvr::Range(memgraph::utils::MakeBoundExclusive(PropertyValue(v)), std::nullopt);
+    };
+    auto const at_least = [](int64_t v) {
+      return pvr::Range(memgraph::utils::MakeBoundInclusive(PropertyValue(v)), std::nullopt);
+    };
+
+    // a >= 5 AND b > 3: the seek key is (5, 3) and ends at slot b. Vertices 4 and 5 hold a == 5 and a b the
+    // bound admits, so a key ending at slot a would lose them.
+    EXPECT_THAT(ids({at_least(5), above(3)}), UnorderedElementsAre(4, 5, 8));
+    // a > 5: the key ends at slot a, so the whole run of a == 5 goes.
+    EXPECT_THAT(ids({above(5), pvr::IsNotNull()}), UnorderedElementsAre(6, 7, 8, 9));
+    EXPECT_THAT(ids({above(5), above(3)}), UnorderedElementsAre(8));
+    EXPECT_THAT(ids({at_least(5), at_least(3)}), UnorderedElementsAre(3, 4, 5, 7, 8, 9));
+    EXPECT_THAT(ids({above(4), pvr::Equal(PropertyValue(3))}), UnorderedElementsAre(3, 7, 9));
+    this->TearDown();
+  }
+}
+
 TYPED_TEST(IndexTest, ListOrderingNumericLists) {
   {
     auto acc = this->CreateIndexAccessor();
