@@ -59,16 +59,29 @@ def test_analyze_graph_delete_statistics(delete_query, multi_db):
         first_index = 1
     assert delete_stats_results[first_index] == ("Label", ["id1"])
     assert delete_stats_results[1 - first_index] == ("Label", ["id2"])
-    # After deleting statistics, id2 should be chosen because it has less vertices
-    expected_explain_after_delete_analysis = [
+    # A range leaves the planner nothing to tell the two indexes apart by, so with the statistics gone it
+    # falls back to the one holding fewer entries. This is what shows the delete reached the planner.
+    expected_range_explain_after_delete_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id1}}",),
         (f" * ScanAllByLabelProperties (n :Label {{id2}})",),
         (f" * Once",),
     ]
     assert (
+        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 > 0 AND n.id2 > 0 RETURN n;")
+        == expected_range_explain_after_delete_analysis
+    )
+    # A point lookup needs no statistics: id1 = 3 admits one entry and id2 = 3 admits ten, and the planner
+    # reads that off the indexes themselves, so deleting the statistics does not change this plan.
+    expected_point_explain_after_delete_analysis = [
+        (f" * Produce {{n}}",),
+        (f" * Filter {{n.id2}}",),
+        (f" * ScanAllByLabelProperties (n :Label {{id1}})",),
+        (f" * Once",),
+    ]
+    assert (
         execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
-        == expected_explain_after_delete_analysis
+        == expected_point_explain_after_delete_analysis
     )
     execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id1);")
     execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id2);")
@@ -93,7 +106,8 @@ def test_analyze_full_graph(analyze_query, multi_db):
     execute_and_fetch_all(cursor, "FOREACH (i IN range(1, 50) | CREATE (n:Label {id2: i % 5}));")
     execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id1);")
     execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id2);")
-    # Choose id2 before tha analysis because it has less vertices
+    # A range admits most of either index, so before the analysis the planner has only their sizes to go on
+    # and takes id2, the smaller.
     expected_explain_before_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id1}}",),
@@ -101,7 +115,7 @@ def test_analyze_full_graph(analyze_query, multi_db):
         (f" * Once",),
     ]
     assert (
-        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
+        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 > 0 AND n.id2 > 0 RETURN n;")
         == expected_explain_before_analysis
     )
     # Run analyze query
@@ -114,7 +128,8 @@ def test_analyze_full_graph(analyze_query, multi_db):
     # Check results
     assert analyze_graph_results[first_index] == ("Label", ["id1"], 100, 100, 1, 0, 0)
     assert analyze_graph_results[1 - first_index] == ("Label", ["id2"], 50, 5, 10, 0, 0)
-    # After analyzing graph, id1 index should be chosen because it has smaller average group size
+    # The statistics give the planner what the range could not: id1 holds one vertex per value against id2's
+    # ten, so the same query now takes id1.
     expected_explain_after_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id2}}",),
@@ -122,7 +137,7 @@ def test_analyze_full_graph(analyze_query, multi_db):
         (f" * Once",),
     ]
     assert (
-        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
+        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 > 0 AND n.id2 > 0 RETURN n;")
         == expected_explain_after_analysis
     )
     assert len(execute_and_fetch_all(cursor, "ANALYZE GRAPH DELETE STATISTICS")) == 2
