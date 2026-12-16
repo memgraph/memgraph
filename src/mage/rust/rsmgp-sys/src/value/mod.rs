@@ -572,6 +572,13 @@ pub(crate) unsafe fn mgp_raw_value_to_value(
             )
             .to_chrono_duration(),
         )),
+        // [Value] has no counterpart for these yet. Listed one by one rather
+        // than under a wildcard so that the next type added to the C API is a
+        // compile error here instead of a silent runtime failure.
+        mgp_value_type::MGP_VALUE_TYPE_ZONED_DATE_TIME
+        | mgp_value_type::MGP_VALUE_TYPE_POINT_2D
+        | mgp_value_type::MGP_VALUE_TYPE_POINT_3D
+        | mgp_value_type::MGP_VALUE_TYPE_ENUM => Err(Error::UnsupportedValueType),
     }
 }
 
