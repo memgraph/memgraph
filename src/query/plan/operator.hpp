@@ -30,6 +30,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_property_index.hpp"
 #include "storage/v2/indices/ordered_property_paths.hpp"
+#include "storage/v2/name_lookup_cache.hpp"
 #include "utils/algorithm.hpp"
 #include "utils/bound.hpp"
 #include "utils/logging.hpp"
@@ -1537,6 +1538,7 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperty &self_;
     const UniqueCursorPtr input_cursor_;
+    std::optional<storage::NameLookupCache> key_ids_;
   };
 };
 
@@ -1633,6 +1635,7 @@ class SetProperties : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperties &self_;
     const UniqueCursorPtr input_cursor_;
+    std::optional<storage::NameLookupCache> key_ids_;
   };
 };
 
@@ -1722,6 +1725,7 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const RemoveProperty &self_;
     const UniqueCursorPtr input_cursor_;
+    std::optional<storage::NameLookupCache> key_ids_;
   };
 };
 
