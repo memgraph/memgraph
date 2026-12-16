@@ -214,6 +214,19 @@ Feature: Vector search related features
             """
         Then an error should be raised
 
+    Scenario: Vector search raises error on an empty query vector
+        Given an empty graph
+        And with new vector index test_index on :L1(prop1) with dimension 2 and capacity 10
+        And having executed
+            """
+            CREATE (:L1 {prop1: [1.5, 1.5]})
+            """
+        When executing query:
+            """
+            CALL vector_search.search("test_index", 1, []) YIELD * RETURN node;
+            """
+        Then an error should be raised
+
     Scenario: Vector property stored in index not shown in node return
         Given an empty graph
         And with new vector index test_index on :L1(prop1) with dimension 2 and capacity 10
