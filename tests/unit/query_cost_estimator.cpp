@@ -573,6 +573,56 @@ TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAProduce) {
   EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
 }
 
+// A parallel scan leaves what it found for the ScanChunk above it to pick up. Only a scan that found
+// something may be picked up, so a chunk whose own scan found nothing has to come away with nothing.
+// Two parallel sections in one plan is a shape the planner builds, and the second one reaching into
+// what the first left would attach one scan's statistics to another scan's symbol.
+TEST_F(QueryCostEstimator, AChunkTakesNothingFromAnEarlierParallelSection) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+  // Statistics exist only once they are gathered, and they are what the relay carries.
+  dba->SetIndexStats(label, memgraph::storage::LabelIndexStats{.count = 30, .avg_degree = 7.0});
+
+  // A plain parallel scan over every vertex, bound through its own chunk, then expanded from. The
+  // only difference is whether a labelled parallel section ran before it.
+  auto const expand_after_a_plain_scan = [&](bool a_labelled_section_first) {
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (a_labelled_section_first) {
+      auto const &earlier = symbol_table_.CreateSymbol("earlier", true);
+      auto const &earlier_state = symbol_table_.CreateSymbol("earlier_state", true);
+      plan = std::make_shared<ScanParallelByLabel>(plan, ms::View::OLD, 1, earlier_state, label);
+      plan = std::make_shared<ScanChunk>(plan, earlier, ms::View::OLD, earlier_state);
+    }
+    auto const &scanned = symbol_table_.CreateSymbol("m", true);
+    auto const &state = symbol_table_.CreateSymbol("state", true);
+    plan = std::make_shared<ScanParallel>(plan, ms::View::OLD, 1, state);
+    plan = std::make_shared<ScanChunk>(plan, scanned, ms::View::OLD, state);
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cardinality();
+  };
+
+  auto const alone = expand_after_a_plain_scan(false);
+  auto const after_a_labelled_section = expand_after_a_plain_scan(true);
+  // The labelled section multiplies the cardinality by its own rows, and the fixture gives it 30.
+  // Past that the two agree, because the plain scan learned nothing about its symbol either way.
+  EXPECT_FLOAT_EQ(after_a_labelled_section, alone * 30);
+}
+
 // A parallel scan has no output symbol of its own; ScanChunk above it owns the symbol. What the scan
 // found therefore has to reach the chunk, as the gathered statistics already do. Otherwise the same
 // expand is costed from a real degree or from a blanket guess, decided by whether the plan happened

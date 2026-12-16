@@ -228,24 +228,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanChunk &op) override {
-    // ScanChunk has the output symbol, so we need to save the stats here
-    if (last_index_stats_) {
-      std::visit([&](auto index_stats) { SaveStatsFor(op.output_symbol_, std::move(index_stats)); },
-                 std::move(*last_index_stats_));
-    }
-    if (last_population_) {
-      SavePopulationFor(op.output_symbol_, *last_population_);
-      last_population_.reset();
-    }
+    TakeRelayedInto(op.output_symbol_);
     return true;
   }
 
   bool PostVisit(ScanChunkByEdge &op) override {
-    // ScanChunk has the output symbol, so we need to save the stats here
-    if (last_index_stats_) {
-      std::visit([&](auto index_stats) { SaveStatsFor(op.output_symbol_, std::move(index_stats)); },
-                 std::move(*last_index_stats_));
-    }
+    TakeRelayedInto(op.output_symbol_);
     return true;
   }
 
@@ -1019,6 +1007,21 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   void SavePopulationFor(const Symbol &symbol, double population) {
     scopes_.back().symbol_population[symbol.position()] = population;
+  }
+
+  /// What a parallel scan left for the chunk above it, attached to the symbol that chunk owns. A parallel scan
+  /// has no output symbol, so what it finds waits here. Taken rather than read: a plan may hold several parallel
+  /// sections, and a later chunk has its own scan behind it. Leaving the value would give it an earlier scan's.
+  void TakeRelayedInto(const Symbol &symbol) {
+    if (last_index_stats_) {
+      std::visit([&](auto index_stats) { SaveStatsFor(symbol, std::move(index_stats)); },
+                 std::move(*last_index_stats_));
+      last_index_stats_.reset();
+    }
+    if (last_population_) {
+      SavePopulationFor(symbol, *last_population_);
+      last_population_.reset();
+    }
   }
 };
 
