@@ -16,6 +16,7 @@
 #include "query/context.hpp"
 #include "query/db_accessor.hpp"
 #include "storage/v2/id_types.hpp"
+#include "utils/logging.hpp"
 
 namespace memgraph::query {
 
@@ -28,6 +29,11 @@ namespace memgraph::query {
 /// them, and resolves a name once rather than per row. A resolver built without one
 /// goes to the mapper, which is where every name resolution went before the cache
 /// existed. Holding that choice here keeps it out of the call sites.
+///
+/// A resolver built from a context with no accessor can resolve nothing, because the
+/// mapper it would otherwise reach belongs to a storage that context never opened. A
+/// graph-free query builds an evaluator and never asks it for a name, so reaching one
+/// of these is a caller that skipped its own check for an accessor.
 ///
 /// Everything is inline because resolving a name is a per-row operation, and an
 /// out-of-line call costs more than the SkipList search the cache exists to avoid.
@@ -50,8 +56,10 @@ class NameResolver {
 
   /// The id of a name the mapper already holds, interning nothing.
   std::optional<storage::PropertyId> ToPropertyIfExists(std::string_view name) const {
-    if (cache_ == nullptr) [[unlikely]]
+    if (cache_ == nullptr) [[unlikely]] {
+      MG_ASSERT(dba_ != nullptr, "Resolving a name needs a cache or an accessor");
       return dba_->NameToPropertyIfExists(name);
+    }
     const auto id = cache_->NameToIdIfExists(name);
     if (!id.has_value()) return std::nullopt;
     return storage::PropertyId::FromUint(*id);
@@ -60,6 +68,7 @@ class NameResolver {
  private:
   uint64_t ToId(std::string_view name) const {
     if (cache_ == nullptr) [[unlikely]] {
+      MG_ASSERT(dba_ != nullptr, "Resolving a name needs a cache or an accessor");
       return dba_->GetStorageAccessor()->GetNameIdMapper()->NameToId(name);
     }
     return cache_->NameToId(name);
