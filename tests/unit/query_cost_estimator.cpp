@@ -407,6 +407,50 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
 // Two symbols may carry the same name: a symbol table hands out a fresh one per binding and never
 // merges by name. What a scan learned about one symbol therefore has to stay attached to that symbol.
 // Spelling a later, unrelated symbol the same way must leave the earlier one's cost untouched.
+// An average degree is an edge count divided by the population it was read from, so expanding from a
+// whole population is estimated to traverse every edge once. Two scans of different populations
+// therefore agree on the total. A blanket per-row guess cannot: it answers a multiple of the
+// population, which differs between the two. Dropping the degree is what this guards, because the
+// planner then stops seeing that expanding from a small label reaches as many edges as a large one.
+TEST_F(QueryCostEstimator, ExpandingAWholePopulationIsEstimatedToTraverseEveryEdge) {
+  AddVertices(100, 30, 20);
+  constexpr int kEdges = 120;
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < kEdges; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // The label holds 30 vertices and the index 20, so the two scans reach the same edges from
+  // different populations.
+  auto const after_expanding = [&](bool from_the_index) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (from_the_index) {
+      plan = std::make_shared<ScanAllByLabelProperties>(
+          plan, scanned, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    } else {
+      plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cardinality();
+  };
+
+  EXPECT_FLOAT_EQ(after_expanding(false), kEdges);
+  EXPECT_FLOAT_EQ(after_expanding(true), kEdges);
+}
+
 TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
   AddVertices(100, 30, 20);
   {
@@ -444,9 +488,54 @@ TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
   EXPECT_FLOAT_EQ(cost_of("n"), cost_of("something_else"));
 }
 
-// WITH compiles to a Produce, which opens a fresh scope for the query part after it. A symbol the
-// WITH carries forward is the same symbol on both sides, so what an earlier scan learned about it
-// has to survive the crossing. Otherwise expanding after a WITH falls back to a blanket guess.
+// WITH compiles to a Produce, which opens a fresh scope for the query part after it. The symbol
+// generator mints a fresh symbol for every named expression, so the value on the far side of the
+// WITH has a different frame position from the one the scan bound. What the scan found still
+// describes it, and has to reach it under its new position. Otherwise an expand after a WITH is
+// costed from a blanket guess, and two orderings of the same two expands come out equal.
+TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAWith) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  auto const expand_after = [&](bool through_a_with) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    auto expanded_from = scanned;
+    if (through_a_with) {
+      // A fresh symbol for the named expression, as the symbol generator makes it, with the
+      // identifier inside still referring to the scanned one.
+      auto const &carried = symbol_table_.CreateSymbol("n", true);
+      auto *ident = storage_.Create<Identifier>("n");
+      ident->symbol_pos_ = static_cast<int32_t>(scanned.position());
+      auto *projected = storage_.Create<NamedExpression>("n", ident);
+      projected->symbol_pos_ = static_cast<int32_t>(carried.position());
+      plan = std::make_shared<Produce>(plan, std::vector<NamedExpression *>{projected});
+      expanded_from = carried;
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    expanded_from,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
+}
+
+// The same crossing, with the two sides sharing a frame position. Keeps the simpler shape covered.
 TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAProduce) {
   AddVertices(100, 30, 20);
   {

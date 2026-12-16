@@ -438,16 +438,21 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(Produce &op) override {
     auto scope = Scope();
 
-    // translate all the stats to the scope outside the return
-    auto const &carried_from = scopes_.back().symbol_population;
-    for (const auto &symbol : op.ModifiedSymbols(table_)) {
-      auto stats = GetStatsFor(symbol);
-      if (stats) {
-        scope.symbol_stats[symbol.position()] = SymbolStatistics{.count = stats->count, .degree = stats->degree};
+    // A named expression gets a frame position of its own, so the value leaving the boundary is not the symbol
+    // the scan bound. Only one that projects an identifier unchanged still describes that scan, and it is found
+    // through the identifier rather than through the name, which a later part is free to reuse. Anything
+    // computed has no scan behind it and carries nothing.
+    auto const &outer = scopes_.back();
+    for (auto *named_expression : op.named_expressions_) {
+      auto *identifier = utils::Downcast<Identifier>(named_expression->expression_);
+      if (!identifier) continue;
+      auto const source = table_.at(*identifier).position();
+      auto const carried = table_.at(*named_expression).position();
+      if (auto const stats = outer.symbol_stats.find(source); stats != outer.symbol_stats.end()) {
+        scope.symbol_stats[carried] = stats->second;
       }
-      // The same symbol on both sides of the boundary, so what its scan found still describes it.
-      if (auto const population = carried_from.find(symbol.position()); population != carried_from.end()) {
-        scope.symbol_population[symbol.position()] = population->second;
+      if (auto const population = outer.symbol_population.find(source); population != outer.symbol_population.end()) {
+        scope.symbol_population[carried] = population->second;
       }
     }
 
@@ -930,10 +935,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
         ranges::to_vector;
 
-    if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
-      auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
-      return db_accessor_->VerticesCount(label, properties, pvrs);
-    }
+    // Only reached when a range did not resolve: the caller takes every-range-resolved itself.
 
     // Collect unresolved IN slots
     std::vector<size_t> in_slots;
