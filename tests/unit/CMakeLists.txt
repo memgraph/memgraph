@@ -990,6 +990,7 @@ if (MG_ENTERPRISE)
 add_unit_test(storage_v2_property_store_explicit_null
     SOURCES storage_v2_property_store_explicit_null.cpp
     LINK_TARGETS mg::storage
+    CUSTOM_MAIN
 )
 
 add_unit_test(versioning_historical_access
