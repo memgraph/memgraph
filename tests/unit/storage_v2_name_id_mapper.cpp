@@ -174,6 +174,21 @@ TEST(NameLookupCache, AMissedReadOnlyLookupInsertsNothing) {
   EXPECT_EQ(cache.NameToId("second"), first + 1);
 }
 
+// A copy keeps serving the same mapper, for names the original had already resolved
+// and for names neither has seen.
+TEST(NameLookupCache, ACopyResolvesAgainstTheSameMapper) {
+  memgraph::storage::NameIdMapper mapper;
+  memgraph::storage::NameLookupCache original{mapper};
+  const auto seen = original.NameToId("seen");
+
+  memgraph::storage::NameLookupCache copy{original};
+
+  EXPECT_EQ(copy.NameToId("seen"), seen);
+  EXPECT_EQ(copy.NameToId("fresh"), seen + 1);
+  EXPECT_EQ(original.NameToId("fresh"), seen + 1);
+  EXPECT_EQ(mapper.IdToName(seen + 1), "fresh");
+}
+
 // Each worker holds its own cache and they race to resolve the same new names. Every
 // worker must get one agreed id per name, and that id must turn back into the name.
 TEST(NameLookupCache, WorkersWithTheirOwnCachesAgreeOnNewNames) {

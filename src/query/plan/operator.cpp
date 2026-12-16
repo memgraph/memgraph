@@ -748,19 +748,15 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
   return dba->NameToEdgeType(edge_type_name.ValueString());
 }
 
-/// The cache this cursor resolves its per-row property names through. Bound on first
-/// use because a cursor is built before it has an accessor. One cursor is pulled by
-/// one thread, including under parallel execution, where each branch has its own.
-storage::NameLookupCache &KeyIds(std::optional<storage::NameLookupCache> &cache, DbAccessor &dba) {
+/// The cache this query resolves its per-row property names through. Bound on first
+/// use because a context is built before it has an accessor. A parallel branch runs on
+/// its own copy of the context, so no two threads reach one cache.
+storage::PropertyId PropertyOfName(std::string_view name, ExecutionContext &context) {
+  auto &cache = context.name_cache;
   if (!cache) [[unlikely]] {
-    cache.emplace(*dba.GetStorageAccessor()->GetNameIdMapper());
+    cache.emplace(*context.db_accessor->GetStorageAccessor()->GetNameIdMapper());
   }
-  return *cache;
-}
-
-storage::PropertyId PropertyOfName(std::string_view name, std::optional<storage::NameLookupCache> &cache,
-                                   DbAccessor &dba) {
-  return storage::PropertyId::FromUint(KeyIds(cache, dba).NameToId(name));
+  return storage::PropertyId::FromUint(cache->NameToId(name));
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -6431,8 +6427,7 @@ std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &prope
 /// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
 /// (type checked before the null skip, emptiness after). Empty only for a null subject.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
-                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
-                                                 std::optional<storage::NameLookupCache> &key_ids) {
+                                                 ExpressionEvaluator &evaluator, ExecutionContext &context) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
   }
@@ -6441,7 +6436,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  return PropertyOfName(name, key_ids, dba);
+  return PropertyOfName(name, context);
 }
 }  // namespace
 
@@ -6505,7 +6500,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
@@ -6824,11 +6819,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              std::optional<storage::NameLookupCache> &key_ids,
                                               CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      check_prop(PropertyOfName(key, key_ids, *context.db_accessor));
+      check_prop(PropertyOfName(key, context));
     }
   };
 
@@ -6875,7 +6869,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context, std::optional<storage::NameLookupCache> &key_ids) {
+                           ExecutionContext *context) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6993,7 +6987,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        new_properties.emplace(PropertyOfName(string_key, key_ids, *context->db_accessor),
+        new_properties.emplace(PropertyOfName(string_key, *context),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -7054,12 +7048,12 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
                   "Setting node properties failed: missing SET PROPERTY permission on property.");
             }
           };
-          CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueVertex(), context, key_ids_, check_prop);
+          CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueVertex(), context, check_prop);
         }
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &vertex) {
-        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context, key_ids_);
+        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7079,11 +7073,11 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
             throw QueryRuntimeException("Setting edge properties failed: missing SET PROPERTY permission on property.");
           }
         };
-        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, key_ids_, check_prop);
+        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, check_prop);
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &edge) {
-        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context, key_ids_);
+        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7248,7 +7242,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
 

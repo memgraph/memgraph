@@ -35,6 +35,22 @@ class NameLookupCache {
  public:
   explicit NameLookupCache(NameIdMapper &mapper) : mapper_{&mapper} {}
 
+  /// A copy serves the same mapper but starts empty. Copying happens when a query
+  /// hands a context to a parallel branch, and carrying the entries over would cost
+  /// the whole table per branch to save the few names that branch goes on to use.
+  NameLookupCache(const NameLookupCache &other) noexcept : mapper_{other.mapper_} {}
+
+  NameLookupCache &operator=(const NameLookupCache &other) noexcept {
+    if (this == &other) return *this;
+    mapper_ = other.mapper_;
+    ids_.clear();
+    return *this;
+  }
+
+  NameLookupCache(NameLookupCache &&) = default;
+  NameLookupCache &operator=(NameLookupCache &&) = default;
+  ~NameLookupCache() = default;
+
   /// @throw std::bad_alloc if unable to insert a new mapping
   uint64_t NameToId(std::string_view name) {
     if (const auto it = ids_.find(name); it != ids_.end()) [[likely]] {
