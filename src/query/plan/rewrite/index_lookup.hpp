@@ -1362,7 +1362,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     admitted.reserve(candidate_label_properties_indices.size());
     for (const auto &[key, candidate] : candidate_label_properties_indices) {
       auto const estimate =
-          AdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
+          RowsAdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
       if (!estimate) {
         admitted.clear();
         break;
@@ -1445,8 +1445,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
   /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
   /// small index. Falls back to the size of the index when the bounds are not known until the query runs, and for
   /// an `IN`, whose scan reads one element per input row rather than a range.
-  auto AdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                           std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
+  auto RowsAdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                               std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
     if (filters.size() > properties.size()) return std::nullopt;
     if (std::ranges::any_of(filters, [](FilterInfo const &f) {
           return !f.property_filter || f.property_filter->type_ == PropertyFilter::Type::IN;

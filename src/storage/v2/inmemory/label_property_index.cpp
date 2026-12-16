@@ -294,25 +294,25 @@ bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
 //
 // Exclusivity needs no case of its own, though the opposite looks true: a truncated exclusive key ends at its own
 // slot, and comparing over the key's length makes an entry equal there equal to the key, which the seek rejects.
-std::size_t SeekGuaranteedPrefix(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
-                                 std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound) {
-  for (std::size_t level = 0; level != lower_bound.size(); ++level) {
-    auto const &lb = lower_bound[level];
-    auto const &ub = upper_bound[level];
+std::size_t SlotsDecidedBySeek(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
+                               std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound) {
+  for (std::size_t slot = 0; slot != lower_bound.size(); ++slot) {
+    auto const &lb = lower_bound[slot];
+    auto const &ub = upper_bound[slot];
     auto const pinned = lb && ub && lb->IsInclusive() && ub->IsInclusive() && is_eq(lb->value() <=> ub->value());
-    if (!pinned) return level + 1;
+    if (!pinned) return slot + 1;
   }
   return lower_bound.size();
 }
 
 // The accept rule of AdvanceUntilValid_'s bounds_checker, on values alone: keep the two in step. Slots below
-// @p from_level are left to the caller's seek range.
+// @p from_slot are left to the caller's seek range.
 bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
                          std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound, auto const &values,
-                         std::size_t from_level = 0) {
+                         std::size_t from_slot = 0) {
   if (IsPrefixAllNull(values, lower_bound.size())) return false;
-  for (auto level = from_level; level < lower_bound.size(); ++level) {
-    auto const res = ClassifyAgainstBounds(lower_bound[level], upper_bound[level], values[level]);
+  for (auto slot = from_slot; slot < lower_bound.size(); ++slot) {
+    auto const res = ClassifyAgainstBounds(lower_bound[slot], upper_bound[slot], values[slot]);
     if (res == InBoundResult::UNDER || res == InBoundResult::OVER) return false;
   }
   return true;
@@ -321,9 +321,9 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
 // What the descent measured, as a row count. Never above what the index holds, which a sample scaled by its layer
 // can otherwise exceed. Zero means the index holds nothing in the range now, and a caller deciding what that is
 // worth applies its own floor: how bad an empty range is depends on what the caller does with the number.
-uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t entries_held) {
+uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t index_size) {
   auto const counted = count.exact ? count.sampled : count.estimate();
-  return std::min(counted, entries_held);
+  return std::min(counted, index_size);
 }
 
 // The seek key of one end of a range: absent slots take `absent`. It ends at the first exclusive slot and is then
@@ -1331,14 +1331,14 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     auto const begin_bound = kDesc ? SeekBound(upper, kLargestProperty) : SeekBound(lower, kSmallestProperty);
     auto const end_bound = kDesc ? SeekBound(lower, kSmallestProperty) : SeekBound(upper, kLargestProperty);
     // The scan's bound check; the estimate ignores value predicates and visibility.
-    auto const guaranteed = SeekGuaranteedPrefix(lower, upper);
-    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values, guaranteed); };
+    auto const decided = SlotsDecidedBySeek(lower, upper);
+    auto const accepts = [&](auto const &entry) { return IsEntryWithinBounds(lower, upper, entry.values, decided); };
     auto acc = index.skiplist.access();
     auto const count = acc.estimate_filtered_range_count(begin_bound, end_bound, accepts);
-    auto const entries_held = acc.size();
+    auto const index_size = acc.size();
     // A row cannot come from an entry the scan never walked, so the work is at least the rows.
-    auto const rows = RowsFromCount(count, entries_held);
-    return IndexScanEstimate{.rows = rows, .entries = std::max(rows, std::min(count.range_estimate(), entries_held))};
+    auto const rows = RowsFromCount(count, index_size);
+    return IndexScanEstimate{.rows = rows, .entries = std::max(rows, std::min(count.range_estimate(), index_size))};
   });
   DMG_ASSERT(
       result, "Index for label {} and properties {} doesn't exist", label.AsUint(), JoinPropertiesAsString(properties));

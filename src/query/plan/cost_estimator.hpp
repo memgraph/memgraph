@@ -228,12 +228,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanChunk &op) override {
-    TakeRelayedInto(op.output_symbol_);
+    TakeRelayedFindingsInto(op.output_symbol_);
     return true;
   }
 
   bool PostVisit(ScanChunkByEdge &op) override {
-    TakeRelayedInto(op.output_symbol_);
+    TakeRelayedFindingsInto(op.output_symbol_);
     return true;
   }
 
@@ -898,7 +898,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
       auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
       if (!scan.satisfiable) return {.rows = 0.0, .entries = 0.0};
-      auto const rows = FlooredRows(static_cast<double>(scan.rows));
+      auto const rows = AtLeastOneRow(static_cast<double>(scan.rows));
       return {.rows = rows, .entries = std::max(static_cast<double>(scan.entries), rows)};
     }
     // No floor here. An IN list is costed per input row, the Unwind above it having already multiplied the
@@ -911,7 +911,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   /// is never costed at none. Reading one as empty would zero a product of cardinalities and cost every plan
   /// alike, leaving nothing to choose on. Applied once, to a count of rows, rather than per term of a sum that
   /// goes on to be divided. A range no value can satisfy is a different claim and does not reach this.
-  static double FlooredRows(double rows) { return std::max(rows, 1.0); }
+  static double AtLeastOneRow(double rows) { return std::max(rows, 1.0); }
 
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
@@ -959,7 +959,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
           label, properties, *expression_ranges[in_slots[0]].membership_list_, in_slots[0], maybe_ranges);
       auto total = sum.value_or(db_accessor_->VerticesCount(label, properties) * CardParam::kFilter);
       // Floored over the whole list, then spread across the rows the Unwind feeds in.
-      return FlooredRows(total) / unwind_factor;
+      return AtLeastOneRow(total) / unwind_factor;
     }
 
     // Multiple IN slots: independence assumption. S_0 * S_1 * ... / T^(k-1)
@@ -978,7 +978,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     }
     result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
     result = std::min(result, static_cast<double>(total));
-    return FlooredRows(result) / unwind_factor;
+    return AtLeastOneRow(result) / unwind_factor;
   }
 
   // Helper function to estimate cardinality for point-based queries.
@@ -1012,7 +1012,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   /// What a parallel scan left for the chunk above it, attached to the symbol that chunk owns. A parallel scan
   /// has no output symbol, so what it finds waits here. Taken rather than read: a plan may hold several parallel
   /// sections, and a later chunk has its own scan behind it. Leaving the value would give it an earlier scan's.
-  void TakeRelayedInto(const Symbol &symbol) {
+  void TakeRelayedFindingsInto(const Symbol &symbol) {
     if (last_index_stats_) {
       std::visit([&](auto index_stats) { SaveStatsFor(symbol, std::move(index_stats)); },
                  std::move(*last_index_stats_));
