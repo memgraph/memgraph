@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -92,6 +92,7 @@ double GetNumericProperty(mgp_edge *edge, const char *property_name, mgp_memory 
 class OnScopeExit {
  public:
   explicit OnScopeExit(const std::function<void()> &function) : function_(function) {}
+
   ~OnScopeExit() { function_(); }
 
  private:
@@ -130,6 +131,8 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
                                                      double default_weight = 1.0) {
   auto graph = std::make_unique<mg_graph::Graph<TSize>>();
   graph->SetIsTransactional(mgp::graph_is_transactional(memgraph_graph));
+  graph->Reserve(mgp::graph_approximate_vertex_count(memgraph_graph),
+                 mgp::graph_approximate_edge_count(memgraph_graph));
 
   ///
   /// Mapping Memgraph in-memory vertices into the graph view
@@ -170,6 +173,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetGraphView(mgp_graph *memgraph_graph, 
     }
   }
 
+  graph->Build();
   return graph;
 }
 
@@ -237,6 +241,7 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetSubgraphView(mgp_graph *memgraph_grap
     }
   }
 
+  graph->Build();
   return graph;
 }
 
@@ -248,8 +253,15 @@ std::unique_ptr<mg_graph::Graph<TSize>> GetWeightedSubgraphView(mgp_graph *memgr
                                                                 mgp_list *subgraph_edges,
                                                                 const mg_graph::GraphType graph_type,
                                                                 const char *weight_property, double default_weight) {
-  return GetSubgraphView(memgraph_graph, result, memory, subgraph_nodes, subgraph_edges, graph_type, true,
-                         weight_property, default_weight);
+  return GetSubgraphView(memgraph_graph,
+                         result,
+                         memory,
+                         subgraph_nodes,
+                         subgraph_edges,
+                         graph_type,
+                         true,
+                         weight_property,
+                         default_weight);
 }
 
 namespace {
