@@ -138,7 +138,7 @@ std::optional<std::vector<SnapshotDurabilityInfo>> GetSnapshotFiles(const std::f
 
   std::error_code error_code;
   for (const auto &item : std::filesystem::directory_iterator(snapshot_directory, error_code)) {
-    if (!ValidateDurabilityFile(item) || IsSnapshotTmpFile(item.path())) continue;
+    if (IsSnapshotTmpFile(item.path()) || !ValidateDurabilityFile(item)) continue;
 
     try {
       auto info = ReadSnapshotInfo(item.path());

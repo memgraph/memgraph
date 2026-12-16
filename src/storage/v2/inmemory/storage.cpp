@@ -4722,8 +4722,7 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
     snapshot_progress_.Reset();
   }};
 
-  // This is to make sure SHOW SNAPSHOTS, CREATE SNAPSHOT, and some replication
-  // stuff are mutually exclusive from each other
+  // Keeps CREATE SNAPSHOT and the replica's durability-file resets mutually exclusive
   auto const snapshot_guard = std::unique_lock(snapshot_lock_);
 
   auto const make_accessor = [&]() {
@@ -5073,7 +5072,6 @@ std::expected<void, InMemoryStorage::RecoverSnapshotError> InMemoryStorage::Reco
 }
 
 std::optional<SnapshotFileInfo> InMemoryStorage::ShowNextSnapshot() {
-  auto lock = std::unique_lock{snapshot_lock_};
   auto next = snapshot_runner_.NextExecution();
   if (next) {
     return SnapshotFileInfo{.path = recovery_.snapshot_directory_,
@@ -5085,8 +5083,6 @@ std::optional<SnapshotFileInfo> InMemoryStorage::ShowNextSnapshot() {
 }
 
 std::vector<SnapshotFileInfo> InMemoryStorage::ShowSnapshots() {
-  auto lock = std::unique_lock{snapshot_lock_};
-
   std::vector<SnapshotFileInfo> res;
   auto file_locker = file_retainer_.AddLocker();
   auto locker_acc = file_locker.Access();
