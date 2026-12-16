@@ -30,7 +30,6 @@
 #include <vector>
 
 #include "kvstore/kvstore.hpp"
-#include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/durability/retention_floor.hpp"
 #include "utils/uuid.hpp"
 #include "versioning/branch_ledger.hpp"
@@ -241,87 +240,59 @@ TEST_F(VersionStoreTest, DropOfIdleBranchReleasesPinAndDirectoryImmediately) {
   EXPECT_TRUE((*read)->branches.empty());
 }
 
-TEST_F(VersionStoreTest, DropIsRefusedWhileCheckedOutUnlessForced) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  auto session = store->Checkout("a");
-  ASSERT_TRUE(session);
-
-  EXPECT_EQ(store->DropBranch("a"), DropResult::kInUse);
-  EXPECT_TRUE(store->Exists("a"));
-  EXPECT_FALSE((*session)->dropped());
-  EXPECT_EQ(live_.size(), 1);
-
-  EXPECT_EQ(store->Get("a")->sessions, 1);
-  EXPECT_EQ(store->DropBranch("a", /*force=*/true), DropResult::kDropped);
-  EXPECT_FALSE(store->Exists("a"));
-  EXPECT_TRUE((*session)->dropped());
-}
-
-TEST_F(VersionStoreTest, DropIsAllowedOnceTheCheckoutIsGone) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  {
-    auto session = store->Checkout("a");
-    ASSERT_TRUE(session);
-    EXPECT_EQ(store->DropBranch("a"), DropResult::kInUse);
-  }
-  EXPECT_EQ(store->Get("a")->sessions, 0);
-  EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped);
-  EXPECT_TRUE(live_.empty());
-}
-
-TEST_F(VersionStoreTest, MovedFromCheckoutReleasesNothing) {
-  auto store = MakeStore();
-  ASSERT_TRUE(store->CreateBranch("a"));
-  auto s1 = *store->Checkout("a");
-  auto s2 = std::move(s1);
-  EXPECT_FALSE(s1);
-  EXPECT_TRUE(s2);
-  s1.reset();
-  EXPECT_EQ(store->Get("a")->sessions, 1);
-  s2 = memgraph::versioning::BranchCheckout{};
-  EXPECT_EQ(store->Get("a")->sessions, 0);
-}
-
-TEST_F(VersionStoreTest, ForcedDropKeepsSessionsUsableAndReleasesWithTheLastOne) {
+TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDestroysIt) {
   auto store = MakeStore();
   auto a = store->CreateBranch("a");
   ASSERT_TRUE(a);
   MakeDir(a->id);
-  auto s1 = *store->Checkout("a");
-  auto s2 = *store->Checkout("a");
-  ASSERT_EQ(store->DropBranch("a", true), DropResult::kDropped);
+  auto h1 = *store->Checkout("a");
+  auto h2 = *store->Checkout("a");
+  ASSERT_EQ(store->DropBranch("a"), DropResult::kDropped);
 
-  EXPECT_EQ(s1->info().id, a->id);
-  EXPECT_EQ(s1->name(), "a");
+  EXPECT_FALSE(store->Exists("a"));
+  EXPECT_FALSE(store->Get("a"));
+  EXPECT_TRUE(store->List().empty());
+  EXPECT_EQ(h1->info().id, a->id);
+  EXPECT_EQ(h1->name(), "a");
 
-  s1.reset();
-  EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last session";
+  h1.reset();
+  EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last holder";
   EXPECT_TRUE(std::filesystem::exists(BranchDir(a->id)));
-  s2.reset();
+  h2.reset();
   EXPECT_TRUE(live_.empty());
   EXPECT_FALSE(std::filesystem::exists(BranchDir(a->id)));
 }
 
-TEST_F(VersionStoreTest, RecreatedNameGetsNewIdAndOldCheckoutIsUnaffected) {
+TEST_F(VersionStoreTest, RecreatedNameGetsNewIdAndOldHolderIsUnaffected) {
   auto store = MakeStore();
   auto a = store->CreateBranch("a");
   ASSERT_TRUE(a);
   MakeDir(a->id);
-  auto old_session = *store->Checkout("a");
-  ASSERT_EQ(store->DropBranch("a", true), DropResult::kDropped);
+  auto old_holder = *store->Checkout("a");
+  ASSERT_EQ(store->DropBranch("a"), DropResult::kDropped);
 
   auto again = store->CreateBranch("a");
   ASSERT_TRUE(again);
   EXPECT_NE(again->id, a->id);
-  EXPECT_EQ(old_session->info().id, a->id);
-  EXPECT_TRUE(old_session->dropped());
+  EXPECT_EQ(old_holder->info().id, a->id);
+  EXPECT_TRUE(std::filesystem::exists(BranchDir(a->id)));
+  EXPECT_TRUE(std::filesystem::is_directory(BranchDir(again->id)));
   EXPECT_EQ((*store->Checkout("a"))->info().id, again->id);
   EXPECT_EQ(live_.size(), 2);
 
-  old_session.reset();
+  old_holder.reset();
   EXPECT_EQ(live_, std::vector<uint64_t>{again->fork.durable_fork_ts});
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(a->id)));
+  EXPECT_TRUE(std::filesystem::is_directory(BranchDir(again->id)));
+}
+
+TEST_F(VersionStoreTest, UndroppedBranchKeepsItsDirectoryWhenTheStoreGoes) {
+  auto store = MakeStore();
+  auto a = store->CreateBranch("a");
+  ASSERT_TRUE(a);
+  store.reset();
+  EXPECT_TRUE(live_.empty());
+  EXPECT_TRUE(std::filesystem::is_directory(BranchDir(a->id)));
 }
 
 TEST_F(VersionStoreTest, CheckoutRefusesUnknownBranch) {
@@ -344,30 +315,14 @@ TEST_F(VersionStoreTest, CheckoutRefusesUnavailableBranchNamingReasonAndDrop) {
   EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped) << "an unavailable branch can still be dropped";
 }
 
-TEST_F(VersionStoreTest, ListCountsCheckoutsAndGaugeReturnsToStart) {
+TEST_F(VersionStoreTest, ListIsInCreationOrder) {
   auto store = MakeStore();
   ASSERT_TRUE(store->CreateBranch("b"));
   ASSERT_TRUE(store->CreateBranch("a"));
-  auto &sessions = *memgraph::metrics::Metrics().global.versioning_active_sessions;
-  const auto before = sessions.Value();
-
-  auto s1 = *store->Checkout("a");
-  auto s2 = *store->Checkout("a");
-  auto s3 = *store->Checkout("b");
-  EXPECT_EQ(sessions.Value() - before, 3.0);
-  auto listed = store->List();
+  const auto listed = store->List();
   ASSERT_EQ(listed.size(), 2);
   EXPECT_EQ(listed[0].name, "b") << "creation order, not name order";
-  EXPECT_EQ(listed[0].sessions, 1);
   EXPECT_EQ(listed[1].name, "a");
-  EXPECT_EQ(listed[1].sessions, 2);
-
-  s2.reset();
-  EXPECT_EQ(store->List()[1].sessions, 1);
-  s1.reset();
-  s3.reset();
-  EXPECT_EQ(sessions.Value(), before);
-  EXPECT_EQ(store->List()[0].sessions, 0);
 }
 
 TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {
@@ -451,7 +406,7 @@ TEST_F(VersionStoreTest, RestartRestoresWhatTheLedgerHolds) {
   EXPECT_EQ(next->id, 4);
 }
 
-TEST_F(VersionStoreTest, ConcurrentCheckoutsAndForcedDropsReleaseEachPinOnce) {
+TEST_F(VersionStoreTest, ConcurrentCheckoutsAndDropsReleaseEachPinOnce) {
   auto store = MakeStore();
   constexpr int kRounds = 200;
   std::atomic<bool> stop{false};
@@ -466,7 +421,7 @@ TEST_F(VersionStoreTest, ConcurrentCheckoutsAndForcedDropsReleaseEachPinOnce) {
   for (int i = 0; i < kRounds; ++i) {
     ASSERT_TRUE(store->CreateBranch("a"));
     std::this_thread::yield();
-    ASSERT_EQ(store->DropBranch("a", /*force=*/true), DropResult::kDropped);
+    ASSERT_EQ(store->DropBranch("a"), DropResult::kDropped);
   }
   stop = true;
   for (auto &t : sessions) t.join();
