@@ -31,6 +31,7 @@ class InspectableNameIdMapper : public memgraph::storage::NameIdMapper {
  public:
   using NameIdMapper::hit_cache_;
   using NameIdMapper::MaybeIdToName;
+  using NameIdMapper::SlotOf;
 };
 }  // namespace
 
@@ -67,7 +68,7 @@ TEST(NameIdMapper, Correctness) {
   ASSERT_EQ(mapper.IdToName(0), "n1");
 }
 
-// Threads race on the same new names; a returned id must already resolve back to its name.
+// A thread that finds a name another thread is still inserting must be able to turn its id back into the name.
 TEST(NameIdMapper, NewNamesResolveConcurrently) {
   constexpr int kThreads = 8;
   constexpr int kRounds = 5000;
@@ -126,50 +127,48 @@ TEST(NameIdMapper, CollidingNamesResolveCorrectly) {
   for (uint64_t i = names; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
 }
 
-// Both the insert path and a SkipList hit fill the name's own slot.
+// The insert path and a SkipList hit both fill the name's slot, also when another name holds it.
 TEST(NameIdMapper, LookupFillsItsSlot) {
   InspectableNameIdMapper mapper;
-  auto &slot = mapper.hit_cache_[std::hash<std::string_view>{}("x") % mapper.hit_cache_.size()];
+  auto &slot = mapper.SlotOf("x");
   const auto id = mapper.NameToId("x");
   ASSERT_NE(slot.load(), nullptr);
   ASSERT_EQ(slot.load()->id, id);
 
-  slot.store(nullptr);
+  ASSERT_EQ(mapper.NameToId("other"), id + 1);
+  slot.store(mapper.SlotOf("other").load());
   ASSERT_EQ(mapper.NameToId("x"), id);
-  ASSERT_NE(slot.load(), nullptr);
   ASSERT_EQ(slot.load()->id, id);
+  ASSERT_EQ(mapper.NameToId("new"), id + 2);  // the SkipList hit used up no id
 }
 
-// A read-only lookup fills the name's slot on a hit and leaves it empty on a miss, which a later NameToId may fill.
+// A read-only lookup takes the name's slot on a hit; a miss leaves the slot as it was and inserts nothing.
 TEST(NameIdMapper, LookupIfExistsFillsItsSlotOnHit) {
   InspectableNameIdMapper mapper;
-  auto slot_of = [&](std::string_view name) -> auto & {
-    return mapper.hit_cache_[std::hash<std::string_view>{}(name) % mapper.hit_cache_.size()];
-  };
   const auto id = mapper.NameToId("x");
-  slot_of("x").store(nullptr);
+  const auto other_id = mapper.NameToId("other");
+  const auto *other = mapper.SlotOf("other").load();
+  mapper.SlotOf("x").store(other);
   ASSERT_EQ(mapper.NameToIdIfExists("x"), id);
-  ASSERT_NE(slot_of("x").load(), nullptr);
-  ASSERT_EQ(slot_of("x").load()->id, id);
+  ASSERT_EQ(mapper.SlotOf("x").load()->id, id);
 
-  ASSERT_NE(&slot_of("missing"), &slot_of("x"));
+  auto &missing = mapper.SlotOf("missing");
+  ASSERT_NE(&missing, &mapper.SlotOf("x"));
   ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
-  ASSERT_EQ(slot_of("missing").load(), nullptr);
-
-  // A miss leaves another name's entry in place and inserts nothing.
-  const auto *other = slot_of("x").load();
-  slot_of("missing").store(other);
+  ASSERT_EQ(missing.load(), nullptr);
+  missing.store(other);
   ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
-  ASSERT_EQ(slot_of("missing").load(), other);
-  ASSERT_EQ(mapper.NameToId("missing"), id + 1);
+  ASSERT_EQ(missing.load(), other);
+  ASSERT_EQ(mapper.NameToId("missing"), other_id + 1);
 }
 
 // A hit is served from the slot, without a SkipList search.
-TEST(NameIdMapper, LookupIfExistsReadsItsSlot) {
+TEST(NameIdMapper, LookupsReadTheirSlot) {
   InspectableNameIdMapper mapper;
   mapper.NameToId("x");
   using Entry = std::remove_const_t<std::remove_pointer_t<decltype(mapper.hit_cache_[0].load())>>;
   const Entry planted{.name = "x", .id = 99};
-  mapper.hit_cache_[std::hash<std::string_view>{}("x") % mapper.hit_cache_.size()].store(&planted);
+  mapper.SlotOf("x").store(&planted);
+  ASSERT_EQ(mapper.NameToId("x"), 99);
   ASSERT_EQ(mapper.NameToIdIfExists("x"), 99);
 }
