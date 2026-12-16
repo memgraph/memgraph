@@ -1168,9 +1168,6 @@ TEST_F(CppApiTestFixture, TestLabelPropertyIndex) {
 }
 
 TEST_F(CppApiTestFixture, TestNestedIndex) {
-  if constexpr (!std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestNestedIndex runs only on InMemoryStorage.";
-  }
   {
     auto storage_acc = CreateIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
@@ -1296,9 +1293,6 @@ TEST_F(CppApiTestFixture, TestUniqueConstraint) {
 }
 
 TEST_F(CppApiTestFixture, TestVectorSearch) {
-  if constexpr (!std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestVectorSearch runs only on InMemoryStorage.";
-  }
   constexpr auto index_name = "index";
   constexpr auto label_name = "label";
   constexpr auto property_name = "property";
@@ -1406,9 +1400,6 @@ TEST_F(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
 }
 
 TEST_F(CppApiTestFixture, TestVectorSearchOnEdges) {
-  if constexpr (!std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestVectorSearchOnEdges runs only on InMemoryStorage.";
-  }
   constexpr auto index_name = "index";
   constexpr auto edge_type = "edge_type";
   constexpr auto property_name = "property";
@@ -1580,9 +1571,6 @@ TEST_F(CppApiTestFixture, TestTextIndexFuzzySearch) {
 }
 
 TEST_F(CppApiTestFixture, TestTextIndexOnEdges) {
-  if constexpr (!std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestTextIndexOnEdges runs only on InMemoryStorage.";
-  }
   constexpr auto index_name = "edge_text_index";
   constexpr auto edge_type = "CONTAINS";
   constexpr auto property_name = "description";

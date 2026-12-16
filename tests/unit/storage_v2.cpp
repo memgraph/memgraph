@@ -507,39 +507,21 @@ TEST_F(StorageV2Test, VertexDeleteSerializationError) {
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
     auto res = acc2->DeleteVertex(&*vertex);
-    if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-      // Serialization error for disk will be on commit
-      ASSERT_FALSE(res.has_value());
-      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-    }
+    ASSERT_FALSE(res.has_value());
+    ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
 
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
-    if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-      // Beucase of pessimistic Serialization error happened on DeleteVertex() function
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    } else {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 0U);
-    }
+    // The delete never took effect: the serialization error was raised by DeleteVertex() itself.
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
 
     acc2->AdvanceCommand();
-    if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    } else {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 0U);
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 0U);
-    }
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
   }
 
   // Finalize both accessors
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check whether the vertex exists
   {
@@ -1398,28 +1380,15 @@ TEST_F(StorageV2Test, VertexLabelSerializationError) {
 
     {
       auto res = vertex->AddLabel(label2);
-      if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-        // InMemoryStorage works with pessimistic transactions.
-        ASSERT_FALSE(res.has_value());
-        ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-      } else {
-        // Disk storage works with optimistic transactions.
-        ASSERT_TRUE(res.has_value());
-        ASSERT_TRUE(res.value());
-      }
+      // Pessimistic transactions, so the write conflict surfaces here rather than at commit.
+      ASSERT_FALSE(res.has_value());
+      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
   }
 
   // Finalize both accessors.
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    // Disk storage works with optimistic transactions. So on write conflict, transaction fails on commit.
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check which labels exist.
   {
@@ -1911,28 +1880,15 @@ TEST_F(StorageV2Test, VertexPropertySerializationError) {
 
     {
       auto res = vertex->SetProperty(property2, memgraph::storage::PropertyValue("nandare"));
-      if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-        // InMemoryStorage works with pessimistic transactions.
-        ASSERT_FALSE(res.has_value());
-        ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-      } else {
-        // Disk storage works with optimistic transactions.
-        ASSERT_TRUE(res.has_value());
-        ASSERT_TRUE(res->IsNull());
-      }
+      // Pessimistic transactions, so the write conflict surfaces here rather than at commit.
+      ASSERT_FALSE(res.has_value());
+      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
   }
 
   // Finalize both accessors.
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<memgraph::storage::InMemoryStorage, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    // Disk storage works with optimistic transactions. So on write conflict, transaction fails on commit.
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check which properties exist.
   {
