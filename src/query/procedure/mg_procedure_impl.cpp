@@ -33,6 +33,7 @@
 #include "query/graph.hpp"
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
+#include "query/name_cache.hpp"
 #include "query/procedure/cypher_types.hpp"
 #include "query/procedure/fmt.hpp"
 #include "query/procedure/mg_procedure_helpers.hpp"
@@ -432,6 +433,31 @@ bool ContainsDeleted(const mgp_map *map) {
 
 memgraph::storage::NameIdMapper *GetNameIdMapper(const mgp_graph *graph) {
   return graph->getImpl()->GetStorageAccessor()->GetNameIdMapper();
+}
+
+/// Resolve a name a procedure uses, through the query's cache where there is one.
+/// Every accessor kind behind mgp_graph forwards to the same DbAccessor, so which one
+/// the variant holds does not change the answer. A procedure running outside a query
+/// has no context, and a context can carry no accessor, so neither implies a cache.
+memgraph::storage::PropertyId GraphNameToProperty(const mgp_graph *graph, std::string_view name) {
+  if (graph->ctx != nullptr && graph->ctx->db_accessor != nullptr) {
+    return memgraph::query::NameToProperty(*graph->ctx, name);
+  }
+  return graph->getImpl()->NameToProperty(name);
+}
+
+memgraph::storage::LabelId GraphNameToLabel(const mgp_graph *graph, std::string_view name) {
+  if (graph->ctx != nullptr && graph->ctx->db_accessor != nullptr) {
+    return memgraph::query::NameToLabel(*graph->ctx, name);
+  }
+  return graph->getImpl()->NameToLabel(name);
+}
+
+memgraph::storage::EdgeTypeId GraphNameToEdgeType(const mgp_graph *graph, std::string_view name) {
+  if (graph->ctx != nullptr && graph->ctx->db_accessor != nullptr) {
+    return memgraph::query::NameToEdgeType(*graph->ctx, name);
+  }
+  return graph->getImpl()->NameToEdgeType(name);
 }
 }  // namespace
 
@@ -2553,8 +2579,7 @@ mgp_error mgp_vertex_set_property(struct mgp_vertex *v, const char *property_nam
     if (v->IsVirtual()) {
       throw ImmutableObjectException{"Cannot set a property on a virtual vertex!"};
     }
-    const auto prop_key = std::visit([property_name](auto *impl) { return impl->NameToProperty(property_name); },
-                                     v->graph->CheckedImpl());
+    const auto prop_key = GraphNameToProperty(v->graph, property_name);
 
     auto *ctx = v->graph->ctx;
 
@@ -2630,8 +2655,9 @@ mgp_error mgp_vertex_set_properties(struct mgp_vertex *v, struct mgp_map *proper
         [&props, v](const auto &items) {
           for (const auto &item : items) {
             props.insert(std::visit(
-                [&item, name_id_mapper = GetNameIdMapper(v->graph)](auto *impl) {
-                  return std::make_pair(impl->NameToProperty(item.first), ToPropertyValue(item.second, name_id_mapper));
+                [&item, v, name_id_mapper = GetNameIdMapper(v->graph)](auto *impl) {
+                  return std::make_pair(GraphNameToProperty(v->graph, item.first),
+                                        ToPropertyValue(item.second, name_id_mapper));
                 },
                 v->graph->CheckedImpl()));
           }
@@ -2683,8 +2709,7 @@ mgp_error mgp_vertex_add_label(struct mgp_vertex *v, mgp_label label) {
       throw ImmutableObjectException{"Cannot add a label to a virtual vertex!"};
     }
     auto *ctx = v->graph->ctx;
-    const auto label_id =
-        std::visit([label](auto *impl) { return impl->NameToLabel(label.name); }, v->graph->CheckedImpl());
+    const auto label_id = GraphNameToLabel(v->graph, label.name);
 
 #ifdef MG_ENTERPRISE
     // Check SET_LABEL on existing vertex (gatekeeper) and CREATE on new label (target)
@@ -2736,8 +2761,7 @@ mgp_error mgp_vertex_remove_label(struct mgp_vertex *v, mgp_label label) {  // N
   }
   return WrapExceptions([=] {
     auto *ctx = v->graph->ctx;
-    const auto label_id =
-        std::visit([&label](auto *impl) { return impl->NameToLabel(label.name); }, v->graph->CheckedImpl());
+    const auto label_id = GraphNameToLabel(v->graph, label.name);
 
 #ifdef MG_ENTERPRISE
     if (memgraph::license::global_license_checker.IsEnterpriseValidFast() && ctx && ctx->auth_checker) {
@@ -2850,7 +2874,7 @@ mgp_error mgp_vertex_has_label_named(mgp_vertex *v, const char *name, int *resul
           return r::any_of(labels, [name](const auto &label) { return label == name; }) ? 1 : 0;
         }
         memgraph::storage::LabelId label;
-        label = std::visit([name](auto *impl) { return impl->NameToLabel(name); }, v->graph->CheckedImpl());
+        label = GraphNameToLabel(v->graph, name);
 
         auto maybe_has_label =
             v->VisitReal([v, label](const auto &impl) { return impl.HasLabel(v->graph->view, label); });
@@ -2868,8 +2892,7 @@ mgp_error mgp_vertex_has_label(mgp_vertex *v, mgp_label label, int *result) {
 mgp_error mgp_vertex_get_property(mgp_vertex *v, const char *name, mgp_memory *memory, mgp_value **result) {
   return WrapExceptions(
       [v, name, memory]() -> mgp_value * {
-        const auto &key =
-            std::visit([name](auto *impl) { return impl->NameToProperty(name); }, v->graph->CheckedImpl());
+        const auto &key = GraphNameToProperty(v->graph, name);
 
         if (v->IsVirtual()) {
           auto prop = v->GetVirtualNode().GetProperty(key);
@@ -3128,8 +3151,7 @@ mgp_error mgp_edge_get_to(mgp_edge *e, mgp_vertex **result) {
 mgp_error mgp_edge_get_property(mgp_edge *e, const char *name, mgp_memory *memory, mgp_value **result) {
   return WrapExceptions(
       [e, name, memory] {
-        const auto &key =
-            std::visit([name](auto *impl) { return impl->NameToProperty(name); }, e->from.graph->CheckedImpl());
+        const auto &key = GraphNameToProperty(e->from.graph, name);
         return std::visit(
             memgraph::utils::Overloaded{
                 [&](const memgraph::query::EdgeAccessor &ea) {
@@ -3152,8 +3174,7 @@ mgp_error mgp_edge_set_property(struct mgp_edge *e, const char *property_name, m
     if (e->IsVirtual()) {
       throw ImmutableObjectException{"Cannot set a property on a virtual edge!"};
     }
-    const auto prop_key = std::visit([property_name](auto *impl) { return impl->NameToProperty(property_name); },
-                                     e->from.graph->CheckedImpl());
+    const auto prop_key = GraphNameToProperty(e->from.graph, property_name);
     auto &ea = std::get<memgraph::query::EdgeAccessor>(e->impl);
     auto *ctx = e->from.graph->ctx;
 
@@ -3227,7 +3248,7 @@ mgp_error mgp_edge_set_properties(struct mgp_edge *e, struct mgp_map *properties
           for (const auto &item : items) {
             props.insert(std::visit(
                 [&item, &e](auto *impl) {
-                  return std::make_pair(impl->NameToProperty(item.first),
+                  return std::make_pair(GraphNameToProperty(e->from.graph, item.first),
                                         ToPropertyValue(item.second, GetNameIdMapper(e->from.graph)));
                 },
                 e->from.graph->CheckedImpl()));
@@ -3329,8 +3350,7 @@ mgp_error mgp_graph_get_vertex_by_id(mgp_graph *graph, mgp_vertex_id id, mgp_mem
 mgp_error mgp_create_label_index(mgp_graph *graph, const char *label, int *result) {
   return WrapExceptions(
       [graph, label]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         const auto index_res = std::visit(
             memgraph::utils::Overloaded{
                 [label_id](memgraph::query::DbAccessor *impl) { return impl->CreateIndex(label_id); },
@@ -3350,8 +3370,7 @@ mgp_error mgp_create_label_index(mgp_graph *graph, const char *label, int *resul
 mgp_error mgp_drop_label_index(mgp_graph *graph, const char *label, int *result) {
   return WrapExceptions(
       [graph, label]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         const auto index_res =
             std::visit(memgraph::utils::Overloaded{
                            [label_id](memgraph::query::DbAccessor *impl) { return impl->DropIndex(label_id); },
@@ -3402,14 +3421,13 @@ mgp_error mgp_list_all_label_indices(mgp_graph *graph, mgp_memory *memory, mgp_l
 mgp_error mgp_create_label_property_index(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         const auto property_path = std::visit(
-            [property](auto *impl) {
+            [property, graph](auto *impl) {
               const auto property_path_as_str =
                   std::string_view{property} | ranges::views::split('.') | ranges::to<std::vector<std::string>>();
-              return property_path_as_str | ranges::views::transform([impl](const auto &property_id) {
-                       return impl->NameToProperty(property_id);
+              return property_path_as_str | ranges::views::transform([graph](const auto &property_id) {
+                       return GraphNameToProperty(graph, property_id);
                      }) |
                      ranges::to<std::vector<memgraph::storage::PropertyId>>();
             },
@@ -3433,14 +3451,13 @@ mgp_error mgp_create_label_property_index(mgp_graph *graph, const char *label, c
 mgp_error mgp_drop_label_property_index(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         const auto property_path = std::visit(
-            [property](auto *impl) {
+            [property, graph](auto *impl) {
               const auto property_path_as_str =
                   std::string_view{property} | ranges::views::split('.') | ranges::to<std::vector<std::string>>();
-              return property_path_as_str | ranges::views::transform([impl](const auto &property_id) {
-                       return impl->NameToProperty(property_id);
+              return property_path_as_str | ranges::views::transform([graph](const auto &property_id) {
+                       return GraphNameToProperty(graph, property_id);
                      }) |
                      ranges::to<std::vector<memgraph::storage::PropertyId>>();
             },
@@ -3534,8 +3551,7 @@ mgp_error mgp_list_all_label_property_indices(mgp_graph *graph, mgp_memory *memo
 mgp_error mgp_create_vertex_property_index(mgp_graph *graph, const char *property, int *result) {
   return WrapExceptions(
       [graph, property]() {
-        const auto property_id =
-            std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
+        const auto property_id = GraphNameToProperty(graph, property);
         const auto index_res = std::visit(
             memgraph::utils::Overloaded{
                 [property_id](memgraph::query::DbAccessor *impl) { return impl->CreateGlobalVertexIndex(property_id); },
@@ -3556,8 +3572,7 @@ mgp_error mgp_create_vertex_property_index(mgp_graph *graph, const char *propert
 mgp_error mgp_drop_vertex_property_index(mgp_graph *graph, const char *property, int *result) {
   return WrapExceptions(
       [graph, property]() {
-        const auto property_id =
-            std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
+        const auto property_id = GraphNameToProperty(graph, property);
         const auto index_res = std::visit(
             memgraph::utils::Overloaded{
                 [property_id](memgraph::query::DbAccessor *impl) { return impl->DropGlobalVertexIndex(property_id); },
@@ -3614,10 +3629,8 @@ mgp_error mgp_list_all_vertex_property_indices(mgp_graph *graph, mgp_memory *mem
 mgp_error mgp_create_existence_constraint(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
-        const auto property_id =
-            std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
+        const auto property_id = GraphNameToProperty(graph, property);
         const auto exist_res = std::visit(
             memgraph::utils::Overloaded{
                 [label_id, property_id](memgraph::query::DbAccessor *impl) {
@@ -3639,10 +3652,8 @@ mgp_error mgp_create_existence_constraint(mgp_graph *graph, const char *label, c
 mgp_error mgp_drop_existence_constraint(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
-        const auto property_id =
-            std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
+        const auto property_id = GraphNameToProperty(graph, property);
         const auto exist_res = std::visit(
             memgraph::utils::Overloaded{
                 [label_id, property_id](memgraph::query::DbAccessor *impl) {
@@ -3697,15 +3708,13 @@ mgp_error mgp_list_all_existence_constraints(mgp_graph *graph, mgp_memory *memor
 mgp_error mgp_create_unique_constraint(mgp_graph *graph, const char *label, mgp_list *properties, int *result) {
   return WrapExceptions(
       [graph, label, properties]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         std::set<memgraph::storage::PropertyId> property_ids;
         for (const auto &elem : properties->elems) {
           if (elem.type != mgp_value_type::MGP_VALUE_TYPE_STRING) {
             throw std::logic_error("Expected a string in the list of properties");
           }
-          property_ids.insert(std::visit(
-              [prop_str = elem.string_v](auto *impl) { return impl->NameToProperty(prop_str); }, graph->CheckedImpl()));
+          property_ids.insert(GraphNameToProperty(graph, elem.string_v));
         }
 
         const auto unique_res = std::visit(
@@ -3728,15 +3737,13 @@ mgp_error mgp_create_unique_constraint(mgp_graph *graph, const char *label, mgp_
 mgp_error mgp_drop_unique_constraint(mgp_graph *graph, const char *label, mgp_list *properties, int *result) {
   return WrapExceptions(
       [graph, label, properties]() {
-        const auto label_id =
-            std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
+        const auto label_id = GraphNameToLabel(graph, label);
         std::set<memgraph::storage::PropertyId> property_ids;
         for (const auto &elem : properties->elems) {
           if (elem.type != mgp_value_type::MGP_VALUE_TYPE_STRING) {
             throw std::logic_error("Expected a string in the list of properties");
           }
-          property_ids.insert(std::visit(
-              [prop_str = elem.string_v](auto *impl) { return impl->NameToProperty(prop_str); }, graph->CheckedImpl()));
+          property_ids.insert(GraphNameToProperty(graph, elem.string_v));
         }
 
         const auto unique_res = std::visit(
@@ -4004,8 +4011,7 @@ mgp_error mgp_graph_create_edge(mgp_graph *graph, mgp_vertex *from, mgp_vertex *
         auto *ctx = graph->ctx;
 #ifdef MG_ENTERPRISE
         if (memgraph::license::global_license_checker.IsEnterpriseValidFast() && ctx && ctx->auth_checker) {
-          const auto edge_id =
-              std::visit([type](auto *impl) { return impl->NameToEdgeType(type.name); }, from->graph->CheckedImpl());
+          const auto edge_id = GraphNameToEdgeType(from->graph, type.name);
           if (!ctx->auth_checker->Has(edge_id, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
             throw AuthorizationException{"Creating edge failed: missing CREATE permission on edge type."};
           }
@@ -4033,12 +4039,12 @@ mgp_error mgp_graph_create_edge(mgp_graph *graph, mgp_vertex *from, mgp_vertex *
                            [from, to, type](memgraph::query::DbAccessor *impl) {
                              return impl->InsertEdge(&std::get<memgraph::query::VertexAccessor>(from->impl),
                                                      &std::get<memgraph::query::VertexAccessor>(to->impl),
-                                                     impl->NameToEdgeType(type.name));
+                                                     GraphNameToEdgeType(from->graph, type.name));
                            },
                            [from, to, type](memgraph::query::SubgraphDbAccessor *impl) {
                              return impl->InsertEdge(&std::get<memgraph::query::SubgraphVertexAccessor>(from->impl),
                                                      &std::get<memgraph::query::SubgraphVertexAccessor>(to->impl),
-                                                     impl->NameToEdgeType(type.name));
+                                                     GraphNameToEdgeType(from->graph, type.name));
                            },
                            VirtualGraphUnreachable<InsertEdgeRes>("mgp_graph_create_edge")},
                        graph->CheckedImpl());
@@ -4262,7 +4268,10 @@ std::vector<memgraph::storage::PropertyId> TextEdgeIndexSearchedProperties(const
 std::vector<memgraph::storage::PropertyId> QueriedTextProperties(const mgp_graph &graph, std::string_view query) {
   std::vector<memgraph::storage::PropertyId> properties;
   for (const auto field : memgraph::query::procedure::ReferencedTextQueryFields(query))
-    if (const auto property = graph.getImpl()->NameToPropertyIfExists(field)) properties.push_back(*property);
+    if (const auto property = graph.ctx != nullptr && graph.ctx->db_accessor != nullptr
+                                  ? memgraph::query::NameToPropertyIfExists(*graph.ctx, field)
+                                  : graph.getImpl()->NameToPropertyIfExists(field))
+      properties.push_back(*property);
   return properties;
 }
 
