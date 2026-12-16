@@ -1187,6 +1187,10 @@ class FakeDbAccessor {
 
   std::optional<memgraph::storage::LabelPropertyIndexStats> GetIndexStats(
       const memgraph::storage::LabelId label, std::span<memgraph::storage::PropertyPath const> properties) const {
+    auto it = std::ranges::find_if(label_properties_stats_, [&](auto const &each) {
+      return std::get<0>(each) == label && std::ranges::equal(std::get<1>(each), properties);
+    });
+    if (it != label_properties_stats_.end()) return std::get<2>(*it);
     return memgraph::storage::LabelPropertyIndexStats{.statistic = 0, .avg_group_size = 1};  // unique id
   }
 
@@ -1232,6 +1236,20 @@ class FakeDbAccessor {
       std::get<2>(*it) = count;
     } else {
       label_properties_admitted_.emplace_back(label, std::vector(properties.begin(), properties.end()), count);
+    }
+  }
+
+  /// What ANALYZE GRAPH would have recorded for this index. Unset indexes keep the unique-id default, so a
+  /// test says only what it cares about.
+  void SetIndexStats(memgraph::storage::LabelId label, std::span<memgraph::storage::PropertyPath const> properties,
+                     memgraph::storage::LabelPropertyIndexStats stats) {
+    auto it = std::ranges::find_if(label_properties_stats_, [&](auto const &each) {
+      return std::get<0>(each) == label && std::ranges::equal(std::get<1>(each), properties);
+    });
+    if (it != label_properties_stats_.end()) {
+      std::get<2>(*it) = stats;
+    } else {
+      label_properties_stats_.emplace_back(label, std::vector(properties.begin(), properties.end()), stats);
     }
   }
 
@@ -1328,6 +1346,9 @@ class FakeDbAccessor {
       label_properties_index_;
   std::vector<std::tuple<memgraph::storage::LabelId, std::vector<memgraph::storage::PropertyPath>, int64_t>>
       label_properties_admitted_;
+  std::vector<std::tuple<memgraph::storage::LabelId, std::vector<memgraph::storage::PropertyPath>,
+                         memgraph::storage::LabelPropertyIndexStats>>
+      label_properties_stats_;
   std::unordered_map<memgraph::storage::EdgeTypeId, int64_t> edge_type_index_;
   std::vector<std::tuple<memgraph::storage::EdgeTypeId, memgraph::storage::PropertyId, int64_t>>
       edge_type_property_index_;

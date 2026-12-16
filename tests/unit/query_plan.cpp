@@ -1884,6 +1884,68 @@ TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeast) {
       ExpectProduce());
 }
 
+// An average group size says how many rows one equality yields, which is no answer for a range. Where the
+// bounds can be counted, that count is what the scan will read, and it decides even against statistics
+// saying the other index groups more tightly.
+TEST_F(TestPlanner, CountedBoundsDecideOverStatisticsThatDescribeEqualities) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // One vertex per value, so an equality on it would yield one row and ANALYZE GRAPH prefers it outright.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{tight.second}}, 100000);
+  // Ten per value, but this query's range admits well under half of what the other one does. The gap is
+  // inside the order of magnitude at which a count overrides the statistics outright, so the statistics
+  // are what decide unless a counted bound is preferred to them.
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{loose.second}}, 40000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", tight), LITERAL(0)),
+                                             GREATER(PROPERTY_LOOKUP(dba, "n", loose), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{loose.second}}}));
+}
+
+// A list is read an element per input row, so no count of the bounds is available for either candidate and
+// the statistics are all the planner has. They are the right thing to ask here, because a list is a set of
+// equalities, which is what an average group size describes.
+TEST_F(TestPlanner, StatisticsStillRankAListNoCountCanReach) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // The larger index, so ranking by size alone would pass it over, and the tighter groups, so the
+  // statistics prefer it. Three elements against one vertex each beats three against ten.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(IN_LIST(PROPERTY_LOOKUP(dba, "n", tight), LIST(LITERAL(1), LITERAL(2))),
+                                             IN_LIST(PROPERTY_LOOKUP(dba, "n", loose), LIST(LITERAL(1), LITERAL(2))))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{tight.second}}}));
+}
+
 // The same choice where the labels are disjoined. Each label is served by its own scan, and each picks the
 // index its bounds read least of rather than the one holding fewest entries.
 TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeastUnderDisjoinedLabels) {
