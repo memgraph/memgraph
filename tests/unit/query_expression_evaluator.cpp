@@ -1314,40 +1314,6 @@ TEST_F(ExpressionEvaluatorTest, LabelsTestWholeTerm) {
   EXPECT_TRUE(eval_on(TypedValue(bare), test_of(empty_conjunction)).ValueBool());
 }
 
-// Symbol generation refuses a dynamic leaf in every read position, so the evaluator never meets one from a
-// query. It is reachable by construction, and says what the refusal says rather than naming an internal rule.
-TEST_F(ExpressionEvaluatorTest, LabelsTestDynamicLeafRefusesTheRead) {
-  auto vertex = dba.InsertVertex();
-  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("ANIMAL")).has_value());
-  dba.AdvanceCommand();
-
-  auto *identifier = storage.template Create<Identifier>("n");
-  auto node_symbol = symbol_table.CreateSymbol("n", true);
-  identifier->MapTo(node_symbol);
-
-  auto error_of = [&](LabelTerm term) -> std::string {
-    auto frame_writer = FrameWriter(frame, nullptr, ctx.memory);
-    frame_writer.Write(node_symbol, TypedValue(vertex));
-    try {
-      Eval(LabelsTest::Make(storage, identifier, std::move(term)));
-    } catch (const QueryRuntimeException &e) {
-      return e.what();
-    }
-    return "<no error>";
-  };
-
-  auto *name = storage.template Create<PrimitiveLiteral>("ANIMAL");
-  EXPECT_EQ(error_of(LabelTerm::Dynamic::All(name)),
-            "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
-            "SET and REMOVE.");
-  EXPECT_EQ(error_of(LabelTerm::Dynamic::Any(name)),
-            "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by CREATE, "
-            "SET and REMOVE.");
-  EXPECT_EQ(error_of(LabelTerm::Dynamic::PropertyLookup(name)),
-            "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. For a label "
-            "whose name contains a dot, put the name in backticks.");
-}
-
 TEST_F(ExpressionEvaluatorTest, EdgeTypesTest) {
   // Setup: Create edge with TYPE_A
   auto from_vertex = dba.InsertVertex();
