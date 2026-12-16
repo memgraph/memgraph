@@ -661,7 +661,7 @@ void ForEachRowLabel(const std::vector<StorageLabelType> &labels, bool node_subj
 
 /// The label ids a write puts on one row, every name interned like the static spelling, REMOVE too.
 std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
+                                             ExpressionEvaluator &evaluator, ExecutionContext const &context) {
   std::vector<storage::LabelId> ids;
   ids.reserve(labels.size());
   ForEachRowLabel(
@@ -669,7 +669,7 @@ std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType>
       node_subject,
       evaluator,
       [&](storage::LabelId id) { ids.emplace_back(id); },
-      [&](std::string_view name) { ids.emplace_back(dba->NameToLabel(name)); });
+      [&](std::string_view name) { ids.emplace_back(NameToLabel(context, name)); });
   return ids;
 }
 
@@ -686,7 +686,7 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
     const bool any_named_by_expression = std::ranges::any_of(
         labels, [](const StorageLabelType &label) { return std::holds_alternative<Expression *>(label); });
     if (!any_named_by_expression) {
-      auto ids = EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+      auto ids = EvaluateLabels(labels, node_subject, evaluator, context);
       if (!context.auth_checker->Has(std::span<storage::LabelId const>{ids}, privilege)) {
         throw QueryRuntimeException(refusal);
       }
@@ -720,7 +720,7 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
     return ids;
   }
 #endif
-  return EvaluateLabels(labels, node_subject, evaluator, context.db_accessor);
+  return EvaluateLabels(labels, node_subject, evaluator, context);
 }
 
 /// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
@@ -740,13 +740,13 @@ constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
 }  // namespace
 
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
-                                     DbAccessor *dba) {
+                                     ExecutionContext const &context) {
   if (const auto *edge_type_id = std::get_if<storage::EdgeTypeId>(&edge_type)) {
     return *edge_type_id;
   }
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
-  return dba->NameToEdgeType(edge_type_name.ValueString());
+  return NameToEdgeType(context, edge_type_name.ValueString());
 }
 
 /// The cache this query resolves its per-row property names through. Bound on first
@@ -1174,7 +1174,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
+  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context);
 
 #ifdef MG_ENTERPRISE
   if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
@@ -1185,7 +1185,7 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
 
   // An existing node is not being labelled, so nothing is checked and nothing of its own is written.
   auto labels = self_.existing_node_
-                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context.db_accessor)
+                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context)
                     : EvaluateAllowedLabels(self_.node_info_.labels,
                                             /*node_subject=*/true,
                                             evaluator,

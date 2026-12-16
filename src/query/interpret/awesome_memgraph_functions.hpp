@@ -37,8 +37,12 @@ const char kId[] = "ID";
 const char kElementId[] = "ELEMENTID";
 }  // namespace
 
+struct ExecutionContext;
+
 struct FunctionContext {
   DbAccessor *db_accessor;
+  // Carries the query's name cache, for a function that resolves a name per row.
+  ExecutionContext const *exec_ctx{nullptr};
   utils::MemoryResource *memory;
   int64_t timestamp;
   std::unordered_map<std::string, int64_t> *counters;

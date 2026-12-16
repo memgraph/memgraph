@@ -43,4 +43,12 @@ inline storage::EdgeTypeId NameToEdgeType(ExecutionContext const &context, std::
   return storage::EdgeTypeId::FromUint(NameCacheOf(context).NameToId(name));
 }
 
+/// Resolves only a name the mapper already holds, and interns nothing.
+inline std::optional<storage::PropertyId> NameToPropertyIfExists(ExecutionContext const &context,
+                                                                 std::string_view name) {
+  const auto id = NameCacheOf(context).NameToIdIfExists(name);
+  if (!id.has_value()) return std::nullopt;
+  return storage::PropertyId::FromUint(*id);
+}
+
 }  // namespace memgraph::query

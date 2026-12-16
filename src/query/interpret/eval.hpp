@@ -835,6 +835,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
                                   function.function_name_);
     }
     FunctionContext function_ctx{.db_accessor = dba_,
+                                 .exec_ctx = exec_ctx_,
                                  .memory = ctx_->memory,
                                  .timestamp = ctx_->timestamp,
                                  .counters = &ctx_->counters,
