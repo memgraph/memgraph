@@ -80,6 +80,64 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
   return sum;
 }
 
+/// The slots whose range is an `IN` list that could not be resolved at plan time, with those slots set open so
+/// each can be counted on its own. One definition, because the estimate and the Unwind factor above it must agree
+/// on which slots those are.
+inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression_ranges,
+                                  std::vector<std::optional<storage::PropertyValueRange>> &maybe_ranges)
+    -> std::vector<size_t> {
+  std::vector<size_t> in_slots;
+  for (size_t slot = 0; slot != expression_ranges.size(); ++slot) {
+    if (maybe_ranges[slot] || !expression_ranges[slot].membership_list_) continue;
+    in_slots.push_back(slot);
+    maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
+  }
+  return in_slots;
+}
+
+/// Rows a label-properties scan yields when an `IN` list on it is only known once the query runs. Each list is
+/// counted element by element; several of them are combined by assuming they vary independently, which the clamp
+/// to the whole range keeps honest.
+///
+/// Absent when no estimate can be made, so that each caller supplies its own blanket fallback. Nothing is floored
+/// and nothing is divided here: an Unwind above the scan has already multiplied the cardinality by the list
+/// length for one caller and not the other, and that belongs with the caller that knows.
+template <typename TDbAccessor>
+auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                        std::vector<ExpressionRange> const &expression_ranges,
+                        std::vector<std::optional<storage::PropertyValueRange>> maybe_ranges,
+                        Parameters const &parameters) -> std::optional<double> {
+  auto const in_slots = TakeUnresolvedInSlots(expression_ranges, maybe_ranges);
+  if (in_slots.empty()) return std::nullopt;
+  // A slot that is neither resolved nor an IN list leaves the whole shape unknown.
+  if (ranges::any_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) return std::nullopt;
+
+  auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
+  if (in_slots.size() == 1) {
+    return EstimateInListSum(db,
+                             label,
+                             properties,
+                             *expression_ranges[in_slots.front()].membership_list_,
+                             in_slots.front(),
+                             pvrs,
+                             parameters);
+  }
+
+  auto const total = db->VerticesCount(label, properties, pvrs);
+  if (total == 0) return 0.0;
+  double result = 1.0;
+  for (auto slot : in_slots) {
+    auto const marginal =
+        EstimateInListSum(db, label, properties, *expression_ranges[slot].membership_list_, slot, pvrs, parameters);
+    if (!marginal) return std::nullopt;
+    result *= *marginal;
+    // The next list is counted with this one open again, as the others already are.
+    pvrs[slot] = storage::PropertyValueRange::IsNotNull();
+  }
+  result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
+  return std::min(result, static_cast<double>(total));
+}
+
 /// The range a property filter stands for. An `IN` carries its list separately, since the scan reads one element
 /// per input row rather than the list.
 inline auto FilterToExpressionRange(FilterInfo const &filter, ListLiteral *membership_list = nullptr)
@@ -1652,47 +1710,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
           return db_->VerticesCount(scan_op->label_, scan_op->properties_, propertyvalue_ranges);
         }
-        // Collect unresolved IN slots and batch-set to IsNotNull.
-        std::vector<size_t> in_slots;
-        for (size_t i = 0; i < scan_op->expression_ranges_.size(); ++i) {
-          if (maybe_propertyvalue_ranges[i] || !scan_op->expression_ranges_[i].membership_list_) continue;
-          in_slots.push_back(i);
-          maybe_propertyvalue_ranges[i] = storage::PropertyValueRange::IsNotNull();
-        }
-        if (in_slots.empty()) return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-        // If non-IN slots are still unresolved, fall back.
-        if (ranges::any_of(maybe_propertyvalue_ranges, [](auto const &pvr) { return pvr == std::nullopt; }))
-          return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-        auto pvrs = maybe_propertyvalue_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) |
-                    ranges::to_vector;
-        if (in_slots.size() == 1) {
-          auto sum = EstimateInListSum(db_,
-                                       scan_op->label_,
-                                       scan_op->properties_,
-                                       *scan_op->expression_ranges_[in_slots[0]].membership_list_,
-                                       in_slots[0],
-                                       pvrs,
-                                       parameters_);
-          return sum.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
-        }
-        // Multiple IN slots: independence assumption.
-        auto const total = db_->VerticesCount(scan_op->label_, scan_op->properties_, pvrs);
-        if (total == 0) return 0.0;
-        double result = 1.0;
-        for (auto slot : in_slots) {
-          auto marginal = EstimateInListSum(db_,
-                                            scan_op->label_,
-                                            scan_op->properties_,
-                                            *scan_op->expression_ranges_[slot].membership_list_,
-                                            slot,
-                                            pvrs,
-                                            parameters_);
-          if (!marginal) return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-          result *= *marginal;
-          pvrs[slot] = storage::PropertyValueRange::IsNotNull();
-        }
-        result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
-        return std::min(result, static_cast<double>(total));
+        auto const rows = EstimateInListRows(db_,
+                                             scan_op->label_,
+                                             scan_op->properties_,
+                                             scan_op->expression_ranges_,
+                                             std::move(maybe_propertyvalue_ranges),
+                                             parameters_);
+        return rows.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
       });
       return static_cast<double>(cardinality);
     }
