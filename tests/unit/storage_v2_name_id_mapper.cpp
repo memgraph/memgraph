@@ -155,6 +155,13 @@ TEST(NameIdMapper, LookupIfExistsFillsItsSlotOnHit) {
   ASSERT_NE(&slot_of("missing"), &slot_of("x"));
   ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
   ASSERT_EQ(slot_of("missing").load(), nullptr);
+
+  // A miss leaves another name's entry in place and inserts nothing.
+  const auto *other = slot_of("x").load();
+  slot_of("missing").store(other);
+  ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
+  ASSERT_EQ(slot_of("missing").load(), other);
+  ASSERT_EQ(mapper.NameToId("missing"), id + 1);
 }
 
 // A hit is served from the slot, without a SkipList search.
