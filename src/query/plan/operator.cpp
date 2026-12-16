@@ -62,6 +62,7 @@
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
@@ -714,7 +715,7 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
       throw QueryRuntimeException(refusal);
     }
     for (std::size_t i = 0; i < ids.size(); ++i) {
-      if (ids[i] == storage::kInvalidLabelId) ids[i] = context.db_accessor->NameToLabel(names[i]);
+      if (ids[i] == storage::kInvalidLabelId) ids[i] = NameToLabel(context, names[i]);
     }
     return ids;
   }
@@ -752,11 +753,7 @@ storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, Expressio
 /// use because a context is built before it has an accessor. A parallel branch runs on
 /// its own copy of the context, so no two threads reach one cache.
 storage::PropertyId PropertyOfName(std::string_view name, ExecutionContext &context) {
-  auto &cache = context.name_cache;
-  if (!cache) [[unlikely]] {
-    cache.emplace(*context.db_accessor->GetStorageAccessor()->GetNameIdMapper());
-  }
-  return storage::PropertyId::FromUint(cache->NameToId(name));
+  return NameToProperty(context, name);
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -965,7 +962,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   } else {
     auto property_map = evaluator.Visit(*std::get<ParameterLookup *>(node_info.properties));
     for (const auto &[key, value] : property_map.ValueMap()) {
-      properties.emplace(dba.NameToProperty(key),
+      properties.emplace(NameToProperty(context, key),
                          value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
     }
   }
@@ -1121,7 +1118,7 @@ EdgeAccessor CreateEdge(const EdgeCreationInfo &edge_info, const storage::EdgeTy
     } else {
       auto property_map = evaluator->Visit(*std::get<ParameterLookup *>(edge_info.properties));
       for (const auto &[key, value] : property_map.ValueMap()) {
-        properties.emplace(dba->NameToProperty(key),
+        properties.emplace(NameToProperty(context, key),
                            value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
     }
