@@ -80,9 +80,8 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
   return sum;
 }
 
-/// The slots whose range is an `IN` list that could not be resolved at plan time, with those slots set open so
-/// each can be counted on its own. One definition, because the estimate and the Unwind factor above it must agree
-/// on which slots those are.
+/// The slots whose range is an `IN` list unresolved at plan time, left open so each can be counted on its own.
+/// Shared, because the estimate and the Unwind factor above it must agree on which slots those are.
 inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression_ranges,
                                   std::vector<std::optional<storage::PropertyValueRange>> &maybe_ranges)
     -> std::vector<size_t> {
@@ -96,12 +95,11 @@ inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression
 }
 
 /// Rows a label-properties scan yields when an `IN` list on it is only known once the query runs. Each list is
-/// counted element by element; several of them are combined by assuming they vary independently, which the clamp
-/// to the whole range keeps honest.
+/// counted element by element; several are combined by assuming they vary independently, which the clamp to the
+/// whole range keeps honest. Absent when no estimate can be made, so each caller supplies its own fallback.
 ///
-/// Absent when no estimate can be made, so that each caller supplies its own blanket fallback. Nothing is floored
-/// and nothing is divided here: an Unwind above the scan has already multiplied the cardinality by the list
-/// length for one caller and not the other, and that belongs with the caller that knows.
+/// Neither floored nor divided here: whether an Unwind above the scan has already multiplied the cardinality by
+/// the list length differs between the callers, so it belongs with the caller that knows.
 template <typename TDbAccessor>
 auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                         std::vector<ExpressionRange> const &expression_ranges,
@@ -1501,8 +1499,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   /// How many entries this candidate's own filters admit, which is what its scan would read. How many the index
   /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
-  /// small index. Falls back to the size of the index when the bounds are not known until the query runs, and for
-  /// an `IN`, whose scan reads one element per input row rather than a range.
+  /// small index. Absent when the bounds are not known until the query runs, and for an `IN`, whose scan reads
+  /// one element per input row rather than a range.
   auto RowsAdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                                std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
     if (filters.size() > properties.size()) return std::nullopt;

@@ -42,17 +42,12 @@ struct SymbolStatistics {
   double degree;
 };
 
-/**
- * Scope of the statistics for every scanned symbol in the operator tree.
- *
- * Keyed by frame position rather than by name: a symbol table hands out one position per symbol, and a name
- * can repeat when a later query part rebinds it.
- */
+/// Keyed by frame position rather than by name: a symbol table hands out one position per symbol, and a name can
+/// repeat when a later query part rebinds it.
 struct Scope {
   std::unordered_map<Symbol::Position_t, SymbolStatistics> symbol_stats;
-  /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it.
-  /// Dividing an edge type's population by this gives an average degree without statistics having been
-  /// gathered, and it is readable from the index the scan already uses.
+  /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it. An edge
+  /// type's population divided by this is an average degree, without statistics having been gathered.
   std::unordered_map<Symbol::Position_t, double> symbol_population;
 };
 
@@ -893,18 +888,18 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       auto const rows = AtLeastOneRow(static_cast<double>(scan.rows));
       return {.rows = rows, .entries = std::max(static_cast<double>(scan.entries), rows)};
     }
-    // No floor here. An IN list is costed per input row, the Unwind above it having already multiplied the
-    // cardinality by the list length, so this is a factor rather than a row count and one is not its minimum.
+    // No floor here: an IN list is costed per input row, so this is a factor rather than a row count.
     auto const rows = EstimateLabelPropertiesCardinality(label, properties, expression_ranges);
     return {.rows = rows, .entries = rows};
   }
 
-  /// A count describes the index when the plan is made, and the scan runs later, so a range that can hold a row
-  /// is never costed at none. Reading one as empty would zero a product of cardinalities and cost every plan
-  /// alike, leaving nothing to choose on. Applied once, to a count of rows, rather than per term of a sum that
-  /// goes on to be divided. A range no value can satisfy is a different claim and does not reach this.
+  /// A count describes the index when the plan is made, and the scan runs later, so a range that can come to hold
+  /// a row is never costed at none: a zero would wipe out a product of cardinalities and cost every plan alike.
+  /// Apply once, to a count of rows, rather than per term of a sum that goes on to be divided. A range no value
+  /// can satisfy is a different claim and does not reach this.
   static double AtLeastOneRow(double rows) { return std::max(rows, 1.0); }
 
+  /// Reached only when some range did not resolve at plan time: the caller handles every-range-resolved itself.
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
                                             std::vector<ExpressionRange> const &expression_ranges) {
@@ -915,11 +910,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
         ranges::to_vector;
 
-    // Only reached when a range did not resolve: the caller takes every-range-resolved itself.
-
-    // An Unwind above each IN slot has already multiplied the cardinality by the list's length, so what the scan
-    // costs here is per input row. The slots are taken from a copy, since the estimate wants them open and this
-    // only wants to count them.
+    // Taken from a copy: the estimate below wants these slots open, this only wants to count them.
     auto in_slots_view = maybe_ranges;
     auto const in_slots = TakeUnresolvedInSlots(expression_ranges, in_slots_view);
     double unwind_factor = 1.0;
@@ -933,7 +924,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     // A list with no elements matches nothing, whatever the index comes to hold.
     if (unwind_factor == 0) return 0.0;
     // Floored over the whole list, then spread across the rows the Unwind feeds in. An estimate of none is
-    // floored like any other: no element matching today does not mean none will when the scan runs.
+    // floored like any other: the index can come to hold a matching element before the scan runs.
     return AtLeastOneRow(*rows) / unwind_factor;
   }
 
