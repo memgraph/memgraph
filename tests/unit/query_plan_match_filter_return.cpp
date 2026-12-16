@@ -316,6 +316,26 @@ TYPED_TEST(QueryPlan, MatchReturnCartesian) {
   EXPECT_NE(results[0][1].ValueVertex(), results[1][1].ValueVertex());
 }
 
+// A scan's dynamic label hint survives a clone: a rewrite that removes the plan's root clones the plan.
+TYPED_TEST(QueryPlan, ScanAllLabelHintSurvivesAClone) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  dba.InsertVertex();
+  dba.InsertVertex();
+  dba.AdvanceCommand();
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto &scan = dynamic_cast<ScanAll &>(*n.op_);
+  scan.label_hint_ = LITERAL("NoSuchLabel");  // a name no vertex can carry: the scan yields nothing
+  auto clone = scan.Clone(&this->storage);
+  EXPECT_NE(dynamic_cast<const ScanAll &>(*clone).label_hint_, scan.label_hint_);
+  auto context = MakeContext(this->storage, symbol_table, &dba);
+  EXPECT_EQ(0, PullAll(*clone, &context));
+  scan.label_hint_ = nullptr;
+  EXPECT_EQ(2, PullAll(scan, &context));
+}
+
 TYPED_TEST(QueryPlan, StandaloneReturn) {
   auto storage_dba = this->db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

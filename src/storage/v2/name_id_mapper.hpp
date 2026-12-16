@@ -75,6 +75,7 @@ class NameIdMapper {
       // If another thread inserts the name first, `insert` returns its id; `new_id` and its id->name entry go unused.
       id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
       found = name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first;
+      finished_inserts_.fetch_add(1, std::memory_order_release);  // also on a lost race: it took a counter_ step too
     }
     slot.store(&*found, std::memory_order_release);
     return found->id;
@@ -91,6 +92,12 @@ class NameIdMapper {
     slot.store(&*found, std::memory_order_release);
     return found->id;
   }
+
+  /// Read before a lookup that misses. While NoInsertStartedSince(it) holds, no vertex can carry the missed name.
+  uint64_t FinishedInserts() const { return finished_inserts_.load(std::memory_order_acquire); }
+
+  /// counter_ counts started inserts, so equality means none was in flight at `finished` and none began after.
+  bool NoInsertStartedSince(uint64_t finished) const { return counter_.load(std::memory_order_acquire) == finished; }
 
   // NOTE: Currently this function returns a `const std::string &` instead of a
   // `std::string` to avoid making unnecessary copies of the string.
@@ -114,6 +121,7 @@ class NameIdMapper {
     name_to_id_.clear();
     id_to_name_.clear();
     counter_.store(0, std::memory_order_release);
+    finished_inserts_.store(0, std::memory_order_release);
   }
 
   // Frees accessor-id blocks. Readers use const accessors, which never free them; storage GC calls this.
@@ -148,6 +156,7 @@ class NameIdMapper {
   }
 
   std::atomic<uint64_t> counter_{0};
+  std::atomic<uint64_t> finished_inserts_{0};  // trails counter_; equal once every started insert is in name_to_id_
   // Points at name->id entries, freed only by Clear(); a hit needs no SkipList accessor. Reads fill it (mutable).
   // Own cache lines: a SkipList miss writes accessor counters in the members around it.
   alignas(64) mutable std::array<HitSlot, kHitCacheSlots> hit_cache_{};

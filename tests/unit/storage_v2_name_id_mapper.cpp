@@ -30,6 +30,7 @@ namespace {
 // Exposes the id->name lookup without the MG_ASSERT of IdToName, so a missing entry is a test failure.
 class InspectableNameIdMapper : public memgraph::storage::NameIdMapper {
  public:
+  using NameIdMapper::counter_;
   using NameIdMapper::hit_cache_;
   using NameIdMapper::MaybeIdToName;
   using NameIdMapper::SlotOf;
@@ -104,6 +105,8 @@ TEST(NameIdMapper, NewNamesResolveConcurrently) {
       for (int t = 0; t < kThreads; ++t) ASSERT_EQ(ids[t][(round * kBatch) + i], id) << name(round, i);
     }
   }
+  // Threads racing on one new name each took a counter_ step; each must also count as finished.
+  EXPECT_TRUE(mapper.NoInsertStartedSince(mapper.FinishedInserts()));
 }
 
 TEST(NameIdMapper, ClearEmptiesTheHitCache) {
@@ -182,4 +185,55 @@ TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
   EXPECT_FALSE(storage.NameToLabelIfExists("MissingAfterSeen").has_value());
   // The miss took no id: the next name gets the one after "Seen".
   EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
+}
+
+TEST(NameIdMapper, OnlyANewNameEndsAMissWindow) {
+  memgraph::storage::NameIdMapper mapper;
+  mapper.NameToId("held");
+  const auto finished = mapper.FinishedInserts();
+  ASSERT_FALSE(mapper.NameToIdIfExists("absent").has_value());
+  mapper.NameToId("held");
+  mapper.NameToIdIfExists("held");
+  EXPECT_TRUE(mapper.NoInsertStartedSince(finished));
+  mapper.NameToId("absent");
+  EXPECT_FALSE(mapper.NoInsertStartedSince(finished));
+  EXPECT_TRUE(mapper.NoInsertStartedSince(mapper.FinishedInserts()));
+  mapper.Clear();
+  const auto after_clear = mapper.FinishedInserts();
+  EXPECT_TRUE(mapper.NoInsertStartedSince(after_clear));
+  mapper.NameToId("fresh");
+  EXPECT_FALSE(mapper.NoInsertStartedSince(after_clear));
+}
+
+TEST(NameIdMapper, AnInsertInFlightEndsAMissWindow) {
+  InspectableNameIdMapper mapper;
+  mapper.counter_.fetch_add(1);  // an insert that took its id but is not in name_to_id_ yet
+  EXPECT_FALSE(mapper.NoInsertStartedSince(mapper.FinishedInserts()));
+}
+
+// A reader that missed a name and then learns the name was inserted must see its miss window closed.
+TEST(NameIdMapper, AMissIsNeverReportedStaleAfterItsInsert) {
+  constexpr int kNames = 200000;
+  memgraph::storage::NameIdMapper mapper;
+  std::atomic<int> published{-1};
+  std::atomic<int> stale{0};
+  std::jthread writer([&] {
+    for (int i = 0; i < kNames; ++i) {
+      mapper.NameToId(fmt::format("n{}", i));
+      published.store(i, std::memory_order_release);
+    }
+  });
+  std::jthread reader([&] {
+    for (int next = 0; next < kNames;) {
+      next = published.load(std::memory_order_acquire) + 1;
+      const auto finished = mapper.FinishedInserts();
+      if (mapper.NameToIdIfExists(fmt::format("n{}", next)).has_value()) continue;
+      while (next < kNames && published.load(std::memory_order_acquire) < next) {
+      }
+      if (next < kNames && mapper.NoInsertStartedSince(finished)) stale.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  writer.join();
+  reader.join();
+  EXPECT_EQ(stale.load(), 0);
 }

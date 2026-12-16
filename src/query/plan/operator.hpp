@@ -630,6 +630,9 @@ class ScanAll : public memgraph::query::plan::LogicalOperator {
   /// command. With @c storage::View::NEW, all vertices will be produced the current
   /// transaction sees along with their modifications.
   storage::View view_;
+  /// A row-independent `$(...)` a Filter right on the scan tests this symbol for. When set, each input pull scans the
+  /// label index of one name it holds, or nothing when a name is missing; the filter still judges every row.
+  Expression *label_hint_{nullptr};
 
   std::string ToString(const DbAccessor *dba) const override;
 

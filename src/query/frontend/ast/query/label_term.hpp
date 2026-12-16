@@ -71,6 +71,9 @@ struct LabelTerm {
     /// when the expression is not a lookup chain over a variable, which no property-lookup leaf holds.
     std::string LookupText() const;
 
+    /// Whether the expression names the same labels on every row: a literal, a parameter, or a list literal of those.
+    bool NamesAreRowIndependent() const;
+
     Expression *expression{nullptr};
     Spelling spelling{Spelling::kAll};
   };

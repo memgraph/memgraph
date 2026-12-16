@@ -45,6 +45,7 @@ namespace memgraph::query {
 class FineGrainedAuthChecker;
 class TriggerContextCollector;
 struct ResolvedUserFunctions;
+struct ConstantDynamicLabels;
 
 enum class TransactionStatus {
   IDLE,
@@ -78,6 +79,8 @@ struct EvaluationContext {
   /// modifies the values
   mutable std::unordered_map<std::string, int64_t> counters{};
   std::shared_ptr<ResolvedUserFunctions> resolved_user_functions{};
+  /// Dynamic label leaves that name the same labels on every row, resolved once; null when the plan has none.
+  std::shared_ptr<const ConstantDynamicLabels> constant_dynamic_labels{};
   Scope scope{};
   /// Read property values compactly, leaving a vector-index embedding the reference the record holds rather than
   /// decoding its floats. Set only for read-only plans where DbAccessor::CanHoldLazyVectorRefs() holds.
