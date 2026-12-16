@@ -24,14 +24,13 @@
 #include <gtest/gtest.h>
 
 #include "storage/v2/name_id_mapper.hpp"
+#include "storage/v2/name_lookup_cache.hpp"
 
 namespace {
 // Exposes the id->name lookup without the MG_ASSERT of IdToName, so a missing entry is a test failure.
 class InspectableNameIdMapper : public memgraph::storage::NameIdMapper {
  public:
-  using NameIdMapper::hit_cache_;
   using NameIdMapper::MaybeIdToName;
-  using NameIdMapper::SlotOf;
 };
 }  // namespace
 
@@ -105,70 +104,124 @@ TEST(NameIdMapper, NewNamesResolveConcurrently) {
   }
 }
 
-TEST(NameIdMapper, ClearEmptiesTheHitCache) {
+// After a reset the mapper hands out ids from zero again and forgets the old names.
+TEST(NameIdMapper, ClearResetsTheMapper) {
   InspectableNameIdMapper mapper;
   ASSERT_EQ(mapper.NameToId("a"), 0);
   ASSERT_EQ(mapper.NameToId("b"), 1);
 
   mapper.Clear();
 
-  for (const auto &slot : mapper.hit_cache_) ASSERT_EQ(slot.load(), nullptr);
   ASSERT_EQ(mapper.NameToId("b"), 0);
   ASSERT_EQ(mapper.IdToName(0), "b");
 }
 
-// More names than cache slots, so names share slots; each lookup must return the name's own id.
-TEST(NameIdMapper, CollidingNamesResolveCorrectly) {
+// Many names, asked for a second time in reverse, so no plausible fixed-size or
+// most-recent-first shortcut answers them all. Each must return its own id.
+TEST(NameIdMapper, ManyNamesResolveCorrectly) {
   InspectableNameIdMapper mapper;
-  const uint64_t names = 8 * mapper.hit_cache_.size();
+  constexpr uint64_t kNames = 32768;
   auto name = [](uint64_t i) { return fmt::format("collide_{}", i); };
-  for (uint64_t i = 0; i < names; ++i) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
-  // Reverse order: early names lost their slots to later ones.
-  for (uint64_t i = names; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+  for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
+  for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(mapper.NameToId(name(i)), i) << name(i);
 }
 
-// The insert path and a SkipList hit both fill the name's slot, also when another name holds it.
-TEST(NameIdMapper, LookupFillsItsSlot) {
-  InspectableNameIdMapper mapper;
-  auto &slot = mapper.SlotOf("x");
-  const auto id = mapper.NameToId("x");
-  ASSERT_NE(slot.load(), nullptr);
-  ASSERT_EQ(slot.load()->id, id);
+TEST(NameLookupCache, ResolvesAnExistingNameToTheMappersId) {
+  memgraph::storage::NameIdMapper mapper;
+  const auto id = mapper.NameToId("prop");
 
-  ASSERT_EQ(mapper.NameToId("other"), id + 1);
-  slot.store(mapper.SlotOf("other").load());
-  ASSERT_EQ(mapper.NameToId("x"), id);
-  ASSERT_EQ(slot.load()->id, id);
-  ASSERT_EQ(mapper.NameToId("new"), id + 2);  // the SkipList hit used up no id
+  memgraph::storage::NameLookupCache cache{mapper};
+
+  EXPECT_EQ(cache.NameToId("prop"), id);
 }
 
-// A read-only lookup takes the name's slot on a hit; a miss leaves the slot as it was and inserts nothing.
-TEST(NameIdMapper, LookupIfExistsFillsItsSlotOnHit) {
-  InspectableNameIdMapper mapper;
-  const auto id = mapper.NameToId("x");
-  const auto other_id = mapper.NameToId("other");
-  const auto *other = mapper.SlotOf("other").load();
-  mapper.SlotOf("x").store(other);
-  ASSERT_EQ(mapper.NameToIdIfExists("x"), id);
-  ASSERT_EQ(mapper.SlotOf("x").load()->id, id);
+// A name the mapper has never seen is inserted once, and both directions agree.
+TEST(NameLookupCache, InsertsANameTheMapperDoesNotHold) {
+  memgraph::storage::NameIdMapper mapper;
+  memgraph::storage::NameLookupCache cache{mapper};
 
-  auto &missing = mapper.SlotOf("missing");
-  ASSERT_NE(&missing, &mapper.SlotOf("x"));
-  ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
-  ASSERT_EQ(missing.load(), nullptr);
-  missing.store(other);
-  ASSERT_EQ(mapper.NameToIdIfExists("missing"), std::nullopt);
-  ASSERT_EQ(missing.load(), other);
-  ASSERT_EQ(mapper.NameToId("missing"), other_id + 1);
+  const auto id = cache.NameToId("fresh");
+
+  EXPECT_EQ(mapper.NameToId("fresh"), id);
+  EXPECT_EQ(mapper.IdToName(id), "fresh");
 }
 
-// A hit is served from the slot, without a SkipList search.
-TEST(NameIdMapper, LookupsReadTheirSlot) {
+// Absence is not remembered: a name inserted after a failed lookup is found next time.
+TEST(NameLookupCache, DoesNotRememberThatANameWasAbsent) {
+  memgraph::storage::NameIdMapper mapper;
+  memgraph::storage::NameLookupCache cache{mapper};
+  // Other names first, so the id under test is not the zero that a cached absence
+  // would most likely be stored as, which would let a broken cache pass by accident.
+  ASSERT_EQ(cache.NameToId("a"), 0);
+  ASSERT_EQ(cache.NameToId("b"), 1);
+  ASSERT_EQ(cache.NameToIdIfExists("later"), std::nullopt);
+
+  const auto id = mapper.NameToId("later");
+  ASSERT_EQ(id, 2);
+
+  EXPECT_EQ(cache.NameToIdIfExists("later"), id);
+  EXPECT_EQ(cache.NameToId("later"), id);
+}
+
+// A read-only lookup inserts nothing, so the next name still takes the next id.
+TEST(NameLookupCache, AMissedReadOnlyLookupInsertsNothing) {
+  memgraph::storage::NameIdMapper mapper;
+  memgraph::storage::NameLookupCache cache{mapper};
+  const auto first = cache.NameToId("first");
+
+  ASSERT_EQ(cache.NameToIdIfExists("never_inserted"), std::nullopt);
+
+  EXPECT_EQ(cache.NameToId("second"), first + 1);
+}
+
+// Each worker holds its own cache and they race to resolve the same new names. Every
+// worker must get one agreed id per name, and that id must turn back into the name.
+TEST(NameLookupCache, WorkersWithTheirOwnCachesAgreeOnNewNames) {
+  constexpr int kThreads = 8;
+  constexpr int kRounds = 2000;
+  constexpr int kBatch = 4;
+  auto name = [](int round, int i) { return fmt::format("r{}_n{}", round, i); };
   InspectableNameIdMapper mapper;
-  mapper.NameToId("x");
-  using Entry = std::remove_const_t<std::remove_pointer_t<decltype(mapper.hit_cache_[0].load())>>;
-  const Entry planted{.name = "x", .id = 99};
-  mapper.SlotOf("x").store(&planted);
-  ASSERT_EQ(mapper.NameToId("x"), 99);
-  ASSERT_EQ(mapper.NameToIdIfExists("x"), 99);
+  std::atomic<int> unresolved{0};
+  std::vector<std::vector<uint64_t>> ids(kThreads);
+  std::barrier sync{kThreads};
+  std::vector<std::jthread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      memgraph::storage::NameLookupCache cache{mapper};
+      ids[t].reserve(kRounds * kBatch);
+      for (int round = 0; round < kRounds; ++round) {
+        sync.arrive_and_wait();  // keep the threads on the same names at the same time
+        for (int i = 0; i < kBatch; ++i) {
+          const auto expected = name(round, i);
+          const auto id = cache.NameToId(expected);
+          ids[t].push_back(id);
+          const auto resolved = mapper.MaybeIdToName(id);
+          if (!resolved || resolved->get() != expected) unresolved.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  threads.clear();  // jthread joins
+
+  ASSERT_EQ(unresolved.load(), 0);
+  for (int round = 0; round < kRounds; ++round) {
+    for (int i = 0; i < kBatch; ++i) {
+      const auto id = mapper.NameToId(name(round, i));
+      for (int t = 0; t < kThreads; ++t) ASSERT_EQ(ids[t][(round * kBatch) + i], id) << name(round, i);
+    }
+  }
+}
+
+// Far more names than any fixed-size table holds, each asked for twice so the second
+// ask is the one a cache answers. Every name keeps its own id.
+TEST(NameLookupCache, ManyNamesEachKeepTheirOwnId) {
+  constexpr uint64_t kNames = 20000;
+  memgraph::storage::NameIdMapper mapper;
+  memgraph::storage::NameLookupCache cache{mapper};
+  auto name = [](uint64_t i) { return fmt::format("name_{}", i); };
+
+  for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
+  // Reverse, so a table that evicted early names has to go back to the mapper for them.
+  for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
 }

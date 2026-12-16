@@ -11,9 +11,7 @@
 
 #pragma once
 
-#include <array>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -65,30 +63,25 @@ class NameIdMapper {
 
   /// @throw std::bad_alloc if unable to insert a new mapping
   virtual uint64_t NameToId(const std::string_view name) {
-    auto &slot = SlotOf(name);
-    if (const auto id = CachedId(slot, name)) return *id;
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
     if (found == name_to_id_acc.end()) {
       const uint64_t new_id = counter_.fetch_add(1, std::memory_order_acq_rel);
-      // id->name goes in first, so a visible name->id entry has its id->name entry.
-      // If another thread inserts the name first, `insert` returns its id; `new_id` and its id->name entry go unused.
+      // id->name goes in first, so a visible name->id entry has its id->name entry, and
+      // an existing name needs one search here rather than two. If another thread inserts
+      // the name first, `insert` returns its id; `new_id` and its id->name entry stay in
+      // the list, reachable by no name.
       id_to_name_.access().insert({.id = new_id, .name = std::string(name)});
       found = name_to_id_acc.insert({.name = std::string(name), .id = new_id}).first;
     }
-    slot.store(&*found, std::memory_order_release);
     return found->id;
   }
 
   /// The id of a name the mapper holds, or nullopt; unlike NameToId it inserts nothing.
   virtual std::optional<uint64_t> NameToIdIfExists(const std::string_view name) const {
-    auto &slot = SlotOf(name);
-    if (const auto id = CachedId(slot, name)) return id;
     auto name_to_id_acc = name_to_id_.access();
     auto found = name_to_id_acc.find(name);
-    // A miss is not cached: a later NameToId may insert the name.
     if (found == name_to_id_acc.end()) return std::nullopt;
-    slot.store(&*found, std::memory_order_release);
     return found->id;
   }
 
@@ -108,9 +101,9 @@ class NameIdMapper {
   }
 
   // Resets the mapper to empty, e.g. to scrub a storage after a failed recovery.
-  // Must not run concurrently with a lookup or while IdToName references are held.
+  // Must not run concurrently with a lookup, while IdToName references are held, or
+  // while a NameLookupCache built from this mapper is still in use.
   virtual void Clear() {
-    for (auto &slot : hit_cache_) slot.store(nullptr, std::memory_order_release);
     name_to_id_.clear();
     id_to_name_.clear();
     counter_.store(0, std::memory_order_release);
@@ -134,23 +127,7 @@ class NameIdMapper {
     return result->name;
   }
 
-  static constexpr size_t kHitCacheSlots = 4096;
-  using HitSlot = std::atomic<const MapNameToId *>;
-
-  HitSlot &SlotOf(std::string_view name) const {
-    return hit_cache_[std::hash<std::string_view>{}(name) % kHitCacheSlots];
-  }
-
-  static std::optional<uint64_t> CachedId(const HitSlot &slot, std::string_view name) {
-    const auto *entry = slot.load(std::memory_order_acquire);
-    if (entry == nullptr || entry->name != name) return std::nullopt;
-    return entry->id;
-  }
-
   std::atomic<uint64_t> counter_{0};
-  // Points at name->id entries, freed only by Clear(); a hit needs no SkipList accessor. Reads fill it (mutable).
-  // Own cache lines: a SkipList miss writes accessor counters in the members around it.
-  alignas(64) mutable std::array<HitSlot, kHitCacheSlots> hit_cache_{};
   utils::SkipListDb<MapNameToId> name_to_id_;
   utils::SkipListDb<MapIdToName> id_to_name_;
 };
