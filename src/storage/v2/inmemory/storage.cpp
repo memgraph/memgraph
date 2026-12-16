@@ -3868,24 +3868,11 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   bool overlays_filtered_vertices = false;
   bool overlays_filtered_edges = false;
   if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
-    BatchedList<Gid> kept_vertices;
-    for (auto const gid : current_deleted_vertices.elements()) {
-      if (gid.AsUint() >= retained_gid_floors_.vertex) {
-        kept_vertices.push_back(gid);
-      } else {
-        overlays_filtered_vertices = true;
-      }
-    }
-    current_deleted_vertices.swap(kept_vertices);
-    BatchedList<Edge *> kept_edges;
-    for (auto *const edge : current_deleted_edges.elements()) {
-      if (edge->gid.AsUint() >= retained_gid_floors_.edge) {
-        kept_edges.push_back(edge);
-      } else {
-        overlays_filtered_edges = true;
-      }
-    }
-    current_deleted_edges.swap(kept_edges);
+    // In place: the lists were already swapped out, so an allocation failure here would drop their objects.
+    overlays_filtered_vertices =
+        current_deleted_vertices.erase_if([&](Gid gid) { return gid.AsUint() < retained_gid_floors_.vertex; }) != 0;
+    overlays_filtered_edges =
+        current_deleted_edges.erase_if([&](Edge *edge) { return edge->gid.AsUint() < retained_gid_floors_.edge; }) != 0;
   }
 #endif
 

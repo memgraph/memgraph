@@ -268,3 +268,37 @@ TEST(OverlayDeleteCollection, ANativeObjectIsRetiredWithOrWithoutFloors) {
     if (floors) EXPECT_TRUE(overlay_vertex->deleted());
   }
 }
+
+// A deleted overlay is kept out of the deleted lists, yet its label-index entry must still be swept, so the filter arms
+// the index sweep itself.
+TEST(OverlayDeleteCollection, ADeletedOverlaysIndexEntryIsSwept) {
+  auto storage = MakeStorage(true);
+  auto const label = storage->NameToLabel("L");
+  {
+    auto acc = storage->ReadOnlyAccess();
+    ASSERT_TRUE(acc->CreateIndex(label).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  auto overlay_vertex = std::make_unique<ms::Vertex>(ms::Gid::FromUint(7), nullptr);
+  auto const index_entries = [&] {
+    auto acc = storage->Access(ms::READ, kSnapshot, std::nullopt);
+    return acc->ApproximateVertexCount(label);
+  };
+  auto const write = [&](auto &&op) {
+    auto acc = storage->Access(ms::WRITE, kSnapshot, std::nullopt);
+    auto accessor = ms::VertexAccessor{overlay_vertex.get(), storage.get(), acc->GetTransaction()};
+    ASSERT_TRUE(op(*acc, accessor));
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  };
+  write([&](Acc &, ms::VertexAccessor &accessor) { return accessor.AddLabel(label).has_value(); });
+  ASSERT_EQ(index_entries(), 1U);
+  // Collected now, so the delete's GC run has no label delta of its own to arm the sweep with.
+  static_cast<ms::Storage &>(*storage).FreeMemory();
+  ASSERT_EQ(index_entries(), 1U);
+
+  write([&](Acc &acc, ms::VertexAccessor &accessor) { return acc.DeleteVertex(&accessor).has_value(); });
+  static_cast<ms::Storage &>(*storage).FreeMemory();
+
+  EXPECT_TRUE(overlay_vertex->deleted());
+  EXPECT_EQ(index_entries(), 0U);
+}
