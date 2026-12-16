@@ -943,6 +943,31 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
 }
 
+// The same two lists, over a prefix no entry carries. Counting the lists against a range that holds
+// nothing answers none, and an answer of none is read the same way here as anywhere: a range that can
+// come to hold a row is costed at one. A single list and several of them agree on that.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInListsOverAnEmptyPrefix) {
+  AddVertices(100, 30, 20);
+  // No vertex carries prop_c = 999, so the range the lists are counted against is empty.
+  auto *list_a = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(5), Literal(10)});
+  auto *list_b = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(5), Literal(10)});
+  auto *unwind_expr_a = MakeInUnwindExpression(storage_, {Literal(5), Literal(10)});
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr_a, NextSymbol());
+  auto *unwind_expr_b = MakeInUnwindExpression(storage_, {Literal(5), Literal(10)});
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr_b, NextSymbol());
+  auto *sym_a = storage_.Create<Identifier>("anon_a");
+  auto *sym_b = storage_.Create<Identifier>("anon_b");
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{ExpressionRange::Equal(Literal(999)),
+                  ExpressionRange::In(sym_a, list_a),
+                  ExpressionRange::In(sym_b, list_b)});
+  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
+}
+
 // -- Indexes too large for the exact walk: the count is scaled from a sample --
 
 // A point stays exact; a wide range is scaled from a sample, so it is only approximately right.
