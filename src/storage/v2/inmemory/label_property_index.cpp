@@ -286,13 +286,11 @@ bool IsPrefixAllNull(auto const &values, std::size_t prefix_size) {
   return ranges::all_of(values | ranges::views::take(prefix_size), [](PropertyValue const &pv) { return pv.IsNull(); });
 }
 
-// How many leading slots the seek range already decides, so a walk inside it need not check them again.
+// How many leading slots the seek range already decides, so a walk inside it need not check them again. An entry
+// is compared against a seek key over the key's length alone, so the key decides the leading slots both bounds
+// pin to one value, plus the first slot after them.
 //
-// An entry is compared against a seek key over the key's length alone, so a key holding a bound value in a slot
-// decides that slot: the leading slots both bounds pin to one value, and the first slot after them. Past that the
-// keys carry the lowest and highest value instead, and an exclusive bound truncates its key there.
-//
-// Exclusivity needs no case of its own, though the opposite looks true: a truncated exclusive key ends at its own
+// Exclusivity needs no case of its own, though the opposite looks true: an exclusive key is truncated at its own
 // slot, and comparing over the key's length makes an entry equal there equal to the key, which the seek rejects.
 std::size_t SlotsDecidedBySeek(std::vector<std::optional<utils::Bound<PropertyValue>>> const &lower_bound,
                                std::vector<std::optional<utils::Bound<PropertyValue>>> const &upper_bound) {
@@ -319,8 +317,8 @@ bool IsEntryWithinBounds(std::vector<std::optional<utils::Bound<PropertyValue>>>
 }
 
 // What the descent measured, as a row count. Never above what the index holds, which a sample scaled by its layer
-// can otherwise exceed. Zero means the index holds nothing in the range now, and a caller deciding what that is
-// worth applies its own floor: how bad an empty range is depends on what the caller does with the number.
+// can otherwise exceed. Zero means the index holds nothing in the range now; a caller that must not read that as
+// empty applies its own floor.
 uint64_t RowsFromCount(utils::FilteredRangeCount const &count, uint64_t index_size) {
   auto const counted = count.exact ? count.sampled : count.estimate();
   return std::min(counted, index_size);
@@ -1272,7 +1270,6 @@ template <typename EntryT>
 typename InMemoryLabelPropertyIndex::Iterable<EntryT>::Iterator InMemoryLabelPropertyIndex::Iterable<EntryT>::begin() {
   if (!bounds_valid_) return {this, index_accessor_.end()};
   auto index_iterator = index_accessor_.begin();
-  // A DESC index runs from high to low values, so it starts at the upper bound.
   auto const start = EntryT::kOrder == IndexOrder::DESC ? SeekBound(upper_bound_, kLargestProperty)
                                                         : SeekBound(lower_bound_, kSmallestProperty);
   if (start) {
@@ -1336,8 +1333,8 @@ auto InMemoryLabelPropertyIndex::ActiveIndices::EstimateIndexScan(LabelId label,
     auto acc = index.skiplist.access();
     auto const count = acc.estimate_filtered_range_count(begin_bound, end_bound, accepts);
     auto const index_size = acc.size();
-    // A row cannot come from an entry the scan never walked, so the work is at least the rows.
     auto const rows = RowsFromCount(count, index_size);
+    // A row cannot come from an entry the scan never walked, so the work is at least the rows.
     return IndexScanEstimate{.rows = rows, .entries = std::max(rows, std::min(count.range_estimate(), index_size))};
   });
   DMG_ASSERT(

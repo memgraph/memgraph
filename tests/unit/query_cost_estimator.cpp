@@ -404,14 +404,11 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
   }
 }
 
-// Two symbols may carry the same name: a symbol table hands out a fresh one per binding and never
-// merges by name. What a scan learned about one symbol therefore has to stay attached to that symbol.
-// Spelling a later, unrelated symbol the same way must leave the earlier one's cost untouched.
+// A symbol table hands out a fresh symbol per binding and never merges by name, so spelling a later,
+// unrelated symbol the same way must leave the earlier one's cost untouched.
 // An average degree is an edge count divided by the population it was read from, so expanding from a
-// whole population is estimated to traverse every edge once. Two scans of different populations
-// therefore agree on the total. A blanket per-row guess cannot: it answers a multiple of the
-// population, which differs between the two. Dropping the degree is what this guards, because the
-// planner then stops seeing that expanding from a small label reaches as many edges as a large one.
+// whole population traverses every edge once and two scans of different populations agree on the
+// total. A blanket per-row guess answers a multiple of the population instead, which does not.
 TEST_F(QueryCostEstimator, ExpandingAWholePopulationIsEstimatedToTraverseEveryEdge) {
   AddVertices(100, 30, 20);
   constexpr int kEdges = 120;
@@ -488,11 +485,10 @@ TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
   EXPECT_FLOAT_EQ(cost_of("n"), cost_of("something_else"));
 }
 
-// WITH compiles to a Produce, which opens a fresh scope for the query part after it. The symbol
-// generator mints a fresh symbol for every named expression, so the value on the far side of the
-// WITH has a different frame position from the one the scan bound. What the scan found still
-// describes it, and has to reach it under its new position. Otherwise an expand after a WITH is
-// costed from a blanket guess, and two orderings of the same two expands come out equal.
+// WITH compiles to a Produce, and the symbol generator mints a fresh symbol for every named
+// expression, so the value on its far side has a different frame position from the one the scan
+// bound. What the scan found still describes it and has to reach it there. Otherwise an expand after
+// a WITH is costed from a blanket guess, and two orderings of the same two expands come out equal.
 TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAWith) {
   AddVertices(100, 30, 20);
   {

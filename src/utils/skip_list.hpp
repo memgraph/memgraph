@@ -208,7 +208,7 @@ constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 /// What a filtered range count measured, rather than what a caller should believe. `sampled` items passed the filter
 /// on `layer`, which holds a 1-in-2^layer sample of the range, so the count is `estimate()` and nothing below
 /// `resolution()` can be told from nothing at all. A caller that must not read an unresolved range as empty applies
-/// its own floor; what that floor should be depends on the caller's cost of being wrong, which is not known here.
+/// its own floor.
 struct FilteredRangeCount {
   uint64_t sampled;
   /// Items on `layer` between the bounds, whether they passed the filter or not. A walk reaching them is work a
@@ -998,8 +998,7 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    /// A walk over about @p target_samples items spread through the list, for a caller wanting the shape of the list
-    /// rather than its contents: fenceposts for a parallel split, or a distribution. See SamplingRange.
+    /// A walk over about @p target_samples items spread through the list. See SkipList::sampling_range.
     SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
@@ -1217,8 +1216,7 @@ class SkipList final : detail::SkipListNode_base {
 
     ConstIterator cend() const { return ConstIterator{nullptr}; }
 
-    /// A walk over about @p target_samples items spread through the list, for a caller wanting the shape of the list
-    /// rather than its contents: fenceposts for a parallel split, or a distribution. See SamplingRange.
+    /// A walk over about @p target_samples items spread through the list. See SkipList::sampling_range.
     SamplingRange sampling_range(uint64_t target_samples) const { return skiplist_->sampling_range(target_samples); }
 
     /// Creates chunks for parallel processing of the skip list.
@@ -1723,8 +1721,7 @@ class SkipList final : detail::SkipListNode_base {
     return count;
   }
 
-  // Descends from the top layer and stops on the first layer with enough matches or range nodes, reporting that
-  // layer's filtered count and the layer it was taken on.
+  // Descends from the top layer and stops on the first layer with enough matches or range nodes.
   template <typename TKey, typename TFilter>
     requires std::predicate<TFilter const &, TObj const &>
   FilteredRangeCount estimate_filtered_range_count(const std::optional<utils::Bound<TKey>> &begin_bound,
@@ -1912,7 +1909,8 @@ class SkipList final : detail::SkipListNode_base {
     }
   }
 
-  /// A walk over about `target_samples` items spread through the list.
+  /// A walk over about `target_samples` items spread through the list, for a caller wanting the shape of the
+  /// list rather than its contents: fenceposts for a parallel split, or a distribution. See SamplingRange.
   SamplingRange sampling_range(uint64_t target_samples) const {
     auto const level = SkipListLayerForSampleCount(size(), target_samples);
     // head_ is never marked, so stepping from it is what reaches the first live node.
