@@ -511,7 +511,7 @@ TEST_F(StorageV2Test, VertexDeleteSerializationError) {
     ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
 
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
-    // The delete never took effect: the serialization error was raised by DeleteVertex() itself.
+    // DeleteVertex() failed, so NEW still sees the vertex.
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
 
     acc2->AdvanceCommand();
@@ -1380,7 +1380,6 @@ TEST_F(StorageV2Test, VertexLabelSerializationError) {
 
     {
       auto res = vertex->AddLabel(label2);
-      // Pessimistic transactions, so the write conflict surfaces here rather than at commit.
       ASSERT_FALSE(res.has_value());
       ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
@@ -1880,7 +1879,6 @@ TEST_F(StorageV2Test, VertexPropertySerializationError) {
 
     {
       auto res = vertex->SetProperty(property2, memgraph::storage::PropertyValue("nandare"));
-      // Pessimistic transactions, so the write conflict surfaces here rather than at commit.
       ASSERT_FALSE(res.has_value());
       ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
