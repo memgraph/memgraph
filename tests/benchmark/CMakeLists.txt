@@ -149,6 +149,9 @@ target_link_libraries(${test_prefix}storage_v2_label_property_index_predicate mg
 add_benchmark(storage_v2_label_property_index_estimate.cpp)
 target_link_libraries(${test_prefix}storage_v2_label_property_index_estimate mg::storage)
 
+add_benchmark(storage_v2_scan_cost.cpp)
+target_link_libraries(${test_prefix}storage_v2_scan_cost mg::storage)
+
 add_benchmark(thread_safe_memory.cpp)
 target_link_libraries(${test_prefix}thread_safe_memory mg-utils)
 

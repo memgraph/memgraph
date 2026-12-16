@@ -36,9 +36,13 @@ inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};
-inline constexpr double kScanAllByEdgeTypeProperty{1.1};
-inline constexpr double kScanAllByEdgeProperty{1.1};
-inline constexpr double kScanAllByVertexProperty{1.1};
+// Reading a property index costs more per row than reading a label or an edge-type one, whether the index is
+// kept per edge type or across the whole graph. The three below were measured the same way as each other and
+// as the label-property terms above: one arm per scan over one graph, every arm yielding the whole population
+// and reading a property off each row, each taken against an unindexed vertex scan on the same machine.
+inline constexpr double kScanAllByEdgeTypeProperty{1.39};
+inline constexpr double kScanAllByEdgeProperty{1.40};
+inline constexpr double kScanAllByVertexProperty{1.44};
 inline constexpr double kExpand{2.0};
 inline constexpr double kExpandVariable{3.0};
 inline constexpr double kFilter{1.5};
