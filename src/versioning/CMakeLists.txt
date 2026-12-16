@@ -5,6 +5,7 @@ target_sources(mg-versioning
         FILE_SET HEADERS
         BASE_DIRS ..
         FILES
+        base_edge_filter.hpp
         branch_change_filter.hpp
         branch_engine.hpp
         branch_info.hpp
@@ -14,6 +15,7 @@ target_sources(mg-versioning
         gid_table.hpp
         overlay_state.hpp
         overlay_index.hpp
+        overlay_merge.hpp
         version_store.hpp
 
         PRIVATE
