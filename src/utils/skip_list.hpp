@@ -210,13 +210,13 @@ constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 /// `resolution()` can be told from nothing at all. A caller that must not read an unresolved range as empty applies
 /// its own floor.
 struct FilteredRangeCount {
-  uint64_t sampled;
+  uint64_t sampled{};
   /// Items on `layer` between the bounds, whether they passed the filter or not. A walk reaching them is work a
   /// caller pays for, and it is resolved better than `sampled`, since the range can never be sparser than itself.
-  uint64_t visited;
-  uint8_t layer;
+  uint64_t visited{};
+  uint8_t layer{};
   /// Every item in the range was visited, so `sampled` is the count itself and a zero means the range really is empty.
-  bool exact;
+  bool exact{};
 
   uint64_t estimate() const { return sampled << layer; }
 

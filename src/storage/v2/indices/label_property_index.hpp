@@ -54,10 +54,13 @@ enum class PropertyRangeType { BOUNDED, IS_NOT_NULL, INVALID };
 
 /** What an index scan of one range is expected to do. `rows` is how many entries pass the bounds, which is what
  * flows to the next operator. `entries` is how many the scan steps over to find them, which is the work it costs.
- * A selective later slot makes the second far larger than the first, and neither substitutes for the other. */
+ * A selective later slot makes the second far larger than the first, and neither substitutes for the other.
+ *
+ * Both count index entries. A vertex whose indexed property has been written more than once leaves an entry per
+ * value, and the scan returns such a vertex once, so both numbers read high until those entries are collected. */
 struct IndexScanEstimate {
-  uint64_t rows;
-  uint64_t entries;
+  uint64_t rows{};
+  uint64_t entries{};
   /// Whether any value could satisfy the bounds. False is a claim about what is expressible, and stays false
   /// however the index changes. Zero rows with this true is a claim about the index at one moment, which a
   /// caller costing a plan may want to read as one row rather than none.
