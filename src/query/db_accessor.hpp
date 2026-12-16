@@ -813,7 +813,7 @@ class DbAccessor final {
     return static_cast<int64_t>(EstimateIndexScan(label, properties, bounds).rows);
   }
 
-  /// Rows the scan yields, and entries it walks to yield them.
+  /// Rows the scan yields, and entries it walks to yield them. Both count index entries; see IndexScanEstimate.
   storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
                                                std::span<storage::PropertyPath const> properties,
                                                std::span<storage::PropertyValueRange const> bounds) const {

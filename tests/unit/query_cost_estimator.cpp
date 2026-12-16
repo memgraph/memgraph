@@ -895,6 +895,27 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListMultipleElements) {
   EXPECT_COST(CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
 }
 
+// An element no one can read until the query runs leaves the scan with no estimate, so it falls back to a
+// blanket guess. The guess stands for the whole scan, and the Unwind above multiplies whatever it is given by
+// the list length, so it is spread across the input rows exactly as a real estimate would be.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNoElementResolvesAtPlanTime) {
+  AddVertices(100, 30, 20);
+  std::vector<Expression *> const elements{storage_.Create<Identifier>("x"), storage_.Create<Identifier>("y")};
+  auto *list = storage_.Create<ListLiteral>(elements);
+  auto *unwind_expr = MakeInUnwindExpression(storage_, elements);
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr, NextSymbol());
+  auto *unwind_sym = storage_.Create<Identifier>("anon_sym");
+  MakeOp<ScanAllByLabelProperties>(last_op_,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::In(unwind_sym, list)});
+  // The index holds 20 entries. Per input row that is 20 * kFilter spread over the two elements, and the
+  // Unwind multiplies it back up.
+  auto const per_input_row = 20 * CardParam::kFilter / 2;
+  EXPECT_COST(CostParam::kUnwind + 2 * per_input_row * CostParam::kScanAllByLabelProperties);
+}
+
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
   AddVertices(100, 30, 20);
   // IN [999]: one element, held by no entry, so the scan is costed at the one row an empty range reports.

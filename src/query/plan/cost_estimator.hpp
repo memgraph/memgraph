@@ -625,7 +625,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) {
       return literal->value_;
     } else if (auto *param_lookup = utils::Downcast<const ParameterLookup>(expression)) {
-      return parameters.AtTokenPosition(param_lookup->token_position_);
+      // A parameter the caller has not bound is not known at plan time, which is what the absent result says.
+      if (auto const *value = parameters.MaybeAtTokenPosition(param_lookup->token_position_)) return *value;
+      return std::nullopt;
     }
     return std::nullopt;
   }
@@ -918,11 +920,14 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
       unwind_factor *= static_cast<double>(expression_ranges[slot].membership_list_->elements_.size());
     }
 
-    auto const rows =
-        EstimateInListRows(db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters);
-    if (!rows) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
     // A list with no elements matches nothing, whatever the index comes to hold.
     if (unwind_factor == 0) return 0.0;
+
+    auto const rows =
+        EstimateInListRows(db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters);
+    // Everything returned here is per input row, the blanket guess included: it stands for the whole scan, and
+    // the Unwind above multiplies whatever it gets by the list length.
+    if (!rows) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter / unwind_factor;
     // Floored over the whole list, then spread across the rows the Unwind feeds in. An estimate of none is
     // floored like any other: the index can come to hold a matching element before the scan runs.
     return AtLeastOneRow(*rows) / unwind_factor;

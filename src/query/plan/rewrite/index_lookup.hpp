@@ -1519,9 +1519,10 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       if (!resolved) return std::nullopt;
       ranges.push_back(*std::move(resolved));
     }
-    // A slot no filter covers is left open by the scan, so leave it open here. Counting the index whole instead
-    // would make an index the query covers in part look worse than one it covers entirely.
-    ranges.resize(properties.size(), storage::PropertyValueRange::IsNotNull());
+    // The scan is given one range per filter and checks no slot past them, so a slot no filter covers is left
+    // out here too, rather than padded with a range that would drop the entries holding no value there.
+    // Counting the index whole instead would make an index the query covers in part look worse than one it
+    // covers entirely.
     return db_->VerticesCount(label, properties, ranges);
   }
 

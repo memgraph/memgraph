@@ -1746,6 +1746,38 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateAgreesWithTheScanOnEveryBou
   }
 }
 
+// A query covering only the leading slot of a composite index gives the scan one range, and the scan checks
+// no slot past the ranges it was given. An entry holding no value in the uncovered slot is still a row, so a
+// count taken with the same short range has to keep it.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateLeavesAnUncoveredSlotAlone) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  CreateLabelPropertyIndex(this->storage.get(), this->label2, ab, IndexOrder::DESC);
+  Seed(29);
+  // Two vertices in five leave prop_b unset, so their entry holds no value in the slot no range covers.
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+    if (i % 5 >= 2) MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i % 7)).has_value());
+  };
+  AddVertices(this->storage.get(), this->label1, 300, set);
+  AddVertices(this->storage.get(), this->label2, 300, set);
+
+  auto *s = this->storage.get();
+  std::vector const leading_only{Between(2, 5)};
+  auto const asc = Count(s, this->label1, ab, leading_only);
+  auto const desc = Count(s, this->label2, ab, leading_only, IndexOrder::DESC);
+  // Vacuous unless the scan actually yields rows whose uncovered slot holds nothing.
+  ASSERT_EQ(asc.exact, 120);
+  EXPECT_EQ(asc.estimate, asc.exact);
+  EXPECT_EQ(desc.estimate, desc.exact);
+
+  // Padding the uncovered slot asks a narrower question than the scan does, and a caller ranking indexes by
+  // this number would read the index as more selective than it is.
+  std::vector const padded{Between(2, 5), PropertyValueRange::IsNotNull()};
+  EXPECT_LT(Count(s, this->label1, ab, padded).exact, asc.exact);
+}
+
 // An exclusive leading slot skips its whole run, whatever the later slots hold: 9900 entries on (5, 0..9).
 TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateExclusiveLeadingSlot) {
   using namespace count_estimate;  // NOLINT(google-build-using-namespace)
