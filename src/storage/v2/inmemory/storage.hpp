@@ -84,7 +84,8 @@ using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex 
 
 #ifdef MG_ENTERPRISE
 // A branch storage only: gids below a floor are overlays (owned outside the engine's vertices_/edges_) that a
-// collection pass unlinks the deltas of but never retires. 0 retains nothing, as on main.
+// collection pass unlinks the deltas of but never retires. They also seed vertex_id_/edge_id_, so the storage's own
+// gids start at the floors. 0 retains nothing, as on main.
 struct RetainedGidFloors {
   uint64_t vertex{0};
   uint64_t edge{0};
@@ -178,7 +179,7 @@ class InMemoryStorage final : public Storage {
                            durability::HistoryFloor history_floor = {}
 #ifdef MG_ENTERPRISE
                            ,
-                           RetainedGidFloors retained_gid_floors = {}, const Storage *name_source = nullptr
+                           RetainedGidFloors retained_gid_floors = {}
 #endif
   );
 
@@ -918,6 +919,7 @@ class InMemoryStorage final : public Storage {
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
       uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();

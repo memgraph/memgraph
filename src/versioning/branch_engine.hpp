@@ -29,8 +29,7 @@
 namespace memgraph::versioning {
 
 // The branch storage's config: main's, with durability, auto-creation and per-commit extras switched off.
-// `live_mode` is main's current storage mode, which may differ from its startup config.
-storage::Config BranchStorageConfig(const storage::Config &main_config, storage::StorageMode live_mode);
+storage::Config BranchStorageConfig(const storage::Config &main_config);
 
 // Shared per-branch state, one per live branch and shared by every session that has it checked out. Session writes live
 // in the branch storage (MVCC) or in the lock-free filters here. The branch storage shares main's NameIdMapper, so
@@ -49,7 +48,7 @@ class BranchCore {
   // branch storage has properties_on_edges and heavy edges whatever main's config says, so code that interprets an
   // EdgeRef read from main must consult MAIN's config (`main().config_`). `fork_ts` is the branch's runtime fork pin
   // (Branch::fork_ts()).
-  static std::expected<std::shared_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
+  static std::expected<std::unique_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
                                                                       const ForkPoint &fork, uint64_t fork_ts);
 
   BranchCore(const BranchCore &) = delete;
@@ -62,65 +61,24 @@ class BranchCore {
 
   storage::InMemoryStorage &main() { return *main_; }
 
-  uint64_t fork_ts() const { return fork_ts_; }
-
-  // Resolves text a user typed on a branch, on main's mapper (the branch storage's is the same one).
-  storage::LabelId NameToLabel(std::string_view name) { return main_->NameToLabel(name); }
-
-  storage::PropertyId NameToProperty(std::string_view name) { return main_->NameToProperty(name); }
-
-  storage::EdgeTypeId NameToEdgeType(std::string_view name) { return main_->NameToEdgeType(name); }
-
-  const ForkPoint &fork() const { return fork_; }
-
-  // Gids below are base objects, gids at or above are branch-native.
-  uint64_t vertex_gid_floor() const { return fork_.vertex_gid_floor; }
-
-  uint64_t edge_gid_floor() const { return fork_.edge_gid_floor; }
-
   // Per-kind change filters (branch_change_filter.hpp); lock-free, safe for concurrent sessions. The first Record
   // of a kind allocates its words and can throw std::bad_alloc, before the caller writes anything.
-  void RecordLabelChange(storage::Gid gid) { change_filters_.RecordLabelChange(gid); }
+  BranchChangeFilters &change_filters() { return change_filters_; }
 
-  void RecordPropertyChange(storage::Gid gid) { change_filters_.RecordPropertyChange(gid); }
-
-  bool MayHaveVertexDeleted(storage::Gid gid) const noexcept { return change_filters_.MayHaveVertexDeleted(gid); }
-
-  // Clear: the branch never added or removed the label on a base vertex.
-  void RecordLabelTouched(storage::LabelId label) noexcept { change_filters_.RecordLabelTouched(label); }
-
-  bool MayHaveLabelTouched(storage::LabelId label) const noexcept { return change_filters_.MayHaveLabelTouched(label); }
-
-  // Clear: no property field `pid` was ever recorded on this branch.
-  bool MayHavePropertyTouched(storage::PropertyId pid) const noexcept {
-    return change_filters_.MayHavePropertyTouched(pid);
-  }
-
-  bool MayHavePropertyFieldChange(storage::Gid gid, storage::PropertyId pid) const noexcept {
-    return change_filters_.MayHavePropertyFieldChange(gid, pid);
-  }
-
-  bool MayHaveLabelChange(storage::Gid gid) const noexcept { return change_filters_.MayHaveLabelChange(gid); }
-
-  bool MayHavePropertyChange(storage::Gid gid) const noexcept { return change_filters_.MayHavePropertyChange(gid); }
-
-  // Whether the branch has an overlay for base edge `edge_gid`. Lock-free.
-  bool HasEdgeOverlay(storage::Gid edge_gid) const noexcept { return edge_overlay_index_.Find(edge_gid) != nullptr; }
+  const BranchChangeFilters &change_filters() const { return change_filters_; }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
 
  private:
-  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
+  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
              std::unique_ptr<storage::InMemoryStorage> branch_storage);
 
   // Emplaced by ~BranchCore and destroyed last: the overlays go back to main's arenas whichever thread drops the last
   // reference.
   std::optional<memory::DbArenaScope> teardown_scope_;
   storage::InMemoryStorage *main_;  // Not owned.
-  ForkPoint fork_;
-  uint64_t fork_ts_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
 
   BranchChangeFilters change_filters_;

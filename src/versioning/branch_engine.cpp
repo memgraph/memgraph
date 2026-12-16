@@ -65,14 +65,14 @@ std::string HistoricalOpenFailure(storage::InMemoryStorage::HistoricalAccessErro
 
 }  // namespace
 
-storage::Config BranchStorageConfig(const storage::Config &main_config, storage::StorageMode live_mode) {
+storage::Config BranchStorageConfig(const storage::Config &main_config) {
   storage::Config config = main_config;
-  // main_config keeps the mode main started in; SET STORAGE MODE changes only the live one, and a stale analytical
-  // mode would build a branch storage without MVCC deltas.
-  config.salient.storage_mode = live_mode;
-  // Fresh UUID so no registry aliases main; the NAME stays main's, read live via name_source, because main can be
-  // renamed.
+  // main's config_ mode can be stale after SET STORAGE MODE; Build opens HistoricalAccess first, which guarantees main
+  // is transactional.
+  config.salient.storage_mode = storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
+  // The branch storage's identity in WAL headers must not equal main's. The name only labels this storage's logs.
   config.salient.uuid = utils::UUID{};
+  config.salient.name = fmt::format("{}@branch", main_config.salient.name.str());
   // The branch storage's indexes mirror main's at the fork; an auto-created one would be built under read-only access
   // that blocks branch writers, and its metadata delta is not one a branch WAL can replay.
   config.salient.items.enable_label_index_auto_creation = false;
@@ -81,10 +81,11 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   config.salient.items.enable_schema_info = false;
   // Base-edge overlays are Edge objects, so the branch storage keeps properties on edges whatever main has.
   config.salient.items.properties_on_edges = true;
-  // Overlays and native edges are all heavy, so teardown frees nothing by hand.
+  // Overlays and native edges are Edge objects in edges_; FindEdge and GC branch on light edges.
   config.salient.items.storage_light_edge = false;
   // Main's telemetry label counts are not the branch storage's.
   config.track_label_counts = false;
+  // delta_on_identical_property_update is inherited from main on purpose.
   config.experimental_commit_lock_narrowing = false;
   // config.gc stays main's: the branch storage needs its own GC or committed branch deltas are never freed while
   // another transaction is active. The branch storage is never durable: no WAL, snapshot or recovery (a recovery
@@ -93,14 +94,13 @@ storage::Config BranchStorageConfig(const storage::Config &main_config, storage:
   config.durability.snapshot_interval = utils::SchedulerInterval{};
   config.durability.recover_on_startup = false;
   config.durability.snapshot_on_exit = false;
-  // Unique per build so the branch storage never aliases main's directory (disk usage, file-retainer locks).
+  // Unique per build; keeps main's disk-usage report off the branch storage (retainer locks are per storage).
   config.durability.storage_directory =
       config.durability.storage_directory / "versioning_branch_storage" / utils::GenerateUUID();
-  config.durability.root_data_directory = config.durability.storage_directory;
   return config;
 }
 
-std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
+std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
                                                                                      const ForkPoint &fork,
                                                                                      uint64_t fork_ts) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
@@ -114,7 +114,7 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   }
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
-  const storage::Config config = BranchStorageConfig(main.config_, main.GetStorageMode());
+  const storage::Config config = BranchStorageConfig(main.config_);
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
       config,
       std::nullopt,
@@ -125,29 +125,21 @@ std::expected<std::shared_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
       nullptr,
       main.GetSharedNameIdMapper(),
       storage::durability::HistoryFloor{},
-      storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor},
-      &main);
+      storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor});
 
   // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
-  return std::shared_ptr<BranchCore>(new BranchCore(&main, fork, fork_ts, std::move(branch_storage)));
+  return std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
 }
 
-BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, uint64_t fork_ts,
+BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
                        std::unique_ptr<storage::InMemoryStorage> branch_storage)
     : main_(main),
-      fork_(fork),
-      fork_ts_(fork_ts),
       branch_storage_(std::move(branch_storage)),
       change_filters_(fork.counts.vertices),
       overlay_index_(fork.vertex_gid_floor),
-      edge_overlay_index_(fork.edge_gid_floor) {
-  // Overlays keep base gids and the branch storage's index scans skip entries at or above its own counters, so the
-  // counters start at the floors; native gids come from main's counters and raise these again by fetch_max.
-  atomic_fetch_max_explicit(&branch_storage_->vertex_id_, fork_.vertex_gid_floor, std::memory_order_acq_rel);
-  atomic_fetch_max_explicit(&branch_storage_->edge_id_, fork_.edge_gid_floor, std::memory_order_acq_rel);
-}
+      edge_overlay_index_(fork.edge_gid_floor) {}
 
 // Reset first: the branch storage's deltas and indexes point at overlays owned by the overlay indexes.
 BranchCore::~BranchCore() {

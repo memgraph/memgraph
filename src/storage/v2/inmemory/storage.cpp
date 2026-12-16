@@ -366,16 +366,11 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                                  durability::HistoryFloor history_floor
 #ifdef MG_ENTERPRISE
                                  ,
-                                 RetainedGidFloors retained_gid_floors, const Storage *name_source
+                                 RetainedGidFloors retained_gid_floors
 #endif
                                  )
     : Storage(config, config.salient.storage_mode, std::move(invalidator), metric_handles, db_arena,
-              db_embedding_memory_tracker, std::move(database_protector_factory), std::move(shared_name_id_mapper)
-#ifdef MG_ENTERPRISE
-                                                                                      ,
-              name_source
-#endif
-              ),
+              db_embedding_memory_tracker, std::move(database_protector_factory), std::move(shared_name_id_mapper)),
       db_arena_(db_arena),
       vertices_{},
       edges_{},
@@ -397,6 +392,10 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
             "--storage-properties-on-edges=true).");
 #ifdef MG_ENTERPRISE
   SetRetentionFloor(history_floor.floor);
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
+    vertex_id_.store(retained_gid_floors_.vertex, std::memory_order_release);
+    edge_id_.store(retained_gid_floors_.edge, std::memory_order_release);
+  }
 #endif
   if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
       config_.durability.snapshot_on_exit || config_.durability.recover_on_startup) {
