@@ -399,7 +399,7 @@ TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
   auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts);
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message.find(std::to_string(never_pinned_ts)), std::string::npos) << result.error().message;
-  EXPECT_EQ(storage_->OldestForkPin(), std::optional<uint64_t>{fork_ts_}) << "a failed build must leak no pin";
+  EXPECT_FALSE(storage_->HistoricalAccess(never_pinned_ts).has_value()) << "a failed build must leak no pin";
 }
 
 // Commits through vertex and edge overlays, so their deltas stay linked into the overlays for teardown to free.
