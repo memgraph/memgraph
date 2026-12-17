@@ -31,6 +31,12 @@ DECLARE_bool(query_cache_properties);
 class QueryExecution : public QueryExecutionFixture {
  protected:
   std::string SuiteName() const override { return "query_plan_edge_cases"; }
+
+  /// Empties the plan cache. A plan is held under the query's text, so a probe running one query
+  /// text under two settings of a flag gets the first setting's plan both times without this.
+  void ForgetPlannedQueries() {
+    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+  }
 };
 
 TEST_F(QueryExecution, MissingOptionalIntoExpand) {
@@ -645,8 +651,7 @@ TEST_F(QueryExecution, ASortOrdersByWhatAWriteBeforeItLeft) {
     PrefetchPropertiesFlagGuard guard{pass};
     Execute("MATCH (n) DETACH DELETE n");
     Execute("CREATE (:W {p: 3}), (:W {p: 1}), (:W {p: 2})");
-    // A plan is held under the query's text, so without this the second arm runs the first's plan.
-    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    ForgetPlannedQueries();
 
     auto rows = Execute("MATCH (n:W) SET n.p = n.p + 10 WITH n ORDER BY n.p + n.p RETURN n.p AS p");
     auto values = std::vector<int64_t>{};
@@ -923,8 +928,7 @@ TEST_F(QueryExecution, APeriodicCommitLeavesNoSlotHeldAcrossAnExpansion) {
     Execute("CREATE (:N {a: 10})");
     Execute("MATCH (n:N) CREATE (n)-[:R]->(:M {a: 5})");
     Execute("MATCH (n:N) CREATE (n)-[:R]->(:M {a: 10.5})");
-    // A plan is held under the query's text, so without this the second arm runs the first's plan.
-    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    ForgetPlannedQueries();
 
     Execute(
         "USING PERIODIC COMMIT 1 "
@@ -972,8 +976,7 @@ TEST_F(QueryExecution, NoPassReadsARecordOnlyAShortCircuitedPropertyWouldTouch) 
     PrefetchPropertiesFlagGuard guard{pass};
     Execute("MATCH (n) DETACH DELETE n");
     Execute("CREATE (:L {a: 1, b: 2})");
-    // A plan is held under the query's text, so without this the second arm runs the first's plan.
-    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    ForgetPlannedQueries();
     try {
       return Spell(Execute("MATCH (n:L) DETACH DELETE n RETURN true OR n.a AS x, true OR n.b AS y"));
     } catch (const std::exception &refused) {
@@ -987,18 +990,16 @@ TEST_F(QueryExecution, NoPassReadsARecordOnlyAShortCircuitedPropertyWouldTouch) 
   EXPECT_EQ(with_a_pass, without_one) << "the pass changed what the query answered";
 }
 
-// A sort collects every row of its input, evaluating its keys as it goes, and then rebuilds the
-// rows it hands on from the symbols it was told to remember. A slot filled below it is not one of
-// those, so it holds whatever the last row of that sweep left. Here the projection above the sort
-// reads the same property the sort key does: were it served that slot, every row would answer with
-// the last row's value instead of its own, and the rows would still come back in the right order.
+// The projection above the sort reads the same property the sort key does. Were it served the slot
+// the sort's pass filled, every row would answer with the last row of the collecting sweep rather
+// than its own, and the rows would still come back in the right order, which is what makes this
+// one hard to catch by eye.
 TEST_F(QueryExecution, APassBelowASortIsNotReadAboveIt) {
   auto sorted = [this](bool pass) {
     PrefetchPropertiesFlagGuard guard{pass};
     Execute("MATCH (n) DETACH DELETE n");
     Execute("CREATE (:S {k: 3}), (:S {k: 1}), (:S {k: 2})");
-    // A plan is held under the query's text, so without this the second arm runs the first's plan.
-    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+    ForgetPlannedQueries();
 
     auto rows = Execute("MATCH (n:S) RETURN n.k AS k ORDER BY n.k + n.k LIMIT 10");
     auto values = std::vector<int64_t>{};
