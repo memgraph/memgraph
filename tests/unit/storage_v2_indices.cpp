@@ -186,13 +186,13 @@ TYPED_TEST(IndexTest, LabelIndexCreate) {
       auto vertex = this->CreateVertex(acc.get());
       ASSERT_NO_ERROR(vertex.AddLabel(i % 2 ? this->label1 : this->label2));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -241,7 +241,7 @@ TYPED_TEST(IndexTest, LabelIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Vertices(this->label1, View::NEW), View::NEW),
                 UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -258,7 +258,7 @@ TYPED_TEST(IndexTest, LabelIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Vertices(this->label1, View::NEW), View::NEW),
                 UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -276,13 +276,13 @@ TYPED_TEST(IndexTest, LabelIndexDrop) {
       auto vertex = this->CreateVertex(acc.get());
       ASSERT_NO_ERROR(vertex.AddLabel(i % 2 ? this->label1 : this->label2));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -294,7 +294,7 @@ TYPED_TEST(IndexTest, LabelIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -305,7 +305,7 @@ TYPED_TEST(IndexTest, LabelIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -319,13 +319,13 @@ TYPED_TEST(IndexTest, LabelIndexDrop) {
       auto vertex = this->CreateVertex(acc.get());
       ASSERT_NO_ERROR(vertex.AddLabel(i % 2 ? this->label1 : this->label2));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -362,12 +362,12 @@ TYPED_TEST(IndexTest, LabelIndexBasic) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -435,12 +435,12 @@ TYPED_TEST(IndexTest, LabelIndexDuplicateVersions) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -452,7 +452,7 @@ TYPED_TEST(IndexTest, LabelIndexDuplicateVersions) {
 
     EXPECT_THAT(this->GetIds(acc->Vertices(this->label1, View::NEW), View::NEW), UnorderedElementsAre(0, 1, 2, 3, 4));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -483,12 +483,12 @@ TYPED_TEST(IndexTest, LabelIndexTransactionalIsolation) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc_before = this->storage->Access(memgraph::storage::WRITE);
@@ -506,7 +506,7 @@ TYPED_TEST(IndexTest, LabelIndexTransactionalIsolation) {
 
   EXPECT_THAT(this->GetIds(acc_after->Vertices(this->label1, View::NEW), View::NEW), IsEmpty());
 
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto acc_after_commit = this->storage->Access(memgraph::storage::WRITE);
 
@@ -524,12 +524,12 @@ TYPED_TEST(IndexTest, LabelIndexCountEstimate) {
     {
       auto acc = this->CreateIndexAccessor();
       EXPECT_FALSE(!acc->CreateIndex(this->label1).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = this->CreateIndexAccessor();
       EXPECT_FALSE(!acc->CreateIndex(this->label2).has_value());
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
 
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -552,7 +552,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -572,7 +572,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_TRUE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -585,7 +585,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -604,7 +604,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropIndex(this->label1, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -621,13 +621,13 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCreateAndDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropIndex(this->label1, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropIndex(this->label2, {PropertyPath{this->prop_id}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -650,7 +650,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_FALSE(!acc->CreateIndex(this->label1,
                                    {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -675,7 +675,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_TRUE(!acc->CreateIndex(this->label1,
                                   {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                      .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -691,7 +691,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_FALSE(!acc->CreateIndex(this->label2,
                                    {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -718,7 +718,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_FALSE(!acc->DropIndex(this->label1,
                                  {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -739,7 +739,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_TRUE(!acc->DropIndex(this->label1,
                                 {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                      .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -747,7 +747,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCreateAndDrop) {
     EXPECT_FALSE(!acc->DropIndex(this->label2,
                                  {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -771,12 +771,12 @@ TYPED_TEST(IndexTest, LabelPropertyIndexBasic) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -939,12 +939,12 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexBasic) {
     EXPECT_FALSE(!acc->CreateIndex(this->label1,
                                    {PropertyPath{this->prop_b}, PropertyPath{this->prop_a}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label2, {PropertyPath{this->prop_c}, PropertyPath{this->prop_b}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1166,7 +1166,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1184,7 +1184,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexDuplicateVersions) {
             View::NEW),
         UnorderedElementsAre(0, 1, 2, 3, 4));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1238,7 +1238,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexStrictInsert) {
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1265,7 +1265,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexTransactionalIsolation) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc_before = this->storage->Access(memgraph::storage::WRITE);
@@ -1296,7 +1296,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexTransactionalIsolation) {
                    View::NEW),
       IsEmpty());
 
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto acc_after_commit = this->storage->Access(memgraph::storage::WRITE);
 
@@ -1330,7 +1330,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexFiltering) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1341,7 +1341,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexFiltering) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, i % 2 ? PropertyValue(i / 2) : PropertyValue(i / 2.0)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1427,7 +1427,7 @@ TYPED_TEST(IndexTest, ListOrderingNumericLists) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   std::vector<PropertyValue> expected = {
@@ -1445,7 +1445,7 @@ TYPED_TEST(IndexTest, ListOrderingNumericLists) {
       ASSERT_NO_ERROR(v.AddLabel(this->label1));
       ASSERT_NO_ERROR(v.SetProperty(this->prop_val, val));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1473,7 +1473,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1504,7 +1504,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1546,7 +1546,7 @@ TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a, this->prop_b}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1578,7 +1578,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   const std::array temporals{TemporalData{TemporalType::Date, 23},
@@ -1637,7 +1637,7 @@ TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
       ASSERT_TRUE(v.AddLabel(this->label1).has_value());
       ASSERT_TRUE(v.SetProperty(this->prop_val, value).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify that all nodes are in the index.
@@ -1882,7 +1882,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexMixedIteration) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{prop_a}, PropertyPath{prop_b}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto a_values = ranges::views::iota(0, 5) | ranges::views::transform([](int val) { return PropertyValue(val); }) |
@@ -1906,7 +1906,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexMixedIteration) {
       ASSERT_TRUE(v.SetProperty(prop_b, b_val).has_value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto const inclusive_bound = [](PropertyValue val) { return memgraph::utils::MakeBoundInclusive(val); };
@@ -1991,7 +1991,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexPassesEveryEntrySharingARejecte
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Several vertices per trailing value, so rejected entries form runs the scan can seek past.
@@ -2006,7 +2006,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexPassesEveryEntrySharingARejecte
         ASSERT_TRUE(vertex.SetProperty(this->prop_b, PropertyValue(trailing)).has_value());
       }
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto reads = 0;
@@ -2045,7 +2045,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeIndexRangeBounds) {
     EXPECT_FALSE(
         !acc->CreateIndex(this->label1, {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}}, IndexOrder::DESC)
              .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Insert vertices with (a, b) pairs. DESC skip list order will be:
@@ -2081,7 +2081,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeIndexRangeBounds) {
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_a, PropertyValue(vd.a)));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_b, PropertyValue(vd.b)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2115,7 +2115,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexChunkedVertices) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2125,7 +2125,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexChunkedVertices) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -2150,12 +2150,12 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::ASC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Add some data
@@ -2166,7 +2166,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Both directions work before drop
@@ -2192,7 +2192,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify index no longer exists
@@ -2207,7 +2207,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexDropRemovesBoth) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2216,7 +2216,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexRangeBoundsVariants) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Create vertices with values 0..9
@@ -2227,7 +2227,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexRangeBoundsVariants) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -2313,7 +2313,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeThreeProperties) {
                                    {PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}},
                                    IndexOrder::DESC)
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Insert vertices: (a, b, c) combinations
@@ -2340,7 +2340,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescCompositeThreeProperties) {
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_b, PropertyValue(vd.b)));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_c, PropertyValue(vd.c)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -2379,7 +2379,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexTransactionalIsolation) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc_before = this->storage->Access(memgraph::storage::READ);
@@ -2409,7 +2409,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexTransactionalIsolation) {
                            View::NEW),
               IsEmpty());
 
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   // Transaction started before commit still does not see the data
   EXPECT_THAT(this->GetIds(acc_before->Vertices(this->label1,
@@ -2439,12 +2439,12 @@ TYPED_TEST(IndexTest, LabelPropertyAbortClearsBothAscAndDescIndices) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::ASC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Seed with some committed vertices so we can confirm they survive the abort.
@@ -2457,7 +2457,7 @@ TYPED_TEST(IndexTest, LabelPropertyAbortClearsBothAscAndDescIndices) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Write + abort: these vertices must disappear from BOTH index orders.
@@ -2493,7 +2493,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexParallelScan) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}, IndexOrder::DESC).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2503,7 +2503,7 @@ TYPED_TEST(IndexTest, LabelPropertyDescIndexParallelScan) {
       ASSERT_NO_ERROR(vertex.AddLabel(this->label1));
       ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -2530,7 +2530,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexOverNestedPaths) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, paths).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2539,7 +2539,7 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexOverNestedPaths) {
     ASSERT_NO_ERROR(vertex.SetProperty(
         this->prop_a,
         PropertyValue{PropertyValue::map_t{{this->prop_b, PropertyValue{1}}, {this->prop_c, PropertyValue{2}}}}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2566,14 +2566,14 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCreate) {
         auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
         this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
 
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_EQ(read_only_acc->ApproximateEdgeCount(this->edge_type_id1), 0);
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     {
@@ -2630,7 +2630,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCreate) {
       EXPECT_THAT(this->GetIds(acc->Edges(this->edge_type_id1, View::NEW), View::NEW),
                   UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
       EXPECT_EQ(acc->ApproximateEdgeCount(this->edge_type_id1), 10);
     }
 
@@ -2648,7 +2648,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCreate) {
       EXPECT_THAT(this->GetIds(acc->Edges(this->edge_type_id1, View::NEW), View::NEW),
                   UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
 
     // Check that GC doesn't remove useful elements
@@ -2674,7 +2674,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCreate) {
             }
           }
         }
-        ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+        ASSERT_COMMIT(acc);
       }
       this->storage->FreeMemory({}, false);
       this->storage->FreeMemory({}, false);
@@ -2695,7 +2695,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCreate) {
             }
           }
         }
-        ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+        ASSERT_COMMIT(acc);
       }
       this->storage->FreeMemory({}, false);
       this->storage->FreeMemory({}, false);
@@ -2722,13 +2722,13 @@ TYPED_TEST(IndexTest, EdgeTypeIndexDrop) {
         auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
         this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
 
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     {
@@ -2743,7 +2743,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexDrop) {
     {
       auto drop_acc = this->DropIndexAccessor();
       EXPECT_FALSE(!drop_acc->DropIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(drop_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(drop_acc);
     }
     {
       auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2760,13 +2760,13 @@ TYPED_TEST(IndexTest, EdgeTypeIndexDrop) {
         auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
         this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
 
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
     {
       auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2803,12 +2803,12 @@ TYPED_TEST(IndexTest, EdgeTypeIndexBasic) {
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id2).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2877,12 +2877,12 @@ TYPED_TEST(IndexTest, EdgeTypeIndexTransactionalIsolation) {
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id2).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     auto acc_before = this->storage->Access(memgraph::storage::WRITE);
@@ -2902,7 +2902,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexTransactionalIsolation) {
 
     EXPECT_THAT(this->GetIds(acc_after->Edges(this->edge_type_id1, View::NEW), View::NEW), IsEmpty());
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     auto acc_after_commit = this->storage->Access(memgraph::storage::WRITE);
 
@@ -2921,12 +2921,12 @@ TYPED_TEST(IndexTest, EdgeTypeIndexCountEstimate) {
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id2).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2947,7 +2947,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexRepeatingEdgeTypesBetweenSameVertices) {
     {
       auto read_only_acc = this->storage->ReadOnlyAccess();
       EXPECT_FALSE(!read_only_acc->CreateIndex(this->edge_type_id1).has_value());
-      ASSERT_NO_ERROR(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(read_only_acc);
     }
 
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -2972,7 +2972,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexAppliesTheValuePredicate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   // Only "gamma" holds "mm", so the id it is given is the one the scan must come back with.
   int64_t gamma_id = -1;
@@ -2987,7 +2987,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexAppliesTheValuePredicate) {
         gamma_id = edge_acc.GetProperty(this->prop_id, View::NEW)->ValueInt();
       }
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // The band a CONTAINS scan seeks: every string. The predicate is what narrows it.
@@ -3011,7 +3011,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexScansNothingForAnEmptyRange) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3019,7 +3019,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexScansNothingForAnEmptyRange) {
     auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
     auto edge_acc = this->CreateEdge(&vertex_from, &vertex_to, this->edge_type_id1, acc.get());
     ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -3038,7 +3038,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexScansNothingForAnEmptyRange) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3046,7 +3046,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexScansNothingForAnEmptyRange) {
     auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
     auto edge_acc = this->CreateEdge(&vertex_from, &vertex_to, this->edge_type_id1, acc.get());
     ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -3062,7 +3062,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexAppliesTheValuePredicate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   // Only "gamma" holds "mm", so the id it is given is the one the scan must come back with.
   int64_t gamma_id = -1;
@@ -3077,7 +3077,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexAppliesTheValuePredicate) {
         gamma_id = edge_acc.GetProperty(this->prop_id, View::NEW)->ValueInt();
       }
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto range = memgraph::storage::PropertyValueRange::Bounded(
@@ -3114,14 +3114,14 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCreate) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateEdgeCount(this->edge_type_id1, this->edge_prop_id1), 0);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -3182,7 +3182,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Edges(this->edge_type_id1, this->edge_prop_id1, View::NEW), View::NEW),
                 UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateEdgeCount(this->edge_type_id1, this->edge_prop_id1), 10);
   }
 
@@ -3200,7 +3200,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Edges(this->edge_type_id1, this->edge_prop_id1, View::NEW), View::NEW),
                 UnorderedElementsAre(1, 3, 5, 7, 9, 21, 23, 25, 27, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Check that GC doesn't remove useful elements
@@ -3226,7 +3226,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCreate) {
           }
         }
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     this->storage->FreeMemory({}, false);
     this->storage->FreeMemory({}, false);
@@ -3247,7 +3247,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCreate) {
           }
         }
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     this->storage->FreeMemory({}, false);
     this->storage->FreeMemory({}, false);
@@ -3277,13 +3277,13 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexDrop) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -3297,7 +3297,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3308,7 +3308,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3325,13 +3325,13 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexDrop) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3370,12 +3370,12 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexBasic) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id2, this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3454,7 +3454,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexBoundedScan) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3517,12 +3517,12 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexTransactionalIsolation) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id2, this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc_before = this->storage->Access(memgraph::storage::WRITE);
@@ -3545,7 +3545,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexTransactionalIsolation) {
   EXPECT_THAT(this->GetIds(acc_after->Edges(this->edge_type_id1, this->edge_prop_id1, View::NEW), View::NEW),
               IsEmpty());
 
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto acc_after_commit = this->storage->Access(memgraph::storage::WRITE);
 
@@ -3567,12 +3567,12 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexCountEstimate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id2, this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3600,7 +3600,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexRepeatingEdgeTypesBetweenSameVertices
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3648,14 +3648,14 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCreate) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateEdgeCount(this->edge_prop_id1), 0);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -3716,7 +3716,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Edges(this->edge_prop_id1, View::NEW), View::NEW),
                 UnorderedElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateEdgeCount(this->edge_prop_id1), 20);
   }
 
@@ -3734,7 +3734,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Edges(this->edge_prop_id1, View::NEW), View::NEW),
                 UnorderedElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Check that GC doesn't remove useful elements
@@ -3760,7 +3760,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCreate) {
           }
         }
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     this->storage->FreeMemory({}, false);
     this->storage->FreeMemory({}, false);
@@ -3781,7 +3781,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCreate) {
           }
         }
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     this->storage->FreeMemory({}, false);
     this->storage->FreeMemory({}, false);
@@ -3811,13 +3811,13 @@ TYPED_TEST(IndexTest, EdgePropertyIndexDrop) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -3831,7 +3831,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3842,7 +3842,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3859,13 +3859,13 @@ TYPED_TEST(IndexTest, EdgePropertyIndexDrop) {
           this->CreateEdge(&vertex_from, &vertex_to, i % 2 ? this->edge_type_id1 : this->edge_type_id2, acc.get());
       ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(i)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3903,12 +3903,12 @@ TYPED_TEST(IndexTest, EdgePropertyIndexBasic) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -3974,7 +3974,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexBoundedScan) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4032,12 +4032,12 @@ TYPED_TEST(IndexTest, EdgePropertyIndexTransactionalIsolation) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc_before = this->storage->Access(memgraph::storage::WRITE);
@@ -4057,7 +4057,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexTransactionalIsolation) {
 
   EXPECT_THAT(this->GetIds(acc_after->Edges(this->edge_prop_id1, View::NEW), View::NEW), IsEmpty());
 
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto acc_after_commit = this->storage->Access(memgraph::storage::WRITE);
 
@@ -4077,12 +4077,12 @@ TYPED_TEST(IndexTest, EdgePropertyIndexCountEstimate) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4110,7 +4110,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexRepeatingEdgeTypesBetweenSameVertices) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4143,7 +4143,7 @@ TYPED_TEST(IndexTest, CanIterateNestedLabelPropertyIndex) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_a, this->prop_b, this->prop_c}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -4174,7 +4174,7 @@ TYPED_TEST(IndexTest, CanIterateNestedLabelPropertyIndex) {
             vertex.SetProperty(this->prop_a, make_map(this->prop_b, make_map(this->prop_c, PropertyValue(true)))));
       }
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4248,7 +4248,7 @@ TYPED_TEST(IndexTest, CompositeIndicesReadOutOfOrderProperties) {
     EXPECT_FALSE(!acc->CreateIndex(this->label1,
                                    {PropertyPath{this->prop_b}, PropertyPath{this->prop_a}, PropertyPath{this->prop_c}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4344,7 +4344,7 @@ TYPED_TEST(IndexTest, NestedIndicesReadOutOfOrderProperties) {
                                     PropertyPath{this->prop_a, this->prop_d},
                                     PropertyPath{this->prop_c, this->prop_d}})
                       .has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4446,7 +4446,7 @@ TYPED_TEST(IndexTest, LabelPropertiesIndicesScansOnlyStringsForRegexes) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->label1, {PropertyPath{this->prop_val}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4489,7 +4489,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexRemoveObsoleteEntriesWithActiveTransactio
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   Gid edge_gid;
@@ -4501,7 +4501,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexRemoveObsoleteEntriesWithActiveTransactio
     auto edge_acc = this->CreateEdge(&vertex_from, &vertex_to, this->edge_type_id1, acc.get());
     ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(42)));
     edge_gid = edge_acc.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Transaction 2: Start a transaction that can see the edge
@@ -4514,7 +4514,7 @@ TYPED_TEST(IndexTest, EdgePropertyIndexRemoveObsoleteEntriesWithActiveTransactio
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     ASSERT_NO_ERROR(acc->DetachDelete({}, {&edge}, false));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify that the old transaction can still see the edge in the index
@@ -4555,7 +4555,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexRemoveObsoleteEntriesWithActiveTransaction) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   Gid edge_gid;
@@ -4566,7 +4566,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexRemoveObsoleteEntriesWithActiveTransaction) {
     auto vertex_to = this->CreateVertexWithoutProperties(acc.get());
     auto edge_acc = this->CreateEdge(&vertex_from, &vertex_to, this->edge_type_id1, acc.get());
     edge_gid = edge_acc.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Transaction 2: Start a transaction that can see the edge
@@ -4579,7 +4579,7 @@ TYPED_TEST(IndexTest, EdgeTypeIndexRemoveObsoleteEntriesWithActiveTransaction) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     ASSERT_NO_ERROR(acc->DetachDelete({}, {&edge}, false));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify that the old transaction can still see the edge in the index
@@ -4618,7 +4618,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexRemoveObsoleteEntriesWithActiveTransa
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   Gid edge_gid;
@@ -4630,7 +4630,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexRemoveObsoleteEntriesWithActiveTransa
     auto edge_acc = this->CreateEdge(&vertex_from, &vertex_to, this->edge_type_id1, acc.get());
     ASSERT_NO_ERROR(edge_acc.SetProperty(this->edge_prop_id1, memgraph::storage::PropertyValue(42)));
     edge_gid = edge_acc.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Transaction 2: Start a transaction that can see the edge
@@ -4643,7 +4643,7 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexRemoveObsoleteEntriesWithActiveTransa
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     ASSERT_NO_ERROR(acc->DetachDelete({}, {&edge}, false));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify that the old transaction can still see the edge in the index
@@ -4721,7 +4721,7 @@ TYPED_TEST(IndexTest, DropPointIndexAbortRestoresIndex) {
   {
     auto a = this->storage->UniqueAccess();
     ASSERT_TRUE(a->CreatePointIndex(this->label1, this->prop_val).has_value());
-    ASSERT_NO_ERROR(a->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(a);
   }
   {
     auto a = this->storage->UniqueAccess();
@@ -4732,7 +4732,7 @@ TYPED_TEST(IndexTest, DropPointIndexAbortRestoresIndex) {
     auto a = this->storage->UniqueAccess();
     ASSERT_TRUE(a->DropPointIndex(this->label1, this->prop_val).has_value())
         << "After an aborted DROP POINT INDEX, the index must be visible again and droppable.";
-    ASSERT_NO_ERROR(a->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(a);
   }
 }
 
@@ -4798,12 +4798,12 @@ TYPED_TEST(IndexTest, DropLabelPropertyIndexAbortDoesNotClobberConcurrentDrop) {
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {p1}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {p2}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Open A's drop accessor and drop p1, but don't abort yet.
@@ -4814,7 +4814,7 @@ TYPED_TEST(IndexTest, DropLabelPropertyIndexAbortDoesNotClobberConcurrentDrop) {
   {
     auto acc_b = this->DropIndexAccessor();
     ASSERT_TRUE(acc_b->DropIndex(this->label1, std::vector<PropertyPath>{p2}).has_value());
-    ASSERT_NO_ERROR(acc_b->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc_b);
   }
 
   // Now A aborts. Per-key reinsert must restore p1 only — must NOT undo B's drop of p2.
@@ -4839,12 +4839,12 @@ TYPED_TEST(IndexTest, DropLabelPropertyIndexAbortPreservesStats) {
   {
     auto acc = this->CreateIndexAccessor();
     ASSERT_TRUE(acc->CreateIndex(this->label1, {props}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     acc->SetIndexStats(this->label1, props_span, stats);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->DropIndexAccessor();
@@ -4886,14 +4886,14 @@ TYPED_TEST(IndexTest, VertexPropertyIndexCreate) {
     for (int i = 0; i < 10; ++i) {
       this->CreateVertex(acc.get());
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateVertexCount(this->prop_id), 0);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -4939,7 +4939,7 @@ TYPED_TEST(IndexTest, VertexPropertyIndexCreate) {
     EXPECT_THAT(this->GetIds(acc->Vertices(this->prop_id, View::NEW), View::NEW),
                 UnorderedElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ApproximateVertexCount(this->prop_id), 20);
   }
 
@@ -4966,13 +4966,13 @@ TYPED_TEST(IndexTest, VertexPropertyIndexDrop) {
     for (int i = 0; i < 10; ++i) {
       this->CreateVertex(acc.get());
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -4984,7 +4984,7 @@ TYPED_TEST(IndexTest, VertexPropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_FALSE(!acc->DropGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -4996,7 +4996,7 @@ TYPED_TEST(IndexTest, VertexPropertyIndexDrop) {
   {
     auto acc = this->DropIndexAccessor();
     EXPECT_TRUE(!acc->DropGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Re-create and verify it picks up all existing vertices.
@@ -5005,13 +5005,13 @@ TYPED_TEST(IndexTest, VertexPropertyIndexDrop) {
     for (int i = 10; i < 20; ++i) {
       this->CreateVertex(acc.get());
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -5033,13 +5033,13 @@ TYPED_TEST(IndexTest, VertexPropertyIndexPrefixScanWithNoSuccessor) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_val).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = this->CreateVertex(acc.get());
     ASSERT_NO_ERROR(vertex.SetProperty(this->prop_val, PropertyValue(std::string("\xFF\xFF tail", 8))));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -5056,12 +5056,12 @@ TYPED_TEST(IndexTest, VertexPropertyIndexBasic) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_val).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -5115,7 +5115,7 @@ TYPED_TEST(IndexTest, VertexPropertyIndexBoundedScan) {
   {
     auto acc = this->CreateIndexAccessor();
     EXPECT_FALSE(!acc->CreateGlobalVertexIndex(this->prop_id).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -5177,7 +5177,7 @@ TEST(IndexAbortLookup, AnAbortSeesAnIndexCreatedAfterAnEarlierAbortBuiltTheLooku
   auto const create_index = [&](std::string_view property) {
     auto acc = storage->UniqueAccess();
     ASSERT_NO_ERROR(acc->CreateIndex(storage->NameToLabel("L"), {PropertyPath{storage->NameToProperty(property)}}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
   auto const indexed_count = [&](std::string_view property) {
     auto acc = storage->Access(READ);
@@ -5196,7 +5196,7 @@ TEST(IndexAbortLookup, AnAbortSeesAnIndexCreatedAfterAnEarlierAbortBuiltTheLooku
     gid = vertex.Gid();
     ASSERT_TRUE(*vertex.AddLabel(acc->NameToLabel("L")));
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty("a"), PropertyValue{1}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   ASSERT_EQ(indexed_count("a"), 1);
 
@@ -5232,7 +5232,7 @@ TEST(IndexAbortLookup, AnAbortSeesALabelIndexCreatedAfterAnEarlierAbortBuiltTheL
   auto const create_index = [&](std::string_view label) {
     auto acc = storage->UniqueAccess();
     ASSERT_NO_ERROR(acc->CreateIndex(storage->NameToLabel(label)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
   auto const indexed_count = [&](std::string_view label) {
     auto acc = storage->Access(READ);
@@ -5249,7 +5249,7 @@ TEST(IndexAbortLookup, AnAbortSeesALabelIndexCreatedAfterAnEarlierAbortBuiltTheL
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(*vertex.AddLabel(acc->NameToLabel("A")));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   ASSERT_EQ(indexed_count("A"), 1);
 
@@ -5284,7 +5284,7 @@ TEST(IndexAbortLookup, AnAbortSeesAGlobalVertexIndexCreatedAfterAnEarlierAbortBu
   auto const create_index = [&](std::string_view property) {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_NO_ERROR(acc->CreateGlobalVertexIndex(storage->NameToProperty(property)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
   auto const indexed_count = [&](std::string_view property) {
     auto acc = storage->Access(READ);
@@ -5301,7 +5301,7 @@ TEST(IndexAbortLookup, AnAbortSeesAGlobalVertexIndexCreatedAfterAnEarlierAbortBu
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty("a"), PropertyValue{1}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   ASSERT_EQ(indexed_count("a"), 1);
 
@@ -5339,17 +5339,17 @@ TEST(IndexAbortLookup, AnAbortSeesEdgeIndexesCreatedAfterAnEarlierAbortBuiltTheL
   auto const create_edge_type_index = [&](std::string_view edge_type) {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_NO_ERROR(acc->CreateIndex(storage->NameToEdgeType(edge_type)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
   auto const create_edge_type_property_index = [&](std::string_view edge_type, std::string_view property) {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_NO_ERROR(acc->CreateIndex(storage->NameToEdgeType(edge_type), storage->NameToProperty(property)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
   auto const create_edge_property_index = [&](std::string_view property) {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_NO_ERROR(acc->CreateGlobalEdgeIndex(storage->NameToProperty(property)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   };
 
   // An aborted edge, indexed every way an edge can be, then rolled back. The entries are checked
@@ -5416,7 +5416,7 @@ class NestedIndexAnalytical : public testing::Test {
 
     auto acc = storage->ReadOnlyAccess();
     ASSERT_NO_ERROR(acc->CreateIndex(label, {PropertyPath{prop_m, prop_k}}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // The gids of the vertices the `m.k` index holds an entry for within `range`.
@@ -5445,7 +5445,7 @@ TEST_F(NestedIndexAnalytical, OuterPropertySetToNonMap) {
   auto vertex = acc->CreateVertex();
   ASSERT_NO_ERROR(vertex.AddLabel(label));
   ASSERT_NO_ERROR(vertex.SetProperty(prop_m, PropertyValue{1}));
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   EXPECT_THAT(IndexedVertices(), IsEmpty());
 }
@@ -5458,7 +5458,7 @@ TEST_F(NestedIndexAnalytical, OuterPropertyInitialisedToNonMap) {
   ASSERT_NO_ERROR(vertex.AddLabel(label));
   auto properties = std::map<PropertyId, PropertyValue>{{prop_m, PropertyValue{1}}};
   ASSERT_NO_ERROR(vertex.InitProperties(properties));
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   EXPECT_THAT(IndexedVertices(), IsEmpty());
 }
@@ -5469,7 +5469,7 @@ TEST_F(NestedIndexAnalytical, OuterPropertySetToMapWithoutTheNestedProperty) {
   ASSERT_NO_ERROR(vertex.AddLabel(label));
   ASSERT_NO_ERROR(vertex.SetProperty(
       prop_m, PropertyValue{PropertyValue::map_t{{storage->NameToProperty("other"), PropertyValue{1}}}}));
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   EXPECT_THAT(IndexedVertices(), IsEmpty());
 }
@@ -5482,7 +5482,7 @@ TEST_F(NestedIndexAnalytical, NestedValueOverwrittenByANonMap) {
     gid = vertex.Gid();
     ASSERT_NO_ERROR(vertex.AddLabel(label));
     ASSERT_NO_ERROR(vertex.SetProperty(prop_m, MakeNested(PropertyValue{5})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   EXPECT_THAT(IndexedVertices(), UnorderedElementsAre(gid));
 
@@ -5491,7 +5491,7 @@ TEST_F(NestedIndexAnalytical, NestedValueOverwrittenByANonMap) {
     auto vertex = acc->FindVertex(gid, View::NEW);
     ASSERT_TRUE(vertex.has_value());
     ASSERT_NO_ERROR(vertex->SetProperty(prop_m, PropertyValue{1}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   EXPECT_THAT(IndexedVertices(), IsEmpty());
 }
@@ -5504,7 +5504,7 @@ TEST_F(NestedIndexAnalytical, NestedValueOverwrittenByANewNestedValue) {
     gid = vertex.Gid();
     ASSERT_NO_ERROR(vertex.AddLabel(label));
     ASSERT_NO_ERROR(vertex.SetProperty(prop_m, MakeNested(PropertyValue{5})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -5512,7 +5512,7 @@ TEST_F(NestedIndexAnalytical, NestedValueOverwrittenByANewNestedValue) {
     auto vertex = acc->FindVertex(gid, View::NEW);
     ASSERT_TRUE(vertex.has_value());
     ASSERT_NO_ERROR(vertex->SetProperty(prop_m, MakeNested(PropertyValue{6})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // One entry, under the new value: the stale `m.k == 5` entry must have gone.
@@ -5541,7 +5541,7 @@ TEST_P(IndexCreationHold, ReadersAreAdmittedDuringPopulation) {
 
   auto creator = storage->ReadOnlyAccess();
   ASSERT_NO_ERROR(creator->CreateIndex(label));
-  ASSERT_NO_ERROR(creator->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(creator);
   reader->Abort();
 
   auto acc = storage->Access(READ);
@@ -5559,7 +5559,7 @@ TEST_P(IndexCreationHold, WritersOnlyDuringTransactionalPopulation) {
   EXPECT_EQ(writer != nullptr, transactional);
 
   if (writer) writer->Abort();
-  ASSERT_NO_ERROR(creator->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(creator);
 }
 
 INSTANTIATE_TEST_SUITE_P(InMemoryModes, IndexCreationHold,

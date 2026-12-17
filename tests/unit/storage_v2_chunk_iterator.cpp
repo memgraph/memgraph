@@ -120,19 +120,19 @@ class StorageV2ChunkIteratorTest : public ::testing::Test {
       label_id_ = unique_acc->NameToLabel("label");
       property_id_ = unique_acc->NameToProperty("property");
       ASSERT_TRUE(unique_acc->CreateIndex(label_id_).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {  // Label property index
       auto unique_acc = storage_->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateIndex(label_id_, {property_id_}).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {  // Edge property index
       auto unique_acc = storage_->UniqueAccess();
       edge_type_id_ = unique_acc->NameToEdgeType("EdgeType");
       ASSERT_EQ(property_id_, unique_acc->NameToProperty("property"));
       ASSERT_TRUE(unique_acc->CreateGlobalEdgeIndex(property_id_).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {  // Edge type index
       auto unique_acc = storage_->UniqueAccess();
@@ -140,7 +140,7 @@ class StorageV2ChunkIteratorTest : public ::testing::Test {
       edge_type_id2_ = unique_acc->NameToEdgeType("EdgeType2");
       ASSERT_TRUE(unique_acc->CreateIndex(edge_type_id1_).has_value());
       ASSERT_TRUE(unique_acc->CreateIndex(edge_type_id2_).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {  // Edge type property index
       auto unique_acc = storage_->UniqueAccess();
@@ -149,7 +149,7 @@ class StorageV2ChunkIteratorTest : public ::testing::Test {
       ASSERT_EQ(property_id_, unique_acc->NameToProperty("property"));
       ASSERT_TRUE(unique_acc->CreateIndex(edge_type_id1_, property_id_).has_value());
       ASSERT_TRUE(unique_acc->CreateIndex(edge_type_id2_, property_id_).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
   }
 
@@ -186,7 +186,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorBasic) {
     vertex_gids.push_back(vertex.Gid());
   }
 
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   // Test chunking for all vertices
   auto vertices = acc->ChunkedVertices(View::OLD, 4);
@@ -223,7 +223,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorEdgeCases) {
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     vertex_gids.push_back(vertex.Gid());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
 
     auto vertices = acc->ChunkedVertices(View::OLD, 4);
     ASSERT_EQ(vertices.size(), 1);
@@ -238,7 +238,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorEdgeCases) {
       auto vertex = acc->CreateVertex();
       vertex_gids.push_back(vertex.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
 
     auto vertices = acc->ChunkedVertices(View::OLD, 4);
     ASSERT_EQ(vertices.size(), 3);
@@ -252,7 +252,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorEdgeCases) {
     // Add one more vertex
     auto vertex = acc->CreateVertex();
     vertex_gids.push_back(vertex.Gid());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -291,7 +291,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorBigDataset) {
       auto vertex = acc->CreateVertex();
       vertex_gids.push_back(vertex.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -325,7 +325,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorConcurrentOperations)
       auto vertex = acc->CreateVertex();
       vertex_gids.push_back(vertex.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Take the access before modifing threads start
@@ -341,7 +341,7 @@ TEST_F(StorageV2ChunkIteratorTest, AllVerticesChunkIteratorConcurrentOperations)
         auto vertex = modify_acc->CreateVertex();
         vertex_gids.push_back(vertex.Gid());
       }
-      ASSERT_TRUE(modify_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(modify_acc);
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
   });
@@ -388,7 +388,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorBasic) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices
@@ -418,7 +418,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorMultipleEntriesEdgeCas
     vertex_gid = vertex.Gid();
     ASSERT_TRUE(vertex.AddLabel(label_id_).has_value());
     ASSERT_TRUE(vertex.SetProperty(property_id_, PropertyValue{0}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
   auto update_vertex = [&]() {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -430,7 +430,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorMultipleEntriesEdgeCas
     ASSERT_TRUE(prop.has_value());
     ASSERT_TRUE(prop->IsInt());
     ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{prop->ValueInt() + 1}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   // Create 4 elements in the index and accessors with different timestamps
@@ -520,7 +520,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorMultipleEntries) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify labeled vertices to have multiple entries
@@ -531,7 +531,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorMultipleEntries) {
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -540,7 +540,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorMultipleEntries) {
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices
@@ -580,7 +580,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorDynamic) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices
@@ -603,7 +603,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorDynamic) {
           ASSERT_TRUE(acc->DeleteVertex(&*vertex).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       storage_->FreeMemory();  // Run storage and skiplist gc
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
@@ -648,7 +648,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorManyEntries) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify labeled vertices to have multiple entries
@@ -659,14 +659,14 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorManyEntries) {
       auto vertex = acc->FindVertex(modified_gid, View::OLD);
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = storage_->Access(memgraph::storage::WRITE);
       auto vertex = acc->FindVertex(modified_gid, View::OLD);
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
   // Test chunking for labeled vertices
@@ -715,7 +715,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorEdgeCases) {
       ASSERT_TRUE(vertex.AddLabel(label_id_).has_value());
       labeled_vertex_gids.push_back(vertex.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     auto vertices = acc->ChunkedVertices(label_id_, View::OLD, 4);
     ASSERT_EQ(vertices.size(), 2);
   }
@@ -732,7 +732,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorEdgeCases) {
       vertex_gids.push_back(vertex.Gid());
     }
     ASSERT_EQ(labeled_vertex_gids.size(), 4);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -751,7 +751,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorEdgeCases) {
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
       ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto vertices = acc->ChunkedVertices(label_id_, View::OLD, 4);
@@ -770,7 +770,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelIndexChunkIteratorEdgeCases) {
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
       ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto vertices = acc->ChunkedVertices(label_id_, View::OLD, 4);
@@ -803,7 +803,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorBasic) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices with property
@@ -846,7 +846,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorMultipleEntrie
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify labeled vertices to have multiple entries
@@ -857,7 +857,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorMultipleEntrie
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -866,7 +866,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorMultipleEntrie
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices with property
@@ -909,7 +909,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorDynamic) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for labeled vertices with property
@@ -933,7 +933,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorDynamic) {
           ASSERT_TRUE(acc->DeleteVertex(&*vertex).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       storage_->FreeMemory();  // Run storage and skiplist gc
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
@@ -981,7 +981,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorManyEntries) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify labeled vertices to have multiple entries
@@ -992,14 +992,14 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorManyEntries) {
       auto vertex = acc->FindVertex(modified_gid, View::OLD);
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = storage_->Access(memgraph::storage::WRITE);
       auto vertex = acc->FindVertex(modified_gid, View::OLD);
       ASSERT_TRUE(vertex);
       ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
   // Test chunking for labeled vertices with property
@@ -1053,7 +1053,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
       ASSERT_TRUE(vertex.SetProperty(property_id_, PropertyValue(i)).has_value());
       labeled_property_vertex_gids.push_back(vertex.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     std::vector<PropertyPath> properties = {{property_id_}};
     std::vector<PropertyValueRange> property_ranges = {};
     auto vertices = acc->ChunkedVertices(label_id_, properties, property_ranges, View::OLD, 4);
@@ -1073,7 +1073,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
       vertex_gids.push_back(vertex.Gid());
     }
     ASSERT_EQ(labeled_property_vertex_gids.size(), 4);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1099,7 +1099,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
         ASSERT_TRUE(vertex);
         ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
         ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
       }
       {
         auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1107,7 +1107,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
         ASSERT_TRUE(vertex);
         ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{}).has_value());
         ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{i}).has_value());
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
       }
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1130,7 +1130,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
         ASSERT_TRUE(vertex);
         ASSERT_TRUE(vertex->RemoveLabel(label_id_).has_value());
         ASSERT_TRUE(vertex->AddLabel(label_id_).has_value());
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
       }
       {
         auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1138,7 +1138,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorEdgeCases) {
         ASSERT_TRUE(vertex);
         ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{}).has_value());
         ASSERT_TRUE(vertex->SetProperty(property_id_, PropertyValue{i}).has_value());
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
       }
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1170,7 +1170,7 @@ TEST_F(StorageV2ChunkIteratorTest, LabelPropertyIndexChunkIteratorBasicRange) {
       vertex_gids.push_back(vertex.Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Checking lower bound
@@ -1441,7 +1441,7 @@ TEST_F(StorageV2ChunkIteratorTest, BasicEdgePropertyIndexChunking) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for edges with property
@@ -1477,7 +1477,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingWithRange) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1523,7 +1523,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingWithLowerBound) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1569,7 +1569,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingWithUpperBound) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   auto acc = storage_->Access(memgraph::storage::WRITE);
   // Test chunking for edges with property <= 70
@@ -1614,7 +1614,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingEdgeCases) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test 1: Empty range (lower > upper)
@@ -1687,7 +1687,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingBigDataset) {
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue(i)).has_value());
       edge_gids.push_back(edge->Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1736,7 +1736,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingConcurrentOperations
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1834,7 +1834,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingMultipleEntries) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify edges to have multiple entries by updating properties
@@ -1845,7 +1845,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingMultipleEntries) {
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -1854,7 +1854,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingMultipleEntries) {
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{edge->Gid().AsInt()}).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for edges with property
@@ -1894,7 +1894,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingDynamic) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for edges with property
@@ -1917,7 +1917,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingDynamic) {
           ASSERT_TRUE(acc->DeleteEdge(&*edge).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       storage_->FreeMemory();  // Run storage and skiplist gc
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
@@ -1962,7 +1962,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingManyEntries) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify one edge to have many entries
@@ -1973,14 +1973,14 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingManyEntries) {
       auto edge = acc->FindEdge(modified_gid, View::OLD);
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = storage_->Access(memgraph::storage::WRITE);
       auto edge = acc->FindEdge(modified_gid, View::OLD);
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -2027,7 +2027,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingComprehensiveEdgeCas
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue(i)).has_value());
       property_edge_gids.push_back(edge->Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     auto edges = acc->ChunkedEdges(property_id_, View::OLD, 4);
     ASSERT_EQ(edges.size(), 2);
   }
@@ -2046,7 +2046,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingComprehensiveEdgeCas
       edge_gids.push_back(edge->Gid());
     }
     ASSERT_EQ(property_edge_gids.size(), 4);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2065,7 +2065,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingComprehensiveEdgeCas
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto edges = acc->ChunkedEdges(property_id_, View::OLD, 4);
@@ -2085,7 +2085,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingComprehensiveEdgeCas
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto edges = acc->ChunkedEdges(property_id_, View::OLD, 4);
@@ -2116,7 +2116,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgePropertyIndexChunkingBasicRange) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Checking lower bound
@@ -2410,7 +2410,7 @@ TEST_F(StorageV2ChunkIteratorTest, BasicEdgeTypeIndexChunking) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2449,7 +2449,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingBigDataset) {
       }
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2476,7 +2476,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingConcurrentOperations) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2558,7 +2558,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingMultipleEdgeTypes) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2610,7 +2610,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingEdgeCases) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2655,7 +2655,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingDynamic) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2675,7 +2675,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingDynamic) {
           ASSERT_TRUE(acc->DeleteEdge(&*edge).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       storage_->FreeMemory();  // Run storage and skiplist gc
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
@@ -2725,7 +2725,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingComprehensiveEdgeCases) 
       auto edge = acc->CreateEdge(&vertex_from, &vertex_to, edge_type_id1_);
       edge_gids.push_back(edge->Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     auto edges = acc->ChunkedEdges(edge_type_id1_, View::OLD, 4);
     ASSERT_EQ(edges.size(), 2);
   }
@@ -2743,7 +2743,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypeIndexChunkingComprehensiveEdgeCases) 
         [[maybe_unused]] auto edge = acc->CreateEdge(&vertex_from, &vertex_to, edge_type_id2_);
       }
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2773,7 +2773,7 @@ TEST_F(StorageV2ChunkIteratorTest, BasicEdgeTypePropertyIndexChunking) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2809,7 +2809,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingWithRange) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2857,7 +2857,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingWithLowerBound) 
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2903,7 +2903,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingWithUpperBound) 
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -2947,7 +2947,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingEdgeCases) {
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue(i)).has_value());
       edge_gids.push_back(edge->Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3027,7 +3027,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingBigDataset) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3079,7 +3079,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingConcurrentOperat
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3176,7 +3176,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingMultipleEdgeType
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3260,7 +3260,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingMultipleEntries)
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify edges to have multiple entries by updating properties
@@ -3271,7 +3271,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingMultipleEntries)
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3280,7 +3280,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingMultipleEntries)
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{edge->Gid().AsInt()}).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for edges with edge type and property
@@ -3328,7 +3328,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingDynamic) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test chunking for edges with edge type and property
@@ -3351,7 +3351,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingDynamic) {
           ASSERT_TRUE(acc->DeleteEdge(&*edge).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       storage_->FreeMemory();  // Run storage and skiplist gc
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
@@ -3404,7 +3404,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingManyEntries) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Modify one edge to have many entries
@@ -3415,14 +3415,14 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingManyEntries) {
       auto edge = acc->FindEdge(modified_gid, View::OLD);
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = storage_->Access(memgraph::storage::WRITE);
       auto edge = acc->FindEdge(modified_gid, View::OLD);
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -3478,7 +3478,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingComprehensiveEdg
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue(i)).has_value());
       property_edge_gids.push_back(edge->Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     auto edges = acc->ChunkedEdges(edge_type_id1_, property_id_, View::OLD, 4);
     ASSERT_EQ(edges.size(), 2);
   }
@@ -3497,7 +3497,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingComprehensiveEdg
       edge_gids.push_back(edge->Gid());
     }
     ASSERT_EQ(property_edge_gids.size(), 4);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage_->Access(memgraph::storage::WRITE);
@@ -3520,7 +3520,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingComprehensiveEdg
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto edges = acc->ChunkedEdges(edge_type_id1_, property_id_, View::OLD, 4);
@@ -3543,7 +3543,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingComprehensiveEdg
       ASSERT_TRUE(edge);
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{}).has_value());
       ASSERT_TRUE(edge->SetProperty(property_id_, PropertyValue{i}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage_->Access(memgraph::storage::WRITE);
     auto edges = acc->ChunkedEdges(edge_type_id1_, property_id_, View::OLD, 4);
@@ -3577,7 +3577,7 @@ TEST_F(StorageV2ChunkIteratorTest, EdgeTypePropertyIndexChunkingBasicRange) {
       edge_gids.push_back(edge->Gid());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Checking lower bound

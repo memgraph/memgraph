@@ -652,12 +652,12 @@ TEST(PrometheusMetrics, RebindPropagatesHandlesToIndicesAndConstraints) {
   {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_TRUE(acc->CreateIndex(label).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage->ReadOnlyAccess();
     ASSERT_TRUE(acc->CreateExistenceConstraint(label, prop).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Scrape and verify gauges appear under uuid_b, not the uuid the storage was built with.

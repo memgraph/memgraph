@@ -66,13 +66,13 @@ TEST_F(IndexDropVisibility, AbortedDropLeavesIndexComplete) {
   {
     auto acc = store->ReadOnlyAccess();
     ASSERT_TRUE(acc->CreateIndex(label).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_TRUE(vertex.AddLabel(label).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   std::binary_semaphore applied{0};
@@ -94,7 +94,7 @@ TEST_F(IndexDropVisibility, AbortedDropLeavesIndexComplete) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_TRUE(vertex.AddLabel(label).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     written.release();
   });
 
@@ -137,13 +137,13 @@ TEST_F(IndexDropVisibility, ConcurrentCreateDoesNotPublishAnUncommittedDrop) {
   {
     auto acc = store->ReadOnlyAccess();
     ASSERT_TRUE(acc->CreateIndex(dropped).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_TRUE(vertex.AddLabel(dropped).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   std::binary_semaphore applied{0};
@@ -163,7 +163,7 @@ TEST_F(IndexDropVisibility, ConcurrentCreateDoesNotPublishAnUncommittedDrop) {
   {
     auto acc = store->ReadOnlyAccess();
     ASSERT_TRUE(acc->CreateIndex(other).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Begins after that creation published, so its index set is whatever the creation handed out.
@@ -171,7 +171,7 @@ TEST_F(IndexDropVisibility, ConcurrentCreateDoesNotPublishAnUncommittedDrop) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_TRUE(vertex.AddLabel(dropped).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   may_abort.release();
@@ -213,7 +213,7 @@ TEST_F(IndexDropVisibility, SnapshotAcrossUncommittedDropStaysRecoverable) {
     {
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     std::binary_semaphore applied{0};
@@ -270,7 +270,7 @@ TEST_F(IndexDropVisibility, ConcurrentDropsOfOneIndexStayRecoverable) {
     {
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Both statements run before either commits, so both record a drop.
@@ -278,8 +278,8 @@ TEST_F(IndexDropVisibility, ConcurrentDropsOfOneIndexStayRecoverable) {
     auto second = store->Access(memgraph::storage::READ);
     ASSERT_TRUE(first->DropIndex(label).has_value());
     ASSERT_TRUE(second->DropIndex(label).has_value());
-    ASSERT_TRUE(first->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(second->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(first);
+    ASSERT_COMMIT(second);
     first.reset();
     second.reset();
     store.reset();

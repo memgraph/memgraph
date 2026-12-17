@@ -405,7 +405,7 @@ TEST_F(HotColdSuspend, SuspendCapturesFullStorageInfoNotBase) {
     auto label = db_acc->storage()->NameToLabel("SomeLabel");
     auto index_acc = db_acc->ReadOnlyAccess();
     ASSERT_TRUE(index_acc->CreateIndex(label).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }  // release the accessor before suspending -> sole-accessor freeze can proceed
 
   ASSERT_TRUE(handler_->Suspend(name).has_value());

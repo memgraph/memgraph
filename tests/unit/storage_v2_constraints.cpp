@@ -87,82 +87,82 @@ TEST_F(ConstraintsTest, ExistenceConstraintsCreateAndDrop) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().existence, UnorderedElementsAre(std::make_pair(label1, prop1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_TRUE(!res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().existence, UnorderedElementsAre(std::make_pair(label1, prop1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label2, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().existence,
                 UnorderedElementsAre(std::make_pair(label1, prop1), std::make_pair(label2, prop1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_FALSE(!constraint_acc->DropExistenceConstraint(label1, prop1).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_TRUE(!constraint_acc->DropExistenceConstraint(label1, prop1).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().existence, UnorderedElementsAre(std::make_pair(label2, prop1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_FALSE(!constraint_acc->DropExistenceConstraint(label2, prop1).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_TRUE(!constraint_acc->DropExistenceConstraint(label2, prop2).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label2, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().existence, UnorderedElementsAre(std::make_pair(label2, prop1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -172,7 +172,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintsCreateFailure1) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -180,21 +180,20 @@ TEST_F(ConstraintsTest, ExistenceConstraintsCreateFailure1) {
     ASSERT_FALSE(res.has_value());
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
               (ConstraintViolation{ConstraintViolation::Type::EXISTENCE, label1, std::set<PropertyId>{prop1}}));
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs())
-                    .has_value());  // TODO: Check if we are committing here?
+    ASSERT_COMMIT(constraint_acc);  // TODO: Check if we are committing here?
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     for (auto vertex : acc->Vertices(View::OLD)) {
       ASSERT_NO_ERROR(acc->DeleteVertex(&vertex));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -204,7 +203,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintsCreateFailure2) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -212,21 +211,20 @@ TEST_F(ConstraintsTest, ExistenceConstraintsCreateFailure2) {
     ASSERT_FALSE(res.has_value());
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
               (ConstraintViolation{ConstraintViolation::Type::EXISTENCE, label1, std::set<PropertyId>{prop1}}));
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs())
-                    .has_value());  // TODO: Check if we are committing here?
+    ASSERT_COMMIT(constraint_acc);  // TODO: Check if we are committing here?
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     for (auto vertex : acc->Vertices(View::OLD)) {
       ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -236,7 +234,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintsViolationOnCommit) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_FALSE(!res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -255,7 +253,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintsViolationOnCommit) {
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -279,18 +277,18 @@ TEST_F(ConstraintsTest, ExistenceConstraintsViolationOnCommit) {
       ASSERT_NO_ERROR(acc->DeleteVertex(&vertex));
     }
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     ASSERT_TRUE(constraint_acc->DropExistenceConstraint(label1, prop1).has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -299,90 +297,90 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateAndDropAndList) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().unique.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     EXPECT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label1, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     EXPECT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::ALREADY_EXISTS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label1, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateUniqueConstraint(label2, {prop1});
     ASSERT_EQ(res, UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label1, std::set<PropertyId>{prop1}),
                                      std::make_pair(label2, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_EQ(constraint_acc->DropUniqueConstraint(label1, {prop1}), UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_EQ(constraint_acc->DropUniqueConstraint(label1, {prop1}), UniqueConstraints::DeletionStatus::NOT_FOUND);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label2, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_EQ(constraint_acc->DropUniqueConstraint(label2, {prop1}), UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_EQ(constraint_acc->DropUniqueConstraint(label2, {prop2}), UniqueConstraints::DeletionStatus::NOT_FOUND);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().unique.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateUniqueConstraint(label2, {prop1});
     EXPECT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label2, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -395,7 +393,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure1) {
       ASSERT_NO_ERROR(vertex1.AddLabel(label1));
       ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -404,8 +402,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure1) {
     ASSERT_FALSE(res.has_value());
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
               (ConstraintViolation{ConstraintViolation::Type::UNIQUE, label1, std::set<PropertyId>{prop1}}));
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs())
-                    .has_value());  // TODO: Check if we are committing here?
+    ASSERT_COMMIT(constraint_acc);  // TODO: Check if we are committing here?
   }
 
   {
@@ -413,7 +410,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure1) {
     for (auto vertex : acc->Vertices(View::OLD)) {
       ASSERT_NO_ERROR(acc->DeleteVertex(&vertex));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -421,7 +418,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure1) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -434,7 +431,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure2) {
       ASSERT_NO_ERROR(vertex.AddLabel(label1));
       ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -443,8 +440,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure2) {
     ASSERT_FALSE(res.has_value());
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
               (ConstraintViolation{ConstraintViolation::Type::UNIQUE, label1, std::set<PropertyId>{prop1}}));
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs())
-                    .has_value());  // TODO: Check if we are committing here?
+    ASSERT_COMMIT(constraint_acc);  // TODO: Check if we are committing here?
   }
 
   {
@@ -454,7 +450,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure2) {
       ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(value)));
       ++value;
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -462,7 +458,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateFailure2) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -479,7 +475,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation1) {
 
     ASSERT_NO_ERROR(vertex1.AddLabel(label1));
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -487,7 +483,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation1) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -499,7 +495,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation1) {
     ASSERT_NO_ERROR(vertex2->AddLabel(label1));
     ASSERT_NO_ERROR(vertex2->SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex2->SetProperty(prop2, PropertyValue(3)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -508,7 +504,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation1) {
     auto vertex2 = acc->FindVertex(gid2, View::OLD);
     ASSERT_NO_ERROR(vertex1->SetProperty(prop1, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex2->SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -524,7 +520,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNaNsApart) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -535,7 +531,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNaNsApart) {
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, nan));
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, nan));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // A NaN reached through a container is the same value to the constraint.
@@ -548,7 +544,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNaNsApart) {
     ASSERT_NO_ERROR(vertex3.SetProperty(prop2, holding_nan));
     ASSERT_NO_ERROR(vertex4.AddLabel(label2));
     ASSERT_NO_ERROR(vertex4.SetProperty(prop2, holding_nan));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // A real duplicate is still refused, so the exemption is not a hole.
@@ -579,7 +575,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateOverTwoNaNsSucceeds) {
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, nan));
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, nan));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -587,7 +583,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateOverTwoNaNsSucceeds) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -605,7 +601,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNullHoldingValuesApart) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -616,7 +612,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNullHoldingValuesApart) {
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, holding_null));
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, holding_null));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // A null under a map key is reached the same way.
@@ -629,7 +625,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsHoldTwoNullHoldingValuesApart) {
     ASSERT_NO_ERROR(vertex3.SetProperty(prop2, mapped_null));
     ASSERT_NO_ERROR(vertex4.AddLabel(label2));
     ASSERT_NO_ERROR(vertex4.SetProperty(prop2, mapped_null));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // A container of the same shape holding no null is decided, so it is refused.
@@ -660,7 +656,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateOverTwoNullHoldingValuesSucceeds)
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, holding_null));
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, holding_null));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -668,7 +664,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsCreateOverTwoNullHoldingValuesSucceeds)
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 }
 
@@ -679,7 +675,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation2) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -699,8 +695,8 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation2) {
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(1)));
 
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
+    ASSERT_COMMIT(acc2);
   }
 }
 
@@ -711,7 +707,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation3) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -726,7 +722,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation3) {
     ASSERT_NO_ERROR(vertex1.AddLabel(label1));
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
 
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
 
     auto acc2 = storage->Access(memgraph::storage::WRITE);
     auto acc3 = storage->Access(memgraph::storage::WRITE);
@@ -737,8 +733,8 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation3) {
     ASSERT_NO_ERROR(vertex3.AddLabel(label1));
     ASSERT_NO_ERROR(vertex3.SetProperty(prop1, PropertyValue(1)));
 
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    ASSERT_NO_ERROR(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc2);
+    ASSERT_COMMIT(acc3);
   }
 }
 
@@ -749,7 +745,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation4) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -763,7 +759,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation4) {
 
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
 
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
 
     auto acc2 = storage->Access(memgraph::storage::WRITE);
     auto acc3 = storage->Access(memgraph::storage::WRITE);
@@ -774,8 +770,8 @@ TEST_F(ConstraintsTest, UniqueConstraintsNoViolation4) {
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex3->SetProperty(prop1, PropertyValue(2)));
 
-    ASSERT_NO_ERROR(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc3);
+    ASSERT_COMMIT(acc2);
   }
 }
 
@@ -786,7 +782,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit1) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -812,7 +808,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit2) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -831,7 +827,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit2) {
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(2)));
 
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
 
     auto acc2 = storage->Access(memgraph::storage::WRITE);
     auto acc3 = storage->Access(memgraph::storage::WRITE);
@@ -841,7 +837,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit2) {
     ASSERT_NO_ERROR(vertex3->SetProperty(prop1, PropertyValue(3)));
     ASSERT_NO_ERROR(vertex4->SetProperty(prop1, PropertyValue(3)));
 
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc2);
     auto res = acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
     ASSERT_FALSE(res.has_value());
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
@@ -857,7 +853,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit3) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -876,7 +872,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsViolationOnCommit3) {
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(2)));
 
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
 
     auto acc2 = storage->Access(memgraph::storage::WRITE);
     auto acc3 = storage->Access(memgraph::storage::WRITE);
@@ -908,7 +904,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsLabelAlteration) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   Gid gid1;
@@ -929,7 +925,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsLabelAlteration) {
     ASSERT_NO_ERROR(vertex2.AddLabel(label1));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(1)));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -952,14 +948,14 @@ TEST_F(ConstraintsTest, UniqueConstraintsLabelAlteration) {
     ASSERT_NO_ERROR(vertex1->RemoveLabel(label2));
 
     // Commit the second transaction.
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc2);
 
     // Reapplying labels after first commit shouldn't affect the remaining code.
     ASSERT_NO_ERROR(vertex1->RemoveLabel(label1));
     ASSERT_NO_ERROR(vertex1->AddLabel(label1));
 
     // Commit the first transaction.
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
   }
 
   {
@@ -981,7 +977,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsLabelAlteration) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex1 = acc->FindVertex(gid1, View::OLD);
     ASSERT_NO_ERROR(vertex1->RemoveLabel(label1));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1002,7 +998,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsLabelAlteration) {
     ASSERT_NO_ERROR(vertex1->AddLabel(label1));
     ASSERT_NO_ERROR(vertex2->AddLabel(label1));
 
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc2);
 
     auto res = acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
     ASSERT_FALSE(res.has_value());
@@ -1020,13 +1016,13 @@ TEST_F(ConstraintsTest, UniqueConstraintsPropertySetSize) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::EMPTY_PROPERTIES);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {  // Removing a constraint with empty property set should also fail.
     auto constraint_acc = DropConstraintAccessor();
     ASSERT_EQ(constraint_acc->DropUniqueConstraint(label1, {}), UniqueConstraints::DeletionStatus::EMPTY_PROPERTIES);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Create a set of 33 properties.
@@ -1042,14 +1038,14 @@ TEST_F(ConstraintsTest, UniqueConstraintsPropertySetSize) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, properties);
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::PROPERTIES_SIZE_LIMIT_EXCEEDED);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {  // An attempt to delete constraint with too large property set should fail.
     auto constraint_acc = DropConstraintAccessor();
     ASSERT_EQ(constraint_acc->DropUniqueConstraint(label1, properties),
               UniqueConstraints::DeletionStatus::PROPERTIES_SIZE_LIMIT_EXCEEDED);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Remove one property from the set.
@@ -1061,24 +1057,24 @@ TEST_F(ConstraintsTest, UniqueConstraintsPropertySetSize) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, properties);
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique, UnorderedElementsAre(std::make_pair(label1, properties)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {  // Removing a constraint with 32 properties should succeed.
     auto constraint_acc = DropConstraintAccessor();
     ASSERT_EQ(constraint_acc->DropUniqueConstraint(label1, properties), UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     ASSERT_TRUE(acc->ListAllConstraints().unique.empty());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1090,7 +1086,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsMultipleProperties) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1099,7 +1095,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsMultipleProperties) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop2, prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::ALREADY_EXISTS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   Gid gid1;
@@ -1119,7 +1115,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsMultipleProperties) {
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop2, PropertyValue(3)));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Try to change property of the second vertex so it becomes the same as the
@@ -1143,7 +1139,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsMultipleProperties) {
     auto vertex2 = acc->FindVertex(gid2, View::OLD);
     ASSERT_NO_ERROR(vertex1->SetProperty(prop2, PropertyValue()));
     ASSERT_NO_ERROR(vertex2->SetProperty(prop2, PropertyValue()));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1154,7 +1150,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertAbortInsert) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1172,7 +1168,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertAbortInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1182,7 +1178,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertRemoveInsert) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   Gid gid;
@@ -1193,14 +1189,14 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertRemoveInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, View::OLD);
     ASSERT_NO_ERROR(acc->DeleteVertex(&*vertex));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1209,7 +1205,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertRemoveInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1219,7 +1215,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertRemoveAbortInsert) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   Gid gid;
@@ -1230,7 +1226,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertRemoveAbortInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1260,7 +1256,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsDeleteVertexSetProperty) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   Gid gid1;
@@ -1277,7 +1273,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsDeleteVertexSetProperty) {
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex2.SetProperty(prop1, PropertyValue(2)));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1294,7 +1290,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsDeleteVertexSetProperty) {
     EXPECT_EQ(std::get<ConstraintViolation>(res.error()),
               (ConstraintViolation{ConstraintViolation::Type::UNIQUE, label1, std::set{prop1}}));
 
-    ASSERT_NO_ERROR(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc2);
   }
 }
 
@@ -1304,7 +1300,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertDropInsert) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1313,13 +1309,13 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertDropInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto constraint_acc = DropConstraintAccessor();
     ASSERT_EQ(constraint_acc->DropUniqueConstraint(label1, {prop2, prop1}), UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1328,7 +1324,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsInsertDropInsert) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1341,7 +1337,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsComparePropertyValues) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1, prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1350,7 +1346,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsComparePropertyValues) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(2)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1359,7 +1355,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsComparePropertyValues) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1368,7 +1364,7 @@ TEST_F(ConstraintsTest, UniqueConstraintsComparePropertyValues) {
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(0)));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(3)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1377,7 +1373,7 @@ TEST_F(ConstraintsTest, TypeConstraints) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1396,7 +1392,7 @@ TEST_F(ConstraintsTest, TypeConstraintsInitProperties) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1417,7 +1413,7 @@ TEST_F(ConstraintsTest, TypeConstraintsUpdateProperties) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1437,14 +1433,14 @@ TEST_F(ConstraintsTest, TypeConstraintsMultiplePropertiesSameLabel) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop2, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1466,7 +1462,7 @@ TEST_F(ConstraintsTest, TypeConstraintsDuplicate) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1481,7 +1477,7 @@ TEST_F(ConstraintsTest, TypeConstraintsAddLabelLast) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1500,7 +1496,7 @@ TEST_F(ConstraintsTest, TypeConstraintsAddConstraintLastWithViolation) {
 
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue("problem")));
     ASSERT_NO_ERROR(vertex1.AddLabel(label1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
   }
 
   {
@@ -1517,7 +1513,7 @@ TEST_F(ConstraintsTest, TypeConstraintsAddConstraintLastWithoutViolation) {
 
     ASSERT_NO_ERROR(vertex1.SetProperty(prop1, PropertyValue(1)));
     ASSERT_NO_ERROR(vertex1.AddLabel(label1));
-    ASSERT_NO_ERROR(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc1);
   }
 
   {
@@ -1532,7 +1528,7 @@ TEST_F(ConstraintsTest, TypeConstraintsWhenItDoesNotApply) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1550,7 +1546,7 @@ TEST_F(ConstraintsTest, TypeConstraintsSubtypeCheckForTemporalData) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::DATE);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1573,7 +1569,7 @@ TEST_F(ConstraintsTest, TypeConstraintsZonedDateTimeWithOffsetTimezone) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::ZONEDDATETIME);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   auto const when = memgraph::utils::AsSysTime(1732145501);
@@ -1615,7 +1611,7 @@ TEST_F(ConstraintsTest, TypeConstraintsListHeldByVectorIndex) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::LIST);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1639,7 +1635,7 @@ TEST_F(ConstraintsTest, TypeConstraintsListHeldByVectorIndexAddLabelFirst) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::LIST);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1659,7 +1655,7 @@ TEST_F(ConstraintsTest, TypeConstraintsSubtypeCheckForTemporalDataAddLabelLast) 
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::DATE);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1690,7 +1686,7 @@ TEST_F(ConstraintsTest, TypeConstraintsDrop) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1710,7 +1706,7 @@ TEST_F(ConstraintsTest, TypeConstraintsSetPropertyToNull) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Create a vertex with the label and set the property to an integer (valid)
@@ -1721,7 +1717,7 @@ TEST_F(ConstraintsTest, TypeConstraintsSetPropertyToNull) {
     vertex_gid = vertex.Gid();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(42)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Now try to set the property to NULL (remove it) - this should be allowed
@@ -1731,7 +1727,7 @@ TEST_F(ConstraintsTest, TypeConstraintsSetPropertyToNull) {
     ASSERT_TRUE(vertex.has_value());
     // Setting to NULL should NOT throw - type constraints don't require property existence
     ASSERT_NO_ERROR(vertex->SetProperty(prop1, PropertyValue()));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify the property is actually removed
@@ -1753,7 +1749,7 @@ TEST_F(ConstraintsTest, TypeConstraintsUpdatePropertiesToNull) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_NO_ERROR(res);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Create a vertex with the label and set the property to an integer (valid)
@@ -1764,7 +1760,7 @@ TEST_F(ConstraintsTest, TypeConstraintsUpdatePropertiesToNull) {
     vertex_gid = vertex.Gid();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(42)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Now try to use UpdateProperties to set the property to NULL
@@ -1775,7 +1771,7 @@ TEST_F(ConstraintsTest, TypeConstraintsUpdatePropertiesToNull) {
     auto properties = std::map<PropertyId, PropertyValue>{{prop1, PropertyValue()}};
     // UpdateProperties with NULL should NOT throw
     ASSERT_NO_ERROR(vertex->UpdateProperties(properties));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1793,7 +1789,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMvccSnapshotIsolation) {
     auto t2_acc = CreateConstraintAccessor();
     auto res = t2_acc->CreateExistenceConstraint(label1, prop1);
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(t2_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(t2_acc);
   }
 
   // T1 should NOT see the constraint (its snapshot is from before T2 committed)
@@ -1826,7 +1822,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMvccCreatorCommitsAfterReader) {
   auto t2_acc = storage->Access(memgraph::storage::READ);
 
   // T1 commits
-  ASSERT_TRUE(t1_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(t1_acc);
 
   // T2 should NOT see the constraint (its snapshot is from before T1 committed)
   {
@@ -1855,7 +1851,7 @@ TEST_F(ConstraintsTest, UniqueConstraintMvccSnapshotIsolation) {
     auto res = t2_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_TRUE(t2_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(t2_acc);
   }
 
   // T1 should NOT see the constraint
@@ -1885,7 +1881,7 @@ TEST_F(ConstraintsTest, TypeConstraintMvccSnapshotIsolation) {
     auto t2_acc = CreateConstraintAccessor();
     auto res = t2_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(t2_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(t2_acc);
   }
 
   // T1 should NOT see the constraint
@@ -1913,7 +1909,7 @@ TEST_F(ConstraintsTest, UniqueConstraintCreateDropCreate) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     EXPECT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists
@@ -1921,21 +1917,21 @@ TEST_F(ConstraintsTest, UniqueConstraintCreateDropCreate) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label1, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Drop the constraint
   {
     auto constraint_acc = DropConstraintAccessor();
     EXPECT_EQ(constraint_acc->DropUniqueConstraint(label1, {prop1}), UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint is gone
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().unique.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Re-create the same constraint - this should succeed (was failing before ActiveConstraints fix)
@@ -1945,7 +1941,7 @@ TEST_F(ConstraintsTest, UniqueConstraintCreateDropCreate) {
     EXPECT_TRUE(res.has_value());
     EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS)
         << "Re-creating a dropped constraint should succeed";
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists again
@@ -1953,7 +1949,7 @@ TEST_F(ConstraintsTest, UniqueConstraintCreateDropCreate) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_THAT(acc->ListAllConstraints().unique,
                 UnorderedElementsAre(std::make_pair(label1, std::set<PropertyId>{prop1})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1964,14 +1960,14 @@ TEST_F(ConstraintsTest, ExistenceConstraintCreateDropCreate) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 1);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Drop the constraint
@@ -1979,14 +1975,14 @@ TEST_F(ConstraintsTest, ExistenceConstraintCreateDropCreate) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropExistenceConstraint(label1, prop1);
     EXPECT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint is gone
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Re-create the same constraint - this should succeed (was failing before ActiveConstraints fix)
@@ -1994,14 +1990,14 @@ TEST_F(ConstraintsTest, ExistenceConstraintCreateDropCreate) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_TRUE(res.has_value()) << "Re-creating a dropped existence constraint should succeed";
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists again
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 1);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2012,14 +2008,14 @@ TEST_F(ConstraintsTest, TypeConstraintCreateDropCreate) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     EXPECT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().type.size(), 1);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Drop the constraint
@@ -2027,14 +2023,14 @@ TEST_F(ConstraintsTest, TypeConstraintCreateDropCreate) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     EXPECT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint is gone
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().type.size(), 0);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Re-create the same constraint - this should succeed (was failing before ActiveConstraints fix)
@@ -2042,14 +2038,14 @@ TEST_F(ConstraintsTest, TypeConstraintCreateDropCreate) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     EXPECT_TRUE(res.has_value()) << "Re-creating a dropped type constraint should succeed";
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
 
   // Verify constraint exists again
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().type.size(), 1);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2062,7 +2058,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintValidationFailsThenT2Creates) {
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     // Deliberately NOT setting prop1
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // T1: Try to create constraint - should fail validation
@@ -2080,7 +2076,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintValidationFailsThenT2Creates) {
     for (auto vertex : acc->Vertices(View::OLD)) {
       ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(42)));
     }
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // T2: Should be able to create the same constraint after T1's validation failure
@@ -2088,14 +2084,14 @@ TEST_F(ConstraintsTest, ExistenceConstraintValidationFailsThenT2Creates) {
     auto t2_acc = CreateConstraintAccessor();
     auto res = t2_acc->CreateExistenceConstraint(label1, prop1);
     EXPECT_TRUE(res.has_value()) << "T2 should be able to create constraint after T1's validation failure";
-    ASSERT_NO_ERROR(t2_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(t2_acc);
   }
 
   // Verify constraint exists
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     EXPECT_EQ(acc->ListAllConstraints().existence.size(), 1);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2109,7 +2105,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMetrics) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop1);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_existence_constraints.Value(), initial_count + 1);
 
@@ -2118,7 +2114,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMetrics) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(label1, prop2);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_existence_constraints.Value(), initial_count + 2);
 
@@ -2127,7 +2123,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropExistenceConstraint(label1, prop1);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_existence_constraints.Value(), initial_count + 1);
 
@@ -2136,7 +2132,7 @@ TEST_F(ConstraintsTest, ExistenceConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropExistenceConstraint(label1, prop2);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_existence_constraints.Value(), initial_count);
 }
@@ -2151,7 +2147,7 @@ TEST_F(ConstraintsTest, UniqueConstraintMetrics) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop1});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_unique_constraints.Value(), initial_count + 1);
 
@@ -2161,7 +2157,7 @@ TEST_F(ConstraintsTest, UniqueConstraintMetrics) {
     auto res = constraint_acc->CreateUniqueConstraint(label1, {prop2});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_unique_constraints.Value(), initial_count + 2);
 
@@ -2170,7 +2166,7 @@ TEST_F(ConstraintsTest, UniqueConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropUniqueConstraint(label1, {prop1});
     ASSERT_EQ(res, UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_unique_constraints.Value(), initial_count + 1);
 
@@ -2179,7 +2175,7 @@ TEST_F(ConstraintsTest, UniqueConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropUniqueConstraint(label1, {prop2});
     ASSERT_EQ(res, UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_unique_constraints.Value(), initial_count);
 }
@@ -2193,7 +2189,7 @@ TEST_F(ConstraintsTest, TypeConstraintMetrics) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_type_constraints.Value(), initial_count + 1);
 
@@ -2202,7 +2198,7 @@ TEST_F(ConstraintsTest, TypeConstraintMetrics) {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateTypeConstraint(label1, prop2, TypeConstraintKind::STRING);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_type_constraints.Value(), initial_count + 2);
 
@@ -2211,7 +2207,7 @@ TEST_F(ConstraintsTest, TypeConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_type_constraints.Value(), initial_count + 1);
 
@@ -2220,7 +2216,7 @@ TEST_F(ConstraintsTest, TypeConstraintMetrics) {
     auto constraint_acc = DropConstraintAccessor();
     auto res = constraint_acc->DropTypeConstraint(label1, prop2, TypeConstraintKind::STRING);
     ASSERT_TRUE(res.has_value());
-    ASSERT_NO_ERROR(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(constraint_acc);
   }
   EXPECT_EQ(handles->active_type_constraints.Value(), initial_count);
 }
@@ -2261,7 +2257,7 @@ TEST_F(ConstraintsTest, DropExistenceConstraintAbortRestoresConstraint) {
   {
     auto acc = CreateConstraintAccessor();
     ASSERT_TRUE(acc->CreateExistenceConstraint(label1, prop1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = CreateConstraintAccessor();
@@ -2286,7 +2282,7 @@ TEST_F(ConstraintsTest, DropUniqueConstraintAbortRestoresConstraint) {
     auto res = acc->CreateUniqueConstraint(label1, properties);
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = CreateConstraintAccessor();
@@ -2311,7 +2307,7 @@ TEST_F(ConstraintsTest, DropTypeConstraintAbortRestoresConstraint) {
   {
     auto acc = CreateConstraintAccessor();
     ASSERT_TRUE(acc->CreateTypeConstraint(label1, prop1, TypeConstraintKind::INTEGER).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = CreateConstraintAccessor();
@@ -2339,7 +2335,7 @@ class UniquePropertyTrackingTest : public ConstraintsTest, public testing::WithP
   void SetUp() override {
     auto acc = CreateConstraintAccessor();
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label1, {prop1}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   Gid Seed(PropertyValue value, bool labelled = true) {
@@ -2348,7 +2344,7 @@ class UniquePropertyTrackingTest : public ConstraintsTest, public testing::WithP
     if (labelled) EXPECT_TRUE(vertex.AddLabel(label1).has_value());
     EXPECT_TRUE(vertex.SetProperty(prop1, value).has_value());
     auto gid = vertex.Gid();
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
     return gid;
   }
 
@@ -2387,7 +2383,7 @@ TEST_P(UniquePropertyTrackingTest, UnconstrainedWritesLeaveVerificationEmpty) {
         if (method != 1) ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(method * 128 + i)));
         gids.push_back(vertex.Gid());
       }
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     auto acc = storage->Access(WRITE);
     auto &info = acc->GetTransaction()->constraint_verification_info;
@@ -2402,7 +2398,7 @@ TEST_P(UniquePropertyTrackingTest, UnconstrainedWritesLeaveVerificationEmpty) {
     }
     EXPECT_TRUE(info->GetVerticesForUniqueConstraintChecking().empty());
     EXPECT_FALSE(info->NeedsUniqueConstraintVerification());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2443,7 +2439,7 @@ TEST_P(UniquePropertyTrackingTest, CompositeConstraintChecksOneChangedProperty) 
     auto acc = DropConstraintAccessor();
     ASSERT_EQ(acc->DropUniqueConstraint(label1, {prop1}), UniqueConstraints::DeletionStatus::SUCCESS);
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label1, {prop1, prop2}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   Gid candidate;
   {
@@ -2456,7 +2452,7 @@ TEST_P(UniquePropertyTrackingTest, CompositeConstraintChecksOneChangedProperty) 
     ASSERT_NO_ERROR(a.SetProperty(prop2, PropertyValue(7)));
     ASSERT_NO_ERROR(b.SetProperty(prop2, PropertyValue(7)));
     candidate = b.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   for (int method : {0, 2}) {
     auto acc = storage->Access(WRITE);
@@ -2533,7 +2529,7 @@ TEST_P(UniquePropertyTrackingTest, IdenticalConstrainedWritesHonourDeltaFlag) {
     ASSERT_TRUE(vertex);
     ASSERT_NO_FATAL_FAILURE(Write(*vertex, prop1, PropertyValue(7), method));
     EXPECT_EQ(acc->GetTransaction()->constraint_verification_info->NeedsUniqueConstraintVerification(), GetParam());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2546,7 +2542,7 @@ TEST_P(UniquePropertyTrackingTest, SkippedWritesPreserveEntriesAcrossAbortAndGc)
     ASSERT_NO_ERROR(vertex->SetProperty(prop2, PropertyValue(99)));
     EXPECT_FALSE(acc->GetTransaction()->constraint_verification_info->NeedsUniqueConstraintVerification());
     if (commit) {
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     } else {
       acc->Abort();
     }
@@ -2576,7 +2572,7 @@ class UniqueConstrainedPropertyCoverageTest : public ConstraintsTest {
     auto acc = CreateConstraintAccessor();
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label1, {prop1}));
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label2, {prop2, prop3}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Reports a single write to `property` on a fresh vertex, and answers whether the transaction
@@ -2622,7 +2618,7 @@ class ExistenceConstrainedPropertyCoverageTest : public ConstraintsTest {
     ASSERT_TRUE(acc->CreateExistenceConstraint(label1, prop1).has_value());
     ASSERT_TRUE(acc->CreateExistenceConstraint(label2, prop2).has_value());
     ASSERT_TRUE(acc->CreateExistenceConstraint(label2, prop3).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Removes a committed value for `property` from an unlabelled vertex, and answers whether the
@@ -2635,7 +2631,7 @@ class ExistenceConstrainedPropertyCoverageTest : public ConstraintsTest {
       auto vertex = acc->CreateVertex();
       EXPECT_TRUE(vertex.SetProperty(property, PropertyValue(1)).has_value());
       gid = vertex.Gid();
-      EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      EXPECT_COMMIT(acc);
     }
 
     auto acc = storage->Access(WRITE);
@@ -2678,7 +2674,7 @@ class LabelTrackingTest : public ConstraintsTest {
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label1, {prop1}));
     ASSERT_TRUE(acc->CreateExistenceConstraint(label2, prop2).has_value());
     ASSERT_NO_ERROR(acc->CreateUniqueConstraint(label3, {prop3()}));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   PropertyId prop3() { return storage->NameToProperty("prop3"); }
@@ -2731,7 +2727,7 @@ TEST_F(LabelTrackingTest, AddingAConstrainedLabelStillRejectsADuplicate) {
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.AddLabel(label1));
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   // A second vertex carrying the value but not yet the label commits legally.
   auto gid = Gid::FromUint(0);
@@ -2740,7 +2736,7 @@ TEST_F(LabelTrackingTest, AddingAConstrainedLabelStillRejectsADuplicate) {
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.SetProperty(prop1, PropertyValue(1)));
     gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Giving it the label is the only write, and it must still be caught.
@@ -2773,7 +2769,7 @@ class ExistencePropertyTrackingTest : public ConstraintsTest {
   void SetUp() override {
     auto acc = CreateConstraintAccessor();
     ASSERT_TRUE(acc->CreateExistenceConstraint(label1, prop1).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   Gid Seed() {
@@ -2783,7 +2779,7 @@ class ExistencePropertyTrackingTest : public ConstraintsTest {
     EXPECT_TRUE(vertex.SetProperty(prop1, PropertyValue(1)).has_value());
     EXPECT_TRUE(vertex.SetProperty(prop2, PropertyValue(2)).has_value());
     auto gid = vertex.Gid();
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
     return gid;
   }
 
@@ -2808,7 +2804,7 @@ TEST_F(ExistencePropertyTrackingTest, RemovingAnUnconstrainedPropertyIsNotReport
   ASSERT_TRUE(info);
   EXPECT_FALSE(info->NeedsExistenceConstraintVerification());
   EXPECT_TRUE(info->GetVerticesForExistenceConstraintChecking().empty());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 }
 
 // The bulk update path reports a removal of its own, and here it is the only write the vertex
@@ -2852,7 +2848,7 @@ TEST_F(ExistencePropertyTrackingTest, ClearingOnlyUnconstrainedPropertiesIsNotRe
     auto vertex = acc->CreateVertex();
     ASSERT_NO_ERROR(vertex.SetProperty(prop2, PropertyValue(2)));
     gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = storage->Access(WRITE);
@@ -2863,5 +2859,5 @@ TEST_F(ExistencePropertyTrackingTest, ClearingOnlyUnconstrainedPropertiesIsNotRe
   auto &info = acc->GetTransaction()->constraint_verification_info;
   ASSERT_TRUE(info);
   EXPECT_FALSE(info->NeedsExistenceConstraintVerification());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 }

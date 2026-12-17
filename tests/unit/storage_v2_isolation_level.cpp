@@ -70,7 +70,7 @@ class StorageIsolationLevelTest : public ::testing::TestWithParam<memgraph::stor
       }
     }
 
-    ASSERT_TRUE(creator->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(creator);
     {
       SCOPED_TRACE(
           fmt::format("Visibility after the creator transaction is committed "
@@ -95,7 +95,7 @@ class StorageIsolationLevelTest : public ::testing::TestWithParam<memgraph::stor
     SCOPED_TRACE("Visibility after a new transaction is started");
     auto verifier = storage->Access(memgraph::storage::WRITE);
     ASSERT_EQ(VerticesCount(verifier.get()), iteration_count);
-    ASSERT_TRUE(verifier->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(verifier);
   }
 };
 

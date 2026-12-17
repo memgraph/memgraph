@@ -84,7 +84,7 @@ class VectorEdgeIndexTest : public testing::Test {
         .capacity = capacity,
         .scalar_kind = scalar_kind};
     EXPECT_FALSE(!unique_acc->CreateVectorEdgeIndex(spec).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   std::tuple<VertexAccessor, VertexAccessor, EdgeAccessor> CreateEdge(Storage::Accessor *accessor,
@@ -136,7 +136,7 @@ class VectorEdgeIndexTest : public testing::Test {
                                     .capacity = capacity,
                                     .scalar_kind = scalar_kind};
     EXPECT_FALSE(!unique_acc->CreateVectorEdgeIndex(spec).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
  private:
@@ -150,7 +150,7 @@ TEST_F(VectorEdgeIndexTest, SimpleAddEdgeTest) {
   this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
   this->CreateEdge(acc.get(), "wrong_property", property_value, test_edge_type);
   this->CreateEdge(acc.get(), test_property, property_value, "wrong_edge_type");
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
   const auto all_vector_indices = acc->ListAllVectorEdgeIndices();
   EXPECT_EQ(all_vector_indices.size(), 1);
 }
@@ -161,7 +161,7 @@ TEST_F(VectorEdgeIndexTest, VectorIndexedPropertiesRespectsEdgeTypeFilter) {
   PropertyValue property_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
   auto [f1, t1, indexed] = this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
   auto [f2, t2, other] = this->CreateEdge(acc.get(), test_property, property_value, "other_edge_type");
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   EXPECT_EQ(indexed.VectorIndexedProperties(), (std::vector<PropertyId>{acc->NameToProperty(test_property.data())}));
   EXPECT_TRUE(other.VectorIndexedProperties().empty());
@@ -182,7 +182,7 @@ TEST_F(VectorEdgeIndexTest, ToBoltEdgeOmitsVectorIndexedPropertyWhenFlagOn) {
   PropertyValue property_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
   auto [from, to, edge] = this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
   ASSERT_TRUE(edge.SetProperty(acc->NameToProperty("weight"), PropertyValue(0.5)).has_value());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   set_omit(false);
   auto with_prop = memgraph::glue::ToBoltEdge(edge, *this->storage, View::NEW, nullptr);
@@ -201,7 +201,7 @@ TEST_F(VectorEdgeIndexTest, SimpleSearchTest) {
   auto acc = this->storage->Access(memgraph::storage::WRITE);
   PropertyValue property_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
   auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
   const auto result = acc->VectorIndexSearchOnEdges(test_index.data(), 1, std::vector<float>{1.0, 1.0});
   EXPECT_EQ(result.size(), 1);
   EXPECT_EQ(std::get<0>(result[0]).Gid(), edge.Gid());
@@ -212,7 +212,7 @@ TEST_F(VectorEdgeIndexTest, SecondIndexBackfillsAlreadyIndexedEdge) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     PropertyValue property_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(0.0)});
     this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndexNamed("idx_typed", VectorMatchMode::SINGLE, 2, 10);
   this->CreateEdgeIndexNamed("idx_wild", VectorMatchMode::WILDCARD, 2, 10);
@@ -241,7 +241,7 @@ TEST_F(VectorEdgeIndexTest, SearchWithMultipleEdges) {
       this->CreateEdge(acc.get(), test_property, properties1, test_edge_type);
   PropertyValue properties2(std::vector<PropertyValue>{PropertyValue(10.0), PropertyValue(10.0)});
   auto [from_vertex2, to_vertex2, edge2] = this->CreateEdge(acc.get(), test_property, properties2, test_edge_type);
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
   EXPECT_EQ(acc->ListAllVectorEdgeIndices().size(), 1);
   std::vector<float> query = {10.0, 10.0};
   const auto result = acc->VectorIndexSearchOnEdges(test_index.data(), 1, query);
@@ -264,7 +264,7 @@ TEST_F(VectorEdgeIndexTest, ConcurrencyTest) {
           std::vector<PropertyValue>{PropertyValue(static_cast<double>(i)), PropertyValue(static_cast<double>(i + 1))});
       [[maybe_unused]] auto [from_vertex, to_vertex, edge] =
           this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }));
   }
   for (auto &thread : threads) {
@@ -283,7 +283,7 @@ TEST_F(VectorEdgeIndexTest, GetVectorIntoNeverReadsUncommittedFloats) {
     PropertyValue initial(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, initial, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   std::atomic<bool> stop{false};
@@ -349,14 +349,14 @@ TEST_F(VectorEdgeIndexTest, UpdatePropertyValueTest) {
     PropertyValue initial_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, initial_value, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     PropertyValue updated_value(std::vector<PropertyValue>{PropertyValue(2.0), PropertyValue(2.0)});
     MG_ASSERT(edge.SetProperty(acc->NameToProperty(test_property), updated_value).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     const auto search_result = acc->VectorIndexSearchOnEdges(test_index.data(), 1, std::vector<float>{2.0, 2.0});
     EXPECT_EQ(search_result.size(), 1);
     EXPECT_EQ(std::get<0>(search_result[0]).Gid(), edge_gid);
@@ -371,14 +371,14 @@ TEST_F(VectorEdgeIndexTest, SetEmptyListKeepsPlainListAndLeavesIndex) {
     PropertyValue initial_value(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, initial_value, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     const auto property = acc->NameToProperty(test_property);
     MG_ASSERT(edge.SetProperty(property, PropertyValue(std::vector<PropertyValue>{})).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -400,7 +400,7 @@ TEST_F(VectorEdgeIndexTest, AbortOverwriteOfEmptyListLeavesEdgeOutOfIndex) {
     auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, PropertyValue(std::vector<PropertyValue>{}), test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -429,7 +429,7 @@ TEST_F(VectorEdgeIndexTest, CreateIndexOverEmptyListThenDropKeepsPlainList) {
     auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, PropertyValue(std::vector<PropertyValue>{}), test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndex(2, 10);
   {
@@ -445,7 +445,7 @@ TEST_F(VectorEdgeIndexTest, CreateIndexOverEmptyListThenDropKeepsPlainList) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -466,13 +466,13 @@ TEST_F(VectorEdgeIndexTest, SetEmptyVectorIndexTagStoresPlainEmptyList) {
     ASSERT_TRUE(empty_tag.IsVectorIndexId());
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, empty_tag, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->ExpectPlainEmptyList(edge_gid, 0);
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   this->ExpectPlainEmptyList(edge_gid, std::nullopt);
 }
@@ -485,14 +485,14 @@ TEST_F(VectorEdgeIndexTest, DeleteEdgeTest) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     auto maybe_deleted_edge = acc->DeleteEdge(&edge);
     EXPECT_EQ(maybe_deleted_edge.has_value(), true);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->storage->FreeMemory();
   {
@@ -512,7 +512,7 @@ TEST_F(VectorEdgeIndexTest, MultipleAbortsAndUpdatesTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   // Verify index has 1 entry after first commit
   {
@@ -535,7 +535,7 @@ TEST_F(VectorEdgeIndexTest, MultipleAbortsAndUpdatesTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     MG_ASSERT(edge.SetProperty(acc->NameToProperty(test_property), null_value).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     EXPECT_EQ(acc->ListAllVectorEdgeIndices()[0].size, 0);
   }
   {
@@ -559,7 +559,7 @@ TEST_F(VectorEdgeIndexTest, MultipleAbortsAndUpdatesTest) {
     // add new edge to the index
     [[maybe_unused]] auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     edge_gid = edge.Gid();
     // check that the index is not empty
     EXPECT_EQ(acc->ListAllVectorEdgeIndices()[0].size, 1);
@@ -583,14 +583,14 @@ TEST_F(VectorEdgeIndexTest, RemoveEntriesTest) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     auto maybe_deleted_edge = acc->DeleteEdge(&edge);
     EXPECT_EQ(maybe_deleted_edge.has_value(), true);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     auto *mem_storage = static_cast<InMemoryStorage *>(this->storage.get());
     mem_storage->indices_.vector_edge_index_.RemoveEdges(std::array<Edge *, 1>{edge.edge_.ptr});
   }
@@ -609,7 +609,7 @@ TEST_F(VectorEdgeIndexTest, IndexResizeTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     [[maybe_unused]] auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     size++;
   }
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -626,12 +626,12 @@ TEST_F(VectorEdgeIndexTest, DropIndexTest) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     [[maybe_unused]] auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -653,7 +653,7 @@ TEST_F(VectorEdgeIndexTest, CreateVectorEdgeIndexAbortLeavesNoGhostEntry) {
         .resize_coefficient = resize_coefficient,
         .capacity = 16,
         .scalar_kind = scalar_kind};
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   memgraph::tests::ExpectCreateAbortLeavesNoGhostEntry(
       this, memgraph::tests::UniqueAcc, [&](auto *acc) { return acc->CreateVectorEdgeIndex(spec); });
@@ -667,7 +667,7 @@ TEST_F(VectorEdgeIndexTest, DropVectorEdgeIndexAbortRestoresIndex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto unique_acc = this->storage->UniqueAccess();
@@ -688,7 +688,7 @@ TEST_F(VectorEdgeIndexTest, DropVectorEdgeIndexAbortRestoresIndex) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 }
 
@@ -699,7 +699,7 @@ TEST_F(VectorEdgeIndexTest, ClearTest) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     [[maybe_unused]] auto [from_vertex, to_vertex, edge] =
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     auto *mem_storage = static_cast<InMemoryStorage *>(this->storage.get());
     mem_storage->indices_.DropGraphClearIndices();
   }
@@ -718,7 +718,7 @@ TEST_F(VectorEdgeIndexTest, CreateIndexWhenEdgesExistsAlreadyTest) {
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     [[maybe_unused]] auto [from_vertex2, to_vertex2, edge2] =
         this->CreateEdge(acc.get(), test_property, properties, test_edge_type_2);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndex(2, 10);
   {
@@ -738,7 +738,7 @@ TEST_F(VectorEdgeIndexTest, CreateIndexWithWrongDimensionRollsBack) {
     good_edge_gid = e1.Gid();
     auto [fv2, tv2, e2] = this->CreateEdge(acc.get(), test_property, bad_vec, test_edge_type);
     bad_edge_gid = e2.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   auto read_property = [&](Gid gid) {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -760,7 +760,7 @@ TEST_F(VectorEdgeIndexTest, FailedCreateIndexKeepsOtherIndexTagOnly) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto [from, to, edge] = this->CreateEdge(acc.get(), test_property, vec, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndex(2, 10);
   EXPECT_THROW(this->CreateEdgeIndexNamed("other_index", VectorMatchMode::WILDCARD, 3, 10), VectorSearchException);
@@ -768,7 +768,7 @@ TEST_F(VectorEdgeIndexTest, FailedCreateIndexKeepsOtherIndexTagOnly) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   auto acc = this->storage->Access(memgraph::storage::READ);
   EXPECT_EQ(acc->FindEdge(edge_gid, View::OLD)->GetProperty(acc->NameToProperty(test_property), View::OLD).value(),
@@ -782,7 +782,7 @@ TEST_F(VectorEdgeIndexTest, CreateIndexConvertsPropertiesToVectorIndexId) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     auto [fv, tv, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -812,7 +812,7 @@ TEST_F(VectorEdgeIndexTest, IndexedPropertyDecoderDecodesVectorIndexId) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(3.0), PropertyValue(4.0)});
     auto [fv, tv, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -866,13 +866,13 @@ TEST_F(VectorEdgeIndexTest, OverlappingEdgeIndicesBothTrackEdge) {
                                              .capacity = 10,
                                              .scalar_kind = scalar_kind})
                     .has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -889,7 +889,7 @@ TEST_F(VectorEdgeIndexTest, DropIndexRestoresPropertiesToLists) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     auto [fv, tv, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndex(2, 10);
   {
@@ -900,7 +900,7 @@ TEST_F(VectorEdgeIndexTest, DropIndexRestoresPropertiesToLists) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -1420,7 +1420,7 @@ class VectorEdgeIndexGCTest : public testing::Test {
         .capacity = capacity,
         .scalar_kind = scalar_kind};
     EXPECT_FALSE(!unique_acc->CreateVectorEdgeIndex(spec).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   std::tuple<VertexAccessor, VertexAccessor, EdgeAccessor> CreateEdge(Storage::Accessor *accessor,
@@ -1448,7 +1448,7 @@ TEST_F(VectorEdgeIndexGCTest, AnalyticalModeDeleteEdgeGCCleansVectorIndex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify the edge is in the vector index
@@ -1466,7 +1466,7 @@ TEST_F(VectorEdgeIndexGCTest, AnalyticalModeDeleteEdgeGCCleansVectorIndex) {
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     auto maybe_deleted_edge = acc->DeleteEdge(&edge);
     EXPECT_TRUE(maybe_deleted_edge.has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Switch back to transactional mode — this triggers GC which processes the full-scan path
@@ -1495,7 +1495,7 @@ TEST_F(VectorEdgeIndexGCTest, AnalyticalModeDeleteMultipleEdgesGCCleansVectorInd
     [[maybe_unused]] auto [fv3, tv3, e3] = this->CreateEdge(acc.get(), test_property, properties3, test_edge_type);
     edge_gid1 = e1.Gid();
     edge_gid2 = e2.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1512,7 +1512,7 @@ TEST_F(VectorEdgeIndexGCTest, AnalyticalModeDeleteMultipleEdgesGCCleansVectorInd
     EXPECT_TRUE(acc->DeleteEdge(&edge1).has_value());
     auto edge2 = acc->FindEdge(edge_gid2, View::OLD).value();
     EXPECT_TRUE(acc->DeleteEdge(&edge2).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Switch back — triggers GC
@@ -1537,7 +1537,7 @@ TEST_F(VectorEdgeIndexGCTest, TransactionalModeDeleteEdgeGCCleansVectorIndex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, properties, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1550,7 +1550,7 @@ TEST_F(VectorEdgeIndexGCTest, TransactionalModeDeleteEdgeGCCleansVectorIndex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto edge = acc->FindEdge(edge_gid, View::OLD).value();
     EXPECT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Wait for periodic GC to run
@@ -1602,7 +1602,7 @@ TEST_F(VectorEdgeIndexTest, AbortMapStyleWriteRestoresEmbedding) {
         std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0), PropertyValue(3.0)});
     auto [from_vertex, to_vertex, edge] = this->CreateEdge(acc.get(), test_property, property_value, test_edge_type);
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto const expect_original = [&](Storage::Accessor *acc) {
@@ -1655,7 +1655,7 @@ TEST_F(VectorEdgeIndexTest, ReadingASetOfPropertiesCanLeaveAVectorAReference) {
                          test_edge_type);
     ASSERT_NO_ERROR(edge.SetProperty(acc->NameToProperty(other), PropertyValue("x")));
     edge_gid = edge.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateEdgeIndex(2, 10);
 

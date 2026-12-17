@@ -114,7 +114,7 @@ TEST_F(QueryPlan, ScanAllByLabel) {
   {
     auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateIndex(label).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto dba = db->Access(memgraph::storage::WRITE);

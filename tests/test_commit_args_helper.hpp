@@ -34,3 +34,12 @@ inline auto MakeMainCommitArgs() -> storage::CommitArgs {
 }
 
 }  // namespace memgraph::tests
+
+// Commits as MAIN and fails the test if the commit does not land. ASSERT_COMMIT abandons the test,
+// which is what almost every call site wants: what follows a commit reads the data the commit was
+// meant to publish. EXPECT_COMMIT is for a body that still means something without it.
+//
+// These expand to gtest assertions, so a file using them includes gtest; this header is also
+// included by benchmarks, which do not.
+#define ASSERT_COMMIT(acc) ASSERT_TRUE((acc)->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value())
+#define EXPECT_COMMIT(acc) EXPECT_TRUE((acc)->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value())

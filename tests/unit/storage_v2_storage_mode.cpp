@@ -67,7 +67,7 @@ TEST_P(StorageModeTest, Mode) {
     }
   }
 
-  ASSERT_TRUE(creator->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(creator);
 }
 
 INSTANTIATE_TEST_SUITE_P(ParameterizedStorageModeTests, StorageModeTest, ::testing::ValuesIn(storage_modes),

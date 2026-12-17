@@ -501,7 +501,7 @@ TEST_F(FrozenFixtureTest, RefusesToImportOnTopOfAGraphThatIsAlreadyThere) {
     auto acc = mem.UniqueAccess();
     auto *repl_acc = static_cast<memgraph::storage::ReplicationAccessor *>(acc.get());
     ASSERT_TRUE(repl_acc->CreateVertexEx(memgraph::storage::Gid::FromUint(1'000'000)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   EXPECT_THROW(memgraph::storage::disk_migration::ImportGraph(data_directory, mem), memgraph::utils::BasicException);
@@ -521,7 +521,7 @@ TEST_F(FrozenFixtureTest, RefusingAnImportLeavesNothingBehindThatWouldSkipItNext
     {
       auto acc = mem.Access(memgraph::storage::WRITE);
       acc->CreateVertex();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     ASSERT_TRUE(mem.CreateSnapshot(true, "an earlier in-memory life").has_value());
   }
@@ -565,7 +565,7 @@ TEST_F(FrozenFixtureTest, DoesNotRunAgainOnceTheMigrationHasFinished) {
   open_over_it([](memgraph::storage::Storage &storage) {
     auto acc = storage.UniqueAccess();
     ASSERT_TRUE(acc->DropIndex(acc->NameToLabel("Person")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   });
 
   // What a removal that failed leaves behind.

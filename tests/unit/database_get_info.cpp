@@ -148,12 +148,12 @@ TYPED_TEST(InfoTest, InfoCheck) {
     {
       auto constraint_acc = this->CreateConstraintAccessor();
       ASSERT_TRUE(constraint_acc->CreateExistenceConstraint(lbl, prop).has_value());
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
     {
       auto constraint_acc = this->DropConstraintAccessor();
       ASSERT_TRUE(constraint_acc->DropExistenceConstraint(lbl, prop).has_value());
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
 
     auto acc = db_acc->Access(memgraph::storage::WRITE);
@@ -172,71 +172,71 @@ TYPED_TEST(InfoTest, InfoCheck) {
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, et).has_value());
     ASSERT_TRUE(acc->CreateEdge(&v4, &v3, et).has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
     auto index_acc = this->CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateIndex(lbl).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = this->CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop}).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = this->CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop2}).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = this->CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop, prop2}).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
     {
       auto index_acc = this->CreateIndexAccessor();
       ASSERT_TRUE(index_acc->CreateIndex(lbl, {prop2, prop}).has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(index_acc);
     }
   }
 
   {
     auto index_acc = this->DropIndexAccessor();
     ASSERT_TRUE(index_acc->DropIndex(lbl, {prop}).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = this->DropIndexAccessor();
     ASSERT_TRUE(index_acc->DropIndex(lbl, {prop, prop2}).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
     {
       auto index_acc = this->DropIndexAccessor();
       ASSERT_TRUE(index_acc->DropIndex(lbl, {prop2, prop}).has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(index_acc);
     }
   }
 
   {
     auto constraint_acc = this->CreateConstraintAccessor();
     ASSERT_TRUE(constraint_acc->CreateUniqueConstraint(lbl, {prop2}).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = this->CreateConstraintAccessor();
     ASSERT_TRUE(constraint_acc->CreateUniqueConstraint(lbl2, {prop}).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = this->CreateConstraintAccessor();
     ASSERT_TRUE(constraint_acc->CreateUniqueConstraint(lbl3, {prop}).has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = this->DropConstraintAccessor();
     ASSERT_EQ(constraint_acc->DropUniqueConstraint(lbl, {prop2}),
               memgraph::storage::UniqueConstraints::DeletionStatus::SUCCESS);
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
 
   const auto &info = db_acc->GetInfo();  // force to use configured directory

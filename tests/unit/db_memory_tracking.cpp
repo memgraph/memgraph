@@ -277,7 +277,7 @@ TEST_F(DbMemoryTrackingTest, EmbeddingMemoryTracking) {
     memgraph::memory::DbArenaScope db_arena_scope{&db1->Arena()};
     auto unique_acc = db1->UniqueAccess();
     ASSERT_NO_ERROR(unique_acc->CreateVectorIndex(spec));
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   const int64_t db1_delta = db1->DbEmbeddingMemoryUsage() - db1_before;
@@ -298,7 +298,7 @@ TEST_F(DbMemoryTrackingTest, EmbeddingMemoryTracking) {
     memgraph::memory::DbArenaScope db_arena_scope{&db1->Arena()};
     auto unique_acc = db1->UniqueAccess();
     ASSERT_NO_ERROR(unique_acc->DropVectorIndex(spec.index_name));
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   EXPECT_EQ(db1->DbEmbeddingMemoryUsage(), db1_before) << "Dropping index should release embedding memory";
 
@@ -346,7 +346,7 @@ TEST_F(DbMemoryTrackingTest, EmbeddingMemoryTracking) {
     memgraph::memory::DbArenaScope db_arena_scope{&db1->Arena()};
     auto unique_acc = db1->UniqueAccess();
     ASSERT_NO_ERROR(unique_acc->CreateVectorEdgeIndex(edge_spec));
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   const int64_t db1_edge_delta = db1->DbEmbeddingMemoryUsage() - db1_edge_before;
@@ -365,7 +365,7 @@ TEST_F(DbMemoryTrackingTest, EmbeddingMemoryTracking) {
     memgraph::memory::DbArenaScope db_arena_scope{&db1->Arena()};
     auto unique_acc = db1->UniqueAccess();
     ASSERT_NO_ERROR(unique_acc->DropVectorIndex(edge_spec.index_name));
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   EXPECT_EQ(db1->DbEmbeddingMemoryUsage(), db1_edge_before) << "Dropping edge index should release embedding memory";
 }
@@ -463,7 +463,7 @@ TEST_F(DbMemoryTrackingTest, IndexCreationTracked) {
   {
     auto ua = db->storage()->UniqueAccess();
     ASSERT_TRUE(ua->CreateIndex(label).has_value());
-    ASSERT_TRUE(ua->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(ua);
   }
   EXPECT_GT(db->DbMemoryUsage(), before_label) << "Label index creation should increase DbMemoryUsage";
 
@@ -475,7 +475,7 @@ TEST_F(DbMemoryTrackingTest, IndexCreationTracked) {
     memgraph::storage::PropertiesPaths props{{prop}};
     auto ua = db->storage()->UniqueAccess();
     ASSERT_TRUE(ua->CreateIndex(label, std::move(props)).has_value());
-    ASSERT_TRUE(ua->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(ua);
   }
   EXPECT_GT(db->DbMemoryUsage(), before_lp) << "Label-property index creation should increase DbMemoryUsage";
 
@@ -486,7 +486,7 @@ TEST_F(DbMemoryTrackingTest, IndexCreationTracked) {
   {
     auto ua = db->storage()->UniqueAccess();
     ASSERT_TRUE(ua->CreateIndex(edge_type).has_value());
-    ASSERT_TRUE(ua->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(ua);
   }
   EXPECT_GT(db->DbMemoryUsage(), before_et) << "Edge-type index creation should increase DbMemoryUsage";
 }

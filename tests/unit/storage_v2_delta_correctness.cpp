@@ -135,7 +135,7 @@ class DeltaCorrectnessTest : public ::testing::TestWithParam<TestCase> {
       auto v2 = acc->CreateVertex();
       v1_gid_ = v1.Gid();
       v2_gid_ = v2.Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Execute operations
@@ -154,8 +154,7 @@ class DeltaCorrectnessTest : public ::testing::TestWithParam<TestCase> {
   void Execute(const OpCommit &op) {
     auto it = transactions_.find(op.tx);
     ASSERT_NE(it, transactions_.end()) << "Transaction " << op.tx << " not found";
-    ASSERT_TRUE(it->second->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value())
-        << "Commit failed for tx" << op.tx;
+    ASSERT_COMMIT(it->second) << "Commit failed for tx" << op.tx;
     transactions_.erase(it);
   }
 

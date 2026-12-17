@@ -112,7 +112,7 @@ TEST(ObjectRemoval, CommittedDeleteLeavesRemovalToGarbageCollection) {
     auto edge = acc->CreateEdge(&from, &to, edge_type);
     ASSERT_TRUE(edge.has_value());
     from_gid = from.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -124,7 +124,7 @@ TEST(ObjectRemoval, CommittedDeleteLeavesRemovalToGarbageCollection) {
     for (auto edge : out->edges) {
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   EXPECT_EQ(StoreSizes(*storage).edges, before.edges + 1) << "a committed delete does not remove on its own thread";
@@ -254,7 +254,7 @@ TEST(ObjectRemoval, ModeChangeWithPendingDeletesRetiresEachObjectOnce) {
       vertices.push_back(from.Gid());
       vertices.push_back(to.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Deleted, committed, and not yet collected: these are sitting in the handover list.
@@ -265,7 +265,7 @@ TEST(ObjectRemoval, ModeChangeWithPendingDeletesRetiresEachObjectOnce) {
       ASSERT_TRUE(vertex.has_value());
       ASSERT_TRUE(acc->DetachDeleteVertex(&*vertex).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_GT(StoreSizes(*storage).vertices, before.vertices) << "the deletes must still be uncollected here";
@@ -277,14 +277,14 @@ TEST(ObjectRemoval, ModeChangeWithPendingDeletesRetiresEachObjectOnce) {
     auto from = acc->CreateVertex();
     auto to = acc->CreateVertex();
     ASSERT_TRUE(acc->CreateEdge(&from, &to, edge_type).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     for (auto vertex : acc->Vertices(View::NEW)) {
       ASSERT_TRUE(acc->DetachDeleteVertex(&vertex).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   Collect(*storage);
@@ -309,7 +309,7 @@ TEST(ObjectRemoval, DeletedLightEdgeIsNoLongerNamedByItsEndpoints) {
     ASSERT_TRUE(acc->CreateEdge(&from, &to, edge_type).has_value());
     from_gid = from.Gid();
     to_gid = to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
@@ -320,7 +320,7 @@ TEST(ObjectRemoval, DeletedLightEdgeIsNoLongerNamedByItsEndpoints) {
     ASSERT_EQ(out->edges.size(), 1U);
     auto edge = out->edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Analytical keeps no older version of the adjacency, so this is the adjacency itself.
@@ -346,14 +346,14 @@ TEST(ObjectRemoval, DeletedLightEdgeIsNoLongerNamedByItsEndpoints) {
     ASSERT_TRUE(from.has_value());
     ASSERT_TRUE(to.has_value());
     ASSERT_TRUE(acc->CreateEdge(&*from, &*to, edge_type).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto from = acc->FindVertex(from_gid, View::NEW);
     auto edge = from->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   Collect(*storage);

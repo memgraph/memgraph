@@ -43,7 +43,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithSingleEdgeEdgeWriteConfl
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx1 = storage->Access(memgraph::storage::WRITE);
@@ -95,7 +95,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithSingleEdgeEdgeWriteConfl
   }
 
   // tx2 now commits.
-  ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx2);
   tx2.reset();
 
   {
@@ -131,7 +131,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithSingleEdgeEdgeWriteConfl
   }
 
   // tx3 now commits
-  ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx3);
   tx3.reset();
 
   {
@@ -178,7 +178,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithMultipleEdgeEdgeWriteCon
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx0 = storage->Access(memgraph::storage::WRITE);
@@ -198,7 +198,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithMultipleEdgeEdgeWriteCon
     auto v2 = acc->FindVertex(v2_gid, ms::View::OLD);
     ASSERT_TRUE(v1.has_value() && v2.has_value());
     ASSERT_TRUE(acc->CreateEdge(&*v1, &*v2, acc->NameToEdgeType("Edge1")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -332,7 +332,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithMultipleEdgeEdgeWriteCon
   }
 
   // tx2 now commits.
-  ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx2);
   tx2.reset();
 
   {
@@ -381,7 +381,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithMultipleEdgeEdgeWriteCon
   }
 
   // tx3 now commits
-  ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx3);
   tx3.reset();
 
   {
@@ -443,7 +443,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithAbortedNonSequentialTran
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx0 = storage->Access(memgraph::storage::WRITE);
@@ -463,7 +463,7 @@ TEST(StorageV2NonSequentialIsolation, IsolationWorksWithAbortedNonSequentialTran
     auto v2 = acc->FindVertex(v2_gid, ms::View::OLD);
     ASSERT_TRUE(v1.has_value() && v2.has_value());
     ASSERT_TRUE(acc->CreateEdge(&*v1, &*v2, acc->NameToEdgeType("Edge1")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -595,7 +595,7 @@ TEST(StorageV2NonSequentialIsolation, AbortedEdgesNotVisibleDuringAbort) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -670,7 +670,7 @@ TEST(StorageV2NonSequentialIsolation, ConcurrentEdgeCreationSucceeds) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Tx_1: Create an edge but don't commit
@@ -696,8 +696,8 @@ TEST(StorageV2NonSequentialIsolation, ConcurrentEdgeCreationSucceeds) {
   auto edge2 = tx2->CreateEdge(&*v1_tx2, &*v2_tx2, edge_type_2);
   ASSERT_TRUE(edge2.has_value());
 
-  ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx1);
+  ASSERT_COMMIT(tx2);
 }
 
 TEST(StorageV2NonSequentialIsolation, EdgeCreationFailsAfterLabelChange) {
@@ -712,7 +712,7 @@ TEST(StorageV2NonSequentialIsolation, EdgeCreationFailsAfterLabelChange) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Tx_1: Add label, then create an edge
@@ -757,7 +757,7 @@ TEST(StorageV2NonSequentialIsolation, BlockingOperationRejectedWithCommittedHead
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx1 = storage->Access(memgraph::storage::WRITE);
@@ -774,7 +774,7 @@ TEST(StorageV2NonSequentialIsolation, BlockingOperationRejectedWithCommittedHead
   auto edge2 = tx2->CreateEdge(&*v1_tx2, &*v2_tx2, tx2->NameToEdgeType("TYPE2"));
   ASSERT_TRUE(edge2.has_value());
 
-  ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx1);
   tx1.reset();
 
   auto tx3 = storage->Access(memgraph::storage::WRITE);
@@ -784,7 +784,7 @@ TEST(StorageV2NonSequentialIsolation, BlockingOperationRejectedWithCommittedHead
   auto edge3 = tx3->CreateEdge(&*v1_tx3, &*v2_tx3, tx3->NameToEdgeType("TYPE3"));
   ASSERT_TRUE(edge3.has_value());
 
-  ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx3);
   tx3.reset();
 
   auto tx4 = storage->Access(memgraph::storage::WRITE);

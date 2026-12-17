@@ -65,12 +65,12 @@ class IndexEntryLifetime : public testing::TestWithParam<Params> {
     {
       auto acc = storage->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(edge_type, property).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = storage->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // The mode is set once the indexes exist, so both modes index the same way.
@@ -107,7 +107,7 @@ class IndexEntryLifetime : public testing::TestWithParam<Params> {
     EXPECT_TRUE(edge.has_value());
     EXPECT_TRUE(edge->SetProperty(property, PropertyValue{1}).has_value());
     auto const gid = from.Gid();
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
     return gid;
   }
 
@@ -116,7 +116,7 @@ class IndexEntryLifetime : public testing::TestWithParam<Params> {
     auto vertex = acc->FindVertex(gid, View::NEW);
     ASSERT_TRUE(vertex.has_value());
     ASSERT_TRUE(acc->DetachDelete({&*vertex}, {}, true).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   std::unique_ptr<InMemoryStorage> storage;

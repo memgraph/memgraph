@@ -57,7 +57,7 @@ TEST_F(StorageV2Test, Commit) {
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::NEW), 1U);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -81,7 +81,7 @@ TEST_F(StorageV2Test, Commit) {
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::NEW), 0U);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -142,7 +142,7 @@ TEST_F(StorageV2Test, AdvanceCommandCommit) {
     ASSERT_TRUE(acc->FindVertex(gid1, memgraph::storage::View::OLD).has_value());
     ASSERT_TRUE(acc->FindVertex(gid1, memgraph::storage::View::NEW).has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -211,7 +211,7 @@ TEST_F(StorageV2Test, SnapshotIsolation) {
   EXPECT_EQ(CountVertices(*acc1, memgraph::storage::View::NEW), 1U);
   EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 0U);
 
-  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc1);
 
   ASSERT_FALSE(acc2->FindVertex(gid, memgraph::storage::View::OLD).has_value());
   EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 0U);
@@ -248,7 +248,7 @@ TEST_F(StorageV2Test, AccessorMove) {
     ASSERT_TRUE(moved->FindVertex(gid, memgraph::storage::View::NEW).has_value());
     EXPECT_EQ(CountVertices(*moved, memgraph::storage::View::NEW), 1U);
 
-    ASSERT_TRUE(moved->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(moved);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -274,7 +274,7 @@ TEST_F(StorageV2Test, VertexDeleteCommit) {
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 0U);
     ASSERT_TRUE(acc2->FindVertex(gid, memgraph::storage::View::NEW).has_value());
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
   }
 
   auto acc3 = store->Access(memgraph::storage::WRITE);  // read transaction
@@ -308,7 +308,7 @@ TEST_F(StorageV2Test, VertexDeleteCommit) {
     EXPECT_EQ(CountVertices(*acc4, memgraph::storage::View::OLD), 0U);
     EXPECT_EQ(CountVertices(*acc4, memgraph::storage::View::NEW), 0U);
 
-    ASSERT_TRUE(acc4->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc4);
   }
 
   auto acc5 = store->Access(memgraph::storage::WRITE);  // read transaction
@@ -347,7 +347,7 @@ TEST_F(StorageV2Test, VertexDeleteAbort) {
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 0U);
     ASSERT_TRUE(acc2->FindVertex(gid, memgraph::storage::View::NEW).has_value());
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
   }
 
   auto acc3 = store->Access(memgraph::storage::WRITE);  // read transaction
@@ -421,7 +421,7 @@ TEST_F(StorageV2Test, VertexDeleteAbort) {
     EXPECT_EQ(CountVertices(*acc6, memgraph::storage::View::OLD), 0U);
     EXPECT_EQ(CountVertices(*acc6, memgraph::storage::View::NEW), 0U);
 
-    ASSERT_TRUE(acc6->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc6);
   }
 
   auto acc7 = store->Access(memgraph::storage::WRITE);  // read transaction
@@ -451,10 +451,10 @@ TEST_F(StorageV2Test, VertexDeleteAbort) {
   EXPECT_EQ(CountVertices(*acc7, memgraph::storage::View::NEW), 0U);
 
   // Commit all accessors
-  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  ASSERT_TRUE(acc5->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  ASSERT_TRUE(acc7->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc1);
+  ASSERT_COMMIT(acc3);
+  ASSERT_COMMIT(acc5);
+  ASSERT_COMMIT(acc7);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
@@ -466,7 +466,7 @@ TEST_F(StorageV2Test, VertexDeleteSerializationError) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc1 = store->Access(memgraph::storage::WRITE);
@@ -520,7 +520,7 @@ TEST_F(StorageV2Test, VertexDeleteSerializationError) {
   }
 
   // Finalize both accessors
-  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc1);
   acc2->Abort();
 
   // Check whether the vertex exists
@@ -530,7 +530,7 @@ TEST_F(StorageV2Test, VertexDeleteSerializationError) {
     ASSERT_FALSE(vertex);
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::NEW), 0U);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -577,7 +577,7 @@ TEST_F(StorageV2Test, VertexDeleteSpecialCases) {
     acc->AdvanceCommand();
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::NEW), 0U);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Check whether the vertices exist
@@ -604,7 +604,7 @@ TEST_F(StorageV2Test, VertexDeleteLabel) {
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Add label, delete the vertex and check the label API (same command)
@@ -755,7 +755,7 @@ TEST_F(StorageV2Test, VertexDeleteProperty) {
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Set property, delete the vertex and check the property API (same command)
@@ -919,7 +919,7 @@ TEST_F(StorageV2Test, VertexLabelCommit) {
       ASSERT_FALSE(res.value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     spdlog::debug("Commit done");
   }
   {
@@ -980,7 +980,7 @@ TEST_F(StorageV2Test, VertexLabelCommit) {
       ASSERT_FALSE(res.value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     spdlog::debug("Commit done");
   }
   {
@@ -1031,7 +1031,7 @@ TEST_F(StorageV2Test, VertexHasAnyLabel) {
     EXPECT_TRUE(vertex.HasAnyLabel(memgraph::storage::View::NEW).value());
     agrees_with_the_label_set(vertex, memgraph::storage::View::NEW);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -1073,7 +1073,7 @@ TEST_F(StorageV2Test, VertexLabelAbort) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Add label 5, but abort the transaction.
@@ -1160,7 +1160,7 @@ TEST_F(StorageV2Test, VertexLabelAbort) {
       ASSERT_FALSE(res.value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Check that label 5 exists.
@@ -1286,7 +1286,7 @@ TEST_F(StorageV2Test, VertexLabelAbort) {
       ASSERT_FALSE(res.value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Check that label 5 doesn't exist.
@@ -1318,7 +1318,7 @@ TEST_F(StorageV2Test, VertexLabelSerializationError) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc1 = store->Access(memgraph::storage::WRITE);
@@ -1386,7 +1386,7 @@ TEST_F(StorageV2Test, VertexLabelSerializationError) {
   }
 
   // Finalize both accessors.
-  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc1);
   acc2->Abort();
 
   // Check which labels exist.
@@ -1457,7 +1457,7 @@ TEST_F(StorageV2Test, VertexPropertyCommit) {
       ASSERT_EQ(properties[property].ValueString(), "nandare");
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -1516,7 +1516,7 @@ TEST_F(StorageV2Test, VertexPropertyCommit) {
       ASSERT_TRUE(old_value->IsNull());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -1548,7 +1548,7 @@ TEST_F(StorageV2Test, VertexPropertyAbort) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Set property 5 to "nandare", but abort the transaction.
@@ -1649,7 +1649,7 @@ TEST_F(StorageV2Test, VertexPropertyAbort) {
       ASSERT_EQ(properties[property].ValueString(), "nandare");
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Check that property 5 is "nandare".
@@ -1791,7 +1791,7 @@ TEST_F(StorageV2Test, VertexPropertyAbort) {
     ASSERT_TRUE(vertex->GetProperty(property, memgraph::storage::View::NEW)->IsNull());
     ASSERT_EQ(vertex->Properties(memgraph::storage::View::NEW)->size(), 0);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Check that property 5 is null.
@@ -1823,7 +1823,7 @@ TEST_F(StorageV2Test, VertexPropertySerializationError) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc1 = store->Access(memgraph::storage::WRITE);
@@ -1885,7 +1885,7 @@ TEST_F(StorageV2Test, VertexPropertySerializationError) {
   }
 
   // Finalize both accessors.
-  ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc1);
   acc2->Abort();
 
   // Check which properties exist.
@@ -2153,7 +2153,7 @@ TEST_F(StorageV2Test, VertexLabelPropertyMixed) {
   ASSERT_EQ(vertex.Properties(memgraph::storage::View::OLD)->size(), 0);
   ASSERT_EQ(vertex.Properties(memgraph::storage::View::NEW)->size(), 0);
 
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 TEST_F(StorageV2Test, VertexPropertyClear) {
@@ -2169,7 +2169,7 @@ TEST_F(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(old_value.has_value());
     ASSERT_TRUE(old_value->IsNull());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -2212,7 +2212,7 @@ TEST_F(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(old_value.has_value());
     ASSERT_TRUE(old_value->IsNull());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -2245,7 +2245,7 @@ TEST_F(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(vertex->GetProperty(property2, memgraph::storage::View::NEW)->IsNull());
     ASSERT_EQ(vertex->Properties(memgraph::storage::View::NEW).value().size(), 0);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(memgraph::storage::WRITE);
@@ -2314,7 +2314,7 @@ TEST_F(StorageV2Test, VertexNonexistentLabelPropertyEdgeAPI) {
   ASSERT_EQ(*vertex.InDegree(memgraph::storage::View::NEW), 1);
   ASSERT_EQ(*vertex.OutDegree(memgraph::storage::View::NEW), 1);
 
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 TEST_F(StorageV2Test, VertexVisibilitySingleTransaction) {
@@ -2400,8 +2400,8 @@ TEST_F(StorageV2Test, VertexVisibilityMultipleTransactions) {
     EXPECT_FALSE(acc2->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_FALSE(acc2->FindVertex(gid, memgraph::storage::View::NEW));
 
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
+    ASSERT_COMMIT(acc2);
   }
 
   {
@@ -2475,9 +2475,9 @@ TEST_F(StorageV2Test, VertexVisibilityMultipleTransactions) {
     EXPECT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::NEW));
 
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
+    ASSERT_COMMIT(acc2);
+    ASSERT_COMMIT(acc3);
   }
 
   {
@@ -2589,9 +2589,9 @@ TEST_F(StorageV2Test, VertexVisibilityMultipleTransactions) {
     EXPECT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::NEW));
 
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
+    ASSERT_COMMIT(acc2);
+    ASSERT_COMMIT(acc3);
   }
 
   {
@@ -2621,7 +2621,7 @@ TEST_F(StorageV2Test, DeletedVertexAccessor) {
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(vertex.SetProperty(property, property_value).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = store->Access(memgraph::storage::WRITE);
@@ -2639,7 +2639,7 @@ TEST_F(StorageV2Test, DeletedVertexAccessor) {
   const auto maybe_property = deleted_vertex->GetProperty(property, memgraph::storage::View::OLD);
   ASSERT_TRUE(maybe_property.has_value());
   ASSERT_EQ(property_value, *maybe_property);
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   {
     // you can call read only methods and get valid results even after the
@@ -2669,7 +2669,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
     ASSERT_TRUE(v2.AddLabel(label1));
     ASSERT_TRUE(v2.AddLabel(label2));
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2684,7 +2684,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v1->AddLabel(label3));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2699,7 +2699,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2->RemoveLabel(label1));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2715,7 +2715,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
     auto vertex = acc->CreateVertex();
 
     ASSERT_TRUE(vertex.AddLabel(label3));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2731,7 +2731,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2);
     ASSERT_TRUE(acc->DeleteVertex(&*v2));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2760,7 +2760,7 @@ TEST_F(StorageV2Test, UpdatesLabelsCountAfterAbort) {
     ASSERT_TRUE(v2.AddLabel(label1));
     ASSERT_TRUE(v2.AddLabel(label2));
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -3234,7 +3234,7 @@ TEST_F(StorageTryAccessTest, BorrowedHoldDoesNotWaitBehindAPendingUnique) {
   using namespace memgraph::storage;
 
   auto lender = store.Access(WRITE);
-  ASSERT_TRUE(lender->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(lender);
 
   std::atomic<bool> unique_acquired{false};
   std::jthread unique_taker{[&] {
@@ -3254,7 +3254,7 @@ TEST_F(StorageTryAccessTest, BorrowedHoldDoesNotWaitBehindAPendingUnique) {
     EXPECT_EQ(lender->type(), NO_ACCESS);
     EXPECT_EQ(borrower->type(), WRITE);
     borrower->CreateVertex();
-    ASSERT_TRUE(borrower->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(borrower);
   }
   EXPECT_EQ(lender->type(), WRITE) << "the borrowed hold must come back to its lender";
   EXPECT_FALSE(unique_acquired) << "the hold was never let go, so the UNIQUE must still be waiting";
@@ -3348,7 +3348,7 @@ TEST(StorageV2, UpdatePropertiesHonoursDeltaOnIdenticalPropertyUpdate) {
       gid = vertex.Gid();
       prop = acc->NameToProperty("p");
       ASSERT_TRUE(vertex.SetProperty(prop, PropertyValue(1)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     auto acc = store.Access(WRITE);

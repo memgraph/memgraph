@@ -328,7 +328,7 @@ TYPED_TEST(TTLFixture, Periodic) {
     ASSERT_TRUE(v5.SetProperty(ttl_prop, memgraph::storage::PropertyValue(older_ts)).has_value());
     ASSERT_TRUE(v6.AddLabel(ttl_lbl).has_value());
     ASSERT_TRUE(v6.SetProperty(ttl_prop, memgraph::storage::PropertyValue(newer_ts)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->db_->Access(memgraph::storage::WRITE);
@@ -382,7 +382,7 @@ TYPED_TEST(TTLFixture, StartTime) {
     ASSERT_TRUE(v5.SetProperty(ttl_prop, memgraph::storage::PropertyValue(older_ts)).has_value());
     ASSERT_TRUE(v6.AddLabel(ttl_lbl).has_value());
     ASSERT_TRUE(v6.SetProperty(ttl_prop, memgraph::storage::PropertyValue(newer_ts)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->db_->Access(memgraph::storage::WRITE);
@@ -461,7 +461,7 @@ TYPED_TEST(TTLFixture, Edge) {
       ASSERT_TRUE(e5->SetProperty(ttl_prop, memgraph::storage::PropertyValue(newer_ts)).has_value());
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->db_->Access(memgraph::storage::WRITE);
@@ -630,7 +630,7 @@ TEST(TTLUserCheckTest, UserCheckFunctionality) {
     ASSERT_TRUE(v3.AddLabel(ttl_lbl).has_value());
     ASSERT_TRUE(v3.SetProperty(ttl_prop, memgraph::storage::PropertyValue(newer_ts)).has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify initial count (should be 3 vertices)
@@ -670,7 +670,7 @@ TEST(TTLUserCheckTest, UserCheckFunctionality) {
     auto v4 = acc->CreateVertex();  // TTL label and older timestamp
     ASSERT_TRUE(v4.AddLabel(ttl_lbl).has_value());
     ASSERT_TRUE(v4.SetProperty(ttl_prop, memgraph::storage::PropertyValue(older_ts)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify we now have 2 vertices

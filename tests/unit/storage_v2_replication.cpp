@@ -249,7 +249,7 @@ TEST_F(ReplicationTest, BasicSynchronousReplicationTest) {
                 UnorderedElementsAre(std::make_pair(replica.db.storage()->NameToProperty(vertex_property),
                                                     PropertyValue(vertex_property_value))));
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // vertex remove label
@@ -270,7 +270,7 @@ TEST_F(ReplicationTest, BasicSynchronousReplicationTest) {
     const auto labels = v->Labels(View::OLD);
     ASSERT_TRUE(labels.has_value());
     ASSERT_EQ(labels->size(), 0);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // vertex delete
@@ -289,7 +289,7 @@ TEST_F(ReplicationTest, BasicSynchronousReplicationTest) {
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_FALSE(v);
     vertex_gid.reset();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // edge create
@@ -336,7 +336,7 @@ TEST_F(ReplicationTest, BasicSynchronousReplicationTest) {
     ASSERT_THAT(*properties,
                 UnorderedElementsAre(std::make_pair(replica.db.storage()->NameToProperty(edge_property),
                                                     PropertyValue(edge_property_value))));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // delete edge
@@ -360,7 +360,7 @@ TEST_F(ReplicationTest, BasicSynchronousReplicationTest) {
     const auto out_edges = v->OutEdges(View::OLD);
     ASSERT_TRUE(out_edges.has_value());
     ASSERT_FALSE(find_edge(out_edges->edges, *edge_gid));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // label index create
@@ -686,7 +686,7 @@ TEST_F(ReplicationTest, MultipleSynchronousReplicationTest) {
     const auto labels = v->Labels(View::OLD);
     ASSERT_TRUE(labels.has_value());
     ASSERT_THAT(*labels, UnorderedElementsAre(replica_database.storage()->NameToLabel(vertex_label)));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   check_replica(replica1.db);
@@ -708,7 +708,7 @@ TEST_F(ReplicationTest, MultipleSynchronousReplicationTest) {
     auto acc = replica1.db.Access(memgraph::storage::WRITE);
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_TRUE(v);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // REPLICA2 should not contain the new vertex
@@ -717,7 +717,7 @@ TEST_F(ReplicationTest, MultipleSynchronousReplicationTest) {
     auto acc = replica2.db.Access(memgraph::storage::WRITE);
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_FALSE(v);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -840,7 +840,7 @@ TEST_F(ReplicationTest, RecoveryProcess) {
                     UnorderedElementsAre(std::make_pair(replica.db.storage()->NameToProperty(property_name),
                                                         PropertyValue(property_value))));
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
   {
@@ -865,7 +865,7 @@ TEST_F(ReplicationTest, RecoveryProcess) {
                     UnorderedElementsAre(std::make_pair(replica.db.storage()->NameToProperty(property_name),
                                                         PropertyValue(property_value))));
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 }
@@ -1042,7 +1042,7 @@ TEST_F(ReplicationTest, EpochTest) {
     auto acc = replica2.db.Access(memgraph::storage::WRITE);
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_TRUE(v);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   main.repl_handler.UnregisterReplica(replicas[0]);
@@ -1077,7 +1077,7 @@ TEST_F(ReplicationTest, EpochTest) {
     auto acc = replica2.db.Access(memgraph::storage::WRITE);
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_TRUE(v);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   replica1.repl_handler.TrySetReplicationRoleReplica(ReplicationServerConfig{
@@ -1105,7 +1105,7 @@ TEST_F(ReplicationTest, EpochTest) {
     auto acc = replica1.db.Access(memgraph::storage::WRITE);
     const auto v = acc->FindVertex(*vertex_gid, View::OLD);
     ASSERT_FALSE(v);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1543,14 +1543,14 @@ TEST_F(ReplicationTest, RecoverySteps) {
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.SetProperty(p, large_property).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   auto create_vertex_and_commit = [&]() {
     const memgraph::memory::DbArenaScope arena_scope{&main->db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   // Nothing
@@ -1639,7 +1639,7 @@ TEST_F(ReplicationTest, RecoverySteps) {
     const memgraph::memory::DbArenaScope arena_scope{&main->db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto recovery_steps = GetRecoverySteps(0, &file_locker, in_mem).value();
     ASSERT_EQ(recovery_steps.size(), 2);
     ASSERT_TRUE(std::holds_alternative<memgraph::storage::RecoverySnapshot>(recovery_steps[0]));
@@ -1661,7 +1661,7 @@ TEST_F(ReplicationTest, RecoverySteps) {
     const memgraph::memory::DbArenaScope arena_scope{&main->db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto recovery_steps = GetRecoverySteps(0, &file_locker, in_mem).value();
     ASSERT_EQ(recovery_steps.size(), 3);
     ASSERT_TRUE(std::holds_alternative<memgraph::storage::RecoverySnapshot>(recovery_steps[0]));
@@ -1717,7 +1717,7 @@ TEST_F(ReplicationTest, RecoverySteps) {
     // Add current wal
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto recovery_steps = GetRecoverySteps(0, &file_locker, in_mem).value();
     ASSERT_EQ(recovery_steps.size(), 2);
     ASSERT_TRUE(std::holds_alternative<memgraph::storage::RecoverySnapshot>(recovery_steps[0]));
@@ -1737,7 +1737,7 @@ TEST_F(ReplicationTest, RecoverySteps) {
     // Add both
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto recovery_steps = GetRecoverySteps(0, &file_locker, in_mem).value();
     ASSERT_EQ(recovery_steps.size(), 3);
     ASSERT_TRUE(std::holds_alternative<memgraph::storage::RecoverySnapshot>(recovery_steps[0]));
@@ -1784,7 +1784,7 @@ TEST_F(ReplicationTest, RecoverySteps) {
     const memgraph::memory::DbArenaScope arena_scope{&main->db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto recovery_steps = GetRecoverySteps(0, &file_locker, in_mem).value();
     ASSERT_EQ(recovery_steps.size(), 3);
     ASSERT_TRUE(std::holds_alternative<memgraph::storage::RecoverySnapshot>(recovery_steps[0]));
@@ -1838,13 +1838,13 @@ TEST_F(ReplicationTest, RecoveryStepsAfterAnalyticalEpisode) {
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.SetProperty(p, large_property).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
   auto create_vertices_and_commit = [&](int const n) {
     const memgraph::memory::DbArenaScope arena_scope{&main.db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     for (int i = 0; i < n; ++i) acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   // A finalized chain of two files, the newest of which spans several commits so a replica can sit
@@ -1898,13 +1898,13 @@ TEST_F(ReplicationTest, RecoveryStepsAfterPeriodicSnapshot) {
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.SetProperty(p, large_property).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
   auto create_vertex_and_commit = [&]() {
     const memgraph::memory::DbArenaScope arena_scope{&main.db.Arena()};
     auto acc = in_mem->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   };
 
   large_write_to_finalize_wal();
@@ -2476,7 +2476,7 @@ TEST_F(ReplicationTest, ReplicationWithNonSequentialDeltas) {
     ASSERT_TRUE(found_edge1) << "Edge1 (v1->v2) should exist on replica";
     ASSERT_TRUE(found_edge2) << "Edge2 (v1->v3) should exist on replica";
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2688,7 +2688,7 @@ TEST_F(ReplicationTestLightEdge, EdgeCrudReplicatedSynchronously) {
     ASSERT_TRUE(props.has_value());
     ASSERT_EQ(props->size(), 1U);
     ASSERT_EQ(props->at(replica.db.storage()->NameToProperty(edge_prop_name)), PropertyValue(edge_prop_value));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Update edge property in a separate transaction (exercises WAL SET_PROPERTY for light edges).
@@ -2713,7 +2713,7 @@ TEST_F(ReplicationTestLightEdge, EdgeCrudReplicatedSynchronously) {
     const auto props = edge.Properties(View::OLD);
     ASSERT_TRUE(props.has_value());
     ASSERT_EQ(props->at(replica.db.storage()->NameToProperty(edge_prop_name)), PropertyValue(updated_value));
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete the edge.
@@ -2733,7 +2733,7 @@ TEST_F(ReplicationTestLightEdge, EdgeCrudReplicatedSynchronously) {
     const auto out_edges = v1.OutEdges(View::OLD);
     ASSERT_TRUE(out_edges.has_value());
     ASSERT_TRUE(out_edges->edges.empty());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2811,6 +2811,6 @@ TEST_F(ReplicationTestLightEdge, RecoveryProcess) {
     const auto out_edges = v1->OutEdges(View::OLD);
     ASSERT_TRUE(out_edges.has_value());
     ASSERT_EQ(out_edges->edges.size(), 1U);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }

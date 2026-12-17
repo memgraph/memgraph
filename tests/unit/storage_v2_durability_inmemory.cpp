@@ -189,7 +189,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Create enum.
       auto unique_acc = store->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateEnum("enum1"s, std::vector{"v1"s, "v2"s}).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
 
     // Create enum property value after enum is registered
@@ -198,27 +198,27 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // alter enum.
       auto unique_acc = store->UniqueAccess();
       ASSERT_TRUE(unique_acc->EnumAlterAdd("enum1", "v3").has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {
       // Create label index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label_unindexed).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label index statistics.
       auto acc = store->Access(memgraph::storage::WRITE);
       acc->SetIndexStats(label_unindexed, memgraph::storage::LabelIndexStats{1, 2});
       ASSERT_TRUE(acc->GetIndexStats(label_unindexed));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+property index.
 
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label_indexed, {property_id}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+property index statistics.
@@ -227,13 +227,13 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
                          std::array{memgraph::storage::PropertyPath{property_id}},
                          memgraph::storage::LabelPropertyIndexStats{1, 2, 3.4, 5.6, 0.0});
       ASSERT_TRUE(acc->GetIndexStats(label_indexed, std::array{memgraph::storage::PropertyPath{property_id}}));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+properties index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label_indexed, {property_b, property_a, property_c}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+properties index statistics.
@@ -247,14 +247,14 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
                                      std::array{memgraph::storage::PropertyPath{property_b},
                                                 memgraph::storage::PropertyPath{property_a},
                                                 memgraph::storage::PropertyPath{property_c}}));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create nested index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_FALSE(
           !acc->CreateIndex(label_indexed, {{nested1_property, nested2_property, nested3_property}}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create nested index statistics.
@@ -266,20 +266,20 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       ASSERT_TRUE(acc->GetIndexStats(
           label_indexed,
           std::array{memgraph::storage::PropertyPath{nested1_property, nested2_property, nested3_property}}));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create point index.
       auto unique_acc = store->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreatePointIndex(label_indexed, property_point).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
 
     {
       // Create vector index.
       auto unique_acc = store->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateVectorIndex(vector_index_spec).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     const auto vector_index_id = store->name_id_mapper_->NameToId(vector_index_name);
     const auto vertex_vector_property_value = memgraph::storage::PropertyValue(
@@ -298,20 +298,20 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
                       ->CreateTextIndex(
                           memgraph::storage::TextIndexSpec{"text_index", label_indexed, std::vector{property_text}})
                       .has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
 
     {
       // Create existence constraint.
       auto read_only_access = store->ReadOnlyAccess();
       ASSERT_TRUE(read_only_access->CreateExistenceConstraint(label_unindexed, property_id).has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
     {
       // Create unique constraint.
       auto read_only_access = store->ReadOnlyAccess();
       ASSERT_TRUE(read_only_access->CreateUniqueConstraint(label_unindexed, {property_id, property_extra}).has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
     {
       // Create type constraint.
@@ -320,7 +320,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
           !read_only_access
                ->CreateTypeConstraint(label_indexed, property_point, memgraph::storage::TypeConstraintKind::POINT)
                .has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
 
     // Create vertices.
@@ -392,7 +392,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
         ASSERT_TRUE(vertex.SetProperty(property_text, text_property_value).has_value());
       }
 
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value()) << i;
+      ASSERT_COMMIT(acc) << i;
     }
 
     // Create edges.
@@ -428,7 +428,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
         ASSERT_FALSE(ret.has_value());
         ASSERT_EQ(ret.error(), memgraph::storage::Error::PROPERTIES_DISABLED);
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -443,20 +443,20 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Create label index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label_unused).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label index statistics.
       auto acc = store->Access(memgraph::storage::WRITE);
       acc->SetIndexStats(label_unused, memgraph::storage::LabelIndexStats{123, 9.87});
       ASSERT_TRUE(acc->GetIndexStats(label_unused));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+property index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(label_indexed, {property_count}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       // Create label+property index statistics.
@@ -465,21 +465,21 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
                          std::array{memgraph::storage::PropertyPath{property_count}},
                          memgraph::storage::LabelPropertyIndexStats{456'798, 312'345, 12312312.2, 123123.2, 67876.9});
       ASSERT_TRUE(acc->GetIndexStats(label_indexed, std::array{memgraph::storage::PropertyPath{property_count}}));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     {
       // Create existence constraint.
       auto read_only_access = store->ReadOnlyAccess();
       ASSERT_TRUE(read_only_access->CreateExistenceConstraint(label_unused, property_count).has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
 
     {
       // Create unique constraint.
       auto read_only_access = store->ReadOnlyAccess();
       ASSERT_TRUE(read_only_access->CreateUniqueConstraint(label_unused, {property_count}).has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
 
     // Storage accessor.
@@ -497,8 +497,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       if (i < kNumExtendedVertices / 3 || i >= kNumExtendedVertices / 2) {
         ASSERT_TRUE(vertex.SetProperty(property_count, memgraph::storage::PropertyValue("nandare")).has_value());
       }
-      if (!single_transaction)
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      if (!single_transaction) ASSERT_COMMIT(acc);
     }
 
     // Create edges.
@@ -520,12 +519,11 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       ASSERT_TRUE(edgeRes.has_value());
       auto edge = edgeRes.value();
       extended_edge_gids_[i] = edge.Gid();
-      if (!single_transaction)
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      if (!single_transaction) ASSERT_COMMIT(acc);
     }
 
     if (single_transaction) {
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -534,7 +532,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Create edge-type index.
       auto read_only_acc = store->ReadOnlyAccess();
       ASSERT_TRUE(read_only_acc->CreateIndex(edge_type).has_value());
-      ASSERT_TRUE(read_only_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_acc);
     }
   }
 
@@ -544,7 +542,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Create edge-type index.
       auto acc = store->ReadOnlyAccess();
       ASSERT_TRUE(acc->CreateIndex(edge_type, prop).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -570,7 +568,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
       // Create edge-type vector index.
       auto unique_acc = store->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateVectorEdgeIndex(vector_edge_index_spec).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
   }
 
@@ -582,7 +580,7 @@ class DurabilityTest : public ::testing::TestWithParam<DurabilityParam> {
                     ->CreateTextEdgeIndex(
                         memgraph::storage::TextEdgeIndexSpec{text_edge_index_name, edge_type, std::vector{prop}})
                     .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   void VerifyDataset(memgraph::storage::Storage *store, DatasetType type, bool properties_on_edges,
@@ -1550,7 +1548,7 @@ TEST_P(DurabilityTest, SnapshotOnExit) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1648,7 +1646,7 @@ TEST_P(DurabilityTest, SnapshotPeriodic) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1728,7 +1726,7 @@ TEST_P(DurabilityTest, SnapshotFallback) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1749,7 +1747,7 @@ TEST_P(DurabilityTest, SnapshotEverythingCorrupt) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 1);
@@ -1841,7 +1839,7 @@ inline void CreateSimpleSnapshot(const std::filesystem::path &storage_directory,
   for (uint64_t i = 0; i < count; ++i) {
     acc->CreateVertex();
   }
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 // With --storage-allow-recovery-failure enabled, a database whose snapshots are all
@@ -1976,7 +1974,7 @@ inline void CreateMultiWalChain(const std::filesystem::path &storage_directory, 
   for (uint64_t i = 0; i < count; ++i) {
     auto acc = db.Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2213,7 +2211,7 @@ TEST_P(DurabilityTest, SnapshotRetention) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }  // Snapshot made on exit
 
   ASSERT_GE(GetSnapshotsList().size(), 1);
@@ -2271,7 +2269,7 @@ TEST_P(DurabilityTest, SnapshotRetention) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2361,7 +2359,7 @@ TEST_P(DurabilityTest, SnapshotMixedUUID) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2381,7 +2379,7 @@ TEST_P(DurabilityTest, SnapshotBackup) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 1);
@@ -2450,7 +2448,7 @@ TEST_F(DurabilityTest, SnapshotWithoutPropertiesOnEdgesRecoveryWithPropertiesOnE
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2533,7 +2531,7 @@ TEST_F(DurabilityTest, SnapshotWithPropertiesOnEdgesButUnusedRecoveryWithoutProp
           }
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -2557,7 +2555,7 @@ TEST_F(DurabilityTest, SnapshotWithPropertiesOnEdgesButUnusedRecoveryWithoutProp
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2604,7 +2602,7 @@ TEST_P(DurabilityTest, WalBasic) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2631,7 +2629,7 @@ TEST_P(DurabilityTest, WalMixedUUID) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -2682,7 +2680,7 @@ TEST_P(DurabilityTest, WalMixedUUID) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2708,7 +2706,7 @@ TEST_P(DurabilityTest, WalBackup) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -2765,7 +2763,7 @@ TEST_P(DurabilityTest, StorageModeSwitchBackArchivesSupersededFilesAndRestartsWa
       for (size_t i = 0; i < count; ++i) {
         auto acc = db.Access(memgraph::storage::WRITE);
         acc->CreateVertex();
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
       }
     };
 
@@ -2899,7 +2897,7 @@ TEST_P(DurabilityTest, WalAppendToExisting) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -2945,7 +2943,7 @@ TEST_P(DurabilityTest, WalCreateInSingleTransaction) {
     auto v3 = acc->CreateVertex();
     gid_v3 = v3.Gid();
     ASSERT_TRUE(v3.SetProperty(db.storage()->NameToProperty("v3"), memgraph::storage::PropertyValue(42)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3056,7 +3054,7 @@ TEST_P(DurabilityTest, WalCreateInSingleTransaction) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3088,12 +3086,12 @@ TEST_P(DurabilityTest, WalCreateAndRemoveEverything) {
     for (const auto &index : indices.label) {
       auto acc = db.Access(memgraph::storage::StorageAccessType::READ);
       ASSERT_TRUE(acc->DropIndex(index).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     for (const auto &[label, properties, order] : indices.label_properties) {
       auto acc = db.Access(memgraph::storage::StorageAccessType::READ);
       ASSERT_TRUE(acc->DropIndex(label, std::vector(properties)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     auto constraints = [&] {
       auto acc = db.Access(memgraph::storage::WRITE);
@@ -3104,19 +3102,19 @@ TEST_P(DurabilityTest, WalCreateAndRemoveEverything) {
     for (const auto &constraint : constraints.existence) {
       auto read_only_access = db.ReadOnlyAccess();
       ASSERT_TRUE(read_only_access->DropExistenceConstraint(constraint.first, constraint.second).has_value());
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
     for (const auto &constraint : constraints.unique) {
       auto read_only_access = db.ReadOnlyAccess();
       ASSERT_EQ(read_only_access->DropUniqueConstraint(constraint.first, constraint.second),
                 memgraph::storage::UniqueConstraints::DeletionStatus::SUCCESS);
-      ASSERT_TRUE(read_only_access->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(read_only_access);
     }
     auto acc = db.Access(memgraph::storage::WRITE);
     for (auto vertex : acc->Vertices(memgraph::storage::View::OLD)) {
       ASSERT_TRUE(acc->DetachDeleteVertex(&vertex).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3155,7 +3153,7 @@ TEST_P(DurabilityTest, WalCreateAndRemoveEverything) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3212,9 +3210,9 @@ TEST_P(DurabilityTest, WalTransactionOrdering) {
     }
 
     // Commit transaction 3, then 1, then 2.
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc3);
+    ASSERT_COMMIT(acc1);
+    ASSERT_COMMIT(acc2);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3311,7 +3309,7 @@ TEST_P(DurabilityTest, WalTransactionOrdering) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3344,7 +3342,7 @@ TEST_P(DurabilityTest, WalCreateAndRemoveOnlyBaseDataset) {
       if (!*has_indexed && !*has_unindexed) continue;
       ASSERT_TRUE(acc->DetachDeleteVertex(&vertex).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3372,7 +3370,7 @@ TEST_P(DurabilityTest, WalCreateAndRemoveOnlyBaseDataset) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3468,7 +3466,7 @@ TEST_P(DurabilityTest, WalDeathResilience) {
       for (uint64_t i = 0; i < kExtraItems; ++i) {
         acc->CreateVertex();
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -3502,7 +3500,7 @@ TEST_P(DurabilityTest, WalDeathResilience) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3528,7 +3526,7 @@ TEST_P(DurabilityTest, WalMissingSecond) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3561,7 +3559,7 @@ TEST_P(DurabilityTest, WalMissingSecond) {
       auto acc = db.Access(memgraph::storage::WRITE);
       auto vertex = acc->CreateVertex();
       gids.push_back(vertex.Gid());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     for (uint64_t i = 0; i < kNumVertices; ++i) {
       auto acc = db.Access(memgraph::storage::WRITE);
@@ -3570,7 +3568,7 @@ TEST_P(DurabilityTest, WalMissingSecond) {
       ASSERT_TRUE(
           vertex->SetProperty(db.storage()->NameToProperty("nandare"), memgraph::storage::PropertyValue("haihaihai!"))
               .has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -3633,7 +3631,7 @@ TEST_P(DurabilityTest, WalCorruptSecond) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3666,7 +3664,7 @@ TEST_P(DurabilityTest, WalCorruptSecond) {
       auto acc = db.Access(memgraph::storage::WRITE);
       auto vertex = acc->CreateVertex();
       gids.push_back(vertex.Gid());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     for (uint64_t i = 0; i < kNumVertices; ++i) {
       auto acc = db.Access(memgraph::storage::WRITE);
@@ -3675,7 +3673,7 @@ TEST_P(DurabilityTest, WalCorruptSecond) {
       ASSERT_TRUE(
           vertex->SetProperty(db.storage()->NameToProperty("nandare"), memgraph::storage::PropertyValue("haihaihai!"))
               .has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -3822,7 +3820,7 @@ TEST_P(DurabilityTest, WalAllOperationsInSingleTransaction) {
     ASSERT_TRUE(acc->DeleteEdge(&edge2).has_value());
     ASSERT_TRUE(acc->DeleteVertex(&vertex2).has_value());
     ASSERT_TRUE(acc->DeleteVertex(&vertex3).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -3855,7 +3853,7 @@ TEST_P(DurabilityTest, WalAllOperationsInSingleTransaction) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3906,7 +3904,7 @@ TEST_P(DurabilityTest, WalAndSnapshot) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -3985,7 +3983,7 @@ TEST_P(DurabilityTest, WalAndSnapshotAppendToExistingSnapshot) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4077,7 +4075,7 @@ TEST_P(DurabilityTest, WalAndSnapshotAppendToExistingSnapshotAndWal) {
       ASSERT_TRUE(vertex.SetProperty(db.storage()->NameToProperty("meaning"), memgraph::storage::PropertyValue(42))
                       .has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 1);
@@ -4123,7 +4121,7 @@ TEST_P(DurabilityTest, WalAndSnapshotAppendToExistingSnapshotAndWal) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4149,7 +4147,7 @@ TEST_P(DurabilityTest, WalAndSnapshotWalRetention) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   ASSERT_EQ(GetSnapshotsList().size(), 0);
@@ -4184,7 +4182,7 @@ TEST_P(DurabilityTest, WalAndSnapshotWalRetention) {
     while (timer.Elapsed().count() < 13.0) {
       auto acc = db.Access(memgraph::storage::WRITE);
       acc->CreateVertex();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       ++items_created;
     }
   }
@@ -4261,7 +4259,7 @@ TEST_P(DurabilityTest, SnapshotAndWalMixedUUID) {
     for (uint64_t i = 0; i < 1000; ++i) {
       acc->CreateVertex();
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   }
 
@@ -4319,7 +4317,7 @@ TEST_P(DurabilityTest, SnapshotAndWalMixedUUID) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4620,7 +4618,7 @@ TEST_P(DurabilityTest, EdgeTypeIndexRecovered) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4675,7 +4673,7 @@ TEST_P(DurabilityTest, EdgeTypePropertyIndexRecoveredWithEdgeTypeIndices) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4727,7 +4725,7 @@ TEST_P(DurabilityTest, EdgeTypePropertyIndexRecoveredWithoutEdgeTypeIndices) {
     auto vertex = acc->CreateVertex();
     auto edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -4779,7 +4777,7 @@ TEST_P(DurabilityTest, EdgeMetadataRecovered) {
     auto new_edge = acc->CreateEdge(&vertex, &vertex, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(new_edge.has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = db.Access(memgraph::storage::WRITE);
@@ -4790,7 +4788,7 @@ TEST_P(DurabilityTest, EdgeMetadataRecovered) {
     edge = acc->FindEdge(memgraph::storage::Gid::FromUint(kNumBaseEdges + 1), memgraph::storage::View::OLD);
     ASSERT_FALSE(edge.has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Every recovered edge has a metadata entry, so delete + GC succeeds.
@@ -4801,7 +4799,7 @@ TEST_P(DurabilityTest, EdgeMetadataRecovered) {
       ASSERT_TRUE(edge.has_value());
       ASSERT_TRUE(acc->DeleteEdge(&*edge).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   db.storage()->FreeMemory();
   {
@@ -4855,7 +4853,7 @@ TEST_P(DurabilityTest, EdgeMetadataRecoveredFromWal) {
       auto edge = acc->FindEdge(memgraph::storage::Gid::FromUint(i), memgraph::storage::View::OLD);
       ASSERT_TRUE(edge.has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete + GC of WAL-recovered edges succeeds.
@@ -4866,7 +4864,7 @@ TEST_P(DurabilityTest, EdgeMetadataRecoveredFromWal) {
       ASSERT_TRUE(edge.has_value());
       ASSERT_TRUE(acc->DeleteEdge(&*edge).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   db.storage()->FreeMemory();
 
@@ -4899,7 +4897,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       };
       acc->ConfigureTtl(ttl_config);
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Verify TTL is configured correctly
@@ -4948,7 +4946,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       };
       acc->ConfigureTtl(ttl_config);
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Verify TTL is configured correctly
@@ -4971,7 +4969,7 @@ TEST_F(DurabilityTest, TtlDurability) {
     {
       auto acc = db.UniqueAccess();
       acc->DisableTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Verify TTL is disabled
@@ -4999,7 +4997,7 @@ TEST_F(DurabilityTest, TtlDurability) {
 
       // Start with TTL disabled
       acc->DisableTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = db.UniqueAccess();
@@ -5012,21 +5010,21 @@ TEST_F(DurabilityTest, TtlDurability) {
       };
       acc->ConfigureTtl(ttl_config1);
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = db.UniqueAccess();
 
       // Stop TTL
       acc->StopTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = db.UniqueAccess();
 
       // Re-enable TTL
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = db.UniqueAccess();
@@ -5039,7 +5037,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       };
       acc->ConfigureTtl(ttl_config3);
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -5092,7 +5090,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       };
       acc->ConfigureTtl(ttl_config);
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       ASSERT_TRUE(db.storage()->ttl_.Running());
       ASSERT_FALSE(db.storage()->ttl_.Paused());
       ASSERT_TRUE(db.storage()->ttl_.Enabled());
@@ -5101,7 +5099,7 @@ TEST_F(DurabilityTest, TtlDurability) {
       auto acc = db.UniqueAccess();
       // Stop TTL
       acc->StopTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       ASSERT_TRUE(db.storage()->ttl_.Running());
       ASSERT_TRUE(db.storage()->ttl_.Paused());
       ASSERT_TRUE(db.storage()->ttl_.Enabled());
@@ -5177,7 +5175,7 @@ TEST_F(DurabilityTest, TtlDurability) {
     {
       auto acc = db.UniqueAccess();
       acc->StartTtl();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
       ASSERT_TRUE(db.storage()->ttl_.Running());
       ASSERT_FALSE(db.storage()->ttl_.Paused());
       ASSERT_TRUE(db.storage()->ttl_.Enabled());
@@ -5243,12 +5241,12 @@ void EnableTtlAndShutDown(std::filesystem::path const &storage_directory, bool c
     auto acc = db.UniqueAccess();
     acc->ConfigureTtl(memgraph::storage::ttl::TtlInfo{std::chrono::hours(24), std::chrono::system_clock::now(), false});
     acc->StartTtl();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   if (stop) {
     auto acc = db.UniqueAccess();
     acc->StopTtl();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -5296,7 +5294,7 @@ TEST_P(DurabilityTest, CreateSnapshotReturnsPath) {
   {
     auto acc = mem_storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test CreateSnapshot returns path on success
@@ -5358,7 +5356,7 @@ TEST_F(DurabilityTest, WalNonSequentialDeltaEncoding) {
       v1_gid = v1.Gid();
       v2_gid = v2.Gid();
       v3_gid = v3.Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     auto tx1 = storage->Access(memgraph::storage::WRITE);
@@ -5380,7 +5378,7 @@ TEST_F(DurabilityTest, WalNonSequentialDeltaEncoding) {
     auto edge2 = tx2->CreateEdge(&*v1_tx2, &*v3_tx2, tx2->NameToEdgeType("Edge2"));
     ASSERT_TRUE(edge2.has_value());
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
 
     tx2->Abort();
   }
@@ -5418,9 +5416,7 @@ TEST_F(DurabilityTest, WalNonSequentialInterleavedSubchainsEmitEdgeCreateOncePer
 
   {
     std::unique_ptr<memgraph::storage::Storage> storage(std::make_unique<memgraph::storage::InMemoryStorage>(config));
-    auto const commit = [](auto &accessor) {
-      ASSERT_TRUE(accessor->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    };
+    auto const commit = [](auto &accessor) { ASSERT_COMMIT(accessor); };
     auto const find_vertex = [](auto &accessor, auto gid) {
       return accessor->FindVertex(gid, memgraph::storage::View::OLD);
     };
@@ -5526,7 +5522,7 @@ TEST_P(DurabilityTest, SnapshotWithNonSequentialDeltas) {
       v1_gid = v1.Gid();
       v2_gid = v2.Gid();
       v3_gid = v3.Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Create concurrent transactions that will produce non-sequential deltas
@@ -5550,10 +5546,10 @@ TEST_P(DurabilityTest, SnapshotWithNonSequentialDeltas) {
     auto edge2 = tx2->CreateEdge(&*v1_tx2, &*v3_tx2, edge_type_2);
     ASSERT_TRUE(edge2.has_value());
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
     tx1.reset();
 
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
     tx2.reset();
   }
 
@@ -5598,7 +5594,7 @@ TEST_P(DurabilityTest, SnapshotWithNonSequentialDeltas) {
     ASSERT_TRUE(found_edge1);
     ASSERT_TRUE(found_edge2);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -5624,7 +5620,7 @@ TEST_P(DurabilityTest, DescriptionsRecoveredFromSnapshot) {
       acc->SetDatabaseDescription("Test database");
       acc->SetEdgeTypePatternDescription(person_labels, "KNOWS", person_labels, "Person knows person");
       acc->SetPropertyValueDescription("gender", memgraph::storage::ExternalPropertyValue{std::string{"1"}}, "Male");
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Verify before snapshot.
@@ -5705,7 +5701,7 @@ TEST_P(DurabilityTest, DescriptionsRecoveredFromWal) {
               memgraph::storage::ExternalPropertyValue::list_t{memgraph::storage::ExternalPropertyValue{int64_t{1}},
                                                                memgraph::storage::ExternalPropertyValue{int64_t{2}}}},
           "Pair");
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Delete one description in a separate transaction.
@@ -5715,7 +5711,7 @@ TEST_P(DurabilityTest, DescriptionsRecoveredFromWal) {
       ASSERT_TRUE(acc->DeleteLabelDescription(person_labels));
       ASSERT_TRUE(
           acc->DeletePropertyValueDescription("gender", memgraph::storage::ExternalPropertyValue{std::string{"2"}}));
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -5782,7 +5778,7 @@ TEST_F(DurabilityTest, EdgeMetadataHealedByCleanRestart) {
     auto edge = acc->CreateEdge(&v1, &v2, db.storage()->NameToEdgeType("et"));
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   ASSERT_EQ(GetSnapshotsList().size(), 0);
   ASSERT_GE(GetWalsList().size(), 1);
@@ -5830,7 +5826,7 @@ TEST_F(DurabilityTest, EdgeMetadataHealedByCleanRestart) {
     ASSERT_EQ(out_edges->edges.size(), 1U);
     auto edge = out_edges->edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   db.storage()->FreeMemory();
 }
@@ -5870,7 +5866,7 @@ TEST_F(DurabilityTest, EdgeMetadataConsistentAfterSnapshotThenWalDelete) {
       ASSERT_TRUE(e1.has_value() && e2.has_value());
       deleted_edge_gid = e1->Gid();
       surviving_edge_gid = e2->Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Snapshot now contains both edges.
@@ -5890,7 +5886,7 @@ TEST_F(DurabilityTest, EdgeMetadataConsistentAfterSnapshotThenWalDelete) {
       // Dereferencing builds the edge, so it has to be held before its address can be taken.
       auto edge = *to_delete;
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
 
@@ -5923,7 +5919,7 @@ TEST_F(DurabilityTest, EdgeMetadataConsistentAfterSnapshotThenWalDelete) {
     auto edge = out_edges->edges[0];
     ASSERT_EQ(edge.Gid(), surviving_edge_gid);
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   db.storage()->FreeMemory();
 }

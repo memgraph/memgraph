@@ -56,23 +56,23 @@ class QueryCostEstimator : public ::testing::Test {
     {
       auto unique_acc = db->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateIndex(label).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {
       auto unique_acc = db->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateIndex(label, {prop_a}).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {
       auto unique_acc = db->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateIndex(label, {prop_c, prop_a, prop_b}).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     {
       auto unique_acc = db->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateIndex(label, {ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}})
                       .has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     storage_dba.emplace(db->Access(memgraph::storage::WRITE));
     dba.emplace(storage_dba->get());
@@ -723,7 +723,7 @@ class QueryCostEstimatorStringPredicates : public ::testing::Test {
       auto unique_acc = db->UniqueAccess();
       ASSERT_TRUE(unique_acc->CreateGlobalVertexIndex(prop).has_value());
       ASSERT_TRUE(unique_acc->CreateGlobalVertexIndex(mixed).has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(unique_acc);
     }
     storage_dba.emplace(db->Access(memgraph::storage::WRITE));
     dba.emplace(storage_dba->get());

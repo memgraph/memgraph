@@ -64,7 +64,7 @@ void ExpectCreateAbortLeavesNoGhostEntry(Self *self, AccFn make_acc, CreateFn cr
   {
     auto a = make_acc(self);
     ASSERT_TRUE(create(a.get()).has_value()) << "retry after aborted CREATE must succeed; ghost left behind.";
-    ASSERT_NO_ERROR(a->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(a);
   }
 }
 
@@ -77,7 +77,7 @@ void ExpectDropAbortRestoresIndex(Self *self, CreateAccFn make_create_acc, DropA
   {
     auto a = make_create_acc(self);
     ASSERT_TRUE(create(a.get()).has_value());
-    ASSERT_NO_ERROR(a->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(a);
   }
   {
     auto a = make_drop_acc(self);

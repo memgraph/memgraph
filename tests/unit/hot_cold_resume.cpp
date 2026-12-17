@@ -115,7 +115,7 @@ class HotColdResume : public ::testing::Test {
     auto db_acc = handler_->Get(name);
     auto storage_acc = db_acc->Access(memgraph::storage::WRITE);
     for (int i = 0; i < n; ++i) storage_acc->CreateVertex();
-    EXPECT_TRUE(storage_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(storage_acc);
     return name;
   }
 
