@@ -285,23 +285,25 @@ def test_label_property_index_hint_alternative_orderings(memgraph):
     memgraph.execute("CREATE INDEX ON :Label(id1);")
     memgraph.execute("CREATE INDEX ON :Label(id2);")
 
+    # The planner reaches id1 on its own, so hinting it would leave the hinted and unhinted plans the
+    # same and the assertion would hold with hints ignored entirely.
     expected_explain_with_hint = [
         " * Produce {n}",
-        " * Filter {n.id2}",
-        " * ScanAllByLabelProperties (n :Label {id1})",
+        " * Filter {n.id1}",
+        " * ScanAllByLabelProperties (n :Label {id2})",
         " * Once",
     ]
 
     explain_with_hint_ordering_1 = [
         row["QUERY PLAN"]
         for row in memgraph.execute_and_fetch(
-            "EXPLAIN USING INDEX :Label(id1) MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;"
+            "EXPLAIN USING INDEX :Label(id2) MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;"
         )
     ]
     explain_with_hint_ordering_2 = [
         row["QUERY PLAN"]
         for row in memgraph.execute_and_fetch(
-            "EXPLAIN USING INDEX :Label(id1) MATCH (n:Label) WHERE n.id1 = 3 AND n.id2 = 3 RETURN n;"
+            "EXPLAIN USING INDEX :Label(id2) MATCH (n:Label) WHERE n.id1 = 3 AND n.id2 = 3 RETURN n;"
         )
     ]
 
@@ -344,17 +346,19 @@ def test_multiple_applicable_label_property_index_hints(memgraph):
     memgraph.execute("CREATE INDEX ON :Label(id1);")
     memgraph.execute("CREATE INDEX ON :Label(id2);")
 
+    # id2 goes first and is not what the planner would choose unaided, so taking it is what shows the
+    # first applicable hint won.
     expected_explain_with_hint = [
         " * Produce {n}",
-        " * Filter {n.id2}",
-        " * ScanAllByLabelProperties (n :Label {id1})",
+        " * Filter {n.id1}",
+        " * ScanAllByLabelProperties (n :Label {id2})",
         " * Once",
     ]
 
     explain_with_hint = [
         row["QUERY PLAN"]
         for row in memgraph.execute_and_fetch(
-            "EXPLAIN USING INDEX :Label(id1), :Label(id2) MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;"
+            "EXPLAIN USING INDEX :Label(id2), :Label(id1) MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;"
         )
     ]
 
