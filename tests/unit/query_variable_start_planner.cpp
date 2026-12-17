@@ -95,21 +95,17 @@ void CheckPlansProduce(size_t expected_plan_count, memgraph::query::CypherQuery 
   }
 }
 
-template <typename StorageType>
 class TestVariableStartPlanner : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
   AstStorage storage;
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(TestVariableStartPlanner, StorageTypes);
-
-TYPED_TEST(TestVariableStartPlanner, MatchReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Make a graph (v1) -[:r]-> (v2)
   auto v1 = dba.InsertVertex();
@@ -119,14 +115,14 @@ TYPED_TEST(TestVariableStartPlanner, MatchReturn) {
   // Test MATCH (n) -[r]-> (m) RETURN n
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r", Direction::OUT), NODE("m"))), RETURN("n")));
   // We have 3 entities:  `n`, `r` and `m` from which we could start, so expect 3 plans.
-  CheckPlansProduce(3, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(3, query, storage, &dba, [&](const auto &results) {
     // We expect to produce only a single (v1) node.
     AssertRows(results, {{TypedValue(memgraph::query::VertexAccessor(v1))}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchTripletPatternReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchTripletPatternReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Make a graph (v1) -[:r]-> (v2) -[:r]-> (v3)
   auto v1 = dba.InsertVertex();
@@ -141,7 +137,7 @@ TYPED_TEST(TestVariableStartPlanner, MatchTripletPatternReturn) {
         MATCH(PATTERN(NODE("n"), EDGE("r", Direction::OUT), NODE("m"), EDGE("e", Direction::OUT), NODE("l"))),
         RETURN("n")));
     // We have 5 entities: `n`, `r`, `m`, `e`, `l` from which we could start.
-    CheckPlansProduce(5, query, this->storage, &dba, [&](const auto &results) {
+    CheckPlansProduce(5, query, storage, &dba, [&](const auto &results) {
       // We expect to produce only a single (v1) node.
       AssertRows(results, {{TypedValue(memgraph::query::VertexAccessor(v1))}}, dba);
     });
@@ -151,14 +147,14 @@ TYPED_TEST(TestVariableStartPlanner, MatchTripletPatternReturn) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r", Direction::OUT), NODE("m")),
                                            PATTERN(NODE("m"), EDGE("e", Direction::OUT), NODE("l"))),
                                      RETURN("n")));
-    CheckPlansProduce(5, query, this->storage, &dba, [&](const auto &results) {
+    CheckPlansProduce(5, query, storage, &dba, [&](const auto &results) {
       AssertRows(results, {{TypedValue(memgraph::query::VertexAccessor(v1))}}, dba);
     });
   }
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchOptionalMatchReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Make a graph (v1) -[:r]-> (v2) -[:r]-> (v3)
   auto v1 = dba.InsertVertex();
@@ -173,7 +169,7 @@ TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchReturn) {
                                    RETURN("n", "l")));
   // We have 3 entities, `n`, `r` and `m` from which we could start the MATCH, and 3
   // entities for OPTIONAL MATCH. This should produce 3 * 3 plans.
-  CheckPlansProduce(9, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(9, query, storage, &dba, [&](const auto &results) {
     // We expect to produce 2 rows:
     //   * (v1), (v3)
     //   * (v2), null
@@ -184,8 +180,8 @@ TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchReturn) {
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, OptionalMatchThenMatchReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, OptionalMatchThenMatchReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Graph (v1) -[:r]-> (v2) -[:r]-> (v3)
   auto v1 = dba.InsertVertex();
@@ -199,7 +195,7 @@ TYPED_TEST(TestVariableStartPlanner, OptionalMatchThenMatchReturn) {
                                    MATCH(PATTERN(NODE("x"), EDGE("r", Direction::OUT), NODE("y"))),
                                    RETURN("n", "x", "y")));
   // 3 start entities for the OPTIONAL MATCH times 3 for the MATCH. Only (v1)->(v2) has an x that expands on.
-  CheckPlansProduce(9, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(9, query, storage, &dba, [&](const auto &results) {
     AssertRows(results,
                {{TypedValue(memgraph::query::VertexAccessor(v1)),
                  TypedValue(memgraph::query::VertexAccessor(v2)),
@@ -208,8 +204,8 @@ TYPED_TEST(TestVariableStartPlanner, OptionalMatchThenMatchReturn) {
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchMergeReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchOptionalMatchMergeReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Graph (v1) -[:r]-> (v2)
   memgraph::query::VertexAccessor v1(dba.InsertVertex());
@@ -226,14 +222,14 @@ TYPED_TEST(TestVariableStartPlanner, MatchOptionalMatchMergeReturn) {
                                    RETURN("n", "m", "l", "u", "v")));
   // Since MATCH, OPTIONAL MATCH and MERGE each have 3 entities from which we can
   // start, we generate 3 * 3 * 3 plans.
-  CheckPlansProduce(27, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(27, query, storage, &dba, [&](const auto &results) {
     // We expect to produce a single row: (v1), (v2), null, (v1), (v2)
     AssertRows(results, {{TypedValue(v1), TypedValue(v2), TypedValue(), TypedValue(v1), TypedValue(v2)}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchWithMatchReturn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchWithMatchReturn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Graph (v1) -[:r]-> (v2)
   memgraph::query::VertexAccessor v1(dba.InsertVertex());
@@ -247,14 +243,14 @@ TYPED_TEST(TestVariableStartPlanner, MatchWithMatchReturn) {
                                    RETURN("n", "m", "l")));
   // We can start from 3 entities in each match. Since WITH separates query parts,
   // we expect to get 3 plans for each, which totals 3 * 3.
-  CheckPlansProduce(9, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(9, query, storage, &dba, [&](const auto &results) {
     // We expect to produce a single row: (v1), (v1), (v2)
     AssertRows(results, {{TypedValue(v1), TypedValue(v1), TypedValue(v2)}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchVariableExpand) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchVariableExpand) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Graph (v1) -[:r1]-> (v2) -[:r2]-> (v3)
   auto v1 = dba.InsertVertex();
@@ -271,13 +267,13 @@ TYPED_TEST(TestVariableStartPlanner, MatchVariableExpand) {
   TypedValue r2_list(std::vector<TypedValue>{TypedValue(r2)});  // [r2]
   // [r1, r2]
   TypedValue r1_r2_list(std::vector<TypedValue>{TypedValue(r1), TypedValue(r2)});
-  CheckPlansProduce(3, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(3, query, storage, &dba, [&](const auto &results) {
     AssertRows(results, {{r1_list}, {r2_list}, {r1_r2_list}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchVariableExpandReferenceNode) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchVariableExpandReferenceNode) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
   // Graph (v1 {id:1}) -[:r1]-> (v2 {id: 2}) -[:r2]-> (v3 {id: 3})
@@ -300,11 +296,11 @@ TYPED_TEST(TestVariableStartPlanner, MatchVariableExpandReferenceNode) {
   // [r2] (v2 -[*..2]-> v3)
   TypedValue r2_list(std::vector<TypedValue>{TypedValue(r2)});
   CheckPlansProduce(
-      3, query, this->storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}, {r2_list}}, dba); });
+      3, query, storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}, {r2_list}}, dba); });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchVariableExpandBoth) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchVariableExpandBoth) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
   // Graph (v1 {id:1}) -[:r1]-> (v2) -[:r2]-> (v3)
@@ -318,18 +314,18 @@ TYPED_TEST(TestVariableStartPlanner, MatchVariableExpandBoth) {
   // Test MATCH (n {id:1}) -[r*]- (m) RETURN r
   auto edge = EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::BOTH);
   auto node_n = NODE("n");
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(1);
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx("id")] = LITERAL(1);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n, edge, NODE("m"))), RETURN("r")));
   // We expect to get a single column with the following rows:
   TypedValue r1_list(std::vector<TypedValue>{TypedValue(r1)});  // [r1]
   // [r1, r2]
   TypedValue r1_r2_list(std::vector<TypedValue>{TypedValue(r1), TypedValue(r2)});
   CheckPlansProduce(
-      3, query, this->storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}, {r1_r2_list}}, dba); });
+      3, query, storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}, {r1_r2_list}}, dba); });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchBfs) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchBfs) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
   // Graph (v1 {id:1}) -[:r1]-> (v2 {id: 2}) -[:r2]-> (v3 {id: 3})
@@ -343,7 +339,7 @@ TYPED_TEST(TestVariableStartPlanner, MatchBfs) {
   ASSERT_TRUE(dba.InsertEdge(&v2, &v3, dba.NameToEdgeType("r2")).has_value());
   dba.AdvanceCommand();
   // Test MATCH (n) -[r *bfs..10](r, n | n.id <> 3)]-> (m) RETURN r
-  auto *bfs = this->storage.template Create<memgraph::query::EdgeAtom>(
+  auto *bfs = storage.template Create<memgraph::query::EdgeAtom>(
       IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, Direction::OUT, std::vector<memgraph::query::QueryEdgeType>{});
   bfs->filter_lambda_.inner_edge = IDENT("r");
   bfs->filter_lambda_.inner_node = IDENT("n");
@@ -352,11 +348,11 @@ TYPED_TEST(TestVariableStartPlanner, MatchBfs) {
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), bfs, NODE("m"))), RETURN("r")));
   // We expect to get a single column with the following rows:
   TypedValue r1_list(std::vector<TypedValue>{TypedValue(r1)});  // [r1]
-  CheckPlansProduce(3, query, this->storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}}, dba); });
+  CheckPlansProduce(3, query, storage, &dba, [&](const auto &results) { AssertRows(results, {{r1_list}}, dba); });
 }
 
-TYPED_TEST(TestVariableStartPlanner, MatchKShortest) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, MatchKShortest) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
   // Graph
@@ -373,18 +369,16 @@ TYPED_TEST(TestVariableStartPlanner, MatchKShortest) {
   auto r3 = *dba.InsertEdge(&v1, &v3, dba.NameToEdgeType("r3"));
   dba.AdvanceCommand();
   // Test MATCH (n{id:1}), (m{id:3}) WITH n, m MATCH (n) -[r *kshortest..10]-> (m) RETURN r
-  auto *kshortest = this->storage.template Create<memgraph::query::EdgeAtom>(
+  auto *kshortest = storage.template Create<memgraph::query::EdgeAtom>(
       IDENT("r"), EdgeAtom::Type::KSHORTEST, Direction::OUT, std::vector<memgraph::query::QueryEdgeType>{});
   kshortest->upper_bound_ = LITERAL(10);
-  kshortest->filter_lambda_.inner_edge =
-      this->storage.template Create<memgraph::query::Identifier>("anon_inner_e", false);
-  kshortest->filter_lambda_.inner_node =
-      this->storage.template Create<memgraph::query::Identifier>("anon_inner_n", false);
+  kshortest->filter_lambda_.inner_edge = storage.template Create<memgraph::query::Identifier>("anon_inner_e", false);
+  kshortest->filter_lambda_.inner_node = storage.template Create<memgraph::query::Identifier>("anon_inner_n", false);
 
   auto node_n = NODE("n");
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(1);
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx("id")] = LITERAL(1);
   auto node_m = NODE("m");
-  std::get<0>(node_m->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(3);
+  std::get<0>(node_m->properties_)[storage.GetPropertyIx("id")] = LITERAL(3);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n), PATTERN(node_m)),
                                    WITH("n", "m"),
                                    MATCH(PATTERN(NODE("n"), kshortest, NODE("m"))),
@@ -392,7 +386,7 @@ TYPED_TEST(TestVariableStartPlanner, MatchKShortest) {
   // We expect to get a single column with the following rows:
   const auto result = std::vector<TypedValue>{TypedValue{std::vector<TypedValue>{TypedValue(r3)}},
                                               TypedValue{std::vector<TypedValue>{TypedValue(r1), TypedValue(r2)}}};
-  CheckPlansProduce(6, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(6, query, storage, &dba, [&](const auto &results) {
     ASSERT_EQ(results.size(), 2);
     ASSERT_EQ(results[0].size(), 1);
     ASSERT_EQ(results[0][0].ValueList().size(), 1);
@@ -409,8 +403,8 @@ TYPED_TEST(TestVariableStartPlanner, MatchKShortest) {
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, TestBasicSubquery) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, TestBasicSubquery) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto v1 = dba.InsertVertex();
@@ -421,7 +415,7 @@ TYPED_TEST(TestVariableStartPlanner, TestBasicSubquery) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY(subquery), RETURN("n", "m")));
 
-  CheckPlansProduce(1, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(1, query, storage, &dba, [&](const auto &results) {
     AssertRows(results,
                {{TypedValue(v1), TypedValue(v1)},
                 {TypedValue(v1), TypedValue(v2)},
@@ -431,8 +425,8 @@ TYPED_TEST(TestVariableStartPlanner, TestBasicSubquery) {
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, TestBasicSubqueryWithMatching) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, TestBasicSubqueryWithMatching) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto v1 = dba.InsertVertex();
@@ -448,13 +442,13 @@ TYPED_TEST(TestVariableStartPlanner, TestBasicSubqueryWithMatching) {
                                    CALL_SUBQUERY(subquery),
                                    RETURN("m1", "m2")));
 
-  CheckPlansProduce(9, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(9, query, storage, &dba, [&](const auto &results) {
     AssertRows(results, {{TypedValue(v1), TypedValue(v1)}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, TestSubqueryWithUnion) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, TestSubqueryWithUnion) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
 
@@ -477,13 +471,13 @@ TYPED_TEST(TestVariableStartPlanner, TestSubqueryWithUnion) {
                                    CALL_SUBQUERY(subquery),
                                    RETURN("m1", "n2")));
 
-  CheckPlansProduce(27, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(27, query, storage, &dba, [&](const auto &results) {
     AssertRows(results, {{TypedValue(v1), TypedValue(v2)}, {TypedValue(v1), TypedValue(v2)}}, dba);
   });
 }
 
-TYPED_TEST(TestVariableStartPlanner, TestSubqueryWithTripleUnion) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, TestSubqueryWithTripleUnion) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
 
@@ -508,7 +502,7 @@ TYPED_TEST(TestVariableStartPlanner, TestSubqueryWithTripleUnion) {
                                    CALL_SUBQUERY(subquery),
                                    RETURN("m1", "n2")));
 
-  CheckPlansProduce(81, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(81, query, storage, &dba, [&](const auto &results) {
     AssertRows(results,
                {{TypedValue(v1), TypedValue(v2)}, {TypedValue(v1), TypedValue(v2)}, {TypedValue(v1), TypedValue(v2)}},
                dba);
@@ -518,8 +512,8 @@ TYPED_TEST(TestVariableStartPlanner, TestSubqueryWithTripleUnion) {
 // MATCH (m1)-[r1]->(n1) CALL (m1) { WHEN true THEN MATCH (a)-[r2]->(b) WITH a MATCH (a)-[r3]->(c) RETURN c
 //                                   ELSE RETURN 0 AS c } RETURN m1, c
 // A branch of two parts: every variation must put each part back where it came from.
-TYPED_TEST(TestVariableStartPlanner, TestConditionalSubqueryBranchWithTwoMatchParts) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, TestConditionalSubqueryBranchWithTwoMatchParts) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto v1 = dba.InsertVertex();
@@ -539,7 +533,7 @@ TYPED_TEST(TestVariableStartPlanner, TestConditionalSubqueryBranchWithTwoMatchPa
                                    CALL_SUBQUERY_SCOPED(branches, {"m1"}),
                                    RETURN("m1", "c")));
 
-  CheckPlansProduce(27, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(27, query, storage, &dba, [&](const auto &results) {
     AssertRows(results, {{TypedValue(v1), TypedValue(v2)}}, dba);
   });
 }
@@ -548,8 +542,8 @@ TYPED_TEST(TestVariableStartPlanner, TestConditionalSubqueryBranchWithTwoMatchPa
 // Query: MATCH (n) WHERE n.id = 1 RETURN [(n)-[]->(m) | [(m)-[]->(x) | x.id]] AS result
 // Graph: (a {id:1})-[:R]->(b {id:2})-[:R]->(c {id:3})
 // Expected: [[3]] (one row with outer list containing inner list [3])
-TYPED_TEST(TestVariableStartPlanner, NestedPatternComprehensionChainedExpansion) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, NestedPatternComprehensionChainedExpansion) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
 
@@ -585,7 +579,7 @@ TYPED_TEST(TestVariableStartPlanner, NestedPatternComprehensionChainedExpansion)
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", id), LITERAL(1))),
                                    RETURN(NEXPR("result", outer_pc))));
 
-  CheckPlansProduce(1, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(1, query, storage, &dba, [&](const auto &results) {
     ASSERT_EQ(results.size(), 1) << "Should have exactly one result row";
     ASSERT_EQ(results[0].size(), 1) << "Should have exactly one column";
 
@@ -607,18 +601,18 @@ TYPED_TEST(TestVariableStartPlanner, NestedPatternComprehensionChainedExpansion)
 // This tests View::OLD vs View::NEW handling when VLE is combined with writes.
 // Query: CREATE (a)-[:R]->(b)-[:R]->(c) WITH a RETURN [(a)-[*1..2]->(x) | x.id] AS reachable
 // Expected: [[2, 3]] (sees both b and c through the VLE)
-TYPED_TEST(TestVariableStartPlanner, PatternComprehensionVLEAfterCreate) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(TestVariableStartPlanner, PatternComprehensionVLEAfterCreate) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto id = dba.NameToProperty("id");
 
   // Build: CREATE (a {id:1})-[:R]->(b {id:2})-[:R]->(c {id:3})
   auto *node_a = NODE("a");
-  std::get<0>(node_a->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(1);
+  std::get<0>(node_a->properties_)[storage.GetPropertyIx("id")] = LITERAL(1);
   auto *node_b = NODE("b");
-  std::get<0>(node_b->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(2);
+  std::get<0>(node_b->properties_)[storage.GetPropertyIx("id")] = LITERAL(2);
   auto *node_c = NODE("c");
-  std::get<0>(node_c->properties_)[this->storage.GetPropertyIx("id")] = LITERAL(3);
+  std::get<0>(node_c->properties_)[storage.GetPropertyIx("id")] = LITERAL(3);
 
   // Single pattern chain: (a)-[:R]->(b)-[:R]->(c)
   auto *create_clause = CREATE(PATTERN(node_a,
@@ -642,7 +636,7 @@ TYPED_TEST(TestVariableStartPlanner, PatternComprehensionVLEAfterCreate) {
   // Build: RETURN <pc> AS reachable
   auto *query = QUERY(SINGLE_QUERY(create_clause, with_clause, RETURN(NEXPR("reachable", pc))));
 
-  CheckPlansProduce(1, query, this->storage, &dba, [&](const auto &results) {
+  CheckPlansProduce(1, query, storage, &dba, [&](const auto &results) {
     ASSERT_EQ(results.size(), 1) << "Should have exactly one result row";
     ASSERT_EQ(results[0].size(), 1) << "Should have exactly one column";
 

@@ -42,20 +42,16 @@ using memgraph::storage::Point3d;
 using memgraph::storage::PropertyValue;
 using enum memgraph::storage::CoordinateReferenceSystem;
 
-template <typename StorageType>
 class AllTypesFixture : public testing::Test {
  protected:
   std::vector<TypedValue> values_;
   memgraph::storage::Config config_{memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config_)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config_)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
 
   void SetUp() override { values_ = memgraph::test::shapes::EveryTypedValueShape(&dba); }
 };
-
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(AllTypesFixture, StorageTypes);
 
 void EXPECT_PROP_FALSE(const TypedValue &a) {
   ASSERT_EQ(a.type(), TypedValue::Type::Bool);
@@ -396,53 +392,53 @@ TEST(TypedValue, ListToPropertyValueList) {
             property_value_mixed_types_list.type());
 }
 
-TYPED_TEST(AllTypesFixture, CreationValuesFromPropertyValues) {
+TEST_F(AllTypesFixture, CreationValuesFromPropertyValues) {
   auto pv_true = PropertyValue{true};
-  EXPECT_EQ(TypedValue(pv_true, this->storage_dba->GetNameIdMapper()).ValueBool(), true);
-  EXPECT_EQ(TypedValue(PropertyValue{true}, this->storage_dba->GetNameIdMapper()).ValueBool(), true);
+  EXPECT_EQ(TypedValue(pv_true, storage_dba->GetNameIdMapper()).ValueBool(), true);
+  EXPECT_EQ(TypedValue(PropertyValue{true}, storage_dba->GetNameIdMapper()).ValueBool(), true);
 
   auto pv_false = PropertyValue{false};
-  EXPECT_EQ(TypedValue(pv_false, this->storage_dba->GetNameIdMapper()).ValueBool(), false);
-  EXPECT_EQ(TypedValue(PropertyValue{false}, this->storage_dba->GetNameIdMapper()).ValueBool(), false);
+  EXPECT_EQ(TypedValue(pv_false, storage_dba->GetNameIdMapper()).ValueBool(), false);
+  EXPECT_EQ(TypedValue(PropertyValue{false}, storage_dba->GetNameIdMapper()).ValueBool(), false);
 
   auto pv_str1 = PropertyValue{std::string("bla")};
-  EXPECT_EQ(TypedValue(pv_str1, this->storage_dba->GetNameIdMapper()).ValueString(), "bla");
-  EXPECT_EQ(TypedValue(PropertyValue{std::string("bla")}, this->storage_dba->GetNameIdMapper()).ValueString(), "bla");
+  EXPECT_EQ(TypedValue(pv_str1, storage_dba->GetNameIdMapper()).ValueString(), "bla");
+  EXPECT_EQ(TypedValue(PropertyValue{std::string("bla")}, storage_dba->GetNameIdMapper()).ValueString(), "bla");
 
   auto pv_str2 = PropertyValue{"bla2"};
-  EXPECT_EQ(TypedValue(pv_str2, this->storage_dba->GetNameIdMapper()).ValueString(), "bla2");
-  EXPECT_EQ(TypedValue(PropertyValue{"bla2"}, this->storage_dba->GetNameIdMapper()).ValueString(), "bla2");
+  EXPECT_EQ(TypedValue(pv_str2, storage_dba->GetNameIdMapper()).ValueString(), "bla2");
+  EXPECT_EQ(TypedValue(PropertyValue{"bla2"}, storage_dba->GetNameIdMapper()).ValueString(), "bla2");
 
   auto pv_int = PropertyValue{55};
-  EXPECT_EQ(TypedValue(pv_int, this->storage_dba->GetNameIdMapper()).ValueInt(), 55);
-  EXPECT_EQ(TypedValue(PropertyValue{55}, this->storage_dba->GetNameIdMapper()).ValueInt(), 55);
+  EXPECT_EQ(TypedValue(pv_int, storage_dba->GetNameIdMapper()).ValueInt(), 55);
+  EXPECT_EQ(TypedValue(PropertyValue{55}, storage_dba->GetNameIdMapper()).ValueInt(), 55);
 
   auto pv_double = PropertyValue{66.6};
-  EXPECT_FLOAT_EQ(TypedValue(pv_double, this->storage_dba->GetNameIdMapper()).ValueDouble(), 66.6);
-  EXPECT_FLOAT_EQ(TypedValue(PropertyValue{66.6}, this->storage_dba->GetNameIdMapper()).ValueDouble(), 66.6);
+  EXPECT_FLOAT_EQ(TypedValue(pv_double, storage_dba->GetNameIdMapper()).ValueDouble(), 66.6);
+  EXPECT_FLOAT_EQ(TypedValue(PropertyValue{66.6}, storage_dba->GetNameIdMapper()).ValueDouble(), 66.6);
 
   auto enum_val = Enum{EnumTypeId{2}, EnumValueId{42}};
   auto pv_enum = PropertyValue{enum_val};
-  EXPECT_EQ(TypedValue(pv_enum, this->storage_dba->GetNameIdMapper()).ValueEnum(), enum_val);
-  EXPECT_EQ(TypedValue(PropertyValue{enum_val}, this->storage_dba->GetNameIdMapper()).ValueEnum(), enum_val);
+  EXPECT_EQ(TypedValue(pv_enum, storage_dba->GetNameIdMapper()).ValueEnum(), enum_val);
+  EXPECT_EQ(TypedValue(PropertyValue{enum_val}, storage_dba->GetNameIdMapper()).ValueEnum(), enum_val);
 
   auto point2d_val = Point2d{Cartesian_2d, 1.0, 2.0};
   auto pv_point2d = PropertyValue{point2d_val};
-  EXPECT_EQ(TypedValue(pv_point2d, this->storage_dba->GetNameIdMapper()).ValuePoint2d(), point2d_val);
-  EXPECT_EQ(TypedValue(PropertyValue{pv_point2d}, this->storage_dba->GetNameIdMapper()).ValuePoint2d(), point2d_val);
+  EXPECT_EQ(TypedValue(pv_point2d, storage_dba->GetNameIdMapper()).ValuePoint2d(), point2d_val);
+  EXPECT_EQ(TypedValue(PropertyValue{pv_point2d}, storage_dba->GetNameIdMapper()).ValuePoint2d(), point2d_val);
 
   auto point3d_val = Point3d{Cartesian_3d, 1.0, 2.0, 3.0};
   auto pv_point3d = PropertyValue{point3d_val};
-  EXPECT_EQ(TypedValue(pv_point3d, this->storage_dba->GetNameIdMapper()).ValuePoint3d(), point3d_val);
-  EXPECT_EQ(TypedValue(PropertyValue{pv_point3d}, this->storage_dba->GetNameIdMapper()).ValuePoint3d(), point3d_val);
+  EXPECT_EQ(TypedValue(pv_point3d, storage_dba->GetNameIdMapper()).ValuePoint3d(), point3d_val);
+  EXPECT_EQ(TypedValue(PropertyValue{pv_point3d}, storage_dba->GetNameIdMapper()).ValuePoint3d(), point3d_val);
 }
 
-TYPED_TEST(AllTypesFixture, Less) {
+TEST_F(AllTypesFixture, Less) {
   // Comparability answers for every pair it is handed, and none of them raises.
   // Where it has no order to give it says so with Null, which is every pair of
   // unlike types that are not both numbers.
-  for (TypedValue &a : this->values_) {
-    for (TypedValue &b : this->values_) {
+  for (TypedValue &a : values_) {
+    for (TypedValue &b : values_) {
       EXPECT_NO_THROW((void)(a < b));
       if (a.type() != b.type() && !(a.IsNumeric() && b.IsNumeric())) {
         EXPECT_PROP_ISNULL(a < b);
@@ -451,7 +447,7 @@ TYPED_TEST(AllTypesFixture, Less) {
   }
 
   // legal_type < Null = Null
-  for (TypedValue &value : this->values_) {
+  for (TypedValue &value : values_) {
     if (!(value.IsNumeric() || value.type() == TypedValue::Type::String)) continue;
     EXPECT_PROP_ISNULL(value < TypedValue());
     EXPECT_PROP_ISNULL(TypedValue() < value);
@@ -516,8 +512,7 @@ TEST(TypedValue, UnaryPlus) {
   EXPECT_THROW(+TypedValue(TypedValue{Point3d{Cartesian_3d, 1.0, 2.0, 3.0}}), TypedValueException);
 }
 
-template <typename StorageType>
-class TypedValueArithmeticTest : public AllTypesFixture<StorageType> {
+class TypedValueArithmeticTest : public AllTypesFixture {
  protected:
   /**
    * Performs a series of tests on properties of all types. The tests
@@ -566,8 +561,8 @@ class TypedValueArithmeticTest : public AllTypesFixture<StorageType> {
       }
     };
 
-    for (const TypedValue &a : this->values_) {
-      for (const TypedValue &b : this->values_) {
+    for (const TypedValue &a : values_) {
+      for (const TypedValue &b : values_) {
         if (always_valid(a) || always_valid(b)) continue;
         if (valid(a) && valid(b)) continue;
         if (is_temporal(a) || is_temporal(b)) continue;
@@ -578,17 +573,15 @@ class TypedValueArithmeticTest : public AllTypesFixture<StorageType> {
     }
 
     // null resulting ops
-    for (const TypedValue &value : this->values_) {
+    for (const TypedValue &value : values_) {
       EXPECT_PROP_ISNULL(op(value, TypedValue()));
       EXPECT_PROP_ISNULL(op(TypedValue(), value));
     }
   }
 };
 
-TYPED_TEST_SUITE(TypedValueArithmeticTest, StorageTypes);
-
-TYPED_TEST(TypedValueArithmeticTest, Sum) {
-  this->ExpectArithmeticThrowsAndNull(true, [](const TypedValue &a, const TypedValue &b) { return a + b; }, true);
+TEST_F(TypedValueArithmeticTest, Sum) {
+  ExpectArithmeticThrowsAndNull(true, [](const TypedValue &a, const TypedValue &b) { return a + b; }, true);
 
   // sum of props of the same type
   EXPECT_EQ((TypedValue(2) + TypedValue(3)).ValueInt(), 5);
@@ -677,8 +670,8 @@ TYPED_TEST(TypedValueArithmeticTest, Sum) {
                TypedValueException);
 }
 
-TYPED_TEST(TypedValueArithmeticTest, Difference) {
-  this->ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a - b; });
+TEST_F(TypedValueArithmeticTest, Difference) {
+  ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a - b; });
 
   // difference of props of the same type
   EXPECT_EQ((TypedValue(2) - TypedValue(3)).ValueInt(), -1);
@@ -729,10 +722,10 @@ TYPED_TEST(TypedValueArithmeticTest, Difference) {
                TypedValueException);
 }
 
-TYPED_TEST(TypedValueArithmeticTest, Negate) { EXPECT_NO_THROW(-TypedValue(memgraph::utils::Duration(1))); }
+TEST_F(TypedValueArithmeticTest, Negate) { EXPECT_NO_THROW(-TypedValue(memgraph::utils::Duration(1))); }
 
-TYPED_TEST(TypedValueArithmeticTest, Divison) {
-  this->ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a / b; });
+TEST_F(TypedValueArithmeticTest, Divison) {
+  ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a / b; });
   EXPECT_THROW(TypedValue(1) / TypedValue(0), TypedValueException);
 
   EXPECT_PROP_EQ(TypedValue(10) / TypedValue(2), TypedValue(5));
@@ -745,8 +738,8 @@ TYPED_TEST(TypedValueArithmeticTest, Divison) {
   EXPECT_FLOAT_EQ((TypedValue(10.0) / TypedValue(4)).ValueDouble(), 2.5);
 }
 
-TYPED_TEST(TypedValueArithmeticTest, Multiplication) {
-  this->ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a * b; });
+TEST_F(TypedValueArithmeticTest, Multiplication) {
+  ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a * b; });
 
   EXPECT_PROP_EQ(TypedValue(10) * TypedValue(2), TypedValue(20));
   EXPECT_FLOAT_EQ((TypedValue(12.5) * TypedValue(6.6)).ValueDouble(), 12.5 * 6.6);
@@ -754,8 +747,8 @@ TYPED_TEST(TypedValueArithmeticTest, Multiplication) {
   EXPECT_FLOAT_EQ((TypedValue(10.2) * TypedValue(4)).ValueDouble(), 10.2 * 4);
 }
 
-TYPED_TEST(TypedValueArithmeticTest, Modulo) {
-  this->ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a % b; });
+TEST_F(TypedValueArithmeticTest, Modulo) {
+  ExpectArithmeticThrowsAndNull(false, [](const TypedValue &a, const TypedValue &b) { return a % b; });
   EXPECT_THROW(TypedValue(1) % TypedValue(0), TypedValueException);
 
   EXPECT_PROP_EQ(TypedValue(10) % TypedValue(2), TypedValue(0));
@@ -768,8 +761,7 @@ TYPED_TEST(TypedValueArithmeticTest, Modulo) {
   EXPECT_FLOAT_EQ((TypedValue(10.0) % TypedValue(4)).ValueDouble(), 2.0);
 }
 
-template <typename StorageType>
-class TypedValueLogicTest : public AllTypesFixture<StorageType> {
+class TypedValueLogicTest : public AllTypesFixture {
  protected:
   /**
    * Logical operations (logical and, or) are only legal on bools
@@ -780,8 +772,8 @@ class TypedValueLogicTest : public AllTypesFixture<StorageType> {
    * @param op The logical operation to test.
    */
   void TestLogicalThrows(std::function<TypedValue(const TypedValue &, const TypedValue &)> op) {
-    for (const auto &p1 : this->values_) {
-      for (const auto &p2 : this->values_) {
+    for (const auto &p1 : values_) {
+      for (const auto &p2 : values_) {
         // skip situations when both p1 and p2 are either bool or null
         auto p1_ok = p1.type() == TypedValue::Type::Bool || p1.IsNull();
         auto p2_ok = p2.type() == TypedValue::Type::Bool || p2.IsNull();
@@ -851,10 +843,8 @@ TEST(TypedValue, ToJsonProducesExpectedJson) {
   EXPECT_EQ(j["b"].get<std::string>(), "x");
 };
 
-TYPED_TEST_SUITE(TypedValueLogicTest, StorageTypes);
-
-TYPED_TEST(TypedValueLogicTest, LogicalAnd) {
-  this->TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 && p2; });
+TEST_F(TypedValueLogicTest, LogicalAnd) {
+  TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 && p2; });
 
   EXPECT_PROP_ISNULL(TypedValue() && TypedValue(true));
   EXPECT_PROP_EQ(TypedValue() && TypedValue(false), TypedValue(false));
@@ -862,8 +852,8 @@ TYPED_TEST(TypedValueLogicTest, LogicalAnd) {
   EXPECT_PROP_EQ(TypedValue(false) && TypedValue(true), TypedValue(false));
 }
 
-TYPED_TEST(TypedValueLogicTest, LogicalOr) {
-  this->TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 || p2; });
+TEST_F(TypedValueLogicTest, LogicalOr) {
+  TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 || p2; });
 
   EXPECT_PROP_ISNULL(TypedValue() || TypedValue(false));
   EXPECT_PROP_EQ(TypedValue() || TypedValue(true), TypedValue(true));
@@ -871,8 +861,8 @@ TYPED_TEST(TypedValueLogicTest, LogicalOr) {
   EXPECT_PROP_EQ(TypedValue(false) || TypedValue(true), TypedValue(true));
 }
 
-TYPED_TEST(TypedValueLogicTest, LogicalXor) {
-  this->TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 ^ p2; });
+TEST_F(TypedValueLogicTest, LogicalXor) {
+  TestLogicalThrows([](const TypedValue &p1, const TypedValue &p2) { return p1 ^ p2; });
 
   EXPECT_PROP_ISNULL(TypedValue() && TypedValue(true));
   EXPECT_PROP_EQ(TypedValue(true) ^ TypedValue(true), TypedValue(false));
@@ -882,8 +872,8 @@ TYPED_TEST(TypedValueLogicTest, LogicalXor) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(AllTypesFixture, CopyConstruction) {
-  for (auto const &value : this->values_) {
+TEST_F(AllTypesFixture, CopyConstruction) {
+  for (auto const &value : values_) {
     auto cpy = value;
     if (value.IsGraph()) continue;  // A graph is not compared.
 
@@ -906,10 +896,10 @@ TYPED_TEST(AllTypesFixture, CopyConstruction) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(AllTypesFixture, ConstructionWithMemoryResource) {
+TEST_F(AllTypesFixture, ConstructionWithMemoryResource) {
   memgraph::utils::MonotonicBufferResource monotonic_memory(1024);
   std::vector<TypedValue> values_with_custom_memory;
-  for (const auto &value : this->values_) {
+  for (const auto &value : values_) {
     EXPECT_EQ(value.get_allocator().resource(), memgraph::utils::NewDeleteResource());
     TypedValue copy_constructed_value(value, &monotonic_memory);
     EXPECT_EQ(copy_constructed_value.get_allocator().resource(), &monotonic_memory);
@@ -920,10 +910,10 @@ TYPED_TEST(AllTypesFixture, ConstructionWithMemoryResource) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(AllTypesFixture, AssignmentWithMemoryResource) {
+TEST_F(AllTypesFixture, AssignmentWithMemoryResource) {
   std::vector<TypedValue> values_with_default_memory;
   memgraph::utils::MonotonicBufferResource monotonic_memory(1024);
-  for (TypedValue const &value : this->values_) {
+  for (TypedValue const &value : values_) {
     ASSERT_EQ(value.get_allocator().resource(), memgraph::utils::NewDeleteResource());
     TypedValue copy_assigned_value(&monotonic_memory);
     copy_assigned_value = value;
@@ -936,10 +926,10 @@ TYPED_TEST(AllTypesFixture, AssignmentWithMemoryResource) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(AllTypesFixture, PropagationOfMemoryOnConstruction) {
+TEST_F(AllTypesFixture, PropagationOfMemoryOnConstruction) {
   memgraph::utils::MonotonicBufferResource monotonic_memory(1024);
   std::vector<TypedValue, memgraph::utils::Allocator<TypedValue>> values_with_custom_memory(&monotonic_memory);
-  for (const auto &value : this->values_) {
+  for (const auto &value : values_) {
     EXPECT_EQ(value.get_allocator().resource(), memgraph::utils::NewDeleteResource());
     values_with_custom_memory.emplace_back(value);
     const auto &copy_constructed_value = values_with_custom_memory.back();
@@ -1043,8 +1033,8 @@ class BlockCountingResource final : public memgraph::utils::MemoryResource {
 // the same resource it will later hand that replacement back to. Freeing a block the resource
 // never issued makes the resource's accounting drift down by one block per assignment, and the
 // resource behind a running query is the one its memory limit is read from.
-TYPED_TEST(AllTypesFixture, PathMoveAssignmentUsesTheValueAllocator) {
-  auto vertex = this->dba.InsertVertex();
+TEST_F(AllTypesFixture, PathMoveAssignmentUsesTheValueAllocator) {
+  auto vertex = dba.InsertVertex();
   BlockCountingResource memory;
 
   TypedValue holder{memgraph::query::Path(vertex), &memory};
@@ -1062,7 +1052,7 @@ TYPED_TEST(AllTypesFixture, PathMoveAssignmentUsesTheValueAllocator) {
 // Every operator that returns a TypedValue hands on the allocator its left operand carried, so a
 // value produced inside a query keeps allocating from the query's resource. Addition already does
 // this for the temporal types; subtraction is the same shape and owes the same.
-TYPED_TEST(AllTypesFixture, TemporalArithmeticKeepsTheOperandAllocator) {
+TEST_F(AllTypesFixture, TemporalArithmeticKeepsTheOperandAllocator) {
   BlockCountingResource memory;
   TypedValue const date{memgraph::utils::Date(memgraph::utils::DateParameters{2026, 10, 15}), &memory};
   TypedValue const day{memgraph::utils::Duration(memgraph::utils::DurationParameters{1}), &memory};

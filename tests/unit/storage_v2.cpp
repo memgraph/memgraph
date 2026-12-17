@@ -32,13 +32,12 @@
 using testing::Types;
 using testing::UnorderedElementsAre;
 
-template <typename StorageType>
 class StorageV2Test : public testing::Test {
  public:
   StorageV2Test() {
     config_ = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     config_.track_label_counts = true;
-    store = std::make_unique<StorageType>(config_);
+    store = std::make_unique<memgraph::storage::InMemoryStorage>(config_);
   }
 
   void TearDown() override { store.reset(nullptr); }
@@ -47,14 +46,11 @@ class StorageV2Test : public testing::Test {
   std::unique_ptr<memgraph::storage::Storage> store;
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(StorageV2Test, StorageTypes);
-
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, Commit) {
+TEST_F(StorageV2Test, Commit) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -64,7 +60,7 @@ TYPED_TEST(StorageV2Test, Commit) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 1U);
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
@@ -72,7 +68,7 @@ TYPED_TEST(StorageV2Test, Commit) {
     acc->Abort();
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(vertex);
 
@@ -88,7 +84,7 @@ TYPED_TEST(StorageV2Test, Commit) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
@@ -98,10 +94,10 @@ TYPED_TEST(StorageV2Test, Commit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, Abort) {
+TEST_F(StorageV2Test, Abort) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -111,7 +107,7 @@ TYPED_TEST(StorageV2Test, Abort) {
     acc->Abort();
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
@@ -121,11 +117,11 @@ TYPED_TEST(StorageV2Test, Abort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, AdvanceCommandCommit) {
+TEST_F(StorageV2Test, AdvanceCommandCommit) {
   memgraph::storage::Gid gid1 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   memgraph::storage::Gid gid2 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
 
     auto vertex1 = acc->CreateVertex();
     gid1 = vertex1.Gid();
@@ -149,7 +145,7 @@ TYPED_TEST(StorageV2Test, AdvanceCommandCommit) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_TRUE(acc->FindVertex(gid1, memgraph::storage::View::OLD).has_value());
     ASSERT_TRUE(acc->FindVertex(gid1, memgraph::storage::View::NEW).has_value());
     ASSERT_TRUE(acc->FindVertex(gid2, memgraph::storage::View::OLD).has_value());
@@ -161,11 +157,11 @@ TYPED_TEST(StorageV2Test, AdvanceCommandCommit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, AdvanceCommandAbort) {
+TEST_F(StorageV2Test, AdvanceCommandAbort) {
   memgraph::storage::Gid gid1 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   memgraph::storage::Gid gid2 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
 
     auto vertex1 = acc->CreateVertex();
     gid1 = vertex1.Gid();
@@ -189,7 +185,7 @@ TYPED_TEST(StorageV2Test, AdvanceCommandAbort) {
     acc->Abort();
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_FALSE(acc->FindVertex(gid1, memgraph::storage::View::OLD).has_value());
     ASSERT_FALSE(acc->FindVertex(gid1, memgraph::storage::View::NEW).has_value());
     ASSERT_FALSE(acc->FindVertex(gid2, memgraph::storage::View::OLD).has_value());
@@ -201,9 +197,9 @@ TYPED_TEST(StorageV2Test, AdvanceCommandAbort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, SnapshotIsolation) {
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);
+TEST_F(StorageV2Test, SnapshotIsolation) {
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
 
   auto vertex = acc1->CreateVertex();
   auto gid = vertex.Gid();
@@ -224,7 +220,7 @@ TYPED_TEST(StorageV2Test, SnapshotIsolation) {
 
   acc2->Abort();
 
-  auto acc3 = this->store->Access(memgraph::storage::WRITE);
+  auto acc3 = store->Access(memgraph::storage::WRITE);
   ASSERT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::OLD).has_value());
   EXPECT_EQ(CountVertices(*acc3, memgraph::storage::View::OLD), 1U);
   ASSERT_TRUE(acc3->FindVertex(gid, memgraph::storage::View::NEW).has_value());
@@ -233,10 +229,10 @@ TYPED_TEST(StorageV2Test, SnapshotIsolation) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, AccessorMove) {
+TEST_F(StorageV2Test, AccessorMove) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
 
@@ -255,7 +251,7 @@ TYPED_TEST(StorageV2Test, AccessorMove) {
     ASSERT_TRUE(moved->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 1U);
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW).has_value());
@@ -265,10 +261,10 @@ TYPED_TEST(StorageV2Test, AccessorMove) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteCommit) {
+TEST_F(StorageV2Test, VertexDeleteCommit) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);  // read transaction
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);  // write transaction
+  auto acc1 = store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc2 = store->Access(memgraph::storage::WRITE);  // write transaction
 
   // Create the vertex in transaction 2
   {
@@ -281,8 +277,8 @@ TYPED_TEST(StorageV2Test, VertexDeleteCommit) {
     ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc3 = this->store->Access(memgraph::storage::WRITE);  // read transaction
-  auto acc4 = this->store->Access(memgraph::storage::WRITE);  // write transaction
+  auto acc3 = store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc4 = store->Access(memgraph::storage::WRITE);  // write transaction
 
   // Check whether the vertex exists in transaction 1
   ASSERT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -315,7 +311,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteCommit) {
     ASSERT_TRUE(acc4->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc5 = this->store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc5 = store->Access(memgraph::storage::WRITE);  // read transaction
 
   // Check whether the vertex exists in transaction 1
   ASSERT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -337,11 +333,11 @@ TYPED_TEST(StorageV2Test, VertexDeleteCommit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteAbort) {
+TEST_F(StorageV2Test, VertexDeleteAbort) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);  // read transaction
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);  // write transaction
+  auto acc1 = store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc2 = store->Access(memgraph::storage::WRITE);  // write transaction
 
   // Create the vertex in transaction 2
   {
@@ -354,8 +350,8 @@ TYPED_TEST(StorageV2Test, VertexDeleteAbort) {
     ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc3 = this->store->Access(memgraph::storage::WRITE);  // read transaction
-  auto acc4 = this->store->Access(memgraph::storage::WRITE);  // write transaction (aborted)
+  auto acc3 = store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc4 = store->Access(memgraph::storage::WRITE);  // write transaction (aborted)
 
   // Check whether the vertex exists in transaction 1
   ASSERT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -388,8 +384,8 @@ TYPED_TEST(StorageV2Test, VertexDeleteAbort) {
     acc4->Abort();
   }
 
-  auto acc5 = this->store->Access(memgraph::storage::WRITE);  // read transaction
-  auto acc6 = this->store->Access(memgraph::storage::WRITE);  // write transaction
+  auto acc5 = store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc6 = store->Access(memgraph::storage::WRITE);  // write transaction
 
   // Check whether the vertex exists in transaction 1
   ASSERT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -428,7 +424,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteAbort) {
     ASSERT_TRUE(acc6->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc7 = this->store->Access(memgraph::storage::WRITE);  // read transaction
+  auto acc7 = store->Access(memgraph::storage::WRITE);  // read transaction
 
   // Check whether the vertex exists in transaction 1
   ASSERT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -462,19 +458,19 @@ TYPED_TEST(StorageV2Test, VertexDeleteAbort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteSerializationError) {
+TEST_F(StorageV2Test, VertexDeleteSerializationError) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create vertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
 
   // Delete vertex in accessor 1
   {
@@ -511,43 +507,25 @@ TYPED_TEST(StorageV2Test, VertexDeleteSerializationError) {
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
     auto res = acc2->DeleteVertex(&*vertex);
-    if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-      // Serialization error for disk will be on commit
-      ASSERT_FALSE(res.has_value());
-      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-    }
+    ASSERT_FALSE(res.has_value());
+    ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
 
     EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
-    if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-      // Beucase of pessimistic Serialization error happened on DeleteVertex() function
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    } else {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 0U);
-    }
+    // DeleteVertex() failed, so NEW still sees the vertex.
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
 
     acc2->AdvanceCommand();
-    if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
-    } else {
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 0U);
-      EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 0U);
-    }
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::OLD), 1U);
+    EXPECT_EQ(CountVertices(*acc2, memgraph::storage::View::NEW), 1U);
   }
 
   // Finalize both accessors
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check whether the vertex exists
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_FALSE(vertex);
     EXPECT_EQ(CountVertices(*acc, memgraph::storage::View::OLD), 0U);
@@ -557,14 +535,14 @@ TYPED_TEST(StorageV2Test, VertexDeleteSerializationError) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteSpecialCases) {
+TEST_F(StorageV2Test, VertexDeleteSpecialCases) {
   memgraph::storage::Gid gid1 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   memgraph::storage::Gid gid2 = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create vertex and delete it in the same transaction, but abort the
   // transaction
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid1 = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid1, memgraph::storage::View::OLD).has_value());
@@ -584,7 +562,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteSpecialCases) {
 
   // Create vertex and delete it in the same transaction
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid2 = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid2, memgraph::storage::View::OLD).has_value());
@@ -604,7 +582,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteSpecialCases) {
 
   // Check whether the vertices exist
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     ASSERT_FALSE(acc->FindVertex(gid1, memgraph::storage::View::OLD).has_value());
     ASSERT_FALSE(acc->FindVertex(gid1, memgraph::storage::View::NEW).has_value());
     ASSERT_FALSE(acc->FindVertex(gid2, memgraph::storage::View::OLD).has_value());
@@ -616,12 +594,12 @@ TYPED_TEST(StorageV2Test, VertexDeleteSpecialCases) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteLabel) {
+TEST_F(StorageV2Test, VertexDeleteLabel) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create the vertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -631,7 +609,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteLabel) {
 
   // Add label, delete the vertex and check the label API (same command)
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(vertex);
 
@@ -684,7 +662,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteLabel) {
 
   // Add label, delete the vertex and check the label API (different command)
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(vertex);
 
@@ -767,12 +745,12 @@ TYPED_TEST(StorageV2Test, VertexDeleteLabel) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexDeleteProperty) {
+TEST_F(StorageV2Test, VertexDeleteProperty) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create the vertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD).has_value());
@@ -782,7 +760,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteProperty) {
 
   // Set property, delete the vertex and check the property API (same command)
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(vertex);
 
@@ -830,7 +808,7 @@ TYPED_TEST(StorageV2Test, VertexDeleteProperty) {
   // Set property, delete the vertex and check the property API (different
   // command)
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(vertex);
 
@@ -909,11 +887,11 @@ TYPED_TEST(StorageV2Test, VertexDeleteProperty) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexLabelCommit) {
+TEST_F(StorageV2Test, VertexLabelCommit) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
 
@@ -945,7 +923,7 @@ TYPED_TEST(StorageV2Test, VertexLabelCommit) {
     spdlog::debug("Commit done");
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -974,7 +952,7 @@ TYPED_TEST(StorageV2Test, VertexLabelCommit) {
     spdlog::debug("Abort done");
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1006,7 +984,7 @@ TYPED_TEST(StorageV2Test, VertexLabelCommit) {
     spdlog::debug("Commit done");
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1029,7 +1007,7 @@ TYPED_TEST(StorageV2Test, VertexLabelCommit) {
 
 // Whether a vertex carries any label is what the `%` label wildcard asks. It answers for the label set of the
 // view it is given, so an uncommitted change is visible under NEW and not under OLD.
-TYPED_TEST(StorageV2Test, VertexHasAnyLabel) {
+TEST_F(StorageV2Test, VertexHasAnyLabel) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Whatever the answer, it is the one the label set gives: the two must not drift apart.
@@ -1041,7 +1019,7 @@ TYPED_TEST(StorageV2Test, VertexHasAnyLabel) {
   };
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
 
@@ -1056,7 +1034,7 @@ TYPED_TEST(StorageV2Test, VertexHasAnyLabel) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1075,7 +1053,7 @@ TYPED_TEST(StorageV2Test, VertexHasAnyLabel) {
   }
   {
     // The abort put the label back, so the committed answer is the one that stands.
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1087,12 +1065,12 @@ TYPED_TEST(StorageV2Test, VertexHasAnyLabel) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexLabelAbort) {
+TEST_F(StorageV2Test, VertexLabelAbort) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create the vertex.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
@@ -1100,7 +1078,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Add label 5, but abort the transaction.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1133,7 +1111,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Check that label 5 doesn't exist.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1154,7 +1132,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Add label 5.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1187,7 +1165,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Check that label 5 exists.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1217,7 +1195,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Remove label 5, but abort the transaction.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1250,7 +1228,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Check that label 5 exists.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1280,7 +1258,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Remove label 5.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1313,7 +1291,7 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 
   // Check that label 5 doesn't exist.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1334,17 +1312,17 @@ TYPED_TEST(StorageV2Test, VertexLabelAbort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexLabelSerializationError) {
+TEST_F(StorageV2Test, VertexLabelSerializationError) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
 
   // Add label 1 in accessor 1.
   {
@@ -1402,32 +1380,18 @@ TYPED_TEST(StorageV2Test, VertexLabelSerializationError) {
 
     {
       auto res = vertex->AddLabel(label2);
-      if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-        // InMemoryStorage works with pessimistic transactions.
-        ASSERT_FALSE(res.has_value());
-        ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-      } else {
-        // Disk storage works with optimistic transactions.
-        ASSERT_TRUE(res.has_value());
-        ASSERT_TRUE(res.value());
-      }
+      ASSERT_FALSE(res.has_value());
+      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
   }
 
   // Finalize both accessors.
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    // Disk storage works with optimistic transactions. So on write conflict, transaction fails on commit.
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check which labels exist.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1455,10 +1419,10 @@ TYPED_TEST(StorageV2Test, VertexLabelSerializationError) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexPropertyCommit) {
+TEST_F(StorageV2Test, VertexPropertyCommit) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
 
@@ -1496,7 +1460,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyCommit) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1524,7 +1488,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyCommit) {
     acc->Abort();
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1555,7 +1519,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyCommit) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1576,12 +1540,12 @@ TYPED_TEST(StorageV2Test, VertexPropertyCommit) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
+TEST_F(StorageV2Test, VertexPropertyAbort) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
 
   // Create the vertex.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
@@ -1589,7 +1553,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Set property 5 to "nandare", but abort the transaction.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1629,7 +1593,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Check that property 5 is null.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1650,7 +1614,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Set property 5 to "nandare".
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1690,7 +1654,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Check that property 5 is "nandare".
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1720,7 +1684,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Set property 5 to null, but abort the transaction.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1761,7 +1725,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Check that property 5 is "nandare".
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1791,7 +1755,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Set property 5 to null.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1832,7 +1796,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 
   // Check that property 5 is null.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1853,17 +1817,17 @@ TYPED_TEST(StorageV2Test, VertexPropertyAbort) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexPropertySerializationError) {
+TEST_F(StorageV2Test, VertexPropertySerializationError) {
   memgraph::storage::Gid gid = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
 
   // Set property 1 to 123 in accessor 1.
   {
@@ -1915,32 +1879,18 @@ TYPED_TEST(StorageV2Test, VertexPropertySerializationError) {
 
     {
       auto res = vertex->SetProperty(property2, memgraph::storage::PropertyValue("nandare"));
-      if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-        // InMemoryStorage works with pessimistic transactions.
-        ASSERT_FALSE(res.has_value());
-        ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
-      } else {
-        // Disk storage works with optimistic transactions.
-        ASSERT_TRUE(res.has_value());
-        ASSERT_TRUE(res->IsNull());
-      }
+      ASSERT_FALSE(res.has_value());
+      ASSERT_EQ(res.error(), memgraph::storage::Error::SERIALIZATION_ERROR);
     }
   }
 
   // Finalize both accessors.
   ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  if (std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    acc2->Abort();
-  } else {
-    // Disk storage works with optimistic transactions. So on write conflict, transaction fails on commit.
-    auto res = acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs());
-    ASSERT_FALSE(res.has_value());
-    ASSERT_EQ(std::get<memgraph::storage::SerializationError>(res.error()), memgraph::storage::SerializationError());
-  }
+  acc2->Abort();
 
   // Check which properties exist.
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -1968,8 +1918,8 @@ TYPED_TEST(StorageV2Test, VertexPropertySerializationError) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, VertexLabelPropertyMixed) {
-  auto acc = this->store->Access(memgraph::storage::WRITE);
+TEST_F(StorageV2Test, VertexLabelPropertyMixed) {
+  auto acc = store->Access(memgraph::storage::WRITE);
   auto vertex = acc->CreateVertex();
 
   auto label = acc->NameToLabel("label5");
@@ -2206,12 +2156,12 @@ TYPED_TEST(StorageV2Test, VertexLabelPropertyMixed) {
   ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
-TYPED_TEST(StorageV2Test, VertexPropertyClear) {
+TEST_F(StorageV2Test, VertexPropertyClear) {
   memgraph::storage::Gid gid;
-  auto property1 = this->store->NameToProperty("property1");
-  auto property2 = this->store->NameToProperty("property2");
+  auto property1 = store->NameToProperty("property1");
+  auto property2 = store->NameToProperty("property2");
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
 
@@ -2222,7 +2172,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -2254,7 +2204,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyClear) {
     acc->Abort();
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -2265,7 +2215,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -2298,7 +2248,7 @@ TYPED_TEST(StorageV2Test, VertexPropertyClear) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
@@ -2310,11 +2260,11 @@ TYPED_TEST(StorageV2Test, VertexPropertyClear) {
   }
 }
 
-TYPED_TEST(StorageV2Test, VertexNonexistentLabelPropertyEdgeAPI) {
-  auto label = this->store->NameToLabel("label");
-  auto property = this->store->NameToProperty("property");
+TEST_F(StorageV2Test, VertexNonexistentLabelPropertyEdgeAPI) {
+  auto label = store->NameToLabel("label");
+  auto property = store->NameToProperty("property");
 
-  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto acc = store->Access(memgraph::storage::WRITE);
   auto vertex = acc->CreateVertex();
 
   // Check state before (OLD view).
@@ -2367,9 +2317,9 @@ TYPED_TEST(StorageV2Test, VertexNonexistentLabelPropertyEdgeAPI) {
   ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
-TYPED_TEST(StorageV2Test, VertexVisibilitySingleTransaction) {
-  auto acc1 = this->store->Access(memgraph::storage::WRITE);
-  auto acc2 = this->store->Access(memgraph::storage::WRITE);
+TEST_F(StorageV2Test, VertexVisibilitySingleTransaction) {
+  auto acc1 = store->Access(memgraph::storage::WRITE);
+  auto acc2 = store->Access(memgraph::storage::WRITE);
 
   auto vertex = acc1->CreateVertex();
   auto gid = vertex.Gid();
@@ -2388,7 +2338,7 @@ TYPED_TEST(StorageV2Test, VertexVisibilitySingleTransaction) {
 
   ASSERT_TRUE(vertex.SetProperty(acc1->NameToProperty("meaning"), memgraph::storage::PropertyValue(42)).has_value());
 
-  auto acc3 = this->store->Access(memgraph::storage::WRITE);
+  auto acc3 = store->Access(memgraph::storage::WRITE);
 
   EXPECT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::OLD));
   EXPECT_TRUE(acc1->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2421,12 +2371,12 @@ TYPED_TEST(StorageV2Test, VertexVisibilitySingleTransaction) {
   acc3->Abort();
 }
 
-TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
+TEST_F(StorageV2Test, VertexVisibilityMultipleTransactions) {
   memgraph::storage::Gid gid;
 
   {
-    auto acc1 = this->store->Access(memgraph::storage::WRITE);
-    auto acc2 = this->store->Access(memgraph::storage::WRITE);
+    auto acc1 = store->Access(memgraph::storage::WRITE);
+    auto acc2 = store->Access(memgraph::storage::WRITE);
 
     auto vertex = acc1->CreateVertex();
     gid = vertex.Gid();
@@ -2455,8 +2405,8 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
   }
 
   {
-    auto acc1 = this->store->Access(memgraph::storage::WRITE);
-    auto acc2 = this->store->Access(memgraph::storage::WRITE);
+    auto acc1 = store->Access(memgraph::storage::WRITE);
+    auto acc2 = store->Access(memgraph::storage::WRITE);
 
     auto vertex = acc1->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
@@ -2489,7 +2439,7 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
 
     ASSERT_TRUE(vertex->SetProperty(acc1->NameToProperty("meaning"), memgraph::storage::PropertyValue(42)).has_value());
 
-    auto acc3 = this->store->Access(memgraph::storage::WRITE);
+    auto acc3 = store->Access(memgraph::storage::WRITE);
 
     EXPECT_TRUE(acc1->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_TRUE(acc1->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2531,15 +2481,15 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
   }
 
   {
-    auto acc1 = this->store->Access(memgraph::storage::WRITE);
-    auto acc2 = this->store->Access(memgraph::storage::WRITE);
+    auto acc1 = store->Access(memgraph::storage::WRITE);
+    auto acc2 = store->Access(memgraph::storage::WRITE);
 
     auto vertex = acc1->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
     ASSERT_TRUE(acc1->DeleteVertex(&*vertex).has_value());
 
-    auto acc3 = this->store->Access(memgraph::storage::WRITE);
+    auto acc3 = store->Access(memgraph::storage::WRITE);
 
     EXPECT_TRUE(acc1->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2581,7 +2531,7 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
   }
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
 
     EXPECT_TRUE(acc->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_TRUE(acc->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2595,15 +2545,15 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
   }
 
   {
-    auto acc1 = this->store->Access(memgraph::storage::WRITE);
-    auto acc2 = this->store->Access(memgraph::storage::WRITE);
+    auto acc1 = store->Access(memgraph::storage::WRITE);
+    auto acc2 = store->Access(memgraph::storage::WRITE);
 
     auto vertex = acc1->FindVertex(gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex);
 
     ASSERT_TRUE(acc1->DeleteVertex(&*vertex).has_value());
 
-    auto acc3 = this->store->Access(memgraph::storage::WRITE);
+    auto acc3 = store->Access(memgraph::storage::WRITE);
 
     EXPECT_TRUE(acc1->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_FALSE(acc1->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2645,7 +2595,7 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
   }
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
 
     EXPECT_FALSE(acc->FindVertex(gid, memgraph::storage::View::OLD));
     EXPECT_FALSE(acc->FindVertex(gid, memgraph::storage::View::NEW));
@@ -2660,21 +2610,21 @@ TYPED_TEST(StorageV2Test, VertexVisibilityMultipleTransactions) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(StorageV2Test, DeletedVertexAccessor) {
-  const auto property = this->store->NameToProperty("property");
+TEST_F(StorageV2Test, DeletedVertexAccessor) {
+  const auto property = store->NameToProperty("property");
   const memgraph::storage::PropertyValue property_value{"property_value"};
 
   std::optional<memgraph::storage::Gid> gid;
   // Create the vertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
     ASSERT_TRUE(vertex.SetProperty(property, property_value).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto acc = this->store->Access(memgraph::storage::WRITE);
+  auto acc = store->Access(memgraph::storage::WRITE);
   auto vertex = acc->FindVertex(*gid, memgraph::storage::View::OLD);
   ASSERT_TRUE(vertex);
   auto maybe_deleted_vertex = acc->DeleteVertex(&*vertex);
@@ -2701,15 +2651,15 @@ TYPED_TEST(StorageV2Test, DeletedVertexAccessor) {
   }
 }
 
-TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
-  auto label1 = this->store->NameToLabel("Person");
-  auto label2 = this->store->NameToLabel("Customer");
-  auto label3 = this->store->NameToLabel("Employee");
+TEST_F(StorageV2Test, UpdatesLabelsCountAfterCommit) {
+  auto label1 = store->NameToLabel("Person");
+  auto label2 = store->NameToLabel("Customer");
+  auto label3 = store->NameToLabel("Employee");
 
   memgraph::storage::Gid v1_gid, v2_gid;
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v1 = acc->CreateVertex();
     v1_gid = v1.Gid();
     auto v2 = acc->CreateVertex();
@@ -2723,7 +2673,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -2731,14 +2681,14 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
 
   // Check commited AddLabel
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v1->AddLabel(label3));
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 1);
@@ -2746,14 +2696,14 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
 
   // Check commited RemoveLabel
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2->RemoveLabel(label1));
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 1);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 1);
@@ -2761,7 +2711,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
 
   // Check commited CreateVertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
 
     ASSERT_TRUE(vertex.AddLabel(label3));
@@ -2769,7 +2719,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 1);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 2);
@@ -2777,7 +2727,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
 
   // Check commited DeleteVertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2);
     ASSERT_TRUE(acc->DeleteVertex(&*v2));
@@ -2785,22 +2735,22 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterCommit) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 1);
     ASSERT_EQ(counts[label2], 0);
     ASSERT_EQ(counts[label3], 2);
   }
 }
 
-TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
-  auto label1 = this->store->NameToLabel("Person");
-  auto label2 = this->store->NameToLabel("Customer");
-  auto label3 = this->store->NameToLabel("Employee");
+TEST_F(StorageV2Test, UpdatesLabelsCountAfterAbort) {
+  auto label1 = store->NameToLabel("Person");
+  auto label2 = store->NameToLabel("Customer");
+  auto label3 = store->NameToLabel("Employee");
 
   memgraph::storage::Gid v1_gid, v2_gid;
 
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v1 = acc->CreateVertex();
     v1_gid = v1.Gid();
     auto v2 = acc->CreateVertex();
@@ -2814,7 +2764,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -2822,14 +2772,14 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
 
   // Check aborted AddLabel
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v1->AddLabel(label3));
     acc->Abort();
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -2837,14 +2787,14 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
 
   // Check aborted RemoveLabel
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2->RemoveLabel(label1));
     acc->Abort();
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -2852,7 +2802,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
 
   // Check aborted CreateVertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
 
     ASSERT_TRUE(vertex.AddLabel(label3));
@@ -2861,7 +2811,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -2869,7 +2819,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
 
   // Check aborted DeleteVertex
   {
-    auto acc = this->store->Access(memgraph::storage::WRITE);
+    auto acc = store->Access(memgraph::storage::WRITE);
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v2);
     ASSERT_TRUE(acc->DeleteVertex(&*v2));
@@ -2877,7 +2827,7 @@ TYPED_TEST(StorageV2Test, UpdatesLabelsCountAfterAbort) {
   }
 
   {
-    auto counts = this->store->GetLabelCounts();
+    auto counts = store->GetLabelCounts();
     ASSERT_EQ(counts[label1], 2);
     ASSERT_EQ(counts[label2], 1);
     ASSERT_EQ(counts[label3], 0);
@@ -3155,7 +3105,7 @@ TEST(StorageAccessRaceTest, ReadsModeAndIsolationWithoutRacingTheWriter) {
 }
 
 // InMemoryStorage::TryAccess: acquire an accessor if main_lock_ admits it right now, or return
-// nullptr. Outside the TYPED_TEST_SUITE because it is InMemoryStorage's own entry point.
+// nullptr. In its own fixture because it is InMemoryStorage's own entry point.
 class StorageTryAccessTest : public ::testing::Test {
  protected:
   memgraph::storage::InMemoryStorage store{memgraph::storage::Config{
