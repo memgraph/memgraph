@@ -36,6 +36,22 @@ using namespace memgraph::storage;
 constexpr auto testSuite = "storage_v2_schema_info";
 const std::filesystem::path storage_directory{std::filesystem::temp_directory_path() / testSuite};
 
+// Reads a vertex back by gid, failing the test if it is gone. The accessor's optional is returned as it is, so a
+// caller can look the same vertex up again later; a miss throws rather than asserts so that the result is always
+// safe to dereference, and googletest reports the throw as a test failure.
+auto FindVertex(const auto &acc, Gid gid, View view = View::NEW) {
+  auto vertex = acc->FindVertex(gid, view);
+  if (!vertex) {
+    throw std::runtime_error("vertex " + std::to_string(gid.AsUint()) + " not found");
+  }
+  return vertex;
+}
+
+// Reads two vertices back by gid, failing the test if either is gone.
+auto FindVertices(const auto &acc, Gid first, Gid second, View view = View::NEW) {
+  return std::pair{FindVertex(acc, first, view), FindVertex(acc, second, view)};
+}
+
 struct InMemTransactional {};
 
 struct InMemAnalytical {};
@@ -737,8 +753,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // change property type
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(v->SetProperty(p2, memgraph::storage::PropertyValue{"String"}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -859,8 +874,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // change label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(v->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -926,8 +940,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // remove vertex with properties
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(acc->DeleteVertex(&*v).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1021,10 +1034,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete edge
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1038,17 +1048,13 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // change from label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge = acc->CreateEdge(&*v1, &*v2, e2);
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     acc = in_memory->Access(memgraph::storage::WRITE);
-    v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1064,10 +1070,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e2, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1085,8 +1088,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // change to label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v2);
+    auto v2 = FindVertex(acc, v2_gid);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1122,10 +1124,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // create delete commit
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge = acc->CreateEdge(&*v1, &*v2, e3);
     ASSERT_TRUE(edge.has_value());
     ASSERT_TRUE(acc->DeleteEdge(&edge.value()).has_value());
@@ -1143,10 +1142,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete change labels commit
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e2, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1259,10 +1255,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
   // delete edge
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(e1_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1291,8 +1284,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
   // change vertex label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1320,10 +1312,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(e2_gid, memgraph::storage::View::NEW, e2, &*v2, &*v1);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1460,10 +1449,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // add edge properties
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p2, PropertyValue{"a"}).has_value());
@@ -1499,8 +1485,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // change from label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1532,10 +1517,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1569,8 +1551,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // change to label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v2);
+    auto v2 = FindVertex(acc, v2_gid);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1638,8 +1619,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // delete edge property
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     auto edges = v1->OutEdges(memgraph::storage::View::NEW);
     ASSERT_EQ(edges->edges.size(), 1);
     ASSERT_TRUE(edges->edges[0].SetProperty(p2, PropertyValue{}).has_value());
@@ -1686,10 +1666,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     }
 
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1738,10 +1715,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     }
 
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{123}).has_value());
@@ -1984,10 +1958,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto v1 = tx2->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
 
-    auto tx1_v1 = tx1->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto tx1_v2 = tx1->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(tx1_v1);
-    ASSERT_TRUE(tx1_v2);
+    auto [tx1_v1, tx1_v2] = FindVertices(tx1, v1_gid, v2_gid);
     auto edge_acc = tx1->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx1_v1, &*tx1_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
@@ -2148,10 +2119,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto v1 = tx1->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
 
-    auto tx2_v1 = tx2->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto tx2_v2 = tx2->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(tx2_v1);
-    ASSERT_TRUE(tx2_v2);
+    auto [tx2_v1, tx2_v2] = FindVertices(tx2, v1_gid, v2_gid);
     auto edge_acc = tx2->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx2_v1, &*tx2_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
