@@ -60,17 +60,9 @@ constexpr auto kStepTimeout = 30s;
 TEST(ProgressHeartbeatTest, ProgressKeepsCallAliveBeyondTimeout) {
   Endpoint const endpoint{"localhost", port};
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*unused*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
@@ -88,7 +80,7 @@ TEST(ProgressHeartbeatTest, ProgressKeepsCallAliveBeyondTimeout) {
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kClientTimeoutMs}};
@@ -112,17 +104,9 @@ TEST(ProgressHeartbeatTest, StalledHandlerStillTimesOut) {
   std::condition_variable cv;
   bool response_released = false;
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<Sum>([&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*unused*/,
-                               uint64_t const request_version,
-                               auto *req_reader,
-                               auto *res_builder) {
+  rpc_server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
@@ -142,7 +126,7 @@ TEST(ProgressHeartbeatTest, StalledHandlerStillTimesOut) {
     }
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kClientTimeoutMs}};
@@ -168,17 +152,9 @@ TEST(ProgressHeartbeatTest, ProgressStoppingMidCallTimesOut) {
   std::condition_variable cv;
   bool response_released = false;
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<Sum>([&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*unused*/,
-                               uint64_t const request_version,
-                               auto *req_reader,
-                               auto *res_builder) {
+  rpc_server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
@@ -202,7 +178,7 @@ TEST(ProgressHeartbeatTest, ProgressStoppingMidCallTimesOut) {
     }
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kClientTimeoutMs}};
@@ -231,17 +207,9 @@ TEST(ProgressHeartbeatTest, PeerGoneLatchesAfterClientDisconnects) {
   bool client_gone = false;
   bool handler_finished = false;
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<Sum>([&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*unused*/,
-                               uint64_t const request_version,
-                               auto *req_reader,
-                               auto *res_builder) {
+  rpc_server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
@@ -276,7 +244,7 @@ TEST(ProgressHeartbeatTest, PeerGoneLatchesAfterClientDisconnects) {
     }
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   {
@@ -306,17 +274,9 @@ TEST(ProgressHeartbeatTest, PeerGoneLatchesAfterClientDisconnects) {
 TEST(ProgressHeartbeatTest, StopIsIdempotentAndSafeWithoutProgress) {
   Endpoint const endpoint{"localhost", port + 4};
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*unused*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
@@ -334,7 +294,7 @@ TEST(ProgressHeartbeatTest, StopIsIdempotentAndSafeWithoutProgress) {
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kLongerThanAnyDelay}};

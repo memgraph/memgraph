@@ -23,6 +23,7 @@
 #include "rpc/file_replication_handler.hpp"
 #include "rpc/server.hpp"
 #include "rpc/utils.hpp"  // Needs to be included last so that SLK definitions are seen
+#include "rpc_messages.hpp"
 
 using memgraph::communication::ClientContext;
 using memgraph::communication::ServerContext;
@@ -117,30 +118,21 @@ class ReplicationRpcProgressTest : public ::testing::Test {
 TEST_F(ReplicationRpcProgressTest, PrepareCommitNoTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<memgraph::storage::replication::PrepareCommitRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        PrepareCommitReq req;
-        Load(&req, req_reader);
-        // Epoch id needs to be read
-        Decoder decoder(req_reader);
-        auto maybe_epoch_id = decoder.ReadString();
+  rpc_server->Register<memgraph::storage::replication::PrepareCommitRpc>([](MG_RPC_HANDLER_ARGS) {
+    PrepareCommitReq req;
+    Load(&req, req_reader);
+    // Epoch id needs to be read
+    Decoder decoder(req_reader);
+    auto maybe_epoch_id = decoder.ReadString();
 
-        // Simulate done
-        PrepareCommitRes res{true};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    // Simulate done
+    PrepareCommitRes res{true};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"PrepareCommitReq"sv, kLongerThanAnyDelay}};
@@ -162,31 +154,22 @@ TEST_F(ReplicationRpcProgressTest, PrepareCommitNoTimeout) {
 TEST_F(ReplicationRpcProgressTest, PrepareCommitTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
   ResponseGate final_response;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
   auto const open_gate = memgraph::utils::OnScopeExit{[&final_response] { final_response.Open(); }};
 
-  rpc_server.Register<memgraph::storage::replication::PrepareCommitRpc>(
-      [&final_response](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                        uint64_t const request_version,
-                        auto *req_reader,
-                        auto *res_builder) {
-        PrepareCommitReq req;
-        Load(&req, req_reader);
-        Decoder decoder(req_reader);
-        auto maybe_epoch_id = decoder.ReadString();
+  rpc_server->Register<memgraph::storage::replication::PrepareCommitRpc>([&final_response](MG_RPC_HANDLER_ARGS) {
+    PrepareCommitReq req;
+    Load(&req, req_reader);
+    Decoder decoder(req_reader);
+    auto maybe_epoch_id = decoder.ReadString();
 
-        final_response.Await();
-        PrepareCommitRes res{true};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    final_response.Await();
+    PrepareCommitRes res{true};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"PrepareCommitReq"sv, 100}};
@@ -208,34 +191,25 @@ TEST_F(ReplicationRpcProgressTest, PrepareCommitTimeout) {
 TEST_F(ReplicationRpcProgressTest, PrepareCommitProgressTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
   ResponseGate final_response;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
   auto const open_gate = memgraph::utils::OnScopeExit{[&final_response] { final_response.Open(); }};
 
-  rpc_server.Register<PrepareCommitRpc>(
-      [&final_response](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                        uint64_t const request_version,
-                        auto *req_reader,
-                        auto *res_builder) {
-        PrepareCommitReq req;
-        Load(&req, req_reader);
-        Decoder decoder(req_reader);
-        auto maybe_epoch_id = decoder.ReadString();
+  rpc_server->Register<PrepareCommitRpc>([&final_response](MG_RPC_HANDLER_ARGS) {
+    PrepareCommitReq req;
+    Load(&req, req_reader);
+    Decoder decoder(req_reader);
+    auto maybe_epoch_id = decoder.ReadString();
 
-        // Two, so the client has to parse successive framed messages on one stream.
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        final_response.Await();
-        PrepareCommitRes res{true};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    // Two, so the client has to parse successive framed messages on one stream.
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    final_response.Await();
+    PrepareCommitRes res{true};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"PrepareCommitReq"sv, 150}};
@@ -257,26 +231,17 @@ TEST_F(ReplicationRpcProgressTest, PrepareCommitProgressTimeout) {
 TEST_F(ReplicationRpcProgressTest, CurrentWalNoTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<CurrentWalRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        memgraph::storage::replication::CurrentWalReq req;
-        Load(&req, req_reader);
+  rpc_server->Register<CurrentWalRpc>([](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::CurrentWalReq req;
+    Load(&req, req_reader);
 
-        memgraph::storage::replication::CurrentWalRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    memgraph::storage::replication::CurrentWalRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"CurrentWalReq"sv, kLongerThanAnyDelay}};
@@ -292,32 +257,23 @@ TEST_F(ReplicationRpcProgressTest, CurrentWalNoTimeout) {
 TEST_F(ReplicationRpcProgressTest, CurrentWalProgressTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
   ResponseGate final_response;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
   auto const open_gate = memgraph::utils::OnScopeExit{[&final_response] { final_response.Open(); }};
 
-  rpc_server.Register<CurrentWalRpc>(
-      [&final_response](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                        uint64_t const request_version,
-                        auto *req_reader,
-                        auto *res_builder) {
-        memgraph::storage::replication::CurrentWalReq req;
-        Load(&req, req_reader);
+  rpc_server->Register<CurrentWalRpc>([&final_response](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::CurrentWalReq req;
+    Load(&req, req_reader);
 
-        // Two, so the client has to parse successive framed messages on one stream.
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        final_response.Await();
-        memgraph::storage::replication::CurrentWalRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    // Two, so the client has to parse successive framed messages on one stream.
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    final_response.Await();
+    memgraph::storage::replication::CurrentWalRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"CurrentWalReq"sv, 150}};
@@ -332,26 +288,17 @@ TEST_F(ReplicationRpcProgressTest, CurrentWalProgressTimeout) {
 TEST_F(ReplicationRpcProgressTest, WalFilesNoTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
 
-  rpc_server.Register<memgraph::storage::replication::WalFilesRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        memgraph::storage::replication::WalFilesReq req;
-        Load(&req, req_reader);
+  rpc_server->Register<memgraph::storage::replication::WalFilesRpc>([](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::WalFilesReq req;
+    Load(&req, req_reader);
 
-        memgraph::storage::replication::WalFilesRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    memgraph::storage::replication::WalFilesRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"WalFilesReq"sv, kLongerThanAnyDelay}};
@@ -366,32 +313,23 @@ TEST_F(ReplicationRpcProgressTest, WalFilesNoTimeout) {
 TEST_F(ReplicationRpcProgressTest, WalFilesProgressTimeout) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
   ResponseGate final_response;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
   auto const open_gate = memgraph::utils::OnScopeExit{[&final_response] { final_response.Open(); }};
 
-  rpc_server.Register<memgraph::storage::replication::WalFilesRpc>(
-      [&final_response](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                        uint64_t const request_version,
-                        auto *req_reader,
-                        auto *res_builder) {
-        memgraph::storage::replication::WalFilesReq req;
-        Load(&req, req_reader);
+  rpc_server->Register<memgraph::storage::replication::WalFilesRpc>([&final_response](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::WalFilesReq req;
+    Load(&req, req_reader);
 
-        // Two, so the client has to parse successive framed messages on one stream.
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        final_response.Await();
-        memgraph::storage::replication::WalFilesRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    // Two, so the client has to parse successive framed messages on one stream.
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    final_response.Await();
+    memgraph::storage::replication::WalFilesRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"WalFilesReq"sv, 150}};
@@ -406,42 +344,29 @@ TEST_F(ReplicationRpcProgressTest, WalFilesProgressTimeout) {
 TEST_F(ReplicationRpcProgressTest, TimeoutAppliesOnlyToTheRequestTypeItIsSetFor) {
   Endpoint endpoint{"localhost", port};
 
-  ServerContext server_context;
   ResponseGate current_wal_response;
-  Server rpc_server{endpoint, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{endpoint, /* workers */ 1};
   auto const open_gate = memgraph::utils::OnScopeExit{[&current_wal_response] { current_wal_response.Open(); }};
 
-  rpc_server.Register<memgraph::storage::replication::CurrentWalRpc>(
-      [&current_wal_response](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
-        memgraph::storage::replication::CurrentWalReq req;
-        Load(&req, req_reader);
-        current_wal_response.Await();
-        memgraph::storage::replication::CurrentWalRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+  rpc_server->Register<memgraph::storage::replication::CurrentWalRpc>([&current_wal_response](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::CurrentWalReq req;
+    Load(&req, req_reader);
+    current_wal_response.Await();
+    memgraph::storage::replication::CurrentWalRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  rpc_server.Register<memgraph::storage::replication::WalFilesRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        memgraph::storage::replication::WalFilesReq req;
-        Load(&req, req_reader);
-        // Longer than the timeout set for the other request type, so a client applying that one to
-        // every type gives up here. Nothing waits on it, so a slow machine only lengthens it.
-        std::this_thread::sleep_for(1s);
-        memgraph::storage::replication::WalFilesRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+  rpc_server->Register<memgraph::storage::replication::WalFilesRpc>([](MG_RPC_HANDLER_ARGS) {
+    memgraph::storage::replication::WalFilesReq req;
+    Load(&req, req_reader);
+    // Longer than the timeout set for the other request type, so a client applying that one to
+    // every type gives up here. Nothing waits on it, so a slow machine only lengthens it.
+    std::this_thread::sleep_for(1s);
+    memgraph::storage::replication::WalFilesRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
   std::this_thread::sleep_for(100ms);
 
   auto const rpc_timeouts = std::array{std::pair{"CurrentWalReq"sv, 100}};

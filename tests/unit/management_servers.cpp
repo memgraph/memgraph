@@ -21,6 +21,7 @@
 #include "rpc/client.hpp"
 #include "rpc/file_replication_handler.hpp"
 #include "rpc/utils.hpp"
+#include "rpc_messages.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/tls.hpp"
 
@@ -71,10 +72,7 @@ struct ServerPort<CoordinatorInstanceManagementServer> {
 };
 
 auto MakeSwapHandler() {
-  return [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-            uint64_t const request_version,
-            auto *req_reader,
-            auto *res_builder) {
+  return [](MG_RPC_HANDLER_ARGS) {
     SwapMainUUIDReq req;
     memgraph::slk::Load(&req, req_reader);
     SwapMainUUIDRes res{true};
