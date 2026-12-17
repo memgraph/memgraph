@@ -15,6 +15,7 @@
 
 #include <errno.h>  // program_invocation_short_name
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <exception>
@@ -59,6 +60,13 @@ inline Rows IntRows(InterpreterFaker &session, const std::string &query) {
     }
   }
   return rows;
+}
+
+inline std::vector<std::string> SortedNames(const memgraph::communication::bolt::Value &list) {
+  std::vector<std::string> out;
+  for (const auto &elem : list.ValueList()) out.emplace_back(elem.ValueString());
+  std::ranges::sort(out);
+  return out;
 }
 
 inline std::string ExplainText(InterpreterFaker &session, const std::string &query) {

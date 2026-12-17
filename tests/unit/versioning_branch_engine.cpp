@@ -2890,6 +2890,48 @@ TEST_F(VersioningBranchEdgeWriteTest,
   }
 }
 
+// The stock entry point as DeleteBaseVertex: a vertex another transaction deleted uncommitted is a conflict, not a
+// no-op.
+TEST_F(VersioningBranchEdgeWriteTest, DetachDeleteOverAnUncommittedDeleteConflictsUnderReadUncommitted) {
+  auto const g = MakeGraph();
+  Fork();
+  Session deleter{*this};
+  EXPECT_TRUE(*deleter.ctx.DeleteBaseVertex(g.c, true));
+  auto writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
+  auto c = *writer->FindBaseVertex(g.c);
+  EXPECT_EQ(ErrorOf(writer->DetachDelete({&c}, {}, true)), ms::Error::SERIALIZATION_ERROR);
+  writer->Abort();
+}
+
+// Through the stock entry point the interpreter uses, a plain DELETE of a vertex whose edge another transaction is
+// deleting is the write conflict, not VERTEX_HAS_EDGES, under snapshot isolation too.
+TEST_F(VersioningBranchEdgeWriteTest, PlainDetachDeleteOfAnEndpointOverAnUncommittedEdgeDeleteConflictsUnderSnapshot) {
+  auto const g = MakeGraph();
+  Fork();
+  {
+    Session deleter{*this};
+    EXPECT_TRUE(*deleter.ctx.DeleteBaseEdge(BaseEdge(g.e2, &deleter.ctx)));
+    auto writer = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+    auto a = *writer->FindBaseVertex(g.a);
+    EXPECT_EQ(ErrorOf(writer->DetachDelete({&a}, {}, false)), ms::Error::SERIALIZATION_ERROR);
+    writer->Abort();
+  }
+  Read([&] { EXPECT_TRUE(Edges(g.a, ms::EdgeDirection::OUT).contains(g.e2.gid.AsUint())) << "nothing was lost"; });
+}
+
+// As stock, every vertex's write check comes before the VERTEX_HAS_EDGES refusal of an earlier one in the list.
+TEST_F(VersioningBranchEdgeWriteTest, PlainDetachDeleteChecksEveryVertexWriteBeforeReportingEdges) {
+  auto const g = MakeGraph();
+  Fork();
+  Session deleter{*this};
+  EXPECT_TRUE(*deleter.ctx.DeleteBaseEdge(BaseEdge(g.loop, &deleter.ctx)));
+  auto writer = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+  auto a = *writer->FindBaseVertex(g.a);
+  auto c = *writer->FindBaseVertex(g.c);
+  EXPECT_EQ(ErrorOf(writer->DetachDelete({&a, &c}, {}, false)), ms::Error::SERIALIZATION_ERROR);
+  writer->Abort();
+}
+
 TEST_F(VersioningBranchEdgeWriteTest, MarkedDeletedBaseObjectsSurviveGcAndStayDeleted) {
   auto const g = MakeGraph();
   Fork();
