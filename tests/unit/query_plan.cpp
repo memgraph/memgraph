@@ -734,6 +734,170 @@ TEST_F(TestPlanner, MatchWithCreate) {
   CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectProduce(), ExpectCreateExpand(), ExpectEmptyResult());
 }
 
+/// The Accumulate operators on the single-input chain from @p root.
+size_t CountAccumulates(memgraph::query::plan::LogicalOperator *root) {
+  size_t count = 0;
+  for (auto *op = root; op != nullptr; op = op->HasSingleInput() ? op->input().get() : nullptr) {
+    if (dynamic_cast<Accumulate *>(op)) ++count;
+  }
+  return count;
+}
+
+// A projected property is read when its row is produced, so a later write would change it for every row after the
+// first. An Accumulate above the projection computes the column for every row before any write runs.
+TEST_F(TestPlanner, ProjectionGetsABarrierBeforeAWrite) {
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  {
+    // MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42 RETURN n, c
+    auto *as_n = AS("n");
+    auto *as_c = NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop));
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                     WITH(IDENT("n"), as_n, as_c),
+                                     MATCH(PATTERN(NODE("z"))),
+                                     SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+                                     RETURN(IDENT("n"), AS("n"), IDENT("c"), AS("c"))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto with_columns = ExpectAccumulate({symbol_table.at(*as_n), symbol_table.at(*as_c)});
+    CheckPlan(planner.plan(),
+              symbol_table,
+              ExpectScanAll(),
+              ExpectProduce(),
+              with_columns,
+              ExpectScanAll(),
+              ExpectSetProperty(),
+              with_columns,
+              ExpectProduce());
+  }
+  {
+    // MATCH (n) WITH n, n.prop AS c CALL { MATCH (z) SET z.prop = 42 } RETURN n, c
+    auto *query = QUERY(SINGLE_QUERY(
+        MATCH(PATTERN(NODE("n"))),
+        WITH(IDENT("n"), AS("n"), NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop))),
+        CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("z"))), SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)))),
+        RETURN(IDENT("n"), AS("n"), IDENT("c"), AS("c"))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *apply = FindOpOfType<Apply>(&planner.plan());
+    ASSERT_NE(apply, nullptr);
+    EXPECT_EQ(CountAccumulates(apply->input().get()), 1);
+  }
+  {
+    // CALL { MATCH (n) RETURN n.prop AS c } MATCH (z) SET z.prop = 42 RETURN c
+    // The barrier sits above the Apply: a body run once per outer row is then computed for all of them.
+    auto *body_c = AS("c");
+    auto *query = QUERY(SINGLE_QUERY(
+        CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(PROPERTY_LOOKUP(dba, "n", prop), body_c))),
+        MATCH(PATTERN(NODE("z"))),
+        SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+        RETURN(IDENT("c"), AS("c"))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    std::list<BaseOpChecker *> body{new ExpectScanAll(), new ExpectProduce()};
+    auto body_column = ExpectAccumulate({symbol_table.at(*body_c)});
+    CheckPlan(planner.plan(),
+              symbol_table,
+              ExpectApply(body),
+              body_column,
+              ExpectScanAll(),
+              ExpectSetProperty(),
+              body_column,
+              ExpectProduce());
+    DeleteListContent(&body);
+  }
+}
+
+TEST_F(TestPlanner, NoBarrierForBareItems) {
+  // MATCH (n) WITH n, $p AS q, 1 AS one MATCH (z) SET z.prop = 42
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                   WITH(IDENT("n"), AS("n"), PARAMETER_LOOKUP(1), AS("q"), LITERAL(1), AS("one")),
+                                   MATCH(PATTERN(NODE("z"))),
+                                   SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))));
+  CheckPlan<Planner>(
+      query, storage, ExpectScanAll(), ExpectProduce(), ExpectScanAll(), ExpectSetProperty(), ExpectEmptyResult());
+}
+
+// A periodic commit streams its rows, so a barrier is not added under one: master's rows are kept (a divergence).
+TEST_F(TestPlanner, NoBarrierUnderPeriodicCommit) {
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  {
+    // USING PERIODIC COMMIT 1 MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42
+    auto *query = PERIODIC_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                              WITH(IDENT("n"), AS("n"), NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop))),
+                                              MATCH(PATTERN(NODE("z"))),
+                                              SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))),
+                                 COMMIT_FREQUENCY(LITERAL(1)));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    EXPECT_EQ(CountAccumulates(&planner.plan()), 0);
+  }
+  {
+    // USING PERIODIC COMMIT 1 CALL { MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42 }
+    // A body inherits the enclosing query's periodic commit.
+    auto *query = PERIODIC_QUERY(
+        SINGLE_QUERY(CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                                WITH(IDENT("n"), AS("n"), NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop))),
+                                                MATCH(PATTERN(NODE("z"))),
+                                                SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))))),
+        COMMIT_FREQUENCY(LITERAL(1)));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *apply = FindOpOfType<Apply>(&planner.plan());
+    ASSERT_NE(apply, nullptr);
+    EXPECT_EQ(CountAccumulates(apply->subquery_.get()), 0);
+  }
+  {
+    // MATCH (n) WITH n, n.prop AS c CALL { MATCH (z) SET z.prop = 42 } IN TRANSACTIONS OF 1 ROWS RETURN n, c
+    // A writing body that commits periodically is not a write the projection is buffered for.
+    auto *query =
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                           WITH(IDENT("n"), AS("n"), NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop))),
+                           CALL_PERIODIC_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("z"))),
+                                                               SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))),
+                                                  COMMIT_FREQUENCY(LITERAL(1))),
+                           RETURN(IDENT("n"), AS("n"), IDENT("c"), AS("c"))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *periodic = FindOpOfType<PeriodicSubquery>(&planner.plan());
+    ASSERT_NE(periodic, nullptr);
+    EXPECT_EQ(CountAccumulates(periodic->input().get()), 0);
+  }
+}
+
+// Bare items read nothing when the row is produced; every other item reads the graph, so a later write gets a barrier.
+TEST_F(TestPlanner, BarrierItemCases) {
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  auto const barriers_for = [&](memgraph::query::Expression *item) {
+    // MATCH (n) WITH n, <item> AS c MATCH (z) SET z.prop = 42
+    auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                     WITH(IDENT("n"), AS("n"), item, AS("c")),
+                                     MATCH(PATTERN(NODE("z"))),
+                                     SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    return CountAccumulates(&planner.plan());
+  };
+  EXPECT_EQ(barriers_for(IDENT("n")), 0) << "identifier";
+  EXPECT_EQ(barriers_for(LITERAL(1)), 0) << "literal";
+  EXPECT_EQ(barriers_for(PARAMETER_LOOKUP(1)), 0) << "parameter";
+  EXPECT_EQ(barriers_for(PROPERTY_LOOKUP(dba, "n", prop)), 1) << "property";
+  EXPECT_EQ(barriers_for(storage.Create<memgraph::query::SubscriptOperator>(IDENT("n"), LITERAL("prop"))), 1)
+      << "n['prop']";
+  EXPECT_EQ(barriers_for(FN("labels", IDENT("n"))), 1) << "labels()";
+  EXPECT_EQ(barriers_for(FN("properties", IDENT("n"))), 1) << "properties()";
+  EXPECT_EQ(barriers_for(FN("degree", IDENT("n"))), 1) << "degree()";
+  EXPECT_EQ(barriers_for(EXISTS(PATTERN(NODE("n"),
+                                        EDGE("edge", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                        NODE("node", std::nullopt, false)))),
+            1)
+      << "a fold";
+}
+
 TEST_F(TestPlanner, MatchReturnSkipLimit) {
   // Test MATCH (n) RETURN n SKIP 2 LIMIT 1
   FakeDbAccessor dba;

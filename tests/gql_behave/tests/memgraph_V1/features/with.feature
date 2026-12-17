@@ -468,3 +468,215 @@ Feature: With
         Then the result should be:
             | n     |
             | 'Bob' |
+
+    Scenario: A projected property keeps its value past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, n.x AS c
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT n.i AS i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A projection deferred past ORDER BY LIMIT reads no later write
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 8) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n AS m, n.x AS c ORDER BY n.i LIMIT 4
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT m.i AS i, c ORDER BY i
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A CALL body's RETURN keeps its value past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            CALL { MATCH (n:N) RETURN n.i AS i, n.x AS c }
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A projection keeps its value past a writing CALL
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, n.x AS c
+            CALL { MATCH (z:N) SET z.x = 100 }
+            RETURN n.i AS i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A projected label list keeps its value past a later SET of a label
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, labels(n) AS l
+            MATCH (z:N) SET z:Y
+            RETURN DISTINCT n.i AS i, l
+            """
+        Then the result should be:
+            | i | l |
+            | 1 | ['N'] |
+            | 2 | ['N'] |
+            | 3 | ['N'] |
+            | 4 | ['N'] |
+
+    Scenario: A projected label list keeps its value past a later SET of a dynamic label
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, labels(n) AS l
+            MATCH (z:N) SET z:$('Y')
+            RETURN DISTINCT n.i AS i, l
+            """
+        Then the result should be:
+            | i | l |
+            | 1 | ['N'] |
+            | 2 | ['N'] |
+            | 3 | ['N'] |
+            | 4 | ['N'] |
+
+    Scenario: A projected degree keeps its value past a later CREATE of an edge
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, degree(n) AS d
+            MATCH (z:N) CREATE (z)-[:R]->(:M)
+            RETURN DISTINCT n.i AS i, d
+            """
+        Then the result should be:
+            | i | d |
+            | 1 | 0 |
+            | 2 | 0 |
+            | 3 | 0 |
+            | 4 | 0 |
+
+    Scenario: A projected property map keeps its value past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, properties(n) AS p
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT n.i AS i, p.x AS c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A projected dynamic property keeps its value past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, n['x'] AS c
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT n.i AS i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+            | 4 | 4 |
+
+    Scenario: A projection of bare items before a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        And parameters are:
+            | p | 7 |
+        When executing query:
+            """
+            MATCH (n:N) WITH n, $p AS q, 1 AS one
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT n.i AS i, q, one
+            """
+        Then the result should be:
+            | i | q | one |
+            | 1 | 7 | 1 |
+            | 2 | 7 | 1 |
+            | 3 | 7 | 1 |
+            | 4 | 7 | 1 |
+
+    Scenario: A projection under periodic commit keeps the rows of a commit per row
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 4) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            USING PERIODIC COMMIT 1
+            MATCH (n:N) WITH n, n.x AS c
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT n.i AS i, c
+            """
+        Then the result should be:
+            | i | c   |
+            | 1 | 1   |
+            | 2 | 100 |
+            | 3 | 100 |
+            | 4 | 100 |
