@@ -37,6 +37,7 @@ TEST(MainWriteGate, DrainWaitsForAdmittedWrites) {
   auto pass = gate.TryEnter();
   auto drained = std::async(std::launch::async, [&] { return gate.CloseAndDrain(5s); });
   EXPECT_EQ(drained.wait_for(100ms), std::future_status::timeout);
+  EXPECT_FALSE(gate.TryEnter());
   pass.reset();
   EXPECT_TRUE(drained.get());
 }

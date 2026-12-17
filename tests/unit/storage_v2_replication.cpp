@@ -733,6 +733,7 @@ TEST_F(ReplicationTest, HaDemotionRefusesSystemWritesUntilPromotion) {
   EXPECT_FALSE(main.system_.MainWrites().TryEnter());
 
   ASSERT_TRUE(main.repl_handler.SetReplicationRoleReplica(config, std::nullopt));
+  EXPECT_FALSE(main.system_.MainWrites().TryEnter());
   ASSERT_TRUE(main.repl_handler.SetReplicationRoleMain());
   EXPECT_TRUE(main.system_.MainWrites().TryEnter());
 }
