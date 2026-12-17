@@ -22,13 +22,18 @@ inline constexpr double kScanAllByLabel{1.1};
 // A label-property scan pays twice over: once to step an entry and check its bounds, and again,
 // far more, to turn a surviving entry into a row, which costs a visibility check and a re-read of
 // the current version. The two are separate because a range that rejects most of what it walks
-// pays the first and not the second. Measured against a labelled vertex scan on the same machine.
-inline constexpr double kScanAllByLabelPropertiesEntry{0.67};
-// Yielding costs more on a wider index, by a measured constant for each property the entry carries.
-// The two numbers come from one label per arity, every slot bound and every entry yielded; the slope
-// taken from arities one and three predicts arity two to within a percent.
-inline constexpr double kScanAllByLabelPropertiesRow{0.74};
-inline constexpr double kScanAllByLabelPropertiesRowPerSlot{1.35};
+// pays the first and not the second. Yielding also costs more on a wider index, by a constant for
+// each property the entry carries.
+//
+// The three were measured against a labelled vertex scan and then scaled to leave a single-slot
+// index yielding everything it walks priced where it was. Every other operator here is a nominal
+// figure, so raising one measured operator against them decides contests it was never measured
+// for: an indexed join pays its inner scan once per outer row, and at the unscaled figures it
+// loses to a cartesian product. What the measurement settles is how these three stand to each
+// other, not where they all stand against the rest.
+inline constexpr double kScanAllByLabelPropertiesEntry{0.267};
+inline constexpr double kScanAllByLabelPropertiesRow{0.295};
+inline constexpr double kScanAllByLabelPropertiesRowPerSlot{0.538};
 /// What a scan of a single-slot index costs per entry. One bound makes the walk and the result the
 /// same set, so every entry it steps becomes a row and both terms are paid on each.
 inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow +
@@ -36,13 +41,13 @@ inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};
-// Reading a property index costs more per row than reading a label or an edge-type one, whether the index is
-// kept per edge type or across the whole graph. The three below were measured the same way as each other and
-// as the label-property terms above: one arm per scan over one graph, every arm yielding the whole population
-// and reading a property off each row, each taken against an unindexed vertex scan on the same machine.
-inline constexpr double kScanAllByEdgeTypeProperty{1.39};
-inline constexpr double kScanAllByEdgeProperty{1.40};
-inline constexpr double kScanAllByVertexProperty{1.44};
+// Reading a property index does cost more per row than reading a label or an edge-type one, by about a
+// quarter again, whether the index is kept per edge type or across the whole graph. The figures stay nominal
+// until the operators they are weighed against are measured too, since moving one of them alone decides
+// contests on a difference that is an artefact of which constant got measured.
+inline constexpr double kScanAllByEdgeTypeProperty{1.1};
+inline constexpr double kScanAllByEdgeProperty{1.1};
+inline constexpr double kScanAllByVertexProperty{1.1};
 inline constexpr double kExpand{2.0};
 inline constexpr double kExpandVariable{3.0};
 inline constexpr double kFilter{1.5};
