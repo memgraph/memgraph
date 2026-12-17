@@ -47,6 +47,11 @@ our public bugs. We keep a close eye on this and try to make it clear when we
 have an internal fix in progress. Before filing a new task, try to make sure
 your problem doesn't already exist.
 
+Work that spans more than a handful of pull requests is tracked as a tree of
+issues. [`.github/ISSUE_HIERARCHY.md`](.github/ISSUE_HIERARCHY.md) describes
+the shape, what belongs at each level and how a pull request is attached to the
+issue it closes.
+
 ### Proposing a change
 
 If you intend to change the public API, or make any non-trivial changes to the
