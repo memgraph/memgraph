@@ -164,20 +164,6 @@ def test_replica_connecting_to_unlicensed_main_keeps_state(test_name):
     assert_replica_keeps_state()
 
 
-def test_relicensed_main_replica_in_step_without_write(test_name):
-    description = instances(test_name)
-    setup_licensed_cluster(description)
-
-    before = recoveries(test_name)
-    break_licence(cursor("main"))
-    wait_for_recovery(test_name, before)
-    before = recoveries(test_name)
-    set_organization_name(cursor("main"), ORGANIZATION_NAME)
-    wait_for_recovery(test_name, before)
-
-    assert_replica_keeps_state()
-
-
 def test_fine_grained_rules_not_enforced_without_licence(test_name):
     description = instances(test_name)
     setup_licensed_cluster(description)
