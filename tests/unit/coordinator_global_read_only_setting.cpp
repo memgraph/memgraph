@@ -12,6 +12,7 @@
 #include "coordination/constants.hpp"
 #include "coordination/coordinator_instance.hpp"
 #include "coordination/coordinator_ops_status.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 
 #include <algorithm>
@@ -29,18 +30,6 @@ using memgraph::coordination::SetCoordinatorSettingStatus;
 // SHOW path can read it back. No data instances or networking to other nodes are involved.
 class CoordinatorGlobalReadOnlySettingTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    if (std::filesystem::exists(test_folder_)) {
-      std::filesystem::remove_all(test_folder_);
-    }
-  }
-
-  void TearDown() override {
-    if (std::filesystem::exists(test_folder_)) {
-      std::filesystem::remove_all(test_folder_);
-    }
-  }
-
   static auto WaitUntilLeaderReady(CoordinatorInstance const &instance) -> bool {
     // ShowInstancesAsLeader returns nullopt until the coordinator is a ready leader.
     auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
@@ -66,8 +55,7 @@ class CoordinatorGlobalReadOnlySettingTest : public ::testing::Test {
     return it->second;
   }
 
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() /
-                                     "MG_tests_unit_coordinator_global_read_only_setting"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_global_read_only_setting"};
 
   int32_t const coordinator_id = 1;
   uint16_t const bolt_port = 6690;

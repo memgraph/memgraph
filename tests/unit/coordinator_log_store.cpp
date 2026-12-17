@@ -16,6 +16,7 @@
 #include "coordination/coordinator_state_manager.hpp"
 #include "io/network/endpoint.hpp"
 #include "kvstore/kvstore.hpp"
+#include "scratch_dir.hpp"
 #include "utils/uuid.hpp"
 
 #include <gflags/gflags.h>
@@ -47,18 +48,7 @@ class CoordinatorLogStoreTests : public ::testing::Test {
   }
 
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() /
-                                     "MG_tests_unit_coordinator_log_store_tests"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_log_store_tests"};
 };
 
 TEST_F(CoordinatorLogStoreTests, TestBasicSerialization) {

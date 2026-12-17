@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -18,17 +18,14 @@
 #include <gtest/gtest.h>
 
 #include <utils/file_locker.hpp>
+#include "scratch_dir.hpp"
 #include "utils/on_scope_exit.hpp"
 
 using namespace std::chrono_literals;
 
 class FileLockerTest : public ::testing::Test {
  protected:
-  std::filesystem::path testing_directory{std::filesystem::temp_directory_path() / "MG_test_unit_utils_file_locker"};
-
-  void SetUp() override { Clear(); }
-
-  void TearDown() override { Clear(); }
+  memgraph::tests::ScratchDir testing_directory{"MG_test_unit_utils_file_locker"};
 
   void CreateFiles(const size_t files_number) {
     const auto save_path = std::filesystem::current_path();
@@ -40,12 +37,6 @@ class FileLockerTest : public ::testing::Test {
     }
 
     std::filesystem::current_path(save_path);
-  }
-
- private:
-  void Clear() {
-    if (!std::filesystem::exists(testing_directory)) return;
-    std::filesystem::remove_all(testing_directory);
   }
 };
 
