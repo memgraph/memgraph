@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "materialise_edges.hpp"
@@ -94,1837 +96,220 @@ INSTANTIATE_TEST_SUITE_P(EdgesWithoutProperties, StorageEdgeTest,
 INSTANTIATE_TEST_SUITE_P(LightEdges, StorageEdgeTest,
                          ::testing::Values(StorageEdgeConfig{.properties_on_edges = true, .light_edge = true}));
 
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromSmallerCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->CreateVertex();
-    auto vertex_to = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromLargerCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_to = acc->CreateVertex();
-    auto vertex_from = acc->CreateVertex();
-    gid_to = vertex_to.Gid();
-    gid_from = vertex_from.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromSameCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_vertex = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertex
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->CreateVertex();
-    gid_vertex = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex, &*vertex, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex);
-    ASSERT_EQ(edge.ToVertex(), *vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->CreateVertex();
-    auto vertex_to = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge, but abort the transaction
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_to = acc->CreateVertex();
-    auto vertex_from = acc->CreateVertex();
-    gid_to = vertex_to.Gid();
-    gid_from = vertex_from.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge, but abort the transaction
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeCreateFromSameAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_vertex = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertex
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->CreateVertex();
-    gid_vertex = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge, but abort the transaction
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex, &*vertex, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex);
-    ASSERT_EQ(edge.ToVertex(), *vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex, &*vertex, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex);
-    ASSERT_EQ(edge.ToVertex(), *vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->CreateVertex();
-    auto vertex_to = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_to = acc->CreateVertex();
-    auto vertex_from = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromSameCommit) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_vertex = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertex
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->CreateVertex();
-    gid_vertex = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex, &*vertex, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex);
-    ASSERT_EQ(edge.ToVertex(), *vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->CreateVertex();
-    auto vertex_to = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete the edge, but abort the transaction
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete the edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_from = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-  memgraph::storage::Gid gid_to = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
-
-  // Create vertices
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->CreateVertex();
-    auto vertex_to = acc->CreateVertex();
-    gid_from = vertex_from.Gid();
-    gid_to = vertex_to.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Create edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
-    ASSERT_TRUE(res.has_value());
-    auto edge = res.value();
-    ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex_from);
-    ASSERT_EQ(edge.ToVertex(), *vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete the edge, but abort the transaction
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
+namespace {
+
+// The twelve create/delete tests below are one grid: which endpoint owns the smaller gid, whether an edge is
+// created or deleted, and whether that transaction commits or aborts.
+enum class Endpoints { kFromSmaller, kFromLarger, kSame };
+enum class Operation { kCreate, kDelete };
+enum class Outcome { kCommit, kAbort };
+
+struct EdgeMatrixConfig {
+  StorageEdgeConfig storage;
+  Endpoints endpoints;
+  Operation operation;
+  Outcome outcome;
+};
+
+std::vector<EdgeMatrixConfig> EdgeMatrixValues(StorageEdgeConfig storage) {
+  std::vector<EdgeMatrixConfig> values;
+  for (auto operation : {Operation::kCreate, Operation::kDelete}) {
+    for (auto endpoints : {Endpoints::kFromSmaller, Endpoints::kFromLarger, Endpoints::kSame}) {
+      for (auto outcome : {Outcome::kCommit, Outcome::kAbort}) {
+        values.push_back({.storage = storage, .endpoints = endpoints, .operation = operation, .outcome = outcome});
+      }
     }
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
+  return values;
+}
 
-  // Delete the edge
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex_from->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 1);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_from)->edges.size(), 1);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD, {}, &*vertex_to)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+std::string EdgeMatrixName(::testing::TestParamInfo<EdgeMatrixConfig> const &info) {
+  std::string name = info.param.operation == Operation::kCreate ? "Create" : "Delete";
+  switch (info.param.endpoints) {
+    case Endpoints::kFromSmaller:
+      name += "FromSmaller";
+      break;
+    case Endpoints::kFromLarger:
+      name += "FromLarger";
+      break;
+    case Endpoints::kSame:
+      name += "FromSame";
+      break;
   }
+  name += info.param.outcome == Outcome::kCommit ? "Commit" : "Abort";
+  return name;
+}
 
-  // Check whether the edge exists
-  {
-    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
-    ASSERT_TRUE(vertex_from);
-    ASSERT_TRUE(vertex_to);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+void ExpectAdjacency(VertexAccessor const &vertex, Dir dir, View view, bool present, EdgeTypeId et,
+                     VertexAccessor const &from, VertexAccessor const &to) {
+  if (present) {
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(vertex, dir, view, et, from, to));
+  } else {
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex, dir, view));
   }
 }
 
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
-  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
-      {.salient = {.items = {.properties_on_edges = GetParam().properties_on_edges,
-                             .storage_light_edge = GetParam().light_edge}}}));
-  memgraph::storage::Gid gid_vertex = memgraph::storage::Gid::FromUint(std::numeric_limits<uint64_t>::max());
+// `far` is the vertex at the other end of the edge and `self` is `vertex` itself; on a self-loop they are the
+// same vertex, which is what makes a lookup restricted to `self` find the edge.
+void ExpectFilteredEdges(VertexAccessor const &vertex, Dir dir, View view, bool present, bool self_loop, EdgeTypeId et,
+                         EdgeTypeId other_et, VertexAccessor const &far, VertexAccessor const &self) {
+  size_t const matching = present ? 1 : 0;
+  size_t const towards_self = present && self_loop ? 1 : 0;
+  auto count = [&](std::vector<EdgeTypeId> const &types, VertexAccessor const *destination) -> size_t {
+    auto ret = dir == Dir::kOut ? vertex.OutEdges(view, types, destination) : vertex.InEdges(view, types, destination);
+    EXPECT_TRUE(ret.has_value());
+    return ret.has_value() ? ret.value().edges.size() : 0;
+  };
+  ASSERT_EQ(count({other_et}, nullptr), 0);
+  ASSERT_EQ(count({et, other_et}, nullptr), matching);
+  ASSERT_EQ(count({}, &far), matching);
+  ASSERT_EQ(count({}, &self), towards_self);
+  ASSERT_EQ(count({other_et}, &far), 0);
+  ASSERT_EQ(count({et, other_et}, &far), matching);
+  ASSERT_EQ(count({et, other_et}, &self), towards_self);
+}
 
-  // Create vertex
+// A self-loop is recorded against the one vertex twice, so it shows up as both an in-edge and an out-edge of
+// each handle; with distinct endpoints only the out-edges of `from` and the in-edges of `to` hold it.
+void ExpectEdgeState(VertexAccessor const &from, VertexAccessor const &to, bool self_loop, EdgeTypeId et,
+                     EdgeTypeId other_et, bool in_old, bool in_new) {
+  for (auto const [view, present] : {std::pair{View::OLD, in_old}, std::pair{View::NEW, in_new}}) {
+    SCOPED_TRACE(view == View::OLD ? "OLD view" : "NEW view");
+    ASSERT_NO_FATAL_FAILURE(ExpectAdjacency(from, Dir::kIn, view, present && self_loop, et, from, to));
+    ASSERT_NO_FATAL_FAILURE(ExpectAdjacency(from, Dir::kOut, view, present, et, from, to));
+    ASSERT_NO_FATAL_FAILURE(ExpectAdjacency(to, Dir::kIn, view, present, et, from, to));
+    ASSERT_NO_FATAL_FAILURE(ExpectAdjacency(to, Dir::kOut, view, present && self_loop, et, from, to));
+    ASSERT_NO_FATAL_FAILURE(ExpectFilteredEdges(from, Dir::kOut, view, present, self_loop, et, other_et, to, from));
+    ASSERT_NO_FATAL_FAILURE(ExpectFilteredEdges(to, Dir::kIn, view, present, self_loop, et, other_et, from, to));
+  }
+}
+
+void FinishTransaction(memgraph::storage::Storage::Accessor &acc, bool commit) {
+  if (commit) {
+    ASSERT_TRUE(acc.PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  } else {
+    acc.Abort();
+  }
+}
+
+}  // namespace
+
+class StorageEdgeMatrixTest : public ::testing::TestWithParam<EdgeMatrixConfig> {};
+
+INSTANTIATE_TEST_SUITE_P(EdgesWithProperties, StorageEdgeMatrixTest,
+                         ::testing::ValuesIn(EdgeMatrixValues(StorageEdgeConfig{.properties_on_edges = true})),
+                         EdgeMatrixName);
+INSTANTIATE_TEST_SUITE_P(EdgesWithoutProperties, StorageEdgeMatrixTest,
+                         ::testing::ValuesIn(EdgeMatrixValues(StorageEdgeConfig{.properties_on_edges = false})),
+                         EdgeMatrixName);
+INSTANTIATE_TEST_SUITE_P(LightEdges, StorageEdgeMatrixTest,
+                         ::testing::ValuesIn(EdgeMatrixValues(StorageEdgeConfig{.properties_on_edges = true,
+                                                                                .light_edge = true})),
+                         EdgeMatrixName);
+
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_P(StorageEdgeMatrixTest, EdgeOperation) {
+  auto const param = GetParam();
+  auto const self_loop = param.endpoints == Endpoints::kSame;
+  std::unique_ptr<memgraph::storage::Storage> store(new memgraph::storage::InMemoryStorage(
+      {.salient = {.items = {.properties_on_edges = param.storage.properties_on_edges,
+                             .storage_light_edge = param.storage.light_edge}}}));
+  auto gid_from = Gid::FromUint(std::numeric_limits<uint64_t>::max());
+  auto gid_to = gid_from;
+
+  // The order the endpoints are created in fixes which of the two gids is the smaller one.
   {
     auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->CreateVertex();
-    gid_vertex = vertex.Gid();
+    if (self_loop) {
+      auto vertex = acc->CreateVertex();
+      gid_from = vertex.Gid();
+      gid_to = gid_from;
+    } else if (param.endpoints == Endpoints::kFromSmaller) {
+      auto vertex_from = acc->CreateVertex();
+      auto vertex_to = acc->CreateVertex();
+      gid_from = vertex_from.Gid();
+      gid_to = vertex_to.Gid();
+    } else {
+      auto vertex_to = acc->CreateVertex();
+      auto vertex_from = acc->CreateVertex();
+      gid_from = vertex_from.Gid();
+      gid_to = vertex_to.Gid();
+    }
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  // Create edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
+  auto create_edge = [&](bool commit) {
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
+    ASSERT_TRUE(vertex_from);
+    ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
+    auto other_et = acc->NameToEdgeType("other");
 
-    auto res = acc->CreateEdge(&*vertex, &*vertex, et);
+    auto res = acc->CreateEdge(&*vertex_from, &*vertex_to, et);
     ASSERT_TRUE(res.has_value());
     auto edge = res.value();
     ASSERT_EQ(edge.EdgeType(), et);
-    ASSERT_EQ(edge.FromVertex(), *vertex);
-    ASSERT_EQ(edge.ToVertex(), *vertex);
+    ASSERT_EQ(edge.FromVertex(), *vertex_from);
+    ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(
+        ExpectEdgeState(*vertex_from, *vertex_to, self_loop, et, other_et, /*in_old=*/false, /*in_new=*/true));
+    ASSERT_NO_FATAL_FAILURE(FinishTransaction(*acc, commit));
+  };
 
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
+  auto delete_edge = [&](bool commit) {
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
+    ASSERT_TRUE(vertex_from);
+    ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
     auto other_et = acc->NameToEdgeType("other");
 
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Delete the edge, but abort the transaction
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex->OutEdges(memgraph::storage::View::NEW).value().edges[0];
+    auto out_edges = vertex_from->OutEdges(View::NEW);
+    ASSERT_TRUE(out_edges.has_value());
+    ASSERT_EQ(out_edges.value().edges.size(), 1);
+    auto edge = out_edges.value().edges[0];
 
     auto res = acc->DeleteEdge(&edge);
     ASSERT_TRUE(res.has_value());
     ASSERT_TRUE(res.value());
 
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(
+        ExpectEdgeState(*vertex_from, *vertex_to, self_loop, et, other_et, /*in_old=*/true, /*in_new=*/false));
+    ASSERT_NO_FATAL_FAILURE(FinishTransaction(*acc, commit));
+  };
 
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-
-    acc->Abort();
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
+  auto expect_edge = [&](bool present) {
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
+    ASSERT_TRUE(vertex_from);
+    ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
-
     auto other_et = acc->NameToEdgeType("other");
 
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW, {other_et}, &*vertex)->edges.size(), 0);
-
+    ASSERT_NO_FATAL_FAILURE(ExpectEdgeState(*vertex_from, *vertex_to, self_loop, et, other_et, present, present));
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  };
+
+  // A deletion needs an edge to work on.
+  bool const present_before = param.operation == Operation::kDelete;
+  if (present_before) {
+    ASSERT_NO_FATAL_FAILURE(create_edge(/*commit=*/true));
+    ASSERT_NO_FATAL_FAILURE(expect_edge(/*present=*/true));
   }
 
-  // Delete the edge
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    auto et = acc->NameToEdgeType("et5");
-
-    auto edge = vertex->OutEdges(memgraph::storage::View::NEW).value().edges[0];
-
-    auto res = acc->DeleteEdge(&edge);
-    ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(res.value());
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
-    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
-
-    auto other_et = acc->NameToEdgeType("other");
-
-    // Check edges with filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et})->edges.size(), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {et, other_et})->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {}, &*vertex)->edges.size(), 1);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD, {other_et}, &*vertex)->edges.size(), 0);
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-  }
-
-  // Check whether the edge exists
-  {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex = acc->FindVertex(gid_vertex, memgraph::storage::View::NEW);
-    ASSERT_TRUE(vertex);
-
-    // Check edges without filters
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
-    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
-
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  // An aborting run rehearses the operation first, and has to leave the graph as it was; the operation then
+  // runs a second time and commits.
+  auto const commits = param.outcome == Outcome::kAbort ? std::vector{false, true} : std::vector{true};
+  for (bool const commit : commits) {
+    SCOPED_TRACE(commit ? "committed attempt" : "aborted attempt");
+    if (param.operation == Operation::kCreate) {
+      ASSERT_NO_FATAL_FAILURE(create_edge(commit));
+    } else {
+      ASSERT_NO_FATAL_FAILURE(delete_edge(commit));
+    }
+    ASSERT_NO_FATAL_FAILURE(expect_edge(commit != present_before));
   }
 }
 
