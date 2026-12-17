@@ -1497,10 +1497,10 @@ QueryParts CollectQueryParts(SymbolTable &symbol_table, AstStorage &storage, Cyp
 
 bool ProjectionNeedsBarrier(const ReturnBody &body) {
   return std::ranges::any_of(body.named_expressions, [](const NamedExpression *named_expression) {
-    auto *expression = named_expression->expression_;
+    const auto *expression = named_expression->expression_;
     return !utils::IsSubtype(*expression, Identifier::kType) &&
            !utils::IsSubtype(*expression, PrimitiveLiteral::kType) &&
-           !utils::IsSubtype(*expression, ParameterLookup::kType);
+           !utils::IsSubtype(*expression, ParameterLookup::kType) && !utils::IsSubtype(*expression, Aggregation::kType);
   });
 }
 

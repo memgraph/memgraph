@@ -806,7 +806,7 @@ struct ConditionalQueryParts {
 QueryParts CollectQueryParts(SymbolTable &, AstStorage &, CypherQuery *, bool is_subquery);
 
 /// Whether @p body projects an item that reads the graph when the row is produced: anything but an identifier, a
-/// literal or a parameter. A later write in the same query can change what such an item reads.
+/// literal, a parameter or an aggregate (read from the rows `Aggregate` buffered). A later write can change it.
 bool ProjectionNeedsBarrier(const ReturnBody &body);
 
 /**

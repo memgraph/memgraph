@@ -255,7 +255,7 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
 
 /// The clauses of @p part that a write follows in the same UNION leg. A write is a writing clause or a writing CALL
-/// body; a `CALL {} IN TRANSACTIONS` body is not, as nothing is buffered around a periodic commit.
+/// body; a `CALL {} IN TRANSACTIONS` body is not, as nothing is buffered around a periodic commit (nor before one).
 std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part);
 
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
@@ -673,8 +673,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                       call_sub->optional_,
                                       scoped_variables);
             if (subquery->writes) wrote_since_with = true;
-            // Above the Apply, a barrier materialises a body run once per outer row across all of them.
-            bool const barrier = before_write.contains(clause) && subquery->projects_non_bare;
+            // Above the Apply, so the barrier also covers a body correlated to the outer row.
+            bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
+            bool const barrier = !periodic_call && before_write.contains(clause) && subquery->projects_non_bare;
             if ((subquery->writes && !has_periodic_commit) || barrier) {
               input_op = std::make_unique<Accumulate>(std::move(input_op),
                                                       input_op->ModifiedSymbols(*context.symbol_table),
