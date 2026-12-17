@@ -30,6 +30,7 @@
 #include "query/stream/streams.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
+#include "test_database.hpp"
 
 /// Runs whole queries against a database, which is what it takes to test behaviour that no single
 /// operator owns.
@@ -55,21 +56,11 @@ class QueryExecutionFixture : public testing::Test {
   void SetUp() override {
     data_directory = std::filesystem::temp_directory_path() / ("MG_tests_unit_" + SuiteName());
 
-    auto config = [&]() {
-      memgraph::storage::Config config{};
-      config.salient.name = memgraph::dbms::kDefaultDB;
-      config.durability.storage_directory = data_directory;
-      return config;
-    }();  // iile
+    auto const config = memgraph::tests::DefaultDatabaseConfig(data_directory);
 
     repl_state.emplace(memgraph::storage::ReplicationStateRootPath(config));
     db_gk.emplace(config);
-    auto db_acc_opt = db_gk->access();
-    MG_ASSERT(db_acc_opt, "Failed to access db");
-    auto &db_acc = *db_acc_opt;
-    MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
-              "Wrong storage mode!");
-    db_acc_ = std::move(db_acc);
+    db_acc_ = memgraph::tests::AccessDatabase(*db_gk);
     system_state.emplace();
     interpreter_context_.emplace(memgraph::query::InterpreterConfig{},
                                  nullptr,

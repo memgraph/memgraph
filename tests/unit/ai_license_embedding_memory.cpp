@@ -52,6 +52,7 @@
 #include "storage/v2/vertex_accessor.hpp"
 #include "storage/v2/view.hpp"
 #include "system/system.hpp"
+#include "test_database.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/memory.hpp"
 #include "utils/memory_tracker.hpp"
@@ -75,11 +76,9 @@ memgraph::storage::Config MakeConfig(
     const std::filesystem::path &dir,
     memgraph::storage::IsolationLevel isolation = memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION,
     memgraph::storage::StorageMode mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
-  memgraph::storage::Config config{};
+  auto config = memgraph::tests::DefaultDatabaseConfig(dir);
   config.transaction.isolation_level = isolation;
-  config.salient.name = memgraph::dbms::kDefaultDB;
   config.salient.storage_mode = mode;
-  config.durability.storage_directory = dir;
   config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
   return config;
 }

@@ -24,6 +24,7 @@
 #include "query/interpreter_context.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "test_database.hpp"
 
 // Concurrent EXPLAIN of one plan-cache entry.
 //
@@ -45,25 +46,12 @@ class PlanPrinterRaceTest : public ::testing::Test {
  protected:
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_plan_printer_race"};
 
-  memgraph::storage::Config config{
-      [&]() {
-        memgraph::storage::Config config{};
-        config.salient.name = memgraph::dbms::kDefaultDB;
-        config.durability.storage_directory = data_directory;
-        return config;
-      }()  // iile
-  };
+  memgraph::storage::Config config{memgraph::tests::DefaultDatabaseConfig(data_directory)};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        MG_ASSERT(db_acc_opt, "Failed to access db");
-        return *db_acc_opt;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db{memgraph::tests::AccessDatabase(db_gk)};
 
   memgraph::system::System system_state;
   memgraph::query::InterpreterContext interpreter_context{{},

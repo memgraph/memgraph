@@ -31,6 +31,7 @@
 #include "query/stream/streams.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "test_database.hpp"
 #include "test_utils.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/query_memory_tracker.hpp"
@@ -113,28 +114,12 @@ class StreamsTestFixture : public ::testing::Test {
   // InterpreterContext::auth_checker_ is used in the Streams object, but only in the message processing part. Because
   // these tests don't send any messages, the auth_checker_ pointer can be left as nullptr.
 
-  memgraph::storage::Config config{
-      [&]() {
-        memgraph::storage::Config config{};
-        config.salient.name = memgraph::dbms::kDefaultDB;
-        config.durability.storage_directory = data_directory_;
-        return config;
-      }()  // iile
-  };
+  memgraph::storage::Config config{memgraph::tests::DefaultDatabaseConfig(data_directory_)};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db_{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        MG_ASSERT(db_acc_opt, "Failed to access db");
-        auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
-                  "Wrong storage mode!");
-        return db_acc;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db_{memgraph::tests::AccessDatabase(db_gk)};
   memgraph::system::System system_state;
   memgraph::query::AllowEverythingAuthChecker auth_checker;
   memgraph::query::InterpreterContext interpreter_context_{memgraph::query::InterpreterConfig{},
