@@ -19,8 +19,6 @@ os.kernel=5.4
 
 {% set sysroot_path = os.path.join(toolchain_path, "sysroot") %}
 
-[settings]
-compiler.version=22
 
 [conf]
 tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(os.getcwd(), 'environment', 'toolchain', 'v8', 'toolchain.cmake') }}"]
