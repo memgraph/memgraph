@@ -30,20 +30,6 @@
 
 namespace memgraph::storage {
 
-namespace detail {
-/// Builds one `Spec` per index in `container`. `Spec` is constructed positionally, so its first
-/// three members must be the name, the scope and the property list in that order.
-template <typename Spec, typename Container>
-std::vector<Spec> ListIndicesOf(Container const &container) {
-  std::vector<Spec> ret;
-  ret.reserve(container.size());
-  for (const auto &[index_name, data_ptr] : container) {
-    ret.emplace_back(index_name, data_ptr->scope, data_ptr->properties);
-  }
-  return ret;
-}
-}  // namespace detail
-
 /// The half of a text index that does not depend on what it indexes. `Data` is one index's state;
 /// `Spec` describes one index.
 ///
@@ -92,9 +78,6 @@ class TextIndexStore {
 
   bool IndexExists(const std::string &index_name) const { return index_->contains(index_name); }
 
-  /// For snapshot creation, outside a transaction.
-  std::vector<Spec> ListIndices() const { return detail::ListIndicesOf<Spec>(*index_); }
-
   /// Evicts every index and returns them, under DropIndex's contract: the caller flips
   /// `deferred_drop` only where no abort can follow, such as a commit callback or an
   /// IN_MEMORY_ANALYTICAL DropGraph. Publishing to ActiveIndicesStore is the caller's too.
@@ -129,7 +112,16 @@ struct TextIndexSnapshot : Interface {
 
   bool IndexExists(const std::string &index_name) const override { return index_container_->contains(index_name); }
 
-  std::vector<Spec> ListIndices() const override { return detail::ListIndicesOf<Spec>(*index_container_); }
+  /// `Spec` is constructed positionally, so its first three members must be the name, the scope and
+  /// the property list in that order.
+  std::vector<Spec> ListIndices() const override {
+    std::vector<Spec> ret;
+    ret.reserve(index_container_->size());
+    for (const auto &[index_name, data_ptr] : *index_container_) {
+      ret.emplace_back(index_name, data_ptr->scope, data_ptr->properties);
+    }
+    return ret;
+  }
 
   std::string Aggregate(const std::string &index_name, const std::string &search_query,
                         const std::string &aggregation_query) override {

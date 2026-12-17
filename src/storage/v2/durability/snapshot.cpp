@@ -14320,7 +14320,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       // Text indices on nodes
       {
         spdlog::trace("snapshot writing text node indices");
-        const auto text_indices = storage->indices_.text_index_.ListIndices();
+        const auto text_indices = transaction->active_indices_->text_->ListIndices();
         snapshot.WriteUint(text_indices.size());
         for (const auto &[index_name, label, properties] : text_indices) {
           snapshot.WriteString(index_name);
@@ -14337,7 +14337,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       // Text indices on edges
       {
         spdlog::trace("snapshot writing text edge indices");
-        const auto text_edge_indices = storage->indices_.text_edge_index_.ListIndices();
+        const auto text_edge_indices = transaction->active_indices_->text_edge_->ListIndices();
         snapshot.WriteUint(text_edge_indices.size());
         for (const auto &[index_name, edge_type, properties] : text_edge_indices) {
           snapshot.WriteString(index_name);
