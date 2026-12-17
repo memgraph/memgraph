@@ -129,6 +129,7 @@ def test_failover_to_unlicensed_replica_keeps_other_instances_state(test_name):
         "CREATE DATABASE tenant;",
         "USE DATABASE tenant;",
         "UNWIND range(1, 10) AS i CREATE (:Node);",
+        # Create a role before the first user so builtin role creation (admin/readwrite/readonly) is suppressed.
         "CREATE ROLE analyst;",
         f"CREATE USER {USER} IDENTIFIED BY '{USER}';",
         f"GRANT ALL PRIVILEGES TO {USER};",

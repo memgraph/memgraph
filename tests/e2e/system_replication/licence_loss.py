@@ -65,6 +65,7 @@ def instances(test_name: str, main_args=()):
             "data_directory": f"{get_data_path(file, test_name)}/replica1",
         },
         "main": {
+            # main receives the licence key by query, so it doesn't log queries
             "args": [
                 f"--bolt-port={BOLT_PORTS['main']}",
                 "--data-recovery-on-startup",
@@ -132,6 +133,7 @@ def setup_licensed_cluster(description):
         "CREATE DATABASE tenant;",
         "USE DATABASE tenant;",
         "UNWIND range(1, 10) AS i CREATE (:Node);",
+        # Create a role before the first user so builtin role creation (admin/readwrite/readonly) is suppressed.
         "CREATE ROLE analyst;",
         f"CREATE USER {USER} IDENTIFIED BY '{USER}';",
         f"GRANT ALL PRIVILEGES TO {USER};",
