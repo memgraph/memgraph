@@ -8640,7 +8640,7 @@ class OrderByCursor : public Cursor {
 
     if (!did_pull_all_) [[unlikely]] {
       ExpressionEvaluator evaluator =
-          ExpressionEvaluator{&frame, context, storage::View::OLD, nullptr, &context.number_of_hops};
+          ExpressionEvaluator{&frame, context, kEvaluatedAt<OrderBy>, nullptr, &context.number_of_hops};
 
       // auto *pull_mem = context.evaluation_context.memory;
       auto *query_mem = cache_.get_allocator().resource();

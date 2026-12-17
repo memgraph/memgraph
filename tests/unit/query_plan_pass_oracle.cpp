@@ -83,6 +83,10 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // Orders the rows, so what reaches the clause above was rebuilt from what the ordering kept
       // rather than handed up as the pass left it.
       "WITH {r}, {r}.p AS v ORDER BY v",
+      // Names a property twice in the sort key itself, which is what earns the ordering a pass of
+      // its own. The clause above then reads the same property from a record the ordering did not
+      // remember a slot for.
+      "WITH {r} ORDER BY {r}.p + {r}.p",
   };
   static constexpr std::string_view kWrites[] = {
       "",

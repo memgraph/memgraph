@@ -637,6 +637,53 @@ TEST_F(QueryExecution, PrefetchPropertiesReachesTheRealPlanForARelationship) {
   }
 }
 
+// A write earlier in the query is what tells a stale read apart from a current one: the sort must
+// order by what the write left, not by what the record held before it. The generated shapes put
+// every write after the ordering, so this is the one direction they cannot reach.
+TEST_F(QueryExecution, ASortOrdersByWhatAWriteBeforeItLeft) {
+  auto sorted = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    Execute("MATCH (n) DETACH DELETE n");
+    Execute("CREATE (:W {p: 3}), (:W {p: 1}), (:W {p: 2})");
+    // A plan is held under the query's text, so without this the second arm runs the first's plan.
+    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+
+    auto rows = Execute("MATCH (n:W) SET n.p = n.p + 10 WITH n ORDER BY n.p + n.p RETURN n.p AS p");
+    auto values = std::vector<int64_t>{};
+    for (auto const &row : rows) values.push_back(row[0].ValueInt());
+    return values;
+  };
+
+  // Reading the record as it stood before the write would sort on 1, 2, 3 and return 11, 12, 13 in
+  // that order anyway, so the values have to be the ones the write left for this to say anything.
+  auto const expected = std::vector<int64_t>{11, 12, 13};
+  EXPECT_EQ(sorted(false), expected) << "the sort did not read what the write left";
+  EXPECT_EQ(sorted(true), expected) << "a pass read the sort key at the wrong view";
+}
+
+TEST_F(QueryExecution, PrefetchPropertiesReachesTheRealPlanForASortKey) {
+  // Guards the generated shapes that sort on a repeated property from agreeing with one another
+  // because neither arm ever planned a pass. The two runs must not share a plan cache entry, so
+  // they differ in the returned column names.
+  auto explained = [this](const std::string &query) {
+    auto results = Execute(query);
+    std::string joined;
+    for (const auto &row : results) joined += row[0].ValueString();
+    return joined;
+  };
+
+  {
+    PrefetchPropertiesFlagGuard guard{false};
+    EXPECT_EQ(explained("EXPLAIN MATCH (n) WITH n ORDER BY n.a + n.a RETURN n.b AS a").find("PrefetchProperties"),
+              std::string::npos);
+  }
+  {
+    PrefetchPropertiesFlagGuard guard{true};
+    EXPECT_NE(explained("EXPLAIN MATCH (n) WITH n ORDER BY n.a + n.a RETURN n.b AS c").find("PrefetchProperties"),
+              std::string::npos);
+  }
+}
+
 TEST_F(QueryExecution, PrefetchPropertiesUnderASunkOrderByWithALimit) {
   // An ORDER BY with a LIMIT sinks below the projection so that only the rows it keeps are
   // projected, and it has to carry forward everything above it still reads. The pass reads the
