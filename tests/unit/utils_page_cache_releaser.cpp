@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "page_cache_probe.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 #include "utils/page_cache_releaser.hpp"
 
@@ -33,11 +34,6 @@ class PageCacheReleaserTest : public ::testing::Test {
     observable_ = memgraph::test::PageCacheEvictionObservable(dir_ / "probe");
   }
 
-  void TearDown() override {
-    std::error_code error_code;
-    std::filesystem::remove_all(dir_, error_code);
-  }
-
   // A file whose pages are resident and clean, which is the only state they can be evicted in.
   std::filesystem::path WriteResidentFile(std::string_view name) const {
     auto const path = dir_ / name;
@@ -50,7 +46,7 @@ class PageCacheReleaserTest : public ::testing::Test {
     return path;
   }
 
-  std::filesystem::path dir_{std::filesystem::temp_directory_path() / "MG_test_utils_page_cache_releaser"};
+  memgraph::tests::ScratchDir dir_{"MG_test_utils_page_cache_releaser"};
   bool observable_{false};
 };
 

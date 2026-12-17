@@ -26,6 +26,7 @@
 #include "auth/atomic_auth_overlay.hpp"
 #include "auth/repository.hpp"
 #include "kvstore/kvstore.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 
 namespace fs = std::filesystem;
@@ -38,9 +39,7 @@ class AtomicAuthOverlayTest : public ::testing::Test {
     store_.emplace(test_folder_ / "overlay_test");
   }
 
-  void TearDown() override { fs::remove_all(test_folder_); }
-
-  fs::path test_folder_{fs::temp_directory_path() / "MG_tests_unit_atomic_auth_overlay"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_atomic_auth_overlay"};
   std::optional<memgraph::kvstore::KVStore> store_;
 };
 

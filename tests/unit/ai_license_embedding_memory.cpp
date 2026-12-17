@@ -41,6 +41,7 @@
 #include "query/interpreter_context.hpp"
 #include "query/typed_value.hpp"
 #include "replication/state.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/indices/vector_index.hpp"
@@ -116,14 +117,11 @@ memgraph::storage::VectorIndexSpec MakeSpec(memgraph::storage::LabelId label, me
 
 class AiLicenseEmbeddingTest : public ::testing::Test {
  protected:
-  std::filesystem::path data_dir_{std::filesystem::temp_directory_path() / "mg_test_ai_license_embedding"};
+  memgraph::tests::ScratchDir data_dir_{"mg_test_ai_license_embedding"};
 
   void SetUp() override { std::filesystem::create_directories(data_dir_); }
 
-  void TearDown() override {
-    memgraph::license::global_license_checker.DisableTesting();
-    std::filesystem::remove_all(data_dir_);
-  }
+  void TearDown() override { memgraph::license::global_license_checker.DisableTesting(); }
 
   static void Populate(memgraph::dbms::Database *db, memgraph::storage::LabelId label,
                        memgraph::storage::PropertyId prop, int count, int dim) {

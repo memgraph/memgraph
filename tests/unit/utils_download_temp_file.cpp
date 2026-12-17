@@ -21,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include "scratch_dir.hpp"
 #include "utils/download_temp_file.hpp"
 #include "utils/on_scope_exit.hpp"
 
@@ -30,16 +31,7 @@ using memgraph::utils::DownloadTempFile;
 
 class DownloadTempFileTest : public testing::Test {
  protected:
-  void SetUp() override {
-    test_dir_ = fs::temp_directory_path() / "download_temp_file_test";
-    fs::create_directories(test_dir_);
-  }
-
-  void TearDown() override {
-    if (fs::exists(test_dir_)) {
-      fs::remove_all(test_dir_);
-    }
-  }
+  void SetUp() override { fs::create_directories(test_dir_); }
 
   static auto ReadAll(int fd) -> std::string {
     std::string content;
@@ -57,7 +49,7 @@ class DownloadTempFileTest : public testing::Test {
     ASSERT_EQ(std::fwrite(content.data(), 1, content.size(), stream->get()), content.size());
   }
 
-  fs::path test_dir_;
+  memgraph::tests::ScratchDir test_dir_{"download_temp_file_test"};
 };
 
 TEST_F(DownloadTempFileTest, ContentWrittenThroughTheStreamIsReadableThroughTheDescriptor) {

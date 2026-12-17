@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -12,6 +12,7 @@
 #include "coordination/coordinator_instance_aux.hpp"
 #include <gtest/gtest.h>
 #include <filesystem>
+#include "scratch_dir.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -21,18 +22,7 @@ using memgraph::coordination::CoordinatorInstanceAux;
 
 class CoordinatorInstanceAuxTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) {
-      std::filesystem::create_directories(test_folder_);
-    }
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() / "MG_tests_unit_coordinator_instance_aux"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_instance_aux"};
 };
 
 TEST_F(CoordinatorInstanceAuxTest, ToJsonSerialization) {

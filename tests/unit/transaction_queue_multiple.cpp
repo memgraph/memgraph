@@ -23,6 +23,7 @@
 #include "interpreter_faker.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
@@ -34,8 +35,7 @@ corresponding interpreter.
 */
 class TransactionQueueMultipleTest : public ::testing::Test {
  protected:
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() /
-                                       "MG_tests_unit_transaction_queue_multiple_intr"};
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_transaction_queue_multiple_intr"};
 
   memgraph::storage::Config config{
       [&]() {
@@ -88,7 +88,6 @@ class TransactionQueueMultipleTest : public ::testing::Test {
     for (int i = 0; i < NUM_INTERPRETERS; ++i) {
       delete running_interpreters[i];
     }
-    std::filesystem::remove_all(data_directory);
   }
 };
 

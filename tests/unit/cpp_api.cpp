@@ -19,6 +19,7 @@
 #include "mg_procedure.h"
 #include "mgp.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/view.hpp"
 #include "tests/test_commit_args_helper.hpp"
@@ -31,7 +32,6 @@ struct CppApiTestFixture : public ::testing::Test {
   void TearDown() override {
     mgp::MemoryDispatcher::UnRegister(nullptr);
     storage.reset();
-    std::filesystem::remove_all(data_directory);
   }
 
   mgp_graph CreateGraph(memgraph::query::DbAccessor *db_acc) {
@@ -56,7 +56,7 @@ struct CppApiTestFixture : public ::testing::Test {
     return storage->ReadOnlyAccess();
   }
 
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_cpp_api"};
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_cpp_api"};
   memgraph::storage::Config config = memgraph::storage::Config{
       .durability = {.storage_directory = data_directory},
       .salient = {.name = memgraph::dbms::kDefaultDB},

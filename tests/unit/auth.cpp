@@ -29,6 +29,7 @@
 #include "glue/auth_global.hpp"
 #include "kvstore/kvstore.hpp"
 #include "license/license.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 #include "utils/fips.hpp"
 
@@ -49,8 +50,6 @@ class AuthWithStorage : public ::testing::Test {
     ResetAuth(auth_config);
   }
 
-  void TearDown() override { fs::remove_all(test_folder); }
-
   // Auth lives inside a SynchedAuth so logins go through the production free functions. Tests are single-threaded, so
   // `auth` is a plain pointer to the wrapped Auth.
   void ResetAuth(Auth::Config config) {
@@ -63,7 +62,7 @@ class AuthWithStorage : public ::testing::Test {
     return memgraph::auth::Authenticate(*synched_auth, username, password);
   }
 
-  fs::path test_folder{fs::temp_directory_path() / "MG_tests_unit_auth"};
+  memgraph::tests::ScratchDir test_folder{"MG_tests_unit_auth"};
   Auth::Config auth_config{};
   std::optional<SynchedAuth> synched_auth{};
   Auth *auth{};
@@ -72,7 +71,6 @@ class AuthWithStorage : public ::testing::Test {
 class V1Auth : public ::testing::Test {
  protected:
   void SetUp() override {
-    fs::remove_all(work_folder);
     fs::copy(source_folder, work_folder, fs::copy_options::recursive);
     memgraph::license::global_license_checker.EnableTesting();
     {
@@ -84,10 +82,8 @@ class V1Auth : public ::testing::Test {
     auth.emplace(work_folder, auth_config);
   }
 
-  void TearDown() override { fs::remove_all(work_folder); }
-
   fs::path source_folder{fs::path{boost::dll::program_location().parent_path().string()} / "auth_kvstore/v1"};
-  fs::path work_folder{fs::temp_directory_path() / "mg_tests_unit_auth_v1"};
+  memgraph::tests::ScratchDir work_folder{"mg_tests_unit_auth_v1"};
   Auth::Config auth_config{};
   std::optional<Auth> auth{};
 };
@@ -95,7 +91,6 @@ class V1Auth : public ::testing::Test {
 class V3Auth : public ::testing::Test {
  protected:
   void SetUp() override {
-    fs::remove_all(work_folder);
     fs::copy(source_folder, work_folder, fs::copy_options::recursive);
     memgraph::license::global_license_checker.EnableTesting();
     {
@@ -107,10 +102,8 @@ class V3Auth : public ::testing::Test {
     auth.emplace(work_folder, auth_config);
   }
 
-  void TearDown() override { fs::remove_all(work_folder); }
-
   fs::path source_folder{fs::path{boost::dll::program_location().parent_path().string()} / "auth_kvstore/v3"};
-  fs::path work_folder{fs::temp_directory_path() / "MG_tests_unit_auth_v3"};
+  memgraph::tests::ScratchDir work_folder{"MG_tests_unit_auth_v3"};
   Auth::Config auth_config{};
   std::optional<Auth> auth{};
 };
@@ -118,7 +111,6 @@ class V3Auth : public ::testing::Test {
 class V2Auth : public ::testing::Test {
  protected:
   void SetUp() override {
-    fs::remove_all(work_folder);
     fs::copy(source_folder, work_folder, fs::copy_options::recursive);
     memgraph::license::global_license_checker.EnableTesting();
     {
@@ -130,10 +122,8 @@ class V2Auth : public ::testing::Test {
     auth.emplace(work_folder, auth_config);
   }
 
-  void TearDown() override { fs::remove_all(work_folder); }
-
   fs::path source_folder{fs::path{boost::dll::program_location().parent_path().string()} / "auth_kvstore/v2"};
-  fs::path work_folder{fs::temp_directory_path() / "mg_tests_unit_auth_v2"};
+  memgraph::tests::ScratchDir work_folder{"mg_tests_unit_auth_v2"};
   Auth::Config auth_config{};
   std::optional<Auth> auth{};
 };
@@ -3842,9 +3832,7 @@ class AuthWithStorageWithVariousEncryptionAlgorithms : public ::testing::Test {
     memgraph::license::global_license_checker.EnableTesting();
   }
 
-  void TearDown() override { fs::remove_all(test_folder); }
-
-  fs::path test_folder{fs::temp_directory_path() / "MG_tests_unit_auth"};
+  memgraph::tests::ScratchDir test_folder{"MG_tests_unit_auth"};
 
   std::optional<UserOrRole> Authenticate(const std::string &username, const std::string &password) {
     return memgraph::auth::Authenticate(synched_auth, username, password);

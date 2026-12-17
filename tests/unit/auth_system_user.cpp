@@ -16,6 +16,7 @@
 
 #include "auth/exceptions.hpp"
 #include "auth/system_user.hpp"
+#include "scratch_dir.hpp"
 #include "utils/fips.hpp"
 
 using memgraph::auth::AuthenticateInternalSystemUser;
@@ -56,7 +57,6 @@ class InternalSystemUser : public ::testing::Test {
   void TearDown() override {
     ResetInternalSystemUser();
     memgraph::utils::SetFipsStatus({});
-    std::filesystem::remove_all(dir_);
   }
 
   std::filesystem::path WriteHashFile(std::string_view contents) const {
@@ -65,9 +65,8 @@ class InternalSystemUser : public ::testing::Test {
     return path;
   }
 
-  std::filesystem::path dir_{std::filesystem::temp_directory_path() /
-                             ("MG_test_unit_auth_system_user_" +
-                              std::string{::testing::UnitTest::GetInstance()->current_test_info()->name()})};
+  memgraph::tests::ScratchDir dir_{"MG_test_unit_auth_system_user_" +
+                                   std::string{::testing::UnitTest::GetInstance()->current_test_info()->name()}};
 };
 
 TEST(InternalSystemUserName, IsReservedCaseInsensitively) {

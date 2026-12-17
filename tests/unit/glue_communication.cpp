@@ -14,6 +14,7 @@
 #include "communication/bolt/v1/value.hpp"
 #include "glue/communication.hpp"
 #include "helpers/stub_property_fga_checker.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
 
@@ -28,7 +29,7 @@ using BoltValueType = memgraph::communication::bolt::Value::Type;
 
 class ToBoltTest : public ::testing::Test {
  public:
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_glue_communication"};
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_glue_communication"};
 
   memgraph::storage::Config config{[&]() {
     memgraph::storage::Config config{};
@@ -39,8 +40,6 @@ class ToBoltTest : public ::testing::Test {
   std::unique_ptr<memgraph::storage::Storage> storage{std::make_unique<memgraph::storage::InMemoryStorage>(config)};
 
   void SetUp() override { std::filesystem::create_directories(data_directory); }
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
 };
 
 TEST_F(ToBoltTest, PropertyFGAVertexDeniedPropertyOmitted) {

@@ -22,6 +22,7 @@
 #include "interpreter_faker.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/storage_mode.hpp"
@@ -73,13 +74,7 @@ INSTANTIATE_TEST_SUITE_P(ParameterizedStorageModeTests, StorageModeTest, ::testi
 
 class StorageModeMultiTxTest : public ::testing::Test {
  protected:
-  std::filesystem::path data_directory = []() {
-    const auto tmp = std::filesystem::temp_directory_path() / "MG_tests_unit_storage_mode";
-    std::filesystem::remove_all(tmp);
-    return tmp;
-  }();  // iile
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_storage_mode"};
 
   memgraph::storage::Config config{.durability.storage_directory = data_directory,
                                    .salient.name = memgraph::dbms::kDefaultDB};

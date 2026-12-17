@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#include "scratch_dir.hpp"
 #include "utils/uuid.hpp"
 
 #ifdef MG_ENTERPRISE
@@ -24,18 +25,7 @@ using memgraph::utils::UUID;
 
 class DataInstanceContextTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) {
-      std::filesystem::create_directories(test_folder_);
-    }
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() / "MG_tests_unit_data_instance_context"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_data_instance_context"};
 };
 
 TEST_F(DataInstanceContextTest, Marshalling) {

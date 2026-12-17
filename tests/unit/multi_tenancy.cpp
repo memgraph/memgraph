@@ -37,6 +37,7 @@
 #include "query/typed_value.hpp"
 #include "query_common.hpp"
 #include "replication/state.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/property_value.hpp"
@@ -109,7 +110,7 @@ bool PollUntil(Pred &&pred, std::chrono::steady_clock::duration timeout) {
 
 class MultiTenantTest : public ::testing::Test {
  public:
-  std::filesystem::path data_directory = std::filesystem::temp_directory_path() / "MG_tests_unit_multi_tenancy";
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_multi_tenancy"};
 
   MultiTenantTest() = default;
 
@@ -162,10 +163,7 @@ class MultiTenantTest : public ::testing::Test {
     min_mg.emplace(config);
   }
 
-  void TearDown() override {
-    min_mg.reset();
-    if (std::filesystem::exists(data_directory)) std::filesystem::remove_all(data_directory);
-  }
+  void TearDown() override { min_mg.reset(); }
 
   auto NewInterpreter() { return min_mg->NewInterpreter(); }
 

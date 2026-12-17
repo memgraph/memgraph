@@ -19,6 +19,7 @@
 #include "kvstore/rocksdb_options.hpp"
 #include "memory/global_memory_control.hpp"
 #include "memory/query_memory_control.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 #include "utils/memory_tracker.hpp"
 #include "utils/on_scope_exit.hpp"
@@ -30,10 +31,7 @@ class KVStore : public ::testing::Test {
  protected:
   void SetUp() override { memgraph::utils::EnsureDir(test_folder_); }
 
-  void TearDown() override { fs::remove_all(test_folder_); }
-
-  fs::path test_folder_{fs::temp_directory_path() /
-                        ("unit_kvstore_test_" + std::to_string(static_cast<int>(getpid())))};
+  memgraph::tests::ScratchDir test_folder_{"unit_kvstore_test"};
 };
 
 TEST_F(KVStore, PutGet) {

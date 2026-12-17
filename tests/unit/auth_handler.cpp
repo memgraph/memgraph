@@ -41,6 +41,7 @@
 #include "query/frontend/ast/query/auth_query.hpp"
 #include "query/query_user.hpp"
 #include "query/typed_value.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 #include "utils/fips.hpp"
 #include "utils/on_scope_exit.hpp"
@@ -54,9 +55,8 @@ namespace r = std::ranges;
 
 class AuthQueryHandlerFixture : public testing::Test {
  protected:
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() / "MG_tests_unit_auth_handler"};
-  std::filesystem::path auth_dir_ =
-      test_folder_ / ("unit_auth_handler_test_" + std::to_string(static_cast<int>(getpid())));
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_auth_handler"};
+  std::filesystem::path auth_dir_ = test_folder_ / "unit_auth_handler_test";
 
 #ifdef MG_ENTERPRISE
   memgraph::utils::ResourceMonitoring resources;
@@ -84,7 +84,6 @@ class AuthQueryHandlerFixture : public testing::Test {
   }
 
   void TearDown() override {
-    std::filesystem::remove_all(test_folder_);
     perms = memgraph::auth::Permissions{};
 #ifdef MG_ENTERPRISE
     handler = memgraph::auth::FineGrainedAccessHandler{};

@@ -17,6 +17,7 @@
 #include "replication/replication_server.hpp"
 #include "replication_coordination_glue/messages.hpp"
 #include "rpc/client.hpp"
+#include "scratch_dir.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/tls.hpp"
 
@@ -216,7 +217,7 @@ TEST(ReplicationServer, TlsServerNoTlsClient) {
 TEST(ReplicationServer, TlsReload) {
   auto const certs_dir = fs::path{boost::dll::program_location().parent_path().string()} / "tls_certs";
   auto const ca_file = (certs_dir / "ca.crt").string();
-  auto const tmp_dir = fs::temp_directory_path() / "mg_test_replication_server_tls_reload";
+  memgraph::tests::ScratchDir const tmp_dir{"mg_test_replication_server_tls_reload"};
   fs::create_directories(tmp_dir);
   auto const tmp_crt = (tmp_dir / "server.crt").string();
   auto const tmp_key = (tmp_dir / "server.key").string();

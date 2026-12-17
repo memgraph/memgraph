@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "metrics/prometheus_metrics.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -213,15 +214,13 @@ auto CreateTestFactory(bool &should_drop, std::atomic<int> *call_counter = nullp
 class DatabaseProtectorTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    config_.durability.storage_directory = std::filesystem::temp_directory_path() / "db_access_test";
-    std::filesystem::remove_all(config_.durability.storage_directory);
+    config_.durability.storage_directory = storage_directory_;
 
     // Enable auto index creation for async indexer tests
     config_.salient.items.enable_label_index_auto_creation = true;
   }
 
-  void TearDown() override { std::filesystem::remove_all(config_.durability.storage_directory); }
-
+  memgraph::tests::ScratchDir storage_directory_{"db_access_test"};
   memgraph::storage::Config config_;
 };
 
