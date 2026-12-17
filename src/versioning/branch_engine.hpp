@@ -19,9 +19,11 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "memory/db_arena_fwd.hpp"
@@ -107,6 +109,11 @@ class BranchCore {
 
   const BranchChangeFilters &change_filters() const { return change_filters_; }
 
+  // The fork's counts (main's, uncollected deleted vertices and open transactions' objects included) plus the branch
+  // storage's. Base objects the branch deleted are not subtracted. The branch storage's edge count also moves with
+  // every base edge a transaction deletes, so it is summed signed and floored at zero.
+  ObjectCounts ApproximateCounts() const;
+
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
@@ -120,6 +127,7 @@ class BranchCore {
   std::optional<memory::DbArenaScope> teardown_scope_;
   storage::InMemoryStorage *main_;  // Not owned.
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
+  ObjectCounts fork_counts_;
 
   BranchChangeFilters change_filters_;
 
@@ -289,6 +297,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // vertex: an edge id names no endpoints and main has no fork-time index by edge id.
   std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::Gid from_gid, storage::View view);
 
+  // The edge by id alone: a base gid through main's own lookup at the fork (nullopt if deleted on the branch), a native
+  // gid through the branch storage; never an overlay. Misses a base edge main deleted since the fork (BL-0246, #5482).
+  std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::View view);
+
   // `vertex` as the query layer holds it: the base vertex when `vertex` is the branch-storage overlay of one (e.g. the
   // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
   storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
@@ -305,6 +317,39 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Same, walking the FROM vertex's adjacency.
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
+
+  // ---- Counts and stats, as the branch sees them. Unkeyed: the branch's whole count (BranchCore::ApproximateCounts).
+  // Keyed: main at the fork plus the branch storage's own, so base objects the branch deleted or took out of the key
+  // are not subtracted; where either side lacks the index, the whole count. Index stats are main's.
+  uint64_t ApproximateVertexCount() const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label,
+                                  std::span<storage::PropertyPath const> properties) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                  std::span<storage::PropertyValue const> values) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                  std::span<storage::PropertyValueRange const> bounds) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property, storage::PropertyValue const &value) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property,
+                                  std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                  std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
+  uint64_t ApproximateEdgeCount() const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                storage::PropertyValue const &value) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property, storage::PropertyValue const &value) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
+  std::optional<storage::LabelIndexStats> GetIndexStats(const storage::LabelId &label) const override;
+  std::optional<storage::LabelPropertyIndexStats> GetIndexStats(
+      const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const override;
 
   // Base vertices (minus branch-deleted ones), then native ones, in gid order.
   class UnionVerticesIterable {
@@ -356,6 +401,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   };
 
   UnionVerticesIterable BranchVertices(storage::View view);
+
+  // The vertex scan: main's own stream at the fork when the union is exactly that (OLD, no base vertex deleted on the
+  // branch, nothing in the branch storage; a NEW scan must see deletes made mid-iteration), else BranchVertices.
+  std::variant<storage::VerticesIterable, UnionVerticesIterable> ScanVertices(storage::View view);
 
   // The branch's edges of `vertex` as storage's In/OutEdges return them: `edge_types` and `destination` (compared by
   // gid) filter, `hops_limit` is charged per candidate edge before the filters, and branch-native edges on a base
@@ -510,6 +559,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
   // so without a lookup).
   storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
+
+  // Keyed count helper: `hist + own` if `ready`, else the branch's whole count (`edges` picks which).
+  template <typename Hist, typename Own>
+  uint64_t KeyedCount(bool edges, bool ready, Hist &&hist, Own &&own) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.

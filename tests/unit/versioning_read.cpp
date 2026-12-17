@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -21,21 +22,31 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "flags/run_time_configurable.hpp"
+#include "glue/communication.hpp"
+#include "query/db_accessor.hpp"
 #include "query/edge_accessor.hpp"
+#include "query/graph.hpp"
 #include "query/path.hpp"
 #include "query/typed_value.hpp"
 #include "query/vertex_accessor.hpp"
 #include "storage/v2/hops_limit.hpp"
 #include "storage/v2/property_value.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/memory.hpp"
+#include "utils/on_scope_exit.hpp"
+#include "utils/settings.hpp"
 #include "versioning/branch_engine.hpp"
 #include "versioning_fixture.hpp"
 
+using memgraph::tests::versioning_fixture::ExplainText;
 using memgraph::tests::versioning_fixture::IntRows;
+using memgraph::tests::versioning_fixture::PlanHasOperator;
 
 namespace {
 
@@ -70,6 +81,18 @@ class VersioningReadTest : public VersioningReadBase {
     body(*txn_);
     if (commit) ASSERT_TRUE(txn_->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     txn_.reset();
+  }
+
+  static mq::DbAccessor BranchDba(mv::BranchContext &ctx) { return mq::DbAccessor{&ctx}; }
+
+  // A branch-native edge from base vertex `from` (through its overlay) to `to`, as a query-layer write creates it.
+  static ms::EdgeAccessor CreateEdgeFromBase(mv::BranchContext &ctx, int64_t from, ms::VertexAccessor to,
+                                             ms::EdgeTypeId type) {
+    auto overlay = ctx.VertexForWrite(ms::Gid::FromInt(from));
+    MG_ASSERT(overlay.has_value());
+    auto edge = ctx.CreateEdge(&*overlay, &to, type);
+    MG_ASSERT(edge.has_value());
+    return *edge;
   }
 
   static mq::VertexAccessor BaseVertexOn(mv::BranchContext &ctx, int64_t gid) {
@@ -955,6 +978,7 @@ class VersioningReadNoEdgePropertiesTest : public VersioningReadBase {
     db->storage()->config_.salient.items.properties_on_edges = false;
   }
 };
+
 }  // namespace
 
 // With properties_on_edges off a branch-deleted edge, base or native, reads like main's (empty, Null, size 0, not
@@ -1001,4 +1025,407 @@ TEST_F(VersioningReadNoEdgePropertiesTest, DeletedBaseEdgeReadsLikeMainBeforeAnd
   ASSERT_TRUE(native_edge.has_value());
   ASSERT_TRUE(ctx.DeleteEdge(&*native_edge).has_value());
   expect_reads_like_main(mq::EdgeAccessor{*native_edge}, "a deleted native edge");
+}
+
+// A full scan on a branch is the base state (never main's later commits) joined with the branch's native vertices and
+// without the vertices it deleted.
+TEST_F(VersioningReadTest, BranchFullScanJoinsBaseAndNativeVerticesWithoutDeletedOnes) {
+  faker.Interpret("CREATE (:K {i: 1}), (:K {i: 2})");
+  auto const one = Int("MATCH (n:K {i: 1}) RETURN id(n)");
+  Fork();
+  EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 2);
+  InBranchTxn([](mv::BranchContext &ctx) { ctx.CreateVertex(); });
+  EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 3) << "a branch-native vertex joins the scan";
+
+  faker.interpreter.current_db_.LeaveBranch();
+  faker.Interpret("CREATE (:K {i: 3})");
+  Fork("c2");
+  faker.interpreter.current_db_.LeaveBranch();
+  faker.Interpret("CREATE (:K {i: 4})");
+  Attach(faker.interpreter.current_db_, "c2");
+  EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 3) << "a post-fork main vertex must not leak";
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) { ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(one), /*detach=*/true)); });
+  EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 2) << "a vertex deleted on the branch leaves the scan";
+  EXPECT_EQ(Int("MATCH (n) WHERE n.i = 1 RETURN count(n)"), 0);
+
+  faker.interpreter.current_db_.LeaveBranch();
+  EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 4) << "main is untouched";
+}
+
+// The scan streams the base state alone only for an OLD view of a branch that created and deleted no vertex; a NEW view
+// must see what its own transaction creates and deletes mid-scan.
+TEST_F(VersioningReadTest, VertexScanTakesTheBaseOnlyPathOnlyForAnUntouchedBranchInTheOldView) {
+  faker.Interpret("CREATE (:K), (:K)");
+  auto const first = Int("MATCH (n:K) RETURN min(id(n))");
+  Fork();
+  using Union = mv::BranchContext::UnionVerticesIterable;
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const count_new = [&] {
+          int64_t count = 0;
+          for ([[maybe_unused]] auto vertex : dba.Vertices(ms::View::NEW)) ++count;
+          return count;
+        };
+        EXPECT_FALSE(std::holds_alternative<Union>(ctx.ScanVertices(ms::View::OLD))) << "the untouched fast path";
+        EXPECT_TRUE(std::holds_alternative<Union>(ctx.ScanVertices(ms::View::NEW))) << "a NEW scan is always the union";
+        EXPECT_EQ(count_new(), 2);
+        ctx.CreateVertex();
+        EXPECT_EQ(count_new(), 3) << "the transaction's own vertex";
+        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(first), /*detach=*/true));
+        EXPECT_EQ(count_new(), 2) << "the transaction's own delete";
+        EXPECT_TRUE(std::holds_alternative<Union>(ctx.ScanVertices(ms::View::OLD)));
+      },
+      /*commit=*/false);
+}
+
+// Lookups by id (ScanAllById and the FROM-vertex edge lookup) resolve base and branch-native objects, and miss main's
+// post-fork vertices and what the branch deleted. Edges by id alone: EdgeByIdNeverYieldsAnOverlay.
+TEST_F(VersioningReadTest, IdLookupsResolveBaseAndNativeObjectsOnly) {
+  faker.Interpret("CREATE (:S)-[:E]->(:A)");
+  auto const s_gid = Int("MATCH (n:S) RETURN id(n)");
+  auto const a_gid = Int("MATCH (n:A) RETURN id(n)");
+  auto const base_edge = Int("MATCH ()-[e:E]->() RETURN id(e)");
+  Fork();
+
+  int64_t later_vertex = 0;
+  {
+    auto acc = Main()->Access(ms::WRITE);
+    later_vertex = acc->CreateVertex().Gid().AsInt();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  int64_t native_vertex = 0;
+  int64_t native_edge = 0;
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto native = ctx.CreateVertex();
+    native_vertex = native.Gid().AsInt();
+    native_edge = CreateEdgeFromBase(ctx, a_gid, native, Main()->NameToEdgeType("F")).Gid().AsInt();
+  });
+
+  auto const vertex_by_id = [&](int64_t gid) {
+    return "MATCH (n) WHERE id(n) = " + std::to_string(gid) + " RETURN count(n)";
+  };
+  EXPECT_EQ(Int(vertex_by_id(a_gid)), 1);
+  EXPECT_EQ(Int(vertex_by_id(native_vertex)), 1);
+  EXPECT_EQ(Int(vertex_by_id(later_vertex)), 0);
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const by_from = dba.FindEdge(ms::Gid::FromInt(base_edge), ms::Gid::FromInt(s_gid), ms::View::NEW);
+        ASSERT_TRUE(by_from.has_value());
+        EXPECT_EQ(by_from->branch_ctx(), &ctx);
+        EXPECT_TRUE(dba.FindEdge(ms::Gid::FromInt(native_edge), ms::Gid::FromInt(a_gid), ms::View::NEW).has_value())
+            << "a native edge hangs off the base vertex's overlay";
+        EXPECT_FALSE(dba.FindEdge(ms::Gid::FromInt(base_edge), ms::Gid::FromInt(a_gid), ms::View::NEW).has_value())
+            << "only the FROM vertex's OUT adjacency is searched";
+
+        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(s_gid), /*detach=*/true));
+        EXPECT_FALSE(dba.FindVertex(ms::Gid::FromInt(s_gid), ms::View::NEW).has_value());
+        EXPECT_TRUE(dba.FindVertex(ms::Gid::FromInt(s_gid), ms::View::OLD).has_value());
+        auto const found = dba.FindVertex(ms::Gid::FromInt(a_gid), ms::View::NEW);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(found->branch_ctx(), &ctx);
+      },
+      /*commit=*/false);
+}
+
+// Bolt encodes what the branch reads: the overlay-merged labels and properties, and a native edge's overlay endpoint as
+// the base vertex's id.
+TEST_F(VersioningReadTest, BoltEncodingOfBranchAccessorsReadsTheBranchView) {
+  faker.Interpret("CREATE (:P {id: 1, x: 1})-[:E {w: 1}]->(:P {id: 2})");
+  auto const v = Int("MATCH (n:P {id: 1}) RETURN id(n)");
+  auto const e = Int("MATCH ()-[e:E]->() RETURN id(e)");
+  Fork();
+
+  auto const x = Main()->NameToProperty("x");
+  auto const w = Main()->NameToProperty("w");
+  int64_t native_edge = 0;
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    WriteProperty(ctx, v, x, ms::PropertyValue{2});
+    ToggleLabel(ctx, v, Main()->NameToLabel("Q"), true);
+    auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(e), ms::Gid::FromInt(v));
+    ASSERT_TRUE(base_edge.has_value());
+    ASSERT_TRUE(ctx.SetProperty(*base_edge, w, ms::PropertyValue{5}).has_value());
+    native_edge = CreateEdgeFromBase(ctx, v, ctx.CreateVertex(), Main()->NameToEdgeType("N")).Gid().AsInt();
+  });
+
+  InBranchTxn([&](mv::BranchContext &) {
+    auto const vertex_value =
+        memgraph::glue::ToBoltValue(memgraph::query::TypedValue{BranchVertex(v)}, Main(), ms::View::NEW, nullptr);
+    ASSERT_TRUE(vertex_value.has_value());
+    auto const &vertex = vertex_value->ValueVertex();
+    auto labels = vertex.labels;
+    std::ranges::sort(labels);
+    EXPECT_EQ(labels, (std::vector<std::string>{"P", "Q"}));
+    EXPECT_EQ(vertex.properties.at("x").ValueInt(), 2);
+
+    auto out = BranchVertex(v).OutEdges(ms::View::NEW);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_EQ(out->edges.size(), 2U);
+    for (auto const &edge : out->edges) {
+      auto const bolt_value =
+          memgraph::glue::ToBoltValue(memgraph::query::TypedValue{edge}, Main(), ms::View::NEW, nullptr);
+      ASSERT_TRUE(bolt_value.has_value());
+      auto const &bolt = bolt_value->ValueEdge();
+      EXPECT_EQ(bolt.from.AsInt(), v);
+      if (edge.Gid().AsInt() == e) {
+        EXPECT_EQ(bolt.properties.at("w").ValueInt(), 5);
+      } else {
+        EXPECT_EQ(edge.Gid().AsInt(), native_edge);
+        EXPECT_EQ(bolt.type, "N");
+      }
+    }
+  });
+}
+
+// A subgraph's adjacency on a branch is the branch's adjacency narrowed to the subgraph's edges: an edge deleted on
+// the branch is gone, a native one shows from both ends, and endpoints read the branch state.
+TEST_F(VersioningReadTest, SubgraphAdjacencyOnBranchIsBranchView) {
+  faker.Interpret("CREATE (a:A {name: 'a'})-[:R1]->(b:B {name: 'b'}), (a)-[:R2]->(c:C {name: 'c'})");
+  auto const a_gid = Int("MATCH (n:A) RETURN id(n)");
+  auto const c_gid = Int("MATCH (n:C) RETURN id(n)");
+  auto const b_gid = Int("MATCH (n:B) RETURN id(n)");
+  auto const r2 = Int("MATCH ()-[r:R2]->() RETURN id(r)");
+  Fork();
+
+  auto const name = Main()->NameToProperty("name");
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto c_overlay = ctx.VertexForWrite(ms::Gid::FromInt(c_gid));
+    ASSERT_TRUE(c_overlay.has_value());
+    CreateEdgeFromBase(ctx, b_gid, *c_overlay, Main()->NameToEdgeType("R3"));
+    auto r2_edge = ctx.FindBaseEdge(ms::Gid::FromInt(r2), ms::Gid::FromInt(a_gid));
+    ASSERT_TRUE(r2_edge.has_value());
+    ASSERT_TRUE(*ctx.DeleteBaseEdge(*r2_edge));
+    ToggleLabel(ctx, a_gid, Main()->NameToLabel("A"), false);
+    ToggleLabel(ctx, a_gid, Main()->NameToLabel("X"), true);
+    WriteProperty(ctx, a_gid, name, ms::PropertyValue{"a2"});
+  });
+
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto dba = BranchDba(ctx);
+    auto const keys = [&](const mq::ExpandedEdges &edges) {
+      std::vector<std::string> types;
+      for (auto const &edge : edges) types.push_back(dba.EdgeTypeToName(edge.EdgeType()));
+      std::ranges::sort(types);
+      return types;
+    };
+    using Types = std::vector<std::string>;
+
+    std::map<std::string, mq::VertexAccessor> by_name;
+    for (auto vertex : dba.Vertices(ms::View::NEW)) {
+      by_name.emplace(vertex.GetProperty(ms::View::NEW, name)->ValueString(), vertex);
+    }
+    ASSERT_EQ(by_name.size(), 3U);
+    auto const &a = by_name.at("a2");
+    auto const &b = by_name.at("b");
+    auto const &c = by_name.at("c");
+
+    mq::Graph full{memgraph::utils::NewDeleteResource()};
+    for (auto const &vertex : {a, b, c}) {
+      full.InsertVertex(vertex);
+      for (auto const &edge : vertex.OutEdges(ms::View::NEW)->edges) full.InsertEdge(edge);
+    }
+    ASSERT_EQ(full.edges().size(), 2U);
+    mq::SubgraphVertexAccessor const sa{a, &full};
+    mq::SubgraphVertexAccessor const sb{b, &full};
+    mq::SubgraphVertexAccessor const sc{c, &full};
+    EXPECT_EQ(keys(sa.OutEdges(ms::View::NEW)->edges), (Types{"R1"})) << "R2 was deleted on the branch";
+    EXPECT_EQ(keys(sa.InEdges(ms::View::NEW)->edges), Types{});
+    EXPECT_EQ(keys(sb.InEdges(ms::View::NEW)->edges), (Types{"R1"}));
+    EXPECT_EQ(keys(sb.OutEdges(ms::View::NEW)->edges), (Types{"R3"}));
+    EXPECT_EQ(keys(sc.InEdges(ms::View::NEW)->edges), (Types{"R3"}));
+    EXPECT_EQ(keys(sc.OutEdges(ms::View::NEW)->edges), Types{});
+
+    for (auto const &edge : sa.OutEdges(ms::View::NEW)->edges) {
+      EXPECT_EQ(edge.branch_ctx(), &ctx);
+      EXPECT_EQ(edge.From().GetProperty(ms::View::NEW, name)->ValueString(), "a2") << "endpoints read the branch";
+      EXPECT_TRUE(*edge.From().HasLabel(ms::View::NEW, Main()->NameToLabel("X")));
+    }
+  });
+}
+
+// An edge by id alone resolves to the base edge, or to a branch-native one, and never to the branch storage's overlay
+// of a base edge; ids that name nothing on the branch resolve to nothing.
+TEST_F(VersioningReadTest, EdgeByIdNeverYieldsAnOverlay) {
+  faker.Interpret("CREATE (:S {i: 1})-[:E {w: 1}]->(:A), (:S {i: 2})-[:E {w: 2}]->(:A)");
+  auto const s1 = Int("MATCH (n:S {i: 1}) RETURN id(n)");
+  auto const s2 = Int("MATCH (n:S {i: 2}) RETURN id(n)");
+  auto const overlaid_edge = Int("MATCH (:S {i: 1})-[e:E]->() RETURN id(e)");
+  auto const plain_edge = Int("MATCH (:S {i: 2})-[e:E]->() RETURN id(e)");
+  auto const a_gid = Int("MATCH (:S {i: 2})-->(n:A) RETURN id(n)");
+  Fork();
+
+  auto const w = Main()->NameToProperty("w");
+  int64_t native_edge = 0;
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(overlaid_edge), ms::Gid::FromInt(s1));
+    ASSERT_TRUE(base_edge.has_value());
+    ASSERT_TRUE(ctx.SetProperty(*base_edge, w, ms::PropertyValue{10}).has_value());
+    native_edge = CreateEdgeFromBase(ctx, s2, ctx.CreateVertex(), Main()->NameToEdgeType("F")).Gid().AsInt();
+  });
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const upper = std::max({overlaid_edge, plain_edge, native_edge}) + 10;
+        for (int64_t gid = 0; gid <= upper; ++gid) {
+          auto const found = dba.FindEdge(ms::Gid::FromInt(gid), ms::View::NEW);
+          bool const expected = gid == overlaid_edge || gid == plain_edge || gid == native_edge;
+          ASSERT_EQ(found.has_value(), expected) << "edge " << gid;
+          if (!found) continue;
+          EXPECT_EQ(found->Gid().AsInt(), gid);
+          EXPECT_EQ(found->branch_ctx(), &ctx);
+          EXPECT_EQ(found->impl_.storage_ == &ctx.branch_storage(), gid == native_edge)
+              << "only a native edge is the branch storage's own object (edge " << gid << ")";
+        }
+        EXPECT_EQ(*dba.FindEdge(ms::Gid::FromInt(overlaid_edge), ms::View::NEW)->GetProperty(ms::View::NEW, w),
+                  ms::PropertyValue{10})
+            << "found by id, read through the overlay";
+        EXPECT_EQ(dba.FindVertex(ms::Gid::FromInt(a_gid), ms::View::NEW)->impl_.storage_, Main());
+      },
+      /*commit=*/false);
+}
+
+// A main that keeps no edge objects (no properties on edges) answers an edge-by-id lookup with nothing; the branch
+// answers the same, instead of walking every vertex's adjacency for it.
+TEST_F(VersioningReadNoEdgePropertiesTest, EdgeByIdOnABranchAnswersAsMainDoes) {
+  faker.Interpret("CREATE (:S)-[:E]->(:A)");
+  auto const edge_gid = IntRows(faker, "MATCH ()-[e:E]->() RETURN id(e)").at(0).at(0);
+  auto const edge_by_id = "MATCH ()-[e]->() WHERE id(e) = " + std::to_string(edge_gid) + " RETURN count(e)";
+  auto const on_main = IntRows(faker, edge_by_id).at(0).at(0);
+  Fork();
+  ASSERT_TRUE(PlanHasOperator(ExplainText(faker, edge_by_id), "ScanAllByEdgeId"));
+  EXPECT_EQ(IntRows(faker, edge_by_id).at(0).at(0), on_main);
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[e:E]->() RETURN count(e)").at(0).at(0), 1) << "the edge is on the branch";
+}
+
+// A branch's approximate count is main's at the fork plus native objects, not the branch storage's alone.
+TEST_F(VersioningReadTest, ApproximateCountsOnABranchCoverTheBaseState) {
+  faker.Interpret("UNWIND range(1, 20) AS i CREATE (:C {i: i})-[:R]->(:D)");
+  auto const main_vertices = static_cast<int64_t>(Main()->Access(ms::READ)->ApproximateVertexCount());
+  auto const main_edges = static_cast<int64_t>(Main()->Access(ms::READ)->ApproximateEdgeCount());
+  ASSERT_EQ(main_vertices, 40);
+  ASSERT_EQ(main_edges, 20);
+  Fork();
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        EXPECT_EQ(dba.VerticesCount(), main_vertices);
+        EXPECT_EQ(dba.EdgesCount(), main_edges);
+      },
+      /*commit=*/false);
+
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    auto first = ctx.CreateVertex();
+    auto second = ctx.CreateVertex();
+    ASSERT_TRUE(ctx.CreateEdge(&first, &second, Main()->NameToEdgeType("N")).has_value());
+  });
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        EXPECT_EQ(dba.VerticesCount(), main_vertices + 2);
+        EXPECT_EQ(dba.EdgesCount(), main_edges + 1);
+      },
+      /*commit=*/false);
+}
+
+// Index stats on a branch are main's at the fork; counts for a key with no index are the whole branch's.
+TEST_F(VersioningReadTest, IndexStatsAreMainsAtTheForkAndUnindexedKeyCountsAreTheWholeBranch) {
+  faker.Interpret("CREATE INDEX ON :L");
+  faker.Interpret("CREATE INDEX ON :L(i)");
+  faker.Interpret("UNWIND range(1, 10) AS i CREATE (:L {i: i})-[:R]->(:M)");
+  faker.Interpret("ANALYZE GRAPH");
+  auto const label = Main()->NameToLabel("L");
+  auto const props = std::array{ms::PropertyPath{Main()->NameToProperty("i")}};
+  std::optional<ms::LabelIndexStats> main_label_stats;
+  std::optional<ms::LabelPropertyIndexStats> main_prop_stats;
+  {
+    auto acc = Main()->Access(ms::READ);
+    main_label_stats = acc->GetIndexStats(label);
+    main_prop_stats = acc->GetIndexStats(label, props);
+  }
+  ASSERT_TRUE(main_label_stats.has_value());
+  ASSERT_TRUE(main_prop_stats.has_value());
+  Fork();
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const label_stats = dba.GetIndexStats(label);
+        ASSERT_TRUE(label_stats.has_value());
+        EXPECT_EQ(*label_stats, *main_label_stats);
+        auto const prop_stats = dba.GetIndexStats(label, props);
+        ASSERT_TRUE(prop_stats.has_value());
+        EXPECT_EQ(*prop_stats, *main_prop_stats);
+
+        EXPECT_GT(dba.VerticesCount(), 0);
+        EXPECT_EQ(dba.VerticesCount(Main()->NameToLabel("M")), dba.VerticesCount());
+        EXPECT_GT(dba.EdgesCount(), 0);
+        EXPECT_EQ(dba.EdgesCount(Main()->NameToEdgeType("R")), dba.EdgesCount());
+      },
+      /*commit=*/false);
+}
+
+// An edge main deleted after the fork is still on the branch. With its FROM vertex it resolves through the base-state
+// adjacency; by id alone the lookup is main's, which no longer holds it.
+TEST_F(VersioningReadTest, EdgeMainDeletedSinceTheForkIsFoundByIdOnlyWithItsFromVertex) {
+  faker.Interpret("CREATE (:S)-[:E]->(:A)");
+  auto const s_gid = Int("MATCH (n:S) RETURN id(n)");
+  auto const edge = Int("MATCH ()-[e:E]->() RETURN id(e)");
+  Fork();
+  faker.interpreter.current_db_.LeaveBranch();
+  faker.Interpret("MATCH ()-[e:E]->() DELETE e");
+  Attach(faker.interpreter.current_db_, "b");
+
+  EXPECT_EQ(Int("MATCH ()-[e:E]->() RETURN count(e)"), 1) << "the branch still has the edge";
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        EXPECT_TRUE(dba.FindEdge(ms::Gid::FromInt(edge), ms::Gid::FromInt(s_gid), ms::View::NEW).has_value());
+        EXPECT_FALSE(dba.FindEdge(ms::Gid::FromInt(edge), ms::View::NEW).has_value());
+      },
+      /*commit=*/false);
+}
+
+// Bolt encoding on a branch hides vector-indexed properties when the flag is on: the index metadata is read from the
+// base object, not redirected to the branch.
+TEST_F(VersioningReadTest, BoltEncodingOnABranchOmitsVectorIndexedPropertiesWhenFlagOn) {
+  auto const settings_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_versioning_read_omit_vector";
+  std::filesystem::remove_all(settings_dir);
+  memgraph::utils::Settings settings(settings_dir);
+  memgraph::flags::run_time::Initialize(settings);
+  memgraph::utils::OnScopeExit reset_flag{
+      [&] { settings.SetValue("storage.omit_vector_index_properties_on_return", "false"); }};
+
+  faker.Interpret(R"(CREATE VECTOR INDEX vi ON :V(emb) WITH CONFIG {"dimension": 2, "capacity": 10})");
+  faker.Interpret(R"(CREATE VECTOR EDGE INDEX ei ON :T(emb) WITH CONFIG {"dimension": 2, "capacity": 10})");
+  faker.Interpret("CREATE (:V {emb: [1.0, 2.0], title: 't'})-[:T {emb: [1.0, 2.0], title: 't'}]->(:W)");
+  auto const v = Int("MATCH (n:V) RETURN id(n)");
+  Fork();
+
+  InBranchTxn(
+      [&](mv::BranchContext &) {
+        auto const vertex = BranchVertex(v);
+        auto const out = vertex.OutEdges(ms::View::NEW);
+        ASSERT_TRUE(out.has_value());
+        ASSERT_EQ(out->edges.size(), 1U);
+        for (bool const omit : {false, true}) {
+          settings.SetValue("storage.omit_vector_index_properties_on_return", omit ? "true" : "false");
+          auto const bolt_vertex = memgraph::glue::ToBoltValue(mq::TypedValue{vertex}, Main(), ms::View::NEW, nullptr);
+          auto const bolt_edge =
+              memgraph::glue::ToBoltValue(mq::TypedValue{out->edges[0]}, Main(), ms::View::NEW, nullptr);
+          ASSERT_TRUE(bolt_vertex.has_value());
+          ASSERT_TRUE(bolt_edge.has_value());
+          EXPECT_EQ(bolt_vertex->ValueVertex().properties.contains("emb"), !omit) << "omit=" << omit;
+          EXPECT_EQ(bolt_edge->ValueEdge().properties.contains("emb"), !omit) << "omit=" << omit;
+          EXPECT_TRUE(bolt_vertex->ValueVertex().properties.contains("title"));
+          EXPECT_TRUE(bolt_edge->ValueEdge().properties.contains("title"));
+        }
+      },
+      /*commit=*/false);
 }
