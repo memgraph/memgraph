@@ -6102,7 +6102,7 @@ bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionC
 
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
-  auto *name_id_mapper = context.db_accessor->GetStorageAccessor()->GetNameIdMapper();
+  auto *const names = ResolverOf(context).Cache();
 
   // Every property of one record answers Null together, whether because the symbol holds no record
   // or because the caller may read none of them.
@@ -6160,7 +6160,7 @@ bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionC
     };
 
     auto const value_context =
-        PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
+        PropertyValueContext{.view = self_.view_, .names = names, .memory = context.evaluation_context.memory};
 
     auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
       auto const read_at = [&](storage::View view) {
