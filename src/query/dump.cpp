@@ -581,7 +581,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateEnumsPullChunk() {
              AnyStream *stream, std::optional<int> n) mutable -> std::optional<size_t> {
     size_t local_counter = 0;
     while (global_index < results.size() && (!n || local_counter < *n)) {
-      stream->Result({TypedValue(results[global_index])});
+      stream->Result({TypedValue(results[global_index])}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -608,7 +608,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateLabelIndicesPullChunk() {
     while (global_index < label.size() && (!n || local_counter < *n)) {
       std::ostringstream os;
       DumpLabelIndex(&os, dba_, label[global_index]);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -635,7 +635,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateEdgeTypeIndicesPullChunk() {
     while (global_index < edge_type.size() && (!n || local_counter < *n)) {
       std::ostringstream os;
       DumpEdgeTypeIndex(&os, dba_, edge_type[global_index]);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -663,7 +663,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateEdgeTypePropertyIndicesPullChunk() {
       std::ostringstream os;
       const auto edge_type_property_index = edge_type_property[global_index];
       DumpEdgeTypePropertyIndex(&os, dba_, edge_type_property_index.first, edge_type_property_index.second);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -691,7 +691,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateEdgePropertyIndicesPullChunk() {
       std::ostringstream os;
       const auto edge_property_index = edge_property[global_index];
       DumpEdgePropertyIndex(&os, dba_, edge_property_index);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -716,7 +716,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateVertexPropertyIndicesPullChunk() {
     while (global_index < vertex_property.size() && (!n || std::cmp_less(local_counter, *n))) {
       std::ostringstream os;
       DumpVertexPropertyIndex(&os, dba_, vertex_property[global_index]);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -750,7 +750,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateTTLConfigPullChunk() {
       os << " AT \"" << storage::ttl::TtlInfo::StringifyStartTime(*ttl.start_time) << "\"";
     }
     os << ";";
-    stream->Result({TypedValue(os.str())});
+    stream->Result({TypedValue(os.str())}, nullptr);
     return 1;
 #else
     (void)stream;
@@ -772,7 +772,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateLabelPropertiesIndicesPullChunk() {
       std::ostringstream os;
       const auto &[label, properties, order] = label_property[global_index];
       DumpLabelPropertiesIndex(&os, dba_, label, properties, order);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -800,7 +800,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateTextIndicesPullChunk() {
       std::ostringstream os;
       const auto &text_index = text[global_index];
       DumpTextIndex(&os, dba_, text_index);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       ++global_index;
       ++local_counter;
     }
@@ -827,7 +827,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateTextEdgeIndicesPullChunk() {
       std::ostringstream os;
       const auto &text_index = text[global_index];
       DumpTextEdgeIndex(&os, dba_, text_index);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       ++global_index;
       ++local_counter;
     }
@@ -853,7 +853,7 @@ PullPlanDump::PullChunk PullPlanDump::CreatePointIndicesPullChunk() {
       std::ostringstream os;
       const auto &point_index = point_label_properties[global_index];
       DumpPointIndex(&os, dba_, point_index.first, point_index.second);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -880,7 +880,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateVectorIndicesPullChunk() {
       const auto &index = vector[global_index];
       std::ostringstream os;
       DumpVectorIndex(&os, dba_, index);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -907,7 +907,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateVectorEdgeIndicesPullChunk() {
       const auto &index = vector_edge[global_index];
       std::ostringstream os;
       DumpVectorEdgeIndex(&os, dba_, index);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -934,7 +934,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateExistenceConstraintsPullChunk() {
       const auto &constraint = existence[global_index];
       std::ostringstream os;
       DumpExistenceConstraint(&os, dba_, constraint.first, constraint.second);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -961,7 +961,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateUniqueConstraintsPullChunk() {
       const auto &constraint = unique[global_index];
       std::ostringstream os;
       DumpUniqueConstraint(&os, dba_, constraint.first, constraint.second);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -988,7 +988,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateTypeConstraintsPullChunk() {
       const auto &[label, property, data_type] = type[global_index];
       std::ostringstream os;
       DumpTypeConstraint(&os, dba_, label, property, data_type);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
 
       ++global_index;
       ++local_counter;
@@ -1007,7 +1007,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateInternalIndexPullChunk() {
     if (vertices_iterable_.begin() != vertices_iterable_.end()) {
       std::ostringstream os;
       os << "CREATE INDEX ON :" << kInternalVertexLabel << "(" << kInternalPropertyId << ");";
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       internal_index_created_ = true;
       return 1;
     }
@@ -1032,7 +1032,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateVertexPullChunk() {
     while (current_iter != vertices_iterable_.end() && (!n || local_counter < *n)) {
       std::ostringstream os;
       DumpVertex(&os, dba_, *current_iter, auth_checker_);
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       ++local_counter;
       ++current_iter;
     }
@@ -1075,7 +1075,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateEdgePullChunk() {
       for (; current_edge_iter != maybe_edges->edges.end() && (!n || local_counter < *n); ++current_edge_iter) {
         std::ostringstream os;
         DumpEdge(&os, dba_, *current_edge_iter, auth_checker_);
-        stream->Result({TypedValue(os.str())});
+        stream->Result({TypedValue(os.str())}, nullptr);
 
         ++local_counter;
       }
@@ -1102,7 +1102,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateDropInternalIndexPullChunk() {
     if (internal_index_created_) {
       std::ostringstream os;
       os << "DROP INDEX ON :" << kInternalVertexLabel << "(" << kInternalPropertyId << ");";
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       return 1;
     }
     return 0;
@@ -1114,7 +1114,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateInternalIndexCleanupPullChunk() {
     if (internal_index_created_) {
       std::ostringstream os;
       os << "MATCH (u) REMOVE u:" << kInternalVertexLabel << ", u." << kInternalPropertyId << ";";
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
       return 1;
     }
     return 0;
@@ -1138,7 +1138,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateTriggersPullChunk() {
         os << " ON " << memgraph::query::TriggerEventTypeToString(trigger.event_type);
       }
       os << " " << triggerPhaseToString(trigger.phase) << " " << trigger_statement_copy << ";";
-      stream->Result({TypedValue(os.str())});
+      stream->Result({TypedValue(os.str())}, nullptr);
     }
     return 0;
   };
@@ -1222,7 +1222,7 @@ PullPlanDump::PullChunk PullPlanDump::CreateDescriptionsPullChunk() {
              AnyStream *stream, std::optional<int> n) mutable -> std::optional<size_t> {
     size_t local_counter = 0;
     while (global_index < results.size() && (!n || std::cmp_less(local_counter, *n))) {
-      stream->Result({TypedValue(results[global_index])});
+      stream->Result({TypedValue(results[global_index])}, nullptr);
       ++global_index;
       ++local_counter;
     }

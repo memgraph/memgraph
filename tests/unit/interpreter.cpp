@@ -4010,14 +4010,14 @@ TEST_F(ParameterQueryTest, MinInt64LiteralExceedsRange) {
 template <typename StorageType>
 class InterpreterNameLookupTest : public InterpreterTest<StorageType> {
  protected:
-  // A, B, p1, p2, p3, m, a, b, c, R, q1, q2.
-  static constexpr uint64_t kDistinctNames = 12;
+  // A, B, p1, p2, p3, m, a, b, c, l, x, R, q1, q2, and score from the derive() tests.
+  static constexpr uint64_t kDistinctNames = 15;
 
   void SetUp() override {
     auto mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
     mapper_ = mapper.get();
     this->db->storage()->name_id_mapper_ = std::move(mapper);
-    this->Interpret("UNWIND range(1, 50) AS i CREATE (:A:B {p1: i, p2: i, p3: i, m: {a: i, b: {c: i}}})");
+    this->Interpret("UNWIND range(1, 50) AS i CREATE (:A:B {p1: i, p2: i, p3: i, m: {a: i, b: {c: i}}, l: [{x: i}]})");
     this->Interpret("MATCH (x:A), (y:A) WHERE y.p1 = x.p1 + 1 CREATE (x)-[:R {q1: x.p1, q2: x.p1}]->(y)");
   }
 
@@ -4067,4 +4067,33 @@ TYPED_TEST(InterpreterNameLookupTest, DeriveResolvesEachLabelOnce) {
   EXPECT_LE(this->IdToNameLookups(
                 "MATCH p = (:A)-[:R]->(:A) WITH derive(p, {virtualEdgeType: 'V'}) AS g RETURN size(g.nodes)"),
             this->kDistinctNames);
+}
+
+// Returned nodes, edges, paths and graphs are encoded for Bolt through the query's cache,
+// including nodes inside lists and maps and the map- and list-valued properties they hold.
+TYPED_TEST(InterpreterNameLookupTest, ReturningEntitiesResolvesEachNameOnce) {
+  for (const auto *query :
+       {"MATCH (n:A) RETURN n",
+        "MATCH ()-[r:R]->() RETURN r",
+        "MATCH p = (:A)-[:R]->(:A) RETURN p",
+        "MATCH (n:A) RETURN collect(n)",
+        "MATCH (n:A) RETURN {k: n}",
+        "MATCH p = (:A)-[:R]->(:A) RETURN derive(p, {virtualEdgeType: 'V', relationshipProperties: {score: 1}})"}) {
+    EXPECT_LE(this->IdToNameLookups(query), this->kDistinctNames) << query;
+  }
+}
+
+// The cache belongs to the query, not to one PULL.
+TYPED_TEST(InterpreterNameLookupTest, ACacheOutlivesEachPull) {
+  const auto before = this->mapper_->id_to_name;
+  auto [stream, qid] = this->Prepare("MATCH (n:A) RETURN n");
+  for (int pull = 0; pull < 5; ++pull) this->Pull(&stream, 10);
+
+  EXPECT_EQ(stream.GetResults().size(), 50U);
+  EXPECT_LE(this->mapper_->id_to_name - before, this->kDistinctNames);
+}
+
+TYPED_TEST(InterpreterNameLookupTest, AGraphFreeQueryStreamsWithoutACache) {
+  EXPECT_EQ(this->Interpret("RETURN 1").GetResults().size(), 1U);
+  EXPECT_EQ(this->Interpret("UNWIND [1, 2] AS x RETURN x").GetResults().size(), 2U);
 }

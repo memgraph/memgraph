@@ -185,12 +185,12 @@ TEST_F(VectorEdgeIndexTest, ToBoltEdgeOmitsVectorIndexedPropertyWhenFlagOn) {
   ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
 
   set_omit(false);
-  auto with_prop = memgraph::glue::ToBoltEdge(edge, *this->storage, View::NEW, nullptr);
+  auto with_prop = memgraph::glue::ToBoltEdge(edge, *this->storage, View::NEW, nullptr, nullptr);
   ASSERT_TRUE(with_prop.has_value());
   EXPECT_TRUE(with_prop->properties.contains(test_property.data()));
 
   set_omit(true);
-  auto without_prop = memgraph::glue::ToBoltEdge(edge, *this->storage, View::NEW, nullptr);
+  auto without_prop = memgraph::glue::ToBoltEdge(edge, *this->storage, View::NEW, nullptr, nullptr);
   ASSERT_TRUE(without_prop.has_value());
   EXPECT_FALSE(without_prop->properties.contains(test_property.data()));
   EXPECT_TRUE(without_prop->properties.contains("weight"));

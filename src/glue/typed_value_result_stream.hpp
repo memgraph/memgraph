@@ -29,11 +29,11 @@ class TypedValueResultStream {
                          query::FineGrainedAuthChecker const *auth_checker)
       : storage_{storage}, auth_checker_{auth_checker}, encoder_(encoder) {}
 
-  void Result(const std::vector<query::TypedValue> &values) {
+  void Result(const std::vector<query::TypedValue> &values, storage::NameLookupCache *names) {
     // Splitting the MessageRecord allows us to skip vector insertion and just directly encode the value
     encoder_->MessageRecordHeader(values.size());
     for (const auto &v : values) {
-      auto maybe_value = ToBoltValue(v, storage_, storage::View::NEW, auth_checker_);
+      auto maybe_value = ToBoltValue(v, storage_, storage::View::NEW, auth_checker_, names);
       if (!maybe_value) {
         switch (maybe_value.error()) {
           case storage::Error::DELETED_OBJECT:

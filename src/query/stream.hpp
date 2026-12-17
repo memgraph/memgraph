@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -17,6 +17,10 @@
 
 #include "query/typed_value.hpp"
 #include "utils/memory.hpp"
+
+namespace memgraph::storage {
+class NameLookupCache;
+}  // namespace memgraph::storage
 
 namespace memgraph::query {
 
@@ -42,11 +46,15 @@ class AnyStream final {
                   .template delete_object<GenericWrapper<TStream>>(static_cast<GenericWrapper<TStream> *>(ptr));
             }} {}
 
-  void Result(const std::vector<TypedValue> &values) { content_->Result(values); }
+  /// `names` is the query's cache, which encoding resolves names through; null for results
+  /// produced without a query plan, which resolve through the storage.
+  void Result(const std::vector<TypedValue> &values, storage::NameLookupCache *names) {
+    content_->Result(values, names);
+  }
 
  private:
   struct Wrapper {
-    virtual void Result(const std::vector<TypedValue> &values) = 0;
+    virtual void Result(const std::vector<TypedValue> &values, storage::NameLookupCache *names) = 0;
     virtual ~Wrapper() = default;
   };
 
@@ -54,7 +62,9 @@ class AnyStream final {
   struct GenericWrapper final : public Wrapper {
     explicit GenericWrapper(TStream *stream) : stream_{stream} {}
 
-    void Result(const std::vector<TypedValue> &values) override { stream_->Result(values); }
+    void Result(const std::vector<TypedValue> &values, storage::NameLookupCache *names) override {
+      stream_->Result(values, names);
+    }
 
     TStream *stream_;
   };
