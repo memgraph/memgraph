@@ -246,8 +246,11 @@ bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig
                                                    std::optional<utils::UUID> const &maybe_main_uuid) {
   try {
     // System writes hold no storage accessor, so the read-only access below would not wait for them.
-    if (!system_.MainWrites().CloseAndDrain(2s)) {
-      spdlog::warn("Demotion to replica waited 2s for system writes in progress and will be retried.");
+    // Shorter than the minimum health-check interval, so the coordinator's lock is free between demotion attempts.
+    constexpr auto system_write_drain_timeout = 500ms;
+    if (!system_.MainWrites().CloseAndDrain(system_write_drain_timeout)) {
+      spdlog::warn("Demotion to replica waited {}ms for system writes in progress and will be retried.",
+                   system_write_drain_timeout.count());
       return false;
     }
 
