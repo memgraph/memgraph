@@ -11932,6 +11932,7 @@ auto Interpreter::CommitAuthTransaction() -> system::MainWriteGate::Pass {
 }
 
 void Interpreter::CommitSystemTransaction() {
+  utils::OnScopeExit const reset{[this] { system_transaction_.reset(); }};
   auto const main_commit = [&](replication::RoleMainData &mainData) {
   // With valid enterprise license: replicate all. Without license: only parameter-only transactions replicate.
 #ifdef MG_ENTERPRISE
@@ -11952,7 +11953,6 @@ void Interpreter::CommitSystemTransaction() {
   [[maybe_unused]] auto sync_result =
       std::visit(commit_method, interpreter_context_->repl_state->Lock()->ReplicationData());
   // TODO: something with sync_result
-  system_transaction_.reset();
 }
 
 void Interpreter::Commit() {
