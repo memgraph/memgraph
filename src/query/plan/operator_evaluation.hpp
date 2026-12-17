@@ -135,7 +135,6 @@ MG_OPERATOR_EVALUATION(Skip, EvaluatesNoRecordAndKeepsSlots);
 
 /// Counts rows through and hands each on as its input left it.
 MG_OPERATOR_EVALUATION(Limit, EvaluatesNoRecordAndKeepsSlots);
-MG_OPERATOR_EVALUATION(OrderBy, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(Merge, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(Optional, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(Unwind, EvaluatesNoRecord);
@@ -186,6 +185,24 @@ struct OperatorEvaluation<Produce> {
   template <class TEach>
   static void ForEachExpression(Produce &op, TEach &&each) {
     for (auto *&named : op.named_expressions_) each(named);
+  }
+};
+
+/// A sort reads each key against the record as the row was produced, which is the old view, and
+/// keeps none of what it reads: once the rows are in order the keys are gone. It rebuilds each row
+/// it hands on from the symbols it was told to remember, so a slot filled below it holds whatever
+/// the last row of the collecting sweep left and is not offered above.
+template <>
+struct OperatorEvaluation<OrderBy> {
+  static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::OLD};
+  static constexpr bool kKeepsTheValue = false;
+  static constexpr bool kKeepsSlotsFilledBelow = false;
+  static constexpr bool kKeepsSlotsAcrossACommit = false;
+  static constexpr bool kCommitsPartWayThrough = false;
+
+  template <class TEach>
+  static void ForEachExpression(OrderBy &op, TEach &&each) {
+    for (auto *&sort_key : op.order_by_) each(sort_key);
   }
 };
 

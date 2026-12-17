@@ -940,6 +940,30 @@ TEST_F(QueryExecution, NoPassReadsARecordOnlyAShortCircuitedPropertyWouldTouch) 
   EXPECT_EQ(with_a_pass, without_one) << "the pass changed what the query answered";
 }
 
+// A sort collects every row of its input, evaluating its keys as it goes, and then rebuilds the
+// rows it hands on from the symbols it was told to remember. A slot filled below it is not one of
+// those, so it holds whatever the last row of that sweep left. Here the projection above the sort
+// reads the same property the sort key does: were it served that slot, every row would answer with
+// the last row's value instead of its own, and the rows would still come back in the right order.
+TEST_F(QueryExecution, APassBelowASortIsNotReadAboveIt) {
+  auto sorted = [this](bool pass) {
+    PrefetchPropertiesFlagGuard guard{pass};
+    Execute("MATCH (n) DETACH DELETE n");
+    Execute("CREATE (:S {k: 3}), (:S {k: 1}), (:S {k: 2})");
+    // A plan is held under the query's text, so without this the second arm runs the first's plan.
+    db_acc_->get()->plan_cache()->WithLock([](auto &cache) { cache.reset(); });
+
+    auto rows = Execute("MATCH (n:S) RETURN n.k AS k ORDER BY n.k + n.k LIMIT 10");
+    auto values = std::vector<int64_t>{};
+    for (auto const &row : rows) values.push_back(row[0].ValueInt());
+    return values;
+  };
+
+  auto const expected = std::vector<int64_t>{1, 2, 3};
+  EXPECT_EQ(sorted(false), expected) << "the sort answered wrongly without a pass";
+  EXPECT_EQ(sorted(true), expected) << "a pass below the sort changed what the rows above it read";
+}
+
 TEST_F(QueryExecution, PrefetchPropertiesReachesTheRealPlan) {
   // Guards the results tests above from passing because the rewrite never fired.
   // The two runs must not share a plan cache entry, so they differ in the returned column names.

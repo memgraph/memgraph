@@ -571,6 +571,10 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
 
   bool PostVisit(Filter &op) override { return PrefetchFor(op); }
 
+  /// A sort evaluates its keys once per row of its input, while it is collecting, so its pass goes
+  /// below it with the rest.
+  bool PostVisit(OrderBy &op) override { return PrefetchFor(op); }
+
   /// An aggregation gets its pass below itself, which is where the record still is: above it only
   /// the grouping keys and the aggregated values are defined.
   bool PostVisit(Aggregate &op) override { return PrefetchFor(op); }
