@@ -54,17 +54,9 @@ constexpr int kGenerousTimeoutMs = 10'000;
 
 // A single InProgressRes followed by the final response is consumed transparently.
 TEST(RpcInProgress, SingleProgress) {
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     memgraph::rpc::SendInProgressMsg(res_builder);
@@ -72,11 +64,11 @@ TEST(RpcInProgress, SingleProgress) {
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kGenerousTimeoutMs}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto stream = client.Stream<SumV1>(2, 3);
   auto reply = stream.SendAndWaitProgress();
@@ -94,17 +86,9 @@ TEST(RpcInProgress, MultipleProgresses) {
   static_assert(kTotalServerTime >= 2 * std::chrono::milliseconds{kTimeoutMs});
   static_assert(10 * kHeartbeatGap <= std::chrono::milliseconds{kTimeoutMs});
 
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     for (int i = 0; i < kHeartbeats; ++i) {
@@ -115,11 +99,11 @@ TEST(RpcInProgress, MultipleProgresses) {
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kTimeoutMs}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto const start = std::chrono::steady_clock::now();
   auto stream = client.Stream<SumV1>(2, 3);
@@ -139,34 +123,29 @@ TEST(RpcInProgress, Timeout) {
   std::condition_variable cv;
   bool response_released = false;
 
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<Sum>(
-      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-          uint64_t const request_version,
-          auto *req_reader,
-          auto *res_builder) {
-        SumReq req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        {
-          std::unique_lock lock{mutex};
-          cv.wait_for(lock, kStepTimeout, [&] { return response_released; });
-        }
-        try {
-          SumRes const res{5};
-          memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-        } catch (...) {
-          // The client has already timed out and closed the socket.
-        }
-      });
+  rpc_server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
+    SumReq req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    {
+      std::unique_lock lock{mutex};
+      cv.wait_for(lock, kStepTimeout, [&] { return response_released; });
+    }
+    try {
+      SumRes const res{5};
+      memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+    } catch (...) {
+      // The client has already timed out and closed the socket.
+    }
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, 100}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto stream = client.Stream<SumV1>(2, 3);
   EXPECT_THROW(stream.SendAndWaitProgress(), RpcTimeoutException);
@@ -176,35 +155,24 @@ TEST(RpcInProgress, Timeout) {
     response_released = true;
   }
   cv.notify_all();
-
-  ASSERT_TRUE(rpc_server.Shutdown());
-  rpc_server.AwaitShutdown();
 }
 
 // A handler that answers immediately never trips a configured timeout.
 TEST(RpcInProgress, NoTimeout) {
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     SumRes const res{5};
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, kGenerousTimeoutMs}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto stream = client.Stream<SumV1>(2, 3);
   EXPECT_NO_THROW(stream.SendAndWaitProgress());
@@ -223,43 +191,34 @@ TEST(RpcInProgress, AbortInterruptsInProgressWait) {
   std::condition_variable cv;
   bool heartbeat_sent = false;
 
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
   // Handler emulates a replica stuck loading a snapshot: it never sends the final response, only InProgressRes
   // heartbeats, until the client tears the connection down (at which point the write fails and we stop).
-  rpc_server.Register<Sum>(
-      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-          uint64_t const request_version,
-          auto *req_reader,
-          auto *res_builder) {
-        SumReq req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
-        try {
-          for (int i = 0; i < 600; ++i) {  // bounded so the worker can't run forever even if the client never aborts
-            memgraph::rpc::SendInProgressMsg(res_builder);
-            {
-              std::lock_guard const lock{mutex};
-              heartbeat_sent = true;
-            }
-            cv.notify_all();
-            std::this_thread::sleep_for(50ms);
-          }
-        } catch (...) {
-          // Client shut the socket down mid-stream; nothing left to do.
+  rpc_server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
+    SumReq req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+    try {
+      for (int i = 0; i < 600; ++i) {  // bounded so the worker can't run forever even if the client never aborts
+        memgraph::rpc::SendInProgressMsg(res_builder);
+        {
+          std::lock_guard const lock{mutex};
+          heartbeat_sent = true;
         }
-      });
+        cv.notify_all();
+        std::this_thread::sleep_for(50ms);
+      }
+    } catch (...) {
+      // Client shut the socket down mid-stream; nothing left to do.
+    }
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   // Generous per-message timeout: only Abort() can end the wait within the test window, not the timeout.
   auto const rpc_timeouts = std::array{std::pair{"SumReq"sv, 60'000}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   std::atomic<bool> threw{false};
   std::thread worker{[&] {
@@ -292,27 +251,19 @@ TEST(RpcInProgress, AbortInterruptsInProgressWait) {
 // Regression for the reconnect race: once Abort() has torn the client down during shutdown, no later Stream() (a queued
 // recovery task, a heartbeat, or a commit) may revive the connection. The stream attempt must fail fast instead.
 TEST(RpcInProgress, AbortPreventsReconnect) {
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                              uint64_t const request_version,
-                              auto *req_reader,
-                              auto *res_builder) {
+  rpc_server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     SumRes const res{5};
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context};
+  Client client{rpc_server->endpoint(), &client_context};
 
   // A healthy call works before abort.
   EXPECT_NO_THROW(client.Stream<SumV1>(2, 3).SendAndWaitProgress());

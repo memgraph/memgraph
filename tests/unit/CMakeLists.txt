@@ -1259,7 +1259,7 @@ add_unit_test(slk_streams
 
 # Test utilities
 add_library(rpc_messages rpc_messages.cpp)
-target_link_libraries(rpc_messages mg-rpc mg-slk)
+target_link_libraries(rpc_messages mg-rpc mg-slk GTest::gtest)
 
 # Test mg-rpc
 add_unit_test(rpc
