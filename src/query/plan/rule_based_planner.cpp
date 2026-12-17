@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "query/frontend/ast/ast.hpp"
+#include "query/frontend/semantic/rw_checker.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
@@ -1374,6 +1375,56 @@ std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::
 Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
 
 Symbol GetSymbol(EdgeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
+
+bool ProjectionNeedsBarrier(const ReturnBody &body) {
+  return std::ranges::any_of(body.named_expressions, [](const NamedExpression *named_expression) {
+    auto *expression = named_expression->expression_;
+    return !utils::IsSubtype(*expression, Identifier::kType) &&
+           !utils::IsSubtype(*expression, PrimitiveLiteral::kType) &&
+           !utils::IsSubtype(*expression, ParameterLookup::kType);
+  });
+}
+
+bool SubqueryNeedsBarrier(const QueryParts &subquery) {
+  auto const clause_needs_barrier = [](const Clause *clause) {
+    if (const auto *with = utils::Downcast<const With>(clause)) return ProjectionNeedsBarrier(with->body_);
+    if (const auto *ret = utils::Downcast<const Return>(clause)) return ProjectionNeedsBarrier(ret->body_);
+    return false;
+  };
+  auto const single_part_needs_barrier = [&](const SingleQueryPart &single_part) {
+    return std::ranges::any_of(single_part.remaining_clauses, clause_needs_barrier) ||
+           std::ranges::any_of(single_part.subqueries,
+                               [](const auto &nested) { return SubqueryNeedsBarrier(*nested); });
+  };
+  return std::ranges::any_of(subquery.query_parts, [&](const QueryPart &part) {
+    return std::ranges::any_of(part.single_query_parts, single_part_needs_barrier) ||
+           (part.conditional && std::ranges::any_of(part.conditional->branches, [](const auto &branch) {
+              return SubqueryNeedsBarrier(branch.body);
+            }));
+  });
+}
+
+std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part) {
+  std::vector<std::pair<const Clause *, bool>> clause_writes;
+  for (const auto &single_part : part.single_query_parts) {
+    size_t subquery_id = 0;
+    for (const auto *clause : single_part.remaining_clauses) {
+      bool writes = IsWritingClause(*clause);
+      if (const auto *call = utils::Downcast<const CallSubquery>(clause)) {
+        writes = single_part.subqueries[subquery_id++]->writes &&
+                 call->cypher_query_->pre_query_directives_.commit_frequency_ == nullptr;
+      }
+      clause_writes.emplace_back(clause, writes);
+    }
+  }
+  std::unordered_set<const Clause *> before_write;
+  bool write_follows = false;
+  for (const auto &[clause, writes] : clause_writes | std::views::reverse) {
+    if (write_follows) before_write.insert(clause);
+    write_follows = write_follows || writes;
+  }
+  return before_write;
+}
 
 }  // namespace impl
 

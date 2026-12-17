@@ -10073,8 +10073,10 @@ TEST_F(TestPlanner, PrefetchPropertiesAProjectionTakesASlotWhenAWriteNamesAnothe
   // The projection that reads the property is the one the write stands above.
   auto *write = FindOpOfType<SetProperty>(&planner.plan());
   ASSERT_NE(write, nullptr) << "expected the write";
-  auto *projection = dynamic_cast<Produce *>(write->input_.get());
-  ASSERT_NE(projection, nullptr) << "expected the projection below the write";
+  auto *barrier = dynamic_cast<Accumulate *>(write->input_.get());
+  ASSERT_NE(barrier, nullptr) << "expected the barrier a non-bare projection gets below a later write";
+  auto *projection = dynamic_cast<Produce *>(barrier->input().get());
+  ASSERT_NE(projection, nullptr) << "expected the projection below the barrier";
 
   auto const projected =
       std::ranges::find_if(projection->named_expressions_, [](auto const *named) { return named->name_ == "x"; });
