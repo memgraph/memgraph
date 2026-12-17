@@ -29,6 +29,7 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
+#include "test_database.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/settings.hpp"
@@ -177,29 +178,16 @@ class TTLFixture : public ::testing::Test {
 
  protected:
   std::filesystem::path data_directory_{GetCleanDataDirectory()};
-  memgraph::storage::Config config{
-      [&]() {
-        memgraph::storage::Config config{};
-        config.salient.name = memgraph::dbms::kDefaultDB;
-        config.durability.storage_directory = data_directory_;
-        config.salient.items.properties_on_edges = PropOnEdge::value;
-        return config;
-      }()  // iile
-  };
+  memgraph::storage::Config config{[&]() {
+    auto config = memgraph::tests::DefaultDatabaseConfig(data_directory_);
+    config.salient.items.properties_on_edges = PropOnEdge::value;
+    return config;
+  }()};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db_{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        MG_ASSERT(db_acc_opt, "Failed to access db");
-        auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
-                  "Wrong storage mode!");
-        return db_acc;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db_{memgraph::tests::AccessDatabase(db_gk)};
 
   memgraph::memory::DbArenaScope arena_scope_{&db_->Arena()};
   memgraph::system::System system_state;
@@ -608,16 +596,12 @@ TEST(TtlInfo, String) {
 // Test for user-defined check functionality
 TEST(TTLUserCheckTest, UserCheckFunctionality) {
   // Create a simple storage for testing
-  memgraph::storage::Config config{};
-  config.salient.name = memgraph::dbms::kDefaultDB;
-  config.durability.storage_directory = std::filesystem::temp_directory_path() / ("ttl_user_check_test-" + ProcessId());
-  std::filesystem::remove_all(config.durability.storage_directory);
+  auto const storage_directory = std::filesystem::temp_directory_path() / ("ttl_user_check_test-" + ProcessId());
+  std::filesystem::remove_all(storage_directory);
+  auto const config = memgraph::tests::DefaultDatabaseConfig(storage_directory);
 
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-
-  auto db_acc_opt = db_gk.access();
-  ASSERT_TRUE(db_acc_opt) << "Failed to access db";
-  auto &db_acc = *db_acc_opt;
+  auto db_acc = memgraph::tests::AccessDatabase(db_gk);
 
   const memgraph::memory::DbArenaScope arena_scope{&db_acc->Arena()};
 

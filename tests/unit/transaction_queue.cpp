@@ -28,6 +28,7 @@
 #include "query/interpreter_context.hpp"
 #include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "test_database.hpp"
 
 /*
 Tests rely on the fact that interpreters are sequentially added to runninng_interpreters to get transaction_id of its
@@ -37,28 +38,12 @@ class TransactionQueueSimpleTest : public ::testing::Test {
  protected:
   memgraph::tests::ScratchDir data_directory{"MG_tests_unit_transaction_queue_intr"};
 
-  memgraph::storage::Config config{
-      [&]() {
-        memgraph::storage::Config config{};
-        config.salient.name = memgraph::dbms::kDefaultDB;
-        config.durability.storage_directory = data_directory;
-        return config;
-      }()  // iile
-  };
+  memgraph::storage::Config config{memgraph::tests::DefaultDatabaseConfig(data_directory)};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        MG_ASSERT(db_acc_opt, "Failed to access db");
-        auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
-                  "Wrong storage mode!");
-        return db_acc;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db{memgraph::tests::AccessDatabase(db_gk)};
   memgraph::system::System system_state;
   memgraph::query::InterpreterContext interpreter_context{{},
                                                           nullptr,

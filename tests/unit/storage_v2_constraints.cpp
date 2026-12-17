@@ -29,6 +29,7 @@
 
 #include "scratch_dir.hpp"
 #include "storage/v2/exceptions.hpp"
+#include "test_database.hpp"
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
 
@@ -42,15 +43,10 @@ class ConstraintsTest : public testing::Test {
  public:
   explicit ConstraintsTest(bool delta_on_identical_property_update = true) {
     /// TODO: andi How to make this better? Because currentlly for every test changed you need to create a configuration
-    config_ = memgraph::storage::Config{
-        .durability = {.storage_directory = data_directory_},
-        .salient = {.name = memgraph::dbms::kDefaultDB},
-    };
+    config_ = memgraph::tests::DefaultDatabaseConfig(data_directory_);
     config_.salient.items.delta_on_identical_property_update = delta_on_identical_property_update;
     db_gk_.emplace(config_);
-    auto db_acc_opt = db_gk_->access();
-    MG_ASSERT(db_acc_opt, "Failed to access db");
-    db_acc_ = *db_acc_opt;
+    db_acc_ = memgraph::tests::AccessDatabase(*db_gk_);
     db_arena_scope_.emplace(&db_acc_->get()->Arena());
     storage = db_acc_->get()->storage();
     prop1 = storage->NameToProperty("prop1");

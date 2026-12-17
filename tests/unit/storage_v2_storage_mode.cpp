@@ -28,6 +28,7 @@
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "storage_test_utils.hpp"
+#include "test_database.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/exceptions.hpp"
 
@@ -76,20 +77,12 @@ class StorageModeMultiTxTest : public ::testing::Test {
  protected:
   memgraph::tests::ScratchDir data_directory{"MG_tests_unit_storage_mode"};
 
-  memgraph::storage::Config config{.durability.storage_directory = data_directory,
-                                   .salient.name = memgraph::dbms::kDefaultDB};
+  memgraph::storage::Config config{memgraph::tests::DefaultDatabaseConfig(data_directory)};
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
 
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc, "Failed to access db");
-        return db_acc;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db{memgraph::tests::AccessDatabase(db_gk)};
   memgraph::system::System system_state;
   memgraph::query::InterpreterContext interpreter_context{{},
                                                           nullptr,

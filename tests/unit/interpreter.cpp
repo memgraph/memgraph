@@ -53,6 +53,7 @@
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage_mode.hpp"
+#include "test_database.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/logging.hpp"
 #include "utils/lru_cache.hpp"
@@ -86,28 +87,12 @@ class InterpreterTest : public ::testing::Test {
 
   InterpreterTest() = default;
 
-  memgraph::storage::Config config{
-      [&]() {
-        memgraph::storage::Config config{};
-        config.salient.name = memgraph::dbms::kDefaultDB;
-        config.durability.storage_directory = data_directory;
-        return config;
-      }()  // iile
-  };
+  memgraph::storage::Config config{memgraph::tests::DefaultDatabaseConfig(data_directory)};
 
   memgraph::utils::Synchronized<memgraph::replication::ReplicationState, memgraph::utils::RWSpinLock> repl_state{
       memgraph::storage::ReplicationStateRootPath(config)};
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
-  memgraph::dbms::DatabaseAccess db{
-      [&]() {
-        auto db_acc_opt = db_gk.access();
-        MG_ASSERT(db_acc_opt, "Failed to access db");
-        auto &db_acc = *db_acc_opt;
-        MG_ASSERT(db_acc->GetStorageMode() == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
-                  "Wrong storage mode!");
-        return db_acc;
-      }()  // iile
-  };
+  memgraph::dbms::DatabaseAccess db{memgraph::tests::AccessDatabase(db_gk)};
 
   memgraph::system::System system_state;
   memgraph::query::InterpreterContext interpreter_context{{},
