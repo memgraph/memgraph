@@ -126,7 +126,7 @@ Branch::~Branch() {
     spdlog::error("Graph Versioning: tearing down the core of branch '{}' failed", name_);
   }
   ReleasePin_();
-  if (dropped_ && !directory_.empty()) {
+  if (dropped() && !directory_.empty()) {
     try {
       std::error_code ec;
       std::filesystem::remove_all(directory_, ec);
@@ -296,7 +296,7 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
     return std::unexpected(std::move(written.error()));
   }
 
-  doomed->dropped_ = true;
+  doomed->dropped_.store(true, std::memory_order_release);
   auto &global = memgraph::metrics::Metrics().global;
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();

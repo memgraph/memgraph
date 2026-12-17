@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -67,6 +68,9 @@ class Branch {
   // pin but keeps its retention and ledger entry, and cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
+  // True once DropBranch removed the branch from the store; holders keep working on it.
+  bool dropped() const { return dropped_.load(std::memory_order_acquire); }
+
   // Null iff the branch has no core: unavailable, or created without a CoreFactory. Immutable once the branch is
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
@@ -92,8 +96,9 @@ class Branch {
   std::filesystem::path directory_;
   std::function<void(uint64_t)> release_pin_;
   std::optional<uint64_t> fork_pin_;
-  // Set by DropBranch under the store's exclusive lock; read only by the destructor, after the last owner let go.
-  bool dropped_{false};
+  // Set by DropBranch under the store's exclusive lock; read by the destructor and by holders checking they are on a
+  // dropped branch.
+  std::atomic<bool> dropped_{false};
   std::unique_ptr<BranchCore> core_;
 };
 

@@ -48,6 +48,8 @@
 #include "coordination/utils.hpp"
 #include "metrics/scoped_gauge.hpp"
 #include "utils/resource_monitoring.hpp"
+#include "versioning/branch_engine.hpp"
+#include "versioning/version_store.hpp"
 #endif
 
 namespace memgraph::query {
@@ -273,6 +275,11 @@ struct CurrentDB {
   CurrentDB(CurrentDB const &) = delete;
   CurrentDB &operator=(CurrentDB const &) = delete;
 
+#ifdef MG_ENTERPRISE
+  // Releases the branch holds while db_acc_ still pins the Database their pin release is bound to.
+  ~CurrentDB() { ReleaseBranchState(); }
+
+#endif
   void SetupDatabaseTransaction(std::optional<storage::IsolationLevel> override_isolation_level, bool could_commit,
                                 storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE);
   void CleanupDBTransaction(bool abort);
@@ -281,11 +288,25 @@ struct CurrentDB {
     // Move the outgoing Accessor out of db_acc_ under the lock, then let it destruct AFTER the lock is
     // released (see db_acc_mutex_ for why: its dtor can block on a foreign GKInternals::mutex_).
     std::optional<memgraph::dbms::DatabaseAccess> old_db;
+#ifdef MG_ENTERPRISE
+    bool same_db{false};
+#endif
     {
       std::lock_guard lock{db_acc_mutex_};
+#ifdef MG_ENTERPRISE
+      // Called with the SAME db whenever a RUN "extra" field changes (RuntimeConfig::Configure), so only a genuinely
+      // different database (compared by identity, not name) resets the branch.
+      same_db = db_acc_.has_value() && *db_acc_ == new_db;
+#endif
       old_db = std::exchange(db_acc_, std::move(new_db));
       in_explicit_db_ = in_explicit_db;
     }
+#ifdef MG_ENTERPRISE
+    // Before old_db destructs: a Branch's pin release is bound to its Database's storage, so it must die first.
+    if (!same_db) {
+      ReleaseBranchState();
+    }
+#endif
   }
 
   void ResetDB() {
@@ -305,6 +326,11 @@ struct CurrentDB {
     db_transactional_accessor_.reset();
     execution_db_accessor_.reset();
     trigger_context_collector_.reset();
+#ifdef MG_ENTERPRISE
+    // After the accessors (a branch transaction's accessor is the branch storage's), before old_db releases the
+    // Database pin that the Branch's pin release is bound to.
+    ReleaseBranchState();
+#endif
     old_db.reset();  // db access released last; still outside db_acc_mutex_
   }
 
@@ -323,6 +349,12 @@ struct CurrentDB {
         old_db.swap(db_acc_);
       }
     }
+#ifdef MG_ENTERPRISE
+    // Leave the branch while old_db still pins the Database its pin release is bound to.
+    if (old_db) {
+      ReleaseBranchState();
+    }
+#endif
     return old_db.has_value();
   }
 
@@ -354,6 +386,58 @@ struct CurrentDB {
     return {db_acc_->get()->name(), db_acc_->is_marked_for_deletion(), db_acc_->get()->uuid()};
   }
 
+#ifdef MG_ENTERPRISE
+  // The session's active branch; std::nullopt means `main`. When the branch was dropped and its hold released, it
+  // still names that branch (see ThrowIfBranchGone).
+  std::optional<std::string_view> CurrentVersion() const {
+    if (branch_) return std::string_view{branch_->name()};
+    if (gone_branch_) return std::string_view{*gone_branch_};
+    return std::nullopt;
+  }
+
+  void LeaveBranch() {
+    ClearBranch();
+    gone_branch_.reset();
+  }
+
+  // Caller contract: `branch` is available (it has a core), and any previous branch was released or parked.
+  void SetBranch(std::shared_ptr<versioning::Branch> branch) {
+    DMG_ASSERT(branch && branch->core(), "SetBranch: the branch is empty or has no core.");
+    auto plan_cache = std::make_unique<query::PlanCacheLRU>(FLAGS_query_plan_cache_max_size);
+    foreign_branch_id_.store(branch->info().id, std::memory_order_release);
+    gone_branch_.reset();
+    branch_ = std::move(branch);
+    branch_plan_cache_ = std::move(plan_cache);
+  }
+
+  // A branch dropped under the session (DROP BRANCH ... FORCE, replica demotion) never falls back to `main`: every
+  // query throws here until the session switches.
+  // `on_replica` swaps the USE BRANCH hint, refused on a REPLICA, for USE DATABASE alone.
+  void ThrowIfBranchGone(bool on_replica = false);
+
+  // Parks the session's branch so another can be attached; Restore puts it back (releasing what was attached
+  // meanwhile), Discard drops it. USE BRANCH keeps the old branch on failure; USING BRANCH is per-transaction.
+  void ParkSessionBranch();
+  void RestoreSessionBranch();
+  void DiscardParkedBranch();
+
+  // Branch the session's transactions run on, by id; 0 for main. Atomic because other sessions' threads read it
+  // (branch_ is not safe to read from them); written only by the session's own thread.
+  uint64_t foreign_branch_id() const { return foreign_branch_id_.load(std::memory_order_acquire); }
+
+  bool OnBranch(uint64_t id) { return branch_ != nullptr && foreign_branch_id() == id; }
+
+  // Attaches this fresh nested session (mgp_execute_query) to the branch of `outer`'s transaction. Throws
+  // QueryRuntimeException (nothing held) if the branch was dropped.
+  void AttachBranchOf(versioning::BranchContext const &outer);
+
+  // nullptr on `main`.
+  std::shared_ptr<versioning::Branch> const &branch() const { return branch_; }
+
+  // The session's plan cache for its branch; nullptr on `main`. Kept separate so branch plans never mix with main's.
+  query::PlanCacheLRU *branch_plan_cache() { return branch_plan_cache_.get(); }
+
+#endif
   // TODO: don't provide explicitly via constructor, instead have a lazy way of getting the current/default
   // DatabaseAccess
   //       hence, explict bolt "use DB" in metadata wouldn't necessarily get access unless query required it.
@@ -376,6 +460,32 @@ struct CurrentDB {
   // GKInternals::mutex_ that finish_suspend() holds across a whole ~Database; nesting them would stall the
   // session table behind a tenant suspend.
   mutable std::mutex db_acc_mutex_;
+#ifdef MG_ENTERPRISE
+
+ private:
+  struct ParkedBranch {
+    std::optional<std::string> gone_branch;
+    std::shared_ptr<versioning::Branch> branch;
+    std::unique_ptr<query::PlanCacheLRU> plan_cache;
+  };
+
+  // Releases the hold on the branch. No-op when none is held.
+  void ClearBranch();
+
+  void ReleaseBranchState() {
+    RestoreSessionBranch();
+    LeaveBranch();
+  }
+
+  // The session's hold on its branch, kept alive (with its core and fork pin) even if the branch is dropped.
+  std::shared_ptr<versioning::Branch> branch_;
+  // Name of a dropped branch whose hold ThrowIfBranchGone released; the session stays on it until it switches.
+  std::optional<std::string> gone_branch_;
+  // Non-null iff branch_ is non-null.
+  std::unique_ptr<query::PlanCacheLRU> branch_plan_cache_;
+  std::optional<ParkedBranch> parked_branch_;
+  std::atomic<uint64_t> foreign_branch_id_{0};
+#endif
 };
 
 using UserParameters_fn = std::function<UserParameters(storage::Storage const *)>;

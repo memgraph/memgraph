@@ -154,6 +154,10 @@
 #include "utils/tsc.hpp"
 #include "utils/typeinfo.hpp"
 #include "utils/variant_helpers.hpp"
+#ifdef MG_ENTERPRISE
+#include "versioning/branch_engine.hpp"
+#include "versioning/version_store.hpp"
+#endif
 
 import memgraph.utils.aws;
 
@@ -204,6 +208,29 @@ TypedValue EvaluateConfigMapToTypedValue(std::unordered_map<Expression *, Expres
 
 }  // namespace
 
+namespace {
+std::unique_ptr<memgraph::storage::Storage::Accessor> OpenMainAccessor(
+    memgraph::dbms::DatabaseAccess &db_acc, memgraph::storage::StorageAccessType acc_type,
+    std::optional<memgraph::storage::IsolationLevel> override_isolation_level,
+    std::optional<std::chrono::milliseconds> timeout) {
+  using memgraph::storage::StorageAccessType;
+  switch (acc_type) {
+    case StorageAccessType::READ:
+      [[fallthrough]];
+    case StorageAccessType::WRITE:
+      return db_acc->Access(acc_type, override_isolation_level, /*allow timeout*/ timeout);
+    case StorageAccessType::UNIQUE:
+      return db_acc->UniqueAccess(override_isolation_level, /*allow timeout*/ timeout);
+    case StorageAccessType::READ_ONLY:
+      return db_acc->ReadOnlyAccess(override_isolation_level, /*allow timeout*/ timeout);
+    default:
+      // TODO: no access case
+      spdlog::error("Unknown accessor type: {}", static_cast<int>(acc_type));
+      throw memgraph::query::QueryRuntimeException("Failed to gain storage access! Unknown accessor type.");
+  }
+}
+}  // namespace
+
 // Accessors need to be able to throw if unable to gain access. Otherwise there could be a deadlock, where some queries
 // gained access during prepare, but can't execute (in PULL) because other queries are still preparing/waiting for
 // access
@@ -217,29 +244,26 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
   metrics::ScopedHistogramTimer const begin_timer{db_acc->metric_handles()->transaction_begin_seconds.histogram};
   const memory::DbArenaScope db_arena_scope{db_acc.get()};
   const auto timeout = memgraph::flags::run_time::GetStorageAccessTimeoutSec();
-  switch (acc_type) {
-    case storage::StorageAccessType::READ:
-      [[fallthrough]];
-    case storage::StorageAccessType::WRITE:
-      db_transactional_accessor_ = db_acc->Access(acc_type,
-                                                  override_isolation_level,
-                                                  /*allow timeout*/ timeout);
-      break;
-    case storage::StorageAccessType::UNIQUE:
-      db_transactional_accessor_ = db_acc->UniqueAccess(override_isolation_level, /*allow timeout*/ timeout);
-      break;
-    case storage::StorageAccessType::READ_ONLY:
-      db_transactional_accessor_ = db_acc->ReadOnlyAccess(override_isolation_level, /*allow timeout*/ timeout);
-      break;
-    default:
-      // TODO: no access case
-      spdlog::error("Unknown accessor type: {}", static_cast<int>(acc_type));
-      throw QueryRuntimeException("Failed to gain storage access! Unknown accessor type.");
+#ifdef MG_ENTERPRISE
+  if (CurrentVersion()) [[unlikely]] {
+    ThrowIfBranchGone();
+    // A UNIQUE branch access holds main's READ while it waits for the branch UNIQUE, which can stall a queued DDL on
+    // main until the access timeout.
+    db_transactional_accessor_ = branch_->core()->Access(branch_, acc_type, override_isolation_level, timeout);
+  } else {
+    db_transactional_accessor_ = OpenMainAccessor(db_acc, acc_type, override_isolation_level, timeout);
   }
+#else
+  db_transactional_accessor_ = OpenMainAccessor(db_acc, acc_type, override_isolation_level, timeout);
+#endif
   execution_db_accessor_.emplace(db_transactional_accessor_.get());
 
   transaction_gauge_ = metrics::ScopedGauge{db_acc->metric_handles()->active_transactions.gauge};
 
+#ifdef MG_ENTERPRISE
+  // Branch writes are not collected: AFTER-commit triggers would adapt branch-native gids onto main's gid space.
+  could_commit = could_commit && !CurrentVersion();
+#endif
   if (db_acc->trigger_store()->HasTriggers() && could_commit) {
     trigger_context_collector_.emplace(db_acc->trigger_store()->GetEventTypes());
   }
@@ -254,8 +278,92 @@ void memgraph::query::CurrentDB::CleanupDBTransaction(bool abort) {
   trigger_context_collector_.reset();
   // Clear ScopedGauge, which decrements the gauge backing this metric.
   transaction_gauge_ = {};
+#ifdef MG_ENTERPRISE
+  if (parked_branch_) [[unlikely]] {
+    RestoreSessionBranch();
+  }
+#endif
 }
 
+#ifdef MG_ENTERPRISE
+void memgraph::query::CurrentDB::AttachBranchOf(versioning::BranchContext const &outer) {
+  MG_ASSERT(!branch_, "AttachBranchOf: session is already attached to a branch.");
+  if (outer.branch()->dropped()) {
+    throw QueryRuntimeException("Branch '{}' no longer exists.", outer.branch()->name());
+  }
+  SetBranch(outer.branch());
+}
+
+void memgraph::query::CurrentDB::ClearBranch() {
+  if (!branch_) {
+    return;
+  }
+  branch_plan_cache_.reset();
+  foreign_branch_id_.store(0, std::memory_order_release);
+  branch_.reset();
+}
+
+void memgraph::query::CurrentDB::ThrowIfBranchGone(bool const on_replica) {
+  if (!CurrentVersion()) return;
+  if (branch_ && !branch_->dropped()) {
+    return;
+  }
+  std::string const name{*CurrentVersion()};
+  // An open transaction is still reading the branch; the session's hold is released once it ends.
+  if (branch_ && !db_transactional_accessor_) {
+    ClearBranch();
+    gone_branch_ = name;
+  }
+  // The session stays on the branch it attached to; a branch re-created under the same name is another one.
+  const bool recreated = db_acc_ && (*db_acc_)->version_store() && (*db_acc_)->version_store()->Exists(name);
+  // A db-pinned session cannot USE BRANCH or USE DATABASE; only the client changing `db` gets it out.
+  if (in_explicit_db_) {
+    if (recreated) {
+      throw QueryRuntimeException(
+          "Branch '{0}' was dropped (a branch with the same name was created since); this connection stays on the "
+          "dropped one. Reconnect, or change the client's database, to use the new '{0}'.",
+          name);
+    }
+    throw QueryRuntimeException("Branch '{}' no longer exists.", name);
+  }
+  if (recreated) {
+    throw QueryRuntimeException(
+        "Branch '{0}' was dropped (a branch with the same name was created since). Run USE BRANCH {0} to use the new "
+        "one, or USE DATABASE to continue.",
+        name);
+  }
+  if (on_replica) {
+    throw QueryRuntimeException(
+        "Branch '{}' no longer exists: Graph Versioning branches are not supported with replication in v1, and "
+        "this instance is a REPLICA. Run USE DATABASE to continue.",
+        name);
+  }
+  throw QueryRuntimeException("Branch '{}' no longer exists. Run USE BRANCH or USE DATABASE to continue.", name);
+}
+
+void memgraph::query::CurrentDB::ParkSessionBranch() {
+  RestoreSessionBranch();
+  foreign_branch_id_.store(0, std::memory_order_release);
+  parked_branch_.emplace(ParkedBranch{.gone_branch = std::move(gone_branch_),
+                                      .branch = std::move(branch_),
+                                      .plan_cache = std::move(branch_plan_cache_)});
+  gone_branch_.reset();
+}
+
+void memgraph::query::CurrentDB::RestoreSessionBranch() {
+  if (!parked_branch_) return;
+  LeaveBranch();
+  auto parked = std::move(*parked_branch_);
+  parked_branch_.reset();
+  gone_branch_ = std::move(parked.gone_branch);
+  branch_ = std::move(parked.branch);
+  branch_plan_cache_ = std::move(parked.plan_cache);
+  foreign_branch_id_.store(branch_ ? branch_->info().id : 0, std::memory_order_release);
+}
+
+void memgraph::query::CurrentDB::DiscardParkedBranch() { parked_branch_.reset(); }
+
+#endif
 struct QueryLogWrapper {
   std::string_view query;
   const memgraph::storage::ExternalPropertyValue::map_t *metadata;
@@ -4266,6 +4374,19 @@ void CheckParallelExecution(std::optional<size_t> &parallel_execution, plan::Log
 }
 #endif
 
+#ifdef MG_ENTERPRISE
+// Plans are shaped by the accessor they were built against: branch transactions use the session's branch-local cache.
+// Keyed on the open transaction's accessor, so a query without an open branch transaction uses main's cache.
+query::PlanCacheLRU *SelectPlanCache(CurrentDB &current_db, bool is_cacheable) {
+  if (!is_cacheable) return nullptr;
+  if (current_db.execution_db_accessor_ && current_db.execution_db_accessor_->branch_context() != nullptr)
+      [[unlikely]] {
+    return current_db.branch_plan_cache();
+  }
+  return current_db.db_acc_->get()->plan_cache();
+}
+
+#endif
 PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string, TypedValue> *summary,
                                  InterpreterContext *interpreter_context, CurrentDB &current_db,
                                  utils::MemoryResource *execution_memory,
@@ -4319,8 +4440,12 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
   auto *const dba = current_db.execution_db_accessor_ ? &*current_db.execution_db_accessor_ : nullptr;
   bool const skipped_transaction = dba == nullptr;
 
+#ifdef MG_ENTERPRISE
+  auto *plan_cache = SelectPlanCache(current_db, parsed_query.is_cacheable);
+#else
   const auto is_cacheable = parsed_query.is_cacheable;
   auto *plan_cache = is_cacheable ? current_db.db_acc_->get()->plan_cache() : nullptr;
+#endif
 
   auto plan = CypherQueryToPlan(parsed_query.stripped_query,
                                 std::move(parsed_query.ast_storage),
@@ -4485,7 +4610,11 @@ PreparedQuery PrepareExplainQuery(ParsedQuery parsed_query, std::vector<Notifica
   MG_ASSERT(current_db.execution_db_accessor_, "Explain query expects a current DB transaction");
   auto *dba = &*current_db.execution_db_accessor_;
 
+#ifdef MG_ENTERPRISE
+  auto *plan_cache = SelectPlanCache(current_db, parsed_inner_query.is_cacheable);
+#else
   auto *plan_cache = parsed_inner_query.is_cacheable ? current_db.db_acc_->get()->plan_cache() : nullptr;
+#endif
 
   auto cypher_query_plan = CypherQueryToPlan(parsed_inner_query.stripped_query,
                                              std::move(parsed_inner_query.ast_storage),
@@ -4603,7 +4732,11 @@ PreparedQuery PrepareProfileQuery(ParsedQuery parsed_query, bool in_explicit_tra
   MG_ASSERT(current_db.execution_db_accessor_, "Profile query expects a current DB transaction");
   auto *dba = &*current_db.execution_db_accessor_;
 
+#ifdef MG_ENTERPRISE
+  auto *plan_cache = SelectPlanCache(current_db, parsed_inner_query.is_cacheable);
+#else
   auto *plan_cache = parsed_inner_query.is_cacheable ? current_db.db_acc_->get()->plan_cache() : nullptr;
+#endif
   auto cypher_query_plan = CypherQueryToPlan(parsed_inner_query.stripped_query,
                                              std::move(parsed_inner_query.ast_storage),
                                              cypher_query,
@@ -10841,6 +10974,12 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
 
     query_execution->summary["parsing_time"] = parse_info.parsing_time;
     query_execution->query_string = parse_info.parsed_query.query_string;
+#ifdef MG_ENTERPRISE
+    // USE DATABASE is how a session leaves a branch that is gone.
+    if (current_db_.CurrentVersion() && !utils::Downcast<UseDatabaseQuery>(parsed_query.query)) [[unlikely]] {
+      current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
+    }
+#endif
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
 
 #ifdef MG_ENTERPRISE

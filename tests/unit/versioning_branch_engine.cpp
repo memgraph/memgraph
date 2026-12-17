@@ -1341,6 +1341,15 @@ TEST_F(VersioningBranchEngineTest, BaseStateReadsHonourBranchDeletesAndUnionNati
       << "the deleted base vertices are skipped; the overlay is not a second V";
 }
 
+TEST_F(VersioningBranchEngineTest, TheTransactionPointsItsAccessorsAtItself) {
+  Fork();
+  auto &ctx = Begin(ms::READ);
+  EXPECT_EQ(ctx.GetTransaction()->branch_ctx, &ctx);
+  EXPECT_EQ(ctx.GetTransaction()->branch_storage_ctx, &ctx);
+  EXPECT_EQ(ctx.historical().GetTransaction()->branch_ctx, &ctx);
+  EXPECT_EQ(ctx.historical().GetTransaction()->branch_storage_ctx, nullptr);
+}
+
 TEST_F(VersioningBranchEngineTest, AccessSaysWhyMainWouldNotOpenTheForkPoint) {
   Fork();
   auto const failure = [&] {

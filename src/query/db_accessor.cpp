@@ -21,8 +21,18 @@
 #include "storage/v2/indices/vector_edge_index.hpp"
 #include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/storage_mode.hpp"
+#ifdef MG_ENTERPRISE
+#include "versioning/branch_engine.hpp"
+#endif
 
 namespace memgraph::query {
+
+#ifdef MG_ENTERPRISE
+std::string DbAccessor::BranchDatabaseName() const { return branch_ctx_->main().name(); }
+
+DbAccessor::NameView DbAccessor::BranchDatabaseNameView() const { return branch_ctx_->main().name_view(); }
+#endif
+
 SubgraphDbAccessor::SubgraphDbAccessor(query::DbAccessor db_accessor, Graph *graph)
     : db_accessor_(db_accessor), graph_(graph) {}
 
