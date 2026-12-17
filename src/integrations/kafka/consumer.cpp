@@ -13,11 +13,6 @@
 
 #include <fmt/format.h>
 #include <librdkafka/rdkafka.h>
-#include <algorithm>
-
-#include <chrono>
-#include <memory>
-#include <unordered_set>
 
 #include <librdkafka/rdkafkacpp.h>
 #include <spdlog/spdlog.h>
@@ -266,7 +261,8 @@ ConsumerThreadFactory DefaultThreadFactory() {
   return [](std::function<void()> task) { return std::thread(std::move(task)); };
 }
 
-void ThrowIfCustomConfigIsNotAllowed(const std::string_view consumer_name, const std::string_view key) {
+void ThrowIfCustomConfigIsNotAllowed(const std::string_view consumer_name, const std::string_view key,
+                                     const std::vector<std::string> &additional_allowed_configs) {
   if (std::ranges::contains(kCodeExecutingConfigs, key)) {
     throw CustomConfigNotAllowed(consumer_name, key, "it can run a command or load a library");
   }
@@ -276,7 +272,6 @@ void ThrowIfCustomConfigIsNotAllowed(const std::string_view consumer_name, const
   if (std::ranges::contains(kAllowedCustomConfigs, key)) {
     return;
   }
-  const auto additional_allowed_configs = utils::Split(FLAGS_kafka_additional_allowed_configs, ",");
   if (!std::ranges::contains(additional_allowed_configs, key, [](const auto &config) { return utils::Trim(config); })) {
     throw CustomConfigNotAllowed(consumer_name,
                                  key,
@@ -307,15 +302,17 @@ Consumer::Consumer(ConsumerInfo info, ConsumerFunction consumer_function, Consum
 
   std::string error;
 
+  const auto additional_allowed_configs = utils::Split(FLAGS_kafka_additional_allowed_configs, ",");
+
   for (const auto &[key, value] : info_.public_configs) {
-    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key);
+    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key, additional_allowed_configs);
     if (conf->set(key, value, error) != RdKafka::Conf::CONF_OK) {
       throw SettingCustomConfigFailed(info_.consumer_name, error, key, value);
     }
   }
 
   for (const auto &[key, value] : info_.private_configs) {
-    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key);
+    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key, additional_allowed_configs);
     if (conf->set(key, value, error) != RdKafka::Conf::CONF_OK) {
       throw SettingCustomConfigFailed(info_.consumer_name, error, key, kReducted);
     }
