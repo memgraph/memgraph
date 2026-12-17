@@ -48,6 +48,7 @@
 #include "utils/temporal.hpp"
 #include "utils/uuid.hpp"
 
+#include <uni_algo/case.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 
 namespace memgraph::query {
@@ -1600,17 +1601,13 @@ TypedValue Reverse(const TypedValue *args, int64_t nargs, const FunctionContext 
 
 TypedValue ToLower(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toLower", [&](const auto &str) {
-    TypedValue::TString res(ctx.memory);
-    utils::ToLowerCase(&res, str);
-    return res;
+    return una::cases::to_lowercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
   });
 }
 
 TypedValue ToUpper(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toUpper", [&](const auto &str) {
-    TypedValue::TString res(ctx.memory);
-    utils::ToUpperCase(&res, str);
-    return res;
+    return una::cases::to_uppercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
   });
 }
 
