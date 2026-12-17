@@ -26,6 +26,7 @@
 #include "auth_test_utils.hpp"
 #include "communication/bolt/v1/value.hpp"
 #include "communication/result_stream_faker.hpp"
+#include "counting_name_id_mapper.hpp"
 #include "dbms/constants.hpp"
 #include "flags/experimental.hpp"
 #include "flags/run_time_configurable.hpp"
@@ -4002,4 +4003,68 @@ TEST_F(ParameterQueryTest, UnsupportedExpressionInLiteralValueIsRejected) {
 TEST_F(ParameterQueryTest, MinInt64LiteralExceedsRange) {
   EXPECT_THROW(Interpret("SET GLOBAL PARAMETER p = {a: -9223372036854775808}"), memgraph::query::SemanticException);
   EXPECT_EQ(GetParameter("p"), std::nullopt);
+}
+
+// Counts the mapper's id->name lookups per query, over 50 nodes and the 49 edges
+// between them, so a name resolved per row shows up as a count that grows with rows.
+template <typename StorageType>
+class InterpreterNameLookupTest : public InterpreterTest<StorageType> {
+ protected:
+  // A, B, p1, p2, p3, m, a, b, c, R, q1, q2.
+  static constexpr uint64_t kDistinctNames = 12;
+
+  void SetUp() override {
+    auto mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
+    mapper_ = mapper.get();
+    this->db->storage()->name_id_mapper_ = std::move(mapper);
+    this->Interpret("UNWIND range(1, 50) AS i CREATE (:A:B {p1: i, p2: i, p3: i, m: {a: i, b: {c: i}}})");
+    this->Interpret("MATCH (x:A), (y:A) WHERE y.p1 = x.p1 + 1 CREATE (x)-[:R {q1: x.p1, q2: x.p1}]->(y)");
+  }
+
+  uint64_t IdToNameLookups(const std::string &query) {
+    const auto before = mapper_->id_to_name;
+    auto stream = this->Interpret(query);
+    EXPECT_FALSE(stream.GetResults().empty()) << query;
+    return mapper_->id_to_name - before;
+  }
+
+  memgraph::storage::CountingNameIdMapper *mapper_{nullptr};
+};
+
+TYPED_TEST_SUITE(InterpreterNameLookupTest, StorageTypes);
+
+// Each query returns no node, edge or path, so only the query engine resolves names.
+TYPED_TEST(InterpreterNameLookupTest, FunctionsResolveEachNameOnce) {
+  for (const auto *query : {"MATCH (n:A) RETURN labels(n)",
+                            "MATCH (n:A) RETURN keys(n)",
+                            "MATCH (n:A) RETURN properties(n)",
+                            "MATCH (n:A) RETURN values(n)",
+                            "MATCH ()-[r:R]->() RETURN type(r)",
+                            "MATCH ()-[r:R]->() RETURN properties(r)",
+                            "MATCH ()-[r:R]->() RETURN keys(r)"}) {
+    EXPECT_LE(this->IdToNameLookups(query), this->kDistinctNames) << query;
+  }
+}
+
+TYPED_TEST(InterpreterNameLookupTest, MapProjectionsResolveEachNameOnce) {
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) RETURN n {.*}"), this->kDistinctNames);
+  EXPECT_LE(this->IdToNameLookups("MATCH ()-[r:R]->() RETURN r {.*}"), this->kDistinctNames);
+}
+
+// A map-valued property read in a read-only plan, and in a plan that also writes.
+TYPED_TEST(InterpreterNameLookupTest, AMapPropertyResolvesEachKeyOnce) {
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) RETURN n.m"), this->kDistinctNames);
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) SET n.s = 1 RETURN n.m"), this->kDistinctNames);
+}
+
+TYPED_TEST(InterpreterNameLookupTest, NestedSetAndRemoveResolveEachNameOnce) {
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) SET n.m.b.c = n.p1 + 1 RETURN count(n)"), this->kDistinctNames);
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) REMOVE n.m.a RETURN count(n)"), this->kDistinctNames);
+}
+
+// derive() with no labels option copies every label of each path node.
+TYPED_TEST(InterpreterNameLookupTest, DeriveResolvesEachLabelOnce) {
+  EXPECT_LE(this->IdToNameLookups(
+                "MATCH p = (:A)-[:R]->(:A) WITH derive(p, {virtualEdgeType: 'V'}) AS g RETURN size(g.nodes)"),
+            this->kDistinctNames);
 }
