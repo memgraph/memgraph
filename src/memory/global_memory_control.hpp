@@ -34,7 +34,7 @@ class BackgroundThreadsPause {
 
  private:
   std::unique_lock<std::mutex> lock_;
-  bool was_enabled_{false};
+  [[maybe_unused]] bool was_enabled_{false};
 };
 
 // Purges every arena's dirty and muzzy pages under a BackgroundThreadsPause.
