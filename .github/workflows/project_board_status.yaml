@@ -33,9 +33,8 @@ jobs:
     steps:
       - name: Find the cards this pull request moves
         run: |
-          # A card is moved only if it is already on the board. Membership is
-          # the auto-add workflow's decision, so an untracked issue stays
-          # untracked and the job exits quietly.
+          # Which work the board tracks is the auto-add workflow's decision,
+          # so an issue that is not on it already stays off it.
           gh api graphql \
             -f owner="${GH_REPO%/*}" \
             -f repo="${GH_REPO#*/}" \
@@ -71,18 +70,16 @@ jobs:
           echo "Tracked cards: $(wc -l < "$RUNNER_TEMP/item_ids.txt")"
 
           # The queue reports a dequeue when it merges a pull request as well
-          # as when it rejects one. A merge closes the issues the pull request
-          # names, and the project's own Item closed workflow sets those cards
-          # to Done, so a merge is left alone here. The payload's merged flag
-          # can lag the merge that caused the dequeue, so the freshly queried
-          # one decides.
+          # as when it rejects one, and the project's Item closed workflow
+          # sets Done for a merge. The payload's merged flag can lag that
+          # merge, so the queried one decides.
           merged=$(jq -r '.merged' <<< "$pr")
           status=""
           if [[ "$ACTION" == "enqueued" ]]; then
             status="In merge queue"
           elif [[ "$merged" != "true" ]]; then
-            # Rejected by the queue, often for a failure in another entry in
-            # the same batch. The card goes back to where it was queued from.
+            # A rejection is often a failure in another entry of the same
+            # batch, so the card returns to where it was queued from.
             status="In review"
           fi
           echo "TARGET_STATUS=$status" >> "$GITHUB_ENV"
