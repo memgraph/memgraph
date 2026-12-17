@@ -36,6 +36,7 @@
 
 #include "dbms/constants.hpp"
 #include "interpreter_faker.hpp"
+#include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -477,6 +478,24 @@ TEST_F(IndexDifferentialTest, TheStringPredicatesAnswerAsTheFilterDoes) {
   EXPECT_EQ(with_index, without_index) << "an index changed the answer for a string predicate:"
                                        << Report(probes, without_index, with_index);
   EXPECT_TRUE(std::ranges::any_of(without_index, [](auto count) { return count > 0; }));
+}
+
+TEST_F(IndexDifferentialTest, ARegexMatchThatGivesUpRaisesWithAnIndexAsWithout) {
+  Load({"'" + std::string(30, 'a') + "x'"});
+  auto const queries = std::vector<std::string>{
+      R"(MATCH (n:D) WHERE n.p =~ '(a|a)+\\d' RETURN count(n) AS c;)",
+      R"(MATCH ()-[r:D]->() WHERE r.p =~ '(a|a)+\\d' RETURN count(r) AS c;)",
+  };
+  for (auto const &query : queries) EXPECT_THROW(Run(query), memgraph::query::QueryRuntimeException) << query;
+
+  Run("CREATE INDEX ON :D(p);");
+  Run("CREATE EDGE INDEX ON :D(p);");
+  for (auto const &query : queries) {
+    EXPECT_TRUE(PlanReadsAnIndex(query)) << query;
+    EXPECT_THROW(Run(query), memgraph::query::QueryRuntimeException) << query;
+  }
+  Run("DROP INDEX ON :D(p);");
+  Run("DROP EDGE INDEX ON :D(p);");
 }
 
 TEST_F(IndexDifferentialTest, AGlobalIndexAnswersAsTheFilterDoesForAListBound) {

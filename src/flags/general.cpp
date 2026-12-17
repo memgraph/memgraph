@@ -92,6 +92,9 @@ DEFINE_uint64(memory_warning_threshold, 1024,
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_bool(allow_load_csv, true, "Controls whether LOAD CSV clause is allowed in queries.");
 
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_bool(legacy_regex_engine, false, "Deprecated. Matches =~ as Memgraph 3.15 and earlier did.");
+
 #ifdef MG_ENTERPRISE
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 DEFINE_bool(fips_mode, false,
