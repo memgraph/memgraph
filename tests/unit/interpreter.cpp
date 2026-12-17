@@ -48,6 +48,7 @@
 #include "query/typed_value.hpp"
 #include "query_common.hpp"
 #include "replication/state.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/property_value.hpp"
@@ -81,7 +82,7 @@ class InterpreterTest : public ::testing::Test {
  public:
   const std::string testSuite = "interpreter";
   const std::string testSuiteCsv = "interpreter_csv";
-  std::filesystem::path data_directory = std::filesystem::temp_directory_path() / "MG_tests_unit_interpreter";
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_interpreter"};
 
   InterpreterTest() = default;
 
@@ -122,8 +123,6 @@ class InterpreterTest : public ::testing::Test {
                                                           nullptr
 #endif
   };
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   InterpreterFaker default_interpreter{&interpreter_context, db};
 

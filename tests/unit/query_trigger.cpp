@@ -29,6 +29,7 @@
 #include "query/query_user.hpp"
 #include "query/trigger.hpp"
 #include "query/typed_value.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -1101,11 +1102,9 @@ TEST_F(TriggerContextTest, Filtering) {
 
 class TriggerStoreTest : public ::testing::Test {
  protected:
-  const std::filesystem::path testing_directory{std::filesystem::temp_directory_path() / "MG_test_unit_query_trigger"};
+  memgraph::tests::ScratchDir const testing_directory{"MG_test_unit_query_trigger"};
 
   void SetUp() override {
-    Clear();
-
     config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
     storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
     storage_accessor = storage->Access(memgraph::storage::WRITE);
@@ -1113,8 +1112,6 @@ class TriggerStoreTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    Clear();
-
     dba.reset();
     storage_accessor.reset();
     storage.reset();
@@ -1126,11 +1123,6 @@ class TriggerStoreTest : public ::testing::Test {
   memgraph::query::AllowEverythingAuthChecker auth_checker;
 
  private:
-  void Clear() {
-    if (!std::filesystem::exists(testing_directory)) return;
-    std::filesystem::remove_all(testing_directory);
-  }
-
   memgraph::storage::Config config;
   std::unique_ptr<memgraph::storage::Storage> storage;
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_accessor;
@@ -1869,12 +1861,8 @@ class PrincipalRecordingAuthChecker final : public memgraph::query::AuthChecker 
 TEST(TriggerDefiner, EachExecutionGetsOwnCreatorCopy) {
   memgraph::license::global_license_checker.EnableTesting();
 
-  const auto data_directory = std::filesystem::temp_directory_path() / "MG_test_unit_query_trigger_definer_copy";
-  std::filesystem::remove_all(data_directory);
-  const memgraph::utils::OnScopeExit cleanup{[&] {
-    memgraph::license::global_license_checker.DisableTesting();
-    std::filesystem::remove_all(data_directory);
-  }};
+  memgraph::tests::ScratchDir const data_directory{"MG_test_unit_query_trigger_definer_copy"};
+  const memgraph::utils::OnScopeExit cleanup{[&] { memgraph::license::global_license_checker.DisableTesting(); }};
   memgraph::storage::Config config;
   config.durability.storage_directory = data_directory;
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};

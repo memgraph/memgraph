@@ -22,6 +22,7 @@
 #include "flags/general.hpp"
 #include "flags/run_time_configurable.hpp"
 #include "glue/communication.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/exceptions.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
@@ -283,8 +284,7 @@ TEST_F(VectorIndexTest, VectorIndexedPropertiesWildcardMatchesAnyLabel) {
 }
 
 TEST_F(VectorIndexTest, ToBoltVertexOmitsVectorIndexedPropertyWhenFlagOn) {
-  const auto settings_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_vector_index_omit";
-  std::filesystem::remove_all(settings_dir);
+  memgraph::tests::ScratchDir const settings_dir{"MG_tests_unit_vector_index_omit"};
   memgraph::utils::Settings settings(settings_dir);
   memgraph::flags::run_time::Initialize(settings);
   const auto set_omit = [&](bool enabled) {
@@ -588,7 +588,7 @@ TEST_F(VectorIndexTest, SerializeAllVectorIndicesConcurrentAddRemoveTest) {
   this->CreateIndex(2, kCapacity);
   auto *mem_storage = static_cast<InMemoryStorage *>(this->storage.get());
 
-  auto tmp_dir = std::filesystem::temp_directory_path() / "mg_serialize_vector_index_test";
+  memgraph::tests::ScratchDir const tmp_dir{"mg_serialize_vector_index_test"};
   std::filesystem::create_directories(tmp_dir);
 
   std::jthread serialize_thread([&](std::stop_token stoken) {

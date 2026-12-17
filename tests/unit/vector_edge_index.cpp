@@ -47,6 +47,7 @@
 #include "utils/on_scope_exit.hpp"
 #include "utils/settings.hpp"
 
+#include "scratch_dir.hpp"
 #include "storage/v2/exceptions.hpp"
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
@@ -167,8 +168,7 @@ TEST_F(VectorEdgeIndexTest, VectorIndexedPropertiesRespectsEdgeTypeFilter) {
 }
 
 TEST_F(VectorEdgeIndexTest, ToBoltEdgeOmitsVectorIndexedPropertyWhenFlagOn) {
-  const auto settings_dir = std::filesystem::temp_directory_path() / "MG_tests_unit_vector_edge_index_omit";
-  std::filesystem::remove_all(settings_dir);
+  memgraph::tests::ScratchDir const settings_dir{"MG_tests_unit_vector_edge_index_omit"};
   memgraph::utils::Settings settings(settings_dir);
   memgraph::flags::run_time::Initialize(settings);
   const auto set_omit = [&](bool enabled) {
