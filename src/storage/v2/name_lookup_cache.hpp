@@ -72,6 +72,9 @@ class NameLookupCache {
     return id;
   }
 
+  /// The name of an id the mapper holds; asserts on an unknown id, as the mapper does.
+  std::string_view IdToName(uint64_t id) { return mapper_->IdToName(id); }
+
  private:
   struct NameHash {
     using is_transparent = void;
