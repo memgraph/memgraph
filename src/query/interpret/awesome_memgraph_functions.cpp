@@ -53,10 +53,17 @@
 namespace memgraph::query {
 namespace {
 
+/// The query's names, or the mapper's when no query runs the function, as in constant folding.
+NameResolver NamesOf(const FunctionContext &ctx) { return NameResolver{ctx.db_accessor, ctx.name_cache}; }
+
+storage::NameSource NameSourceOf(const FunctionContext &ctx) {
+  if (ctx.name_cache != nullptr) return ctx.name_cache;
+  return ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper();
+}
+
 /// How a function's reads of a record's properties are to hand their values back.
 PropertyValueContext ValueContextOf(const FunctionContext &ctx) {
-  return PropertyValueContext{
-      .view = ctx.view, .names = ctx.db_accessor->GetStorageAccessor()->GetNameIdMapper(), .memory = ctx.memory};
+  return PropertyValueContext{.view = ctx.view, .names = NameSourceOf(ctx), .memory = ctx.memory};
 }
 
 /// As with an evaluator, a function knows the answer its reads were given only while running, so it
@@ -503,7 +510,7 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
     }
     const auto value_context = ValueContextOf(ctx);
     for (const auto &property : *maybe_props) {
-      auto key = TypedValue::TString(dba->PropertyToName(property.first), ctx.memory);
+      auto key = TypedValue::TString(NamesOf(ctx).PropertyName(property.first), ctx.memory);
       if (is_allowed(property.first)) {
         properties.emplace(std::move(key),
                            PropertyAsValueFor(ctx, property.second, record_accessor, property.first, value_context));
@@ -522,16 +529,16 @@ TypedValue Properties(const TypedValue *args, int64_t nargs, const FunctionConte
     auto const &vn = value.ValueVirtualNode();
     TypedValue::TMap properties(ctx.memory);
     for (auto const &[prop_id, prop_value] : vn.Properties()) {
-      properties.emplace(TypedValue::TString(dba->PropertyToName(prop_id), ctx.memory),
-                         TypedValue(prop_value, dba->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
+      properties.emplace(TypedValue::TString(NamesOf(ctx).PropertyName(prop_id), ctx.memory),
+                         TypedValue(prop_value, NameSourceOf(ctx), ctx.memory));
     }
     return TypedValue(std::move(properties));
   } else if (value.IsVirtualEdge()) {
     auto const &ve = value.ValueVirtualEdge();
     TypedValue::TMap properties(ctx.memory);
     for (auto const &[prop_id, prop_value] : ve.Properties()) {
-      properties.emplace(TypedValue::TString(dba->PropertyToName(prop_id), ctx.memory),
-                         TypedValue(prop_value, dba->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
+      properties.emplace(TypedValue::TString(NamesOf(ctx).PropertyName(prop_id), ctx.memory),
+                         TypedValue(prop_value, NameSourceOf(ctx), ctx.memory));
     }
     return TypedValue(std::move(properties));
   }
@@ -883,7 +890,7 @@ TypedValue Type(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   auto *dba = ctx.db_accessor;
   if (args[0].IsNull()) return TypedValue(ctx.memory);
   if (args[0].IsVirtualEdge()) return {args[0].ValueVirtualEdge().EdgeTypeName(), ctx.memory};
-  return TypedValue(dba->EdgeTypeToName(args[0].ValueEdge().EdgeType()), ctx.memory);
+  return TypedValue(NamesOf(ctx).EdgeTypeName(args[0].ValueEdge().EdgeType()), ctx.memory);
 }
 
 TypedValue ValueType(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
@@ -979,7 +986,7 @@ TypedValue Keys(const TypedValue *args, int64_t nargs, const FunctionContext &ct
       }
     }
     for (const auto &property : *maybe_props) {
-      if (is_allowed(property.first)) keys.emplace_back(dba->PropertyToName(property.first));
+      if (is_allowed(property.first)) keys.emplace_back(NamesOf(ctx).PropertyName(property.first));
     }
     return TypedValue(std::move(keys));
   };
@@ -1010,14 +1017,14 @@ TypedValue Keys(const TypedValue *args, int64_t nargs, const FunctionContext &ct
   if (value.IsVirtualNode()) {
     TypedValue::TVector keys(ctx.memory);
     for (auto const &[prop_id, prop_value] : value.ValueVirtualNode().Properties()) {
-      keys.emplace_back(dba->PropertyToName(prop_id));
+      keys.emplace_back(NamesOf(ctx).PropertyName(prop_id));
     }
     return TypedValue(std::move(keys));
   }
   if (value.IsVirtualEdge()) {
     TypedValue::TVector keys(ctx.memory);
     for (auto const &[prop_id, prop_value] : value.ValueVirtualEdge().Properties()) {
-      keys.emplace_back(dba->PropertyToName(prop_id));
+      keys.emplace_back(NamesOf(ctx).PropertyName(prop_id));
     }
     return TypedValue(std::move(keys));
   }
@@ -1086,7 +1093,7 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
     TypedValue::TVector values(ctx.memory);
     for (auto const &[prop_id, prop_value] : value.ValueVirtualNode().Properties()) {
       // NOLINTNEXTLINE(modernize-use-emplace)
-      values.emplace_back(TypedValue(prop_value, dba->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
+      values.emplace_back(TypedValue(prop_value, NameSourceOf(ctx), ctx.memory));
     }
     return TypedValue(std::move(values));
   }
@@ -1094,7 +1101,7 @@ TypedValue Values(const TypedValue *args, int64_t nargs, const FunctionContext &
     TypedValue::TVector values(ctx.memory);
     for (auto const &[prop_id, prop_value] : value.ValueVirtualEdge().Properties()) {
       // NOLINTNEXTLINE(modernize-use-emplace)
-      values.emplace_back(TypedValue(prop_value, dba->GetStorageAccessor()->GetNameIdMapper(), ctx.memory));
+      values.emplace_back(TypedValue(prop_value, NameSourceOf(ctx), ctx.memory));
     }
     return TypedValue(std::move(values));
   }
@@ -1126,7 +1133,7 @@ TypedValue Labels(const TypedValue *args, int64_t nargs, const FunctionContext &
     ThrowVertexLabelsReadFailure(maybe_labels.error());
   }
   for (const auto &label : *maybe_labels) {
-    labels.emplace_back(dba->LabelToName(label));
+    labels.emplace_back(NamesOf(ctx).LabelName(label));
   }
   return TypedValue(std::move(labels));
 }

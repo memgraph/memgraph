@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "query/path.hpp"
+#include "storage/v2/name_lookup_cache.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/memory.hpp"
 #include "utils/pmr/flat_map.hpp"
@@ -367,10 +368,10 @@ class TypedValue {
   }
 
   /** Construct a copy using default utils::NewDeleteResource() */
-  explicit TypedValue(const storage::PropertyValue &value, storage::NameIdMapper *name_id_mapper);
+  explicit TypedValue(const storage::PropertyValue &value, storage::NameSource names);
 
   /** Construct a copy using the given utils::MemoryResource */
-  TypedValue(const storage::PropertyValue &value, storage::NameIdMapper *name_id_mapper, allocator_type alloc);
+  TypedValue(const storage::PropertyValue &value, storage::NameSource names, allocator_type alloc);
 
   /** Construct a copy using default utils::NewDeleteResource() */
   explicit TypedValue(const storage::ExternalPropertyValue &value);
@@ -498,13 +499,13 @@ class TypedValue {
    * Default utils::NewDeleteResource() is used for allocations. After the move,
    * other will be set to Null.
    */
-  explicit TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *name_id_mapper);
+  explicit TypedValue(storage::PropertyValue &&other, storage::NameSource names);
 
   /**
    * Construct with the value of other, but use the given allocator_type.
    * After the move, other will be set to Null.
    */
-  TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *name_id_mapper, allocator_type alloc);
+  TypedValue(storage::PropertyValue &&other, storage::NameSource names, allocator_type alloc);
 
   /**
    * Construct with the value of other.

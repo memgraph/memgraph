@@ -705,7 +705,7 @@ std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLab
         evaluator,
         [&](storage::LabelId id) {
           ids.emplace_back(id);
-          names.emplace_back(context.db_accessor->LabelToName(id));
+          names.emplace_back(NameOf(context, id));
         },
         [&](std::string_view name) {
           ids.emplace_back(storage::kInvalidLabelId);
@@ -6638,7 +6638,7 @@ bool SetNestedProperty::SetNestedPropertyCursor::Pull(Frame &frame, ExecutionCon
     }
 
     TypedValue old_value = TypedValue(evaluator.GetProperty(*record, self_.lhs_->property_path_[0]),
-                                      evaluator.GetNameIdMapper(),
+                                      evaluator.GetNameCache(),
                                       context.evaluation_context.memory);
     if (old_value.IsNull()) {
       old_value = TypedValue(TypedValue::TMap{}, context.evaluation_context.memory);
@@ -6651,8 +6651,7 @@ bool SetNestedProperty::SetNestedPropertyCursor::Pull(Frame &frame, ExecutionCon
     TypedValue::TMap *current_map = &old_value_map;
     for (size_t i = 1; i < self_.property_path_.size() - 1; ++i) {
       // This part of the code is traversing through the nested structures, and creating empty maps if necessary
-      TypedValue::TString key{context.db_accessor->GetStorageAccessor()->PropertyToName(self_.property_path_[i]),
-                              context.evaluation_context.memory};
+      TypedValue::TString key{NameOf(context, self_.property_path_[i]), context.evaluation_context.memory};
       auto it = current_map->find(key);
       if (it == current_map->end()) {
         it = current_map->emplace(key, TypedValue(TypedValue::TMap{}, context.evaluation_context.memory)).first;
@@ -6666,9 +6665,7 @@ bool SetNestedProperty::SetNestedPropertyCursor::Pull(Frame &frame, ExecutionCon
 
     // In the leaf structure, we need to set the property if the method is to replace
     // If the method is to append, then we need a map property as we're adding to the current structure
-    TypedValue::TString final_key{
-        context.db_accessor->GetStorageAccessor()->PropertyToName(self_.property_path_.back()),
-        context.evaluation_context.memory};
+    TypedValue::TString final_key{NameOf(context, self_.property_path_.back()), context.evaluation_context.memory};
     switch (self_.lhs_->lookup_mode_) {
       case PropertyLookup::LookupMode::REPLACE: {
         // We don't care what's the value here, we just override
@@ -7364,7 +7361,7 @@ bool RemoveNestedProperty::RemoveNestedPropertyCursor::Pull(Frame &frame, Execut
 
   auto remove_nested_property = [this, &context, &evaluator](auto *record) {
     TypedValue old_value = TypedValue(evaluator.GetProperty(*record, self_.lhs_->property_path_[0]),
-                                      evaluator.GetNameIdMapper(),
+                                      evaluator.GetNameCache(),
                                       context.evaluation_context.memory);
 
     if (!old_value.IsMap()) {
@@ -7376,8 +7373,7 @@ bool RemoveNestedProperty::RemoveNestedPropertyCursor::Pull(Frame &frame, Execut
     TypedValue::TMap *current_map = &old_value_map;
     for (size_t i = 1; i < self_.property_path_.size() - 1; ++i) {
       // This part of the code is traversing through the nested structures, and creating empty maps if necessary
-      TypedValue::TString key{context.db_accessor->GetStorageAccessor()->PropertyToName(self_.property_path_[i]),
-                              context.evaluation_context.memory};
+      TypedValue::TString key{NameOf(context, self_.property_path_[i]), context.evaluation_context.memory};
       auto it = current_map->find(key);
       if (it == current_map->end()) {
         throw QueryRuntimeException(fmt::format("Nested property '{}' is nonexistent!", key));
@@ -7388,9 +7384,8 @@ bool RemoveNestedProperty::RemoveNestedPropertyCursor::Pull(Frame &frame, Execut
       current_map = &it->second.ValueMap();
     }
 
-    const TypedValue::TString final_key{
-        context.db_accessor->GetStorageAccessor()->PropertyToName(self_.property_path_.back()),
-        context.evaluation_context.memory};
+    const TypedValue::TString final_key{NameOf(context, self_.property_path_.back()),
+                                        context.evaluation_context.memory};
     auto it = current_map->find(final_key);
     if (it != current_map->end()) {
       current_map->erase(it);
@@ -8090,6 +8085,7 @@ class AggregateCursor : public Cursor {
   // this switch tracks if this has been performed
   bool pulled_all_input_{false};
   DbAccessor *db_accessor_{nullptr};
+  NameResolver names_;
   FineGrainedAuthChecker const *auth_checker_{nullptr};
 
   static bool ProjectsGraphValues(const Aggregate::Element &element) {
@@ -8099,6 +8095,7 @@ class AggregateCursor : public Cursor {
 
   bool ProcessAll(Frame *frame, ExecutionContext *context) {
     db_accessor_ = context->db_accessor;
+    names_ = ResolverOf(*context);
     auth_checker_ = context->auth_checker;
     // Only the projecting aggregations build graph values; the scalar ones fold what they are given.
     if (db_accessor_ == nullptr && std::ranges::any_of(self_.aggregations_, ProjectsGraphValues)) [[unlikely]] {
@@ -8400,7 +8397,7 @@ class AggregateCursor : public Cursor {
       auto maybe_labels = real_vertex.Labels(storage::View::NEW);
       if (!maybe_labels) throw QueryRuntimeException("derive() could not read labels of a path vertex.");
       for (const auto label_id : *maybe_labels) {
-        const auto &name = db_accessor_->LabelToName(label_id);
+        const auto name = names_.LabelName(label_id);
         labels.emplace_back(name.data(), name.size());
       }
     }

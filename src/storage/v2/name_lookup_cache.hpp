@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -93,6 +94,28 @@ class NameLookupCache {
   NameIdMapper *mapper_;
   Ids ids_;
   Names names_;
+};
+
+/// Where a stored value's map keys get their names: the query's cache, or the mapper
+/// itself for work with no query behind it.
+class NameSource {
+ public:
+  NameSource(std::nullptr_t) {}  // NOLINT(google-explicit-constructor)
+
+  NameSource(NameIdMapper *mapper) : mapper_{mapper} {}  // NOLINT(google-explicit-constructor)
+
+  NameSource(NameLookupCache *cache) : cache_{cache} {}  // NOLINT(google-explicit-constructor)
+
+  explicit operator bool() const { return cache_ != nullptr || mapper_ != nullptr; }
+
+  std::string_view IdToName(uint64_t id) const {
+    if (cache_ != nullptr) return cache_->IdToName(id);
+    return mapper_->IdToName(id);
+  }
+
+ private:
+  NameLookupCache *cache_{nullptr};
+  NameIdMapper *mapper_{nullptr};
 };
 
 }  // namespace memgraph::storage
