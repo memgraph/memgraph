@@ -19,8 +19,9 @@
 
 namespace memgraph::system {
 
-// Admits system writes, each from its local write through its replication, while the instance may write as main.
-// A demotion closes it and waits for the writes already admitted, so none of them commits after the role changes.
+// Admits system writes, each from its local write through its replication. An HA demotion closes it and waits for
+// the writes already admitted, so none of them commits after the role changes; a promotion reopens it. It starts
+// open on every instance and does not check the role.
 class MainWriteGate {
   struct Leave {
     void operator()(MainWriteGate *gate) const {
