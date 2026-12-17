@@ -17,6 +17,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <system_error>
+#include <utility>
 
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
@@ -80,13 +81,35 @@ std::expected<void, std::string> PrepareBranchDirectory(const std::filesystem::p
 }
 }  // namespace
 
-Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::function<void(uint64_t)> release_pin,
-               std::filesystem::path directory)
+Branch::Branch(std::string name, BranchInfo info, std::optional<uint64_t> fork_pin,
+               std::function<void(uint64_t)> release_pin, std::filesystem::path directory)
     : name_{std::move(name)},
       info_{info},
       directory_{std::move(directory)},
       release_pin_{std::move(release_pin)},
-      fork_ts_{fork_ts} {}
+      fork_pin_{fork_pin} {}
+
+uint64_t Branch::fork_ts() const {
+  DMG_ASSERT(fork_pin_, "an unavailable branch holds no fork pin");
+  return *fork_pin_;
+}
+
+void Branch::SetUnavailable(std::string reason) {
+  unavailable_reason_ = std::move(reason);
+  ReleasePin_();
+}
+
+void Branch::ReleasePin_() {
+  if (!fork_pin_) return;
+  const auto pin = std::exchange(fork_pin_, std::nullopt);
+  try {
+    release_pin_(*pin);
+  } catch (const std::exception &e) {
+    spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", *pin, e.what());
+  } catch (...) {
+    spdlog::error("Graph Versioning: releasing fork pin {} failed", *pin);
+  }
+}
 
 std::unique_ptr<BranchCore> Branch::AttachCore(std::unique_ptr<BranchCore> core) {
   core_.swap(core);
@@ -102,13 +125,7 @@ Branch::~Branch() {
   } catch (...) {
     spdlog::error("Graph Versioning: tearing down the core of branch '{}' failed", name_);
   }
-  try {
-    release_pin_(fork_ts_);
-  } catch (const std::exception &e) {
-    spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", fork_ts_, e.what());
-  } catch (...) {
-    spdlog::error("Graph Versioning: releasing fork pin {} failed", fork_ts_);
-  }
+  ReleasePin_();
   if (dropped_ && !directory_.empty()) {
     try {
       std::error_code ec;
@@ -135,11 +152,12 @@ VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function
   DMG_ASSERT(acquire_pin_ && release_pin_ && set_retention_floor_, "VersionStore callbacks are required");
   DMG_ASSERT(!branches_root_.empty(), "VersionStore needs a branches directory");
   DMG_ASSERT(next_branch_id_ >= 2, "branch id 1 is main; the first branch is 2");
-  for (const auto &[ledger_branch, runtime_pin] : restored) {
+  for (const auto &[ledger_branch, runtime_pin, unavailable] : restored) {
     const auto &[name, info] = ledger_branch;
-    branches_.try_emplace(
-        name,
-        std::make_shared<Branch>(name, info, runtime_pin, release_pin_, branches_root_ / std::to_string(info.id)));
+    auto branch =
+        std::make_shared<Branch>(name, info, runtime_pin, release_pin_, branches_root_ / std::to_string(info.id));
+    if (unavailable) branch->SetUnavailable(*unavailable);
+    branches_.try_emplace(name, std::move(branch));
   }
   memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches_.size()));
   PublishRetentionFloor_();
@@ -229,7 +247,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
     branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory);
     unowned_pin.reset();
     if (build_core) {
-      if (auto built = build_core(info.fork, branch->fork_ts_)) {
+      if (auto built = build_core(info.fork, branch->fork_ts())) {
         branch->AttachCore(std::move(*built));
       } else {
         build_error = std::move(built.error());
@@ -289,7 +307,7 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
 VersionStore::Listing VersionStore::Describe_(const std::string &name, const Branch &branch) {
   return {.name = name,
           .info = branch.info(),
-          .fork_ts = branch.fork_ts(),
+          .fork_ts = branch.unavailable_reason() ? branch.info().fork.durable_fork_ts : branch.fork_ts(),
           .unavailable_reason = branch.unavailable_reason()};
 }
 

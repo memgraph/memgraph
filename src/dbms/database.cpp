@@ -22,6 +22,7 @@
 #include "dbms/inmemory/storage_helper.hpp"
 #include "flags/coord_flag_env_handler.hpp"
 #include "flags/general.hpp"
+#include "license/license.hpp"
 #include "memory/db_arena.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "query/stream/streams.hpp"
@@ -33,6 +34,13 @@
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/ttl.hpp"
 #include "utils/exceptions.hpp"
+#include "utils/logging.hpp"
+#include "versioning/gate.hpp"
+#ifdef MG_ENTERPRISE
+#include "versioning/branch_ledger.hpp"
+#include "versioning/startup.hpp"
+#include "versioning/version_store.hpp"
+#endif
 
 template struct memgraph::utils::Gatekeeper<memgraph::dbms::Database>;
 
@@ -151,8 +159,9 @@ auto RegisterMetrics(storage::Config const &config) -> metrics::PrometheusMetric
 
 }  // namespace
 
-Database::Database(storage::Config config)
+Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *durability, std::filesystem::path rel_dir)
     : metrics_(RegisterMetrics(config)),
+      rel_dir_(std::move(rel_dir)),
       db_arena_(std::make_unique<memory::ArenaPool>(&db_memory_tracker_)),
       after_commit_trigger_pool_{1,
                                  // After-commit triggers run on a dedicated DB worker.
@@ -171,7 +180,6 @@ Database::Database(storage::Config config)
 
   // Postpone creation after the scope has been created
   trigger_store_ = std::make_unique<query::TriggerStore>(config.durability.storage_directory / "triggers");
-  std::unique_ptr<storage::PlanInvalidator> invalidator = std::make_unique<PlanInvalidatorForDatabase>(plan_cache_);
   auto database_protector_factory = [this]() -> storage::DatabaseProtectorPtr {
     if (auto db_acc = gatekeeper_ref_.load(std::memory_order_acquire).access()) {
       return std::make_unique<DatabaseProtector>(*std::move(db_acc));
@@ -215,12 +223,37 @@ Database::Database(storage::Config config)
       config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
     }
 
-    storage_ = dbms::CreateInMemoryStorage(std::move(config),
-                                           std::move(invalidator),
+    if (!versioning::Enabled(config)) {
+      storage_ = dbms::CreateInMemoryStorage(std::move(config),
+                                             std::make_unique<PlanInvalidatorForDatabase>(plan_cache_),
+                                             metrics_.handles(),
+                                             database_protector_factory,
+                                             db_arena_.get(),
+                                             &db_embedding_memory_tracker_);
+    }
+#ifdef MG_ENTERPRISE
+    else {
+      DMG_ASSERT(config.salient.storage_mode == storage::StorageMode::IN_MEMORY_TRANSACTIONAL,
+                 "ValidateStartupConfig admits versioning only for in-memory transactional storage");
+      DMG_ASSERT(durability != nullptr && !rel_dir_.empty(), "Graph Versioning requires the DBMS durability store");
+      const versioning::CreateMain create_main = [&](storage::Config main_config,
+                                                     storage::durability::HistoryFloor history_floor) {
+        return dbms::CreateInMemoryStorage(std::move(main_config),
+                                           std::make_unique<PlanInvalidatorForDatabase>(plan_cache_),
                                            metrics_.handles(),
                                            database_protector_factory,
                                            db_arena_.get(),
-                                           &db_embedding_memory_tracker_);
+                                           &db_embedding_memory_tracker_,
+                                           history_floor);
+      };
+      auto opened = versioning::OpenMainWithBranches(config,
+                                                     versioning::BranchLedger{*durability, rel_dir_},
+                                                     license::global_license_checker.IsEnterpriseValidFast(),
+                                                     create_main);
+      storage_ = std::move(opened.storage);
+      version_store_ = std::move(opened.version_store);
+    }
+#endif
 
     if (underway && !migrate) {
       // The escape hatch out of a migration that keeps failing, so it has to leave the migration

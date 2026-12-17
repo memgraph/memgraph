@@ -56,8 +56,9 @@ class BranchLedger {
   // been stored (Put succeeded, WAL sync failed), so the previous registry is not guaranteed intact.
   std::expected<void, std::string> Write(const LedgerContents &contents) const;
 
-  // nullopt if the database has no branches; an error message if the stored value is unreadable or invalid.
-  std::expected<std::optional<LedgerContents>, std::string> Read() const;
+  // Empty contents if the database has no ledger; branches ordered by durable_fork_ts. An error message (no trailing
+  // period) if the stored value is unreadable or invalid.
+  std::expected<LedgerContents, std::string> Read() const;
 
  private:
   kvstore::KVStore &store_;
