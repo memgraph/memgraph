@@ -37,6 +37,7 @@
 #include "query/stream/streams.hpp"
 #include "query/trigger.hpp"
 #include "query/trigger_context.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/constraints/type_constraints_kind.hpp"
 #include "storage/v2/edge_accessor.hpp"
@@ -408,7 +409,7 @@ void VerifyQueries(const std::vector<std::vector<memgraph::communication::bolt::
 
 class DumpTest : public ::testing::Test {
  public:
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_query_dump_class"};
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_query_dump_class"};
 
   memgraph::storage::Config config{
       [&]() {
@@ -446,8 +447,6 @@ class DumpTest : public ::testing::Test {
                                               nullptr
 #endif
   };
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
 
   auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> { return db->ReadOnlyAccess(); }
 

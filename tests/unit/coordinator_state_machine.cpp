@@ -23,6 +23,7 @@
 
 #include <range/v3/view.hpp>
 #include "coordination/coordinator_communication_config.hpp"
+#include "scratch_dir.hpp"
 
 using memgraph::coordination::CoordinatorClusterState;
 using memgraph::coordination::CoordinatorInstanceAux;
@@ -54,18 +55,7 @@ void CompareServers(std::shared_ptr<srv_config> const &temp_server, std::shared_
 // No networking communication in this test.
 class CoordinatorStateMachineTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() /
-                                     "MG_tests_unit_coordinator_state_machine"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_state_machine"};
 
   uint16_t const bolt_port = 9687;
   uint16_t const mgt_port = 30'112;
@@ -81,18 +71,7 @@ class CoordinatorStateMachineTestParam : public ::testing::TestWithParam<memgrap
   };
 
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() /
-                                     "MG_tests_unit_coordinator_state_machine"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_state_machine"};
 
   uint16_t const bolt_port = 9687;
   uint16_t const mgt_port = 30'112;

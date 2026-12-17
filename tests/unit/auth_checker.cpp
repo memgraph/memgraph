@@ -25,6 +25,7 @@
 #include "query/frontend/ast/ast.hpp"
 #include "query/query_user.hpp"
 #include "query_plan_common.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/view.hpp"
@@ -298,12 +299,7 @@ TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeGrantOnlyRe
 }
 
 TEST(AuthChecker, Generate) {
-  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker"};
-  memgraph::utils::OnScopeExit clean([&]() {
-    if (std::filesystem::exists(auth_dir)) {
-      std::filesystem::remove_all(auth_dir);
-    }
-  });
+  memgraph::tests::ScratchDir auth_dir{"MG_auth_checker"};
   memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
   memgraph::glue::AuthChecker auth_checker(&auth);
 
@@ -705,10 +701,7 @@ TEST_F(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivation) 
   namespace auth = memgraph::auth;
   namespace query = memgraph::query;
 
-  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_cached_fga_license_test"};
-  memgraph::utils::OnScopeExit clean([&]() {
-    if (std::filesystem::exists(auth_dir)) std::filesystem::remove_all(auth_dir);
-  });
+  memgraph::tests::ScratchDir auth_dir{"MG_cached_fga_license_test"};
 
   auth::SynchedAuth synched_auth(auth_dir, auth::Auth::Config{});
   memgraph::glue::AuthChecker auth_checker(&synched_auth);
@@ -740,12 +733,7 @@ TEST_F(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivation) 
 #endif
 
 TEST(AuthChecker, DroppedPrincipalSessionIsDenied) {
-  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped"};
-  memgraph::utils::OnScopeExit clean([&]() {
-    if (std::filesystem::exists(auth_dir)) {
-      std::filesystem::remove_all(auth_dir);
-    }
-  });
+  memgraph::tests::ScratchDir auth_dir{"MG_auth_checker_dropped"};
   memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
   memgraph::glue::AuthChecker auth_checker(&auth);
   using enum memgraph::query::AuthQuery::Privilege;
@@ -830,12 +818,7 @@ TEST(AuthChecker, DroppedPrincipalSessionIsDenied) {
 }
 
 TEST(AuthChecker, DroppedLastUserSessionGetsAuthOffAccess) {
-  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped_last"};
-  memgraph::utils::OnScopeExit clean([&]() {
-    if (std::filesystem::exists(auth_dir)) {
-      std::filesystem::remove_all(auth_dir);
-    }
-  });
+  memgraph::tests::ScratchDir auth_dir{"MG_auth_checker_dropped_last"};
   memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
   memgraph::glue::AuthChecker auth_checker(&auth);
   using enum memgraph::query::AuthQuery::Privilege;
@@ -865,12 +848,7 @@ TEST(AuthChecker, DroppedLastUserSessionGetsAuthOffAccess) {
 #ifdef MG_ENTERPRISE
 TEST(AuthChecker, DroppedUserStillGetsFineGrainedChecker) {
   memgraph::license::global_license_checker.EnableTesting();
-  std::filesystem::path auth_dir{std::filesystem::temp_directory_path() / "MG_auth_checker_dropped_fga"};
-  memgraph::utils::OnScopeExit clean([&]() {
-    if (std::filesystem::exists(auth_dir)) {
-      std::filesystem::remove_all(auth_dir);
-    }
-  });
+  memgraph::tests::ScratchDir auth_dir{"MG_auth_checker_dropped_fga"};
   memgraph::auth::SynchedAuth auth(auth_dir, memgraph::auth::Auth::Config{/* default config */});
   memgraph::glue::AuthChecker auth_checker(&auth);
 

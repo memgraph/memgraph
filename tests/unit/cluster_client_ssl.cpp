@@ -29,6 +29,7 @@
 #include "communication/context.hpp"
 #include "communication/init.hpp"
 #include "io/network/endpoint.hpp"
+#include "scratch_dir.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/tls.hpp"
 
@@ -163,7 +164,7 @@ TEST(ClusterClientSsl, ReloadRotatesOutboundCert) {
   auto const server_cert = (certs_dir / "instance1.crt").string();
   auto const server_key = (certs_dir / "instance1.key").string();
 
-  auto const tmp_dir = fs::temp_directory_path() / "mg_test_cluster_client_ssl_reload";
+  memgraph::tests::ScratchDir const tmp_dir{"mg_test_cluster_client_ssl_reload"};
   fs::create_directories(tmp_dir);
   auto const tmp_crt = (tmp_dir / "client.crt").string();
   auto const tmp_key = (tmp_dir / "client.key").string();
