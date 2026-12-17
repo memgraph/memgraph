@@ -1110,12 +1110,14 @@ TEST_F(DbMemoryTrackingTest, ArenaPool_DestructionPurgesDuringBackgroundDecayPas
   bool enable = true;
   size_t len = sizeof(bool);
   ASSERT_EQ(je_mallctl("background_thread", &background_threads_were_enabled, &len, &enable, sizeof(enable)), 0);
+  // Declared before `restore`, so an early exit releases the held pass before ~ArenaPool waits for it.
+  std::unique_ptr<memgraph::memory::ArenaPool> pool;
   const memgraph::utils::OnScopeExit restore{[&] {
     release_background_decay_pass = true;
     je_mallctl("background_thread", nullptr, nullptr, &background_threads_were_enabled, sizeof(bool));
   }};
 
-  auto pool = std::make_unique<memgraph::memory::ArenaPool>(&tracker);
+  pool = std::make_unique<memgraph::memory::ArenaPool>(&tracker);
   const auto arena_idx = pool->idx();
   const auto hooks_key = "arena." + std::to_string(arena_idx) + ".extent_hooks";
   extent_hooks_t *pool_hooks = nullptr;
