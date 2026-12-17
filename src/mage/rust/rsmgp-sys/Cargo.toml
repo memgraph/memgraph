@@ -11,6 +11,9 @@ readme = "README.md"
 documentation = "https://docs.rs/rsmgp-sys"
 keywords = ["memgraph", "query", "module", "library"]
 categories = ["database", "api-bindings"]
+# The build script reads the C API header from the repository root, so the
+# crate does not build from a published tarball.
+publish = false
 
 [dependencies]
 c_str_macro = "1.0.2"
