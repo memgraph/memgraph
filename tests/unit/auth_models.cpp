@@ -23,6 +23,7 @@
 #include "kvstore/kvstore.hpp"
 #include "license/license.hpp"
 #include "nlohmann/json.hpp"
+#include "scratch_dir.hpp"
 
 namespace {
 constexpr auto kRoleName = "rolename";
@@ -1303,12 +1304,7 @@ TEST(AuthModule, UserProfiles) {
   ASSERT_TRUE(memgraph::license::global_license_checker.IsEnterpriseValidFast());
 
   // Test UserProfiles class directly since profile management is now centralized
-  auto temp_dir = std::filesystem::temp_directory_path() / "MG_test_user_profiles";
-
-  // Clean up any existing directory
-  if (std::filesystem::exists(temp_dir)) {
-    std::filesystem::remove_all(temp_dir);
-  }
+  memgraph::tests::ScratchDir const temp_dir{"MG_test_user_profiles"};
 
   memgraph::kvstore::KVStore kvstore{temp_dir};
   memgraph::auth::Repository repository{kvstore};
@@ -1392,10 +1388,5 @@ TEST(AuthModule, UserProfiles) {
   ASSERT_EQ(user_profiles.Drop("profile"), memgraph::auth::UserProfiles::DropResult::kDropped);
   profile = user_profiles.Get("profile");
   ASSERT_FALSE(profile.has_value());
-
-  // Clean up test directory
-  if (std::filesystem::exists(temp_dir)) {
-    std::filesystem::remove_all(temp_dir);
-  }
 }
 #endif

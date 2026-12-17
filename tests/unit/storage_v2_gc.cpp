@@ -24,6 +24,7 @@
 
 #include "flags/general.hpp"
 #include "metrics/prometheus_metrics.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/gc_status.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage_v2_gc_metrics_fixture.hpp"
@@ -261,17 +262,8 @@ TEST(StorageV2Gc, Indices) {
 // by one test is never recovered into the next.
 class StorageV2GcDurable : public ::testing::Test {
  protected:
-  void SetUp() override { Clear(); }
-
-  void TearDown() override { Clear(); }
-
-  void Clear() const {
-    if (std::filesystem::exists(storage_directory)) std::filesystem::remove_all(storage_directory);
-  }
-
-  std::filesystem::path storage_directory{
-      std::filesystem::temp_directory_path() /
-      ("MG_test_unit_storage_v2_gc_" + std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()))};
+  memgraph::tests::ScratchDir storage_directory{
+      "MG_test_unit_storage_v2_gc_" + std::string(::testing::UnitTest::GetInstance()->current_test_info()->name())};
 };
 
 // A two-phase-commit prepare mints a commit timestamp and publishes it only when the finalize
@@ -1623,18 +1615,9 @@ auto MakeLightEdgeGcStorage(std::filesystem::path durability_directory) {
 // clearing that path between the write and the finalize fails whichever test is switching mode.
 class StorageV2GcLightEdge : public ::testing::Test {
  protected:
-  void SetUp() override { Clear(); }
-
-  void TearDown() override { Clear(); }
-
-  void Clear() const {
-    if (std::filesystem::exists(storage_directory)) std::filesystem::remove_all(storage_directory);
-  }
-
-  std::filesystem::path storage_directory{
-      std::filesystem::temp_directory_path() /
-      ("MG_test_unit_storage_v2_gc_light_edge_" +
-       std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()))};
+  memgraph::tests::ScratchDir storage_directory{
+      "MG_test_unit_storage_v2_gc_light_edge_" +
+      std::string(::testing::UnitTest::GetInstance()->current_test_info()->name())};
 };
 
 // Mirrors StorageV2Gc/Sanity: GC running while a transaction is still alive must not free live data.
