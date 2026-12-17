@@ -1298,12 +1298,8 @@ TEST_F(TriggerStoreTest, RestoringDoesNotDependOnTheCallersStack) {
   memgraph::query::AstCache cold_cache{1000};
   store.emplace(testing_directory);
   auto const thrown = OnAStackOf(512UL * 1024UL, [&] {
-    store->RestoreTriggers(&cold_cache,
-                           &*dba,
-                           memgraph::query::InterpreterConfig::Query{},
-                           &auth_checker,
-                           "memgraph",
-                           nullptr);
+    store->RestoreTriggers(
+        &cold_cache, &*dba, memgraph::query::InterpreterConfig::Query{}, &auth_checker, "memgraph", nullptr);
   });
 
   EXPECT_EQ(thrown, "");
