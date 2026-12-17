@@ -398,7 +398,6 @@ case "$DISTRO" in
             echo "Toolchain: $MG_TOOLCHAIN"
         fi
 
-        # Initialize arrays for arguments
         HOST_PROFILES=("-pr:h" "$TOOLCHAIN_PROFILE")
         BUILD_PROFILE="memgraph_build_profile"
 
@@ -426,23 +425,16 @@ case "$DISTRO" in
         ;;
 esac
 
-
-
 # Initialize arrays for arguments
-HOST_PROFILES=("-pr:h" "$TOOLCHAIN_PROFILE")
 CONAN_COMMON_ARGS=(
   -pr:b "$BUILD_PROFILE"
   -s build_type="$BUILD_TYPE"
   -s os.distro="$DISTRO"
 )
 
-# Every conan invocation runs through this, so the toolchain root is named once and
-# only where there is a bundled toolchain to point at. Whether one is used at all is
-# the profile's to say, and conan carries that into the CMake preset it generates.
-CONAN_ENV=(env)
-if [[ "$BUNDLED_TOOLCHAIN" = true ]]; then
-    CONAN_ENV+=("MG_TOOLCHAIN_ROOT=/opt/toolchain-v8")
-else
+# No toolchain root is passed to conan: each profile knows its own, and an override
+# was exported above. Whether a bundled toolchain is used at all is the profile's to say.
+if [[ "$BUNDLED_TOOLCHAIN" != true ]]; then
     # Tools taken from the platform appear as references the Linux lockfile does not
     # carry, so the lock can constrain what it knows and no more.
     CONAN_COMMON_ARGS+=("--lockfile-partial")
@@ -562,7 +554,7 @@ fi
 # generate dependency graph and exit early
 if [[ "$graph_info" = true ]]; then
     echo "Generating dependency graph -> graph.html"
-    "${CONAN_ENV[@]}" conan graph info . \
+    conan graph info . \
       "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}" \
       --format=html > graph.html
     echo "Open graph.html in a browser to view the dependency graph"
@@ -574,7 +566,7 @@ if [[ "$update_lockfile" = true ]]; then
     echo "Updating conan.lock"
     # Resolve recipe revisions from remotes (including local-recipes-index),
     # not from any stale local cache export, so lockfiles stay portable.
-    "${CONAN_ENV[@]}" conan lock create . \
+    conan lock create . \
       "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}" \
       --update \
       --lockfile="" \
@@ -582,7 +574,7 @@ if [[ "$update_lockfile" = true ]]; then
 fi
 
 # install conan dependencies
-"${CONAN_ENV[@]}" conan install . --build=missing \
+conan install . --build=missing \
   "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}"
 
 source build/generators/conanbuild.sh

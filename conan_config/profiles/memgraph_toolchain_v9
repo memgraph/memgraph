@@ -1,13 +1,10 @@
+include(memgraph_linux_base)
+
 {% set toolchain_path = os.getenv("MG_TOOLCHAIN_ROOT", "/opt/toolchain-v9") %}
-{% set target_arch = {"aarch64": "armv8"}.get(platform.machine(), platform.machine()) %}
+{% set sysroot_path = os.path.join(toolchain_path, "sysroot") %}
 
 [settings]
-arch={{ target_arch }}
-compiler=clang
-compiler.cppstd=gnu23
-compiler.libcxx=libstdc++11
 compiler.version=23
-os=Linux
 # What this toolchain's sysroot targets: the oldest glibc and kernel a binary
 # built with it will run on. Declared rather than read from the install so the
 # package id does not change with whatever happens to be on the machine; the
@@ -15,18 +12,12 @@ os=Linux
 os.glibc=2.31
 os.kernel=5.4
 
-{% set sysroot_path = os.path.join(toolchain_path, "sysroot") %}
-
 [conf]
-# NOTE: for cross-compilation, set tools.gnu:host_triplet (e.g. aarch64-unknown-linux-gnu).
-# The vendored Boost recipe passes it as <triple> to b2 for correct --target resolution.
-m4/*:tools.build:cflags=["-std=gnu17"]
 # clang 23 added -Wunused-but-set-global to -Wall, which this package trips and
 # builds as an error. Its own option is the way off: adding -Wno- to the flags
 # does not work, because the package appends -Wall after them and re-enables it.
 # The warnings still print, they just stop being fatal.
 aws-sdk-cpp/*:tools.cmake.cmaketoolchain:extra_variables={"AWS_SDK_WARNINGS_ARE_ERRORS": "OFF"}
-tools.cmake.cmaketoolchain:generator=Ninja
 # The cmake toolchain file that ships inside the toolchain, not the copy in this
 # repository. It finds the toolchain from its own location, so the installed one
 # is correct wherever the toolchain was extracted, and the repository copy
