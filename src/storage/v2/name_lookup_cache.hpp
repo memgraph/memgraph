@@ -26,8 +26,7 @@ namespace memgraph::storage {
 /// twice costs one SkipList search rather than two. One worker owns one cache and
 /// no other thread touches it, so the lookup needs no atomics.
 ///
-/// Both maps hold views of the mapper's own strings, which never move and are freed
-/// only by NameIdMapper::Clear(), so a lookup copies no string.
+/// Both maps hold views of the mapper's own strings, so a lookup copies no string.
 ///
 /// Bound to its mapper at construction, which is what lets an entry be kept with no
 /// validity check: the same name has different ids in different databases, and a
@@ -105,6 +104,9 @@ class NameSource {
   NameSource(NameIdMapper *mapper) : mapper_{mapper} {}  // NOLINT(google-explicit-constructor)
 
   NameSource(NameLookupCache *cache) : cache_{cache} {}  // NOLINT(google-explicit-constructor)
+
+  /// The cache when it is set, else the mapper.
+  NameSource(NameLookupCache *cache, NameIdMapper *mapper) : cache_{cache}, mapper_{mapper} {}
 
   explicit operator bool() const { return cache_ != nullptr || mapper_ != nullptr; }
 

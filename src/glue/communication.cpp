@@ -46,8 +46,7 @@ namespace {
 /// The query's cache when the caller has one, else the storage's mapper: every name one
 /// encoding needs comes from the same source.
 storage::NameSource NamesOf(const storage::Storage &db, storage::NameLookupCache *names) {
-  if (names != nullptr) return names;
-  return db.name_id_mapper_.get();
+  return {names, db.name_id_mapper_.get()};
 }
 }  // namespace
 
@@ -140,8 +139,9 @@ communication::bolt::Edge ToBoltEdge(const query::VirtualEdge &ve, const storage
   auto from = communication::bolt::Id::FromUint(ve.FromGid().AsUint());
   auto to = communication::bolt::Id::FromUint(ve.ToGid().AsUint());
   bolt_map_t properties;
+  const auto source = NamesOf(db, names);
   for (const auto &[prop_id, prop_value] : ve.Properties()) {
-    properties.emplace(NamesOf(db, names).IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
+    properties.emplace(source.IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
   }
   auto element_id = std::to_string(id.AsInt());
   auto from_element_id = std::to_string(from.AsInt());
@@ -163,8 +163,9 @@ communication::bolt::Vertex ToBoltVertex(const query::VirtualNode &node, const s
   labels.reserve(node.Labels().size());
   for (const auto &label : node.Labels()) labels.emplace_back(label);
   bolt_map_t properties;
+  const auto source = NamesOf(db, names);
   for (const auto &[prop_id, prop_value] : node.Properties()) {
-    properties.emplace(NamesOf(db, names).IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
+    properties.emplace(source.IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
   }
   auto element_id = std::to_string(id.AsInt());
   return communication::bolt::Vertex{
@@ -306,8 +307,9 @@ storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexA
   if (!maybe_labels) return std::unexpected{maybe_labels.error()};
   std::vector<std::string> labels;
   labels.reserve(maybe_labels->size());
+  const auto source = NamesOf(db, names);
   for (const auto &label : *maybe_labels) {
-    labels.emplace_back(NamesOf(db, names).IdToName(label.AsUint()));
+    labels.emplace_back(source.IdToName(label.AsUint()));
   }
   auto maybe_properties = vertex.Properties(view);
   if (!maybe_properties) return std::unexpected{maybe_properties.error()};
@@ -323,7 +325,7 @@ storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexA
     if (std::ranges::contains(hidden_properties, prop.first)) {
       continue;
     }
-    properties.emplace(NamesOf(db, names).IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
+    properties.emplace(source.IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
   }
   // Introduced in Bolt v5 (for now just send the ID)
   auto element_id = std::to_string(id.AsInt());
@@ -338,7 +340,8 @@ storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccesso
   auto id = communication::bolt::Id::FromUint(edge.Gid().AsUint());
   auto from = communication::bolt::Id::FromUint(edge.FromVertex().Gid().AsUint());
   auto to = communication::bolt::Id::FromUint(edge.ToVertex().Gid().AsUint());
-  auto type = std::string{NamesOf(db, names).IdToName(edge.EdgeType().AsUint())};
+  const auto source = NamesOf(db, names);
+  auto type = std::string{source.IdToName(edge.EdgeType().AsUint())};
   auto maybe_properties = edge.Properties(view);
   if (!maybe_properties) return std::unexpected{maybe_properties.error()};
   const auto hidden_properties = flags::run_time::GetOmitVectorIndexPropertiesOnReturn()
@@ -353,7 +356,7 @@ storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccesso
     if (std::ranges::contains(hidden_properties, prop.first)) {
       continue;
     }
-    properties.emplace(NamesOf(db, names).IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
+    properties.emplace(source.IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
   }
   // Introduced in Bolt v5 (for now just send the ID)
   const auto element_id = std::to_string(id.AsInt());
@@ -549,8 +552,9 @@ Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &s
     case storage::PropertyValue::Type::Map: {
       const auto &map = value.ValueMap();
       bolt_map_t dv_map;
+      const auto source = NamesOf(storage, names);
       for (const auto &kv : map) {
-        dv_map.emplace(NamesOf(storage, names).IdToName(kv.first.AsUint()), ToBoltValue(kv.second, storage, names));
+        dv_map.emplace(source.IdToName(kv.first.AsUint()), ToBoltValue(kv.second, storage, names));
       }
       return Value(std::move(dv_map));
     }

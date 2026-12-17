@@ -179,7 +179,7 @@ TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameSource 
     }
     case storage::PropertyValue::Type::Map: {
       if (!names) {
-        throw std::runtime_error("NameIdMapper is required for TypedValue::Map");
+        throw std::runtime_error("A name source is required for TypedValue::Map");
       }
       type_ = Type::Map;
       const auto &map = value.ValueMap();
@@ -324,7 +324,7 @@ TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameSource names
     }
     case storage::PropertyValue::Type::Map: {
       if (!names) {
-        throw TypedValueException("NameIdMapper is required for TypedValue::Map");
+        throw TypedValueException("A name source is required for TypedValue::Map");
       }
       type_ = Type::Map;
       auto &map = other.ValueMap();

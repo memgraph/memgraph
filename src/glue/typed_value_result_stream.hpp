@@ -16,7 +16,12 @@
 #include "communication/bolt/v1/exceptions.hpp"
 #include "glue/communication.hpp"
 #include "query/typed_value.hpp"
-#include "storage/v2/storage.hpp"
+#include "storage/v2/result.hpp"
+#include "storage/v2/view.hpp"
+
+namespace memgraph::storage {
+class Storage;
+}  // namespace memgraph::storage
 
 namespace memgraph::glue {
 

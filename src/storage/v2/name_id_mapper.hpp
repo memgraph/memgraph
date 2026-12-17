@@ -72,15 +72,14 @@ class NameIdMapper {
     return found->id;
   }
 
-  /// NameToId, plus a view of the name as the mapper stores it. The view stays valid
-  /// until Clear(), because SkipList nodes never move.
+  /// NameToId, plus a view of the stored name (valid until Clear()).
   /// @throw std::bad_alloc if unable to insert a new mapping
   virtual std::pair<uint64_t, std::string_view> NameToIdAndName(const std::string_view name) {
     const auto &found = Intern(name);
     return {found.id, found.name};
   }
 
-  /// NameToIdIfExists, plus a view of the stored name, valid until Clear().
+  /// NameToIdIfExists, plus a view of the stored name (valid until Clear()).
   virtual std::optional<std::pair<uint64_t, std::string_view>> NameToIdAndNameIfExists(
       const std::string_view name) const {
     const auto *found = Find(name);
@@ -88,15 +87,7 @@ class NameIdMapper {
     return std::pair<uint64_t, std::string_view>{found->id, found->name};
   }
 
-  // NOTE: Currently this function returns a `const std::string &` instead of a
-  // `std::string` to avoid making unnecessary copies of the string.
-  // Usually, this wouldn't be correct because the accessor to the
-  // `utils::SkipList` is destroyed in this function and that removes the
-  // guarantee that the reference to the value contained in the list will be
-  // valid.
-  // Currently, we never delete anything from the `utils::SkipList` so the
-  // references will always be valid. If you change this class to remove unused
-  // names, be sure to change the signature of this function.
+  // A reference to the stored name, valid until Clear().
   virtual const std::string &IdToName(uint64_t id) {
     auto maybe_name = MaybeIdToName(id);
     MG_ASSERT(maybe_name.has_value(), "Trying to get a name for an invalid ID!");

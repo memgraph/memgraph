@@ -6649,9 +6649,10 @@ bool SetNestedProperty::SetNestedPropertyCursor::Pull(Frame &frame, ExecutionCon
     TypedValue::TMap &old_value_map = old_value.ValueMap();
     // Traverse the property path, creating sub-maps as needed
     TypedValue::TMap *current_map = &old_value_map;
+    auto const names = ResolverOf(context);
     for (size_t i = 1; i < self_.property_path_.size() - 1; ++i) {
       // This part of the code is traversing through the nested structures, and creating empty maps if necessary
-      TypedValue::TString key{NameOf(context, self_.property_path_[i]), context.evaluation_context.memory};
+      TypedValue::TString key{names.PropertyName(self_.property_path_[i]), context.evaluation_context.memory};
       auto it = current_map->find(key);
       if (it == current_map->end()) {
         it = current_map->emplace(key, TypedValue(TypedValue::TMap{}, context.evaluation_context.memory)).first;
@@ -6665,7 +6666,7 @@ bool SetNestedProperty::SetNestedPropertyCursor::Pull(Frame &frame, ExecutionCon
 
     // In the leaf structure, we need to set the property if the method is to replace
     // If the method is to append, then we need a map property as we're adding to the current structure
-    TypedValue::TString final_key{NameOf(context, self_.property_path_.back()), context.evaluation_context.memory};
+    TypedValue::TString final_key{names.PropertyName(self_.property_path_.back()), context.evaluation_context.memory};
     switch (self_.lhs_->lookup_mode_) {
       case PropertyLookup::LookupMode::REPLACE: {
         // We don't care what's the value here, we just override
@@ -7371,9 +7372,10 @@ bool RemoveNestedProperty::RemoveNestedPropertyCursor::Pull(Frame &frame, Execut
     TypedValue::TMap &old_value_map = old_value.ValueMap();
     // Traverse the property path, creating sub-maps as needed
     TypedValue::TMap *current_map = &old_value_map;
+    auto const names = ResolverOf(context);
     for (size_t i = 1; i < self_.property_path_.size() - 1; ++i) {
       // This part of the code is traversing through the nested structures, and creating empty maps if necessary
-      TypedValue::TString key{NameOf(context, self_.property_path_[i]), context.evaluation_context.memory};
+      TypedValue::TString key{names.PropertyName(self_.property_path_[i]), context.evaluation_context.memory};
       auto it = current_map->find(key);
       if (it == current_map->end()) {
         throw QueryRuntimeException(fmt::format("Nested property '{}' is nonexistent!", key));
@@ -7384,7 +7386,7 @@ bool RemoveNestedProperty::RemoveNestedPropertyCursor::Pull(Frame &frame, Execut
       current_map = &it->second.ValueMap();
     }
 
-    const TypedValue::TString final_key{NameOf(context, self_.property_path_.back()),
+    const TypedValue::TString final_key{names.PropertyName(self_.property_path_.back()),
                                         context.evaluation_context.memory};
     auto it = current_map->find(final_key);
     if (it != current_map->end()) {
