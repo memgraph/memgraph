@@ -25,6 +25,7 @@
 
 #include "flags/general.hpp"
 #include "query/plan/operator.hpp"
+#include "query/plan/operator_evaluation.hpp"
 #include "query/plan/property_writes.hpp"
 
 namespace memgraph::query::plan {
@@ -503,16 +504,50 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
   bool reads_a_filled_slot_{false};
 };
 
+/// Whether running this plan commits part way through it. An operator handing on many rows for one
+/// read keeps a slot only while nothing commits between two of those rows, so this is asked of the
+/// whole plan: the commit is above the reader rather than between it and the pass.
+///
+/// The operators named here are the ones answering `kCommitsPartWayThrough`, and a static_assert
+/// beside that fact fails the build if a new one is added without being named here too.
+[[nodiscard]] inline auto CommitsPartWayThrough(LogicalOperator &root) -> bool {
+  class Finder final : public HierarchicalLogicalOperatorVisitor {
+   public:
+    using HierarchicalLogicalOperatorVisitor::PostVisit;
+    using HierarchicalLogicalOperatorVisitor::PreVisit;
+    using HierarchicalLogicalOperatorVisitor::Visit;
+
+    bool Visit(Once & /*unused*/) override { return true; }
+
+    bool PreVisit(PeriodicCommit & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool PreVisit(PeriodicSubquery & /*unused*/) override {
+      found = true;
+      return false;
+    }
+
+    bool found = false;
+  };
+
+  auto finder = Finder{};
+  root.Accept(finder);
+  return finder.found;
+}
+
 template <class TDbAccessor>
 class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisitor {
  public:
   PrefetchPropertiesRewriter(SymbolTable *symbol_table, AstStorage *ast_storage, TDbAccessor *db,
-                             PassPlanning *planning, PropertyWrites writes)
+                             PassPlanning *planning, PropertyWrites writes, bool commits_part_way_through)
       : symbol_table_(symbol_table),
         ast_storage_(ast_storage),
         db_(db),
         planning_(planning),
-        writes_(std::move(writes)) {}
+        writes_(std::move(writes)),
+        commits_part_way_through_(commits_part_way_through) {}
 
   ~PrefetchPropertiesRewriter() override = default;
 
@@ -522,39 +557,28 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
 
   bool Visit(Once &) override { return true; }
 
-  bool PostVisit(Produce &op) override {
-    PrefetchBelow(op, PropertyLookupRewriter::ValueUse::kKept, storage::View::NEW, [&op](auto &&each) {
-      for (auto *&named_expression : op.named_expressions_) each(named_expression);
-    });
-    return true;
-  }
+  bool PostVisit(Produce &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kKept); }
 
-  bool PostVisit(Filter &op) override {
-    if (!op.expression_) return true;
+  bool PostVisit(Filter &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kDiscarded); }
 
-    PrefetchBelow(op, PropertyLookupRewriter::ValueUse::kDiscarded, storage::View::OLD, [&op](auto &&each) {
-      each(op.expression_);
-    });
-    return true;
-  }
-
-  /// Below the aggregation, which is where the record still is: above it only the grouping keys
-  /// and the aggregated values are defined.
-  bool PostVisit(Aggregate &op) override {
-    PrefetchBelow(op, PropertyLookupRewriter::ValueUse::kDiscarded, storage::View::NEW, [&op](auto &&each) {
-      // A secondary argument, which a map collection and the graph projections take, is left out
-      // however many lookups it holds. It is reached only once the row's first value is accepted,
-      // so a Null value, or a repeat a distinct aggregation ignores, never evaluates it, and
-      // reading ahead would reach a record such a row never asks about.
-      for (auto &aggregation : op.aggregations_) {
-        if (aggregation.arg1) each(aggregation.arg1);
-      }
-      for (auto *&group_by : op.group_by_) each(group_by);
-    });
-    return true;
-  }
+  /// An aggregation gets its pass below itself, which is where the record still is: above it only
+  /// the grouping keys and the aggregated values are defined.
+  bool PostVisit(Aggregate &op) override { return PrefetchFor(op, PropertyLookupRewriter::ValueUse::kDiscarded); }
 
  private:
+  /// Puts a pass below an operator that evaluates expressions against a record, reading at the view
+  /// the operator does and gathering from the expressions it says it holds. Both come from the one
+  /// place that answers for every operator, so neither can be restated here and drift.
+  template <class TOperator>
+  bool PrefetchFor(TOperator &op, PropertyLookupRewriter::ValueUse value_use) {
+    using Evaluation = OperatorEvaluation<TOperator>;
+    static_assert(Evaluation::kEvaluatesAt.has_value(),
+                  "an operator a pass serves has to say which view it evaluates a record at");
+    PrefetchBelow(
+        op, value_use, kEvaluatedAt<TOperator>, [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
+    return true;
+  }
+
   /// Puts a one-pass read below `op` for each symbol whose lookups save it enough, which is what
   /// `value_use` decides.
   ///
@@ -631,7 +655,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
     for (auto const *below = &input; below != nullptr;) {
       auto const filled = slots_filled_by_.find(below);
       if (filled != slots_filled_by_.end()) return filled->second;
-      if (below->GetTypeInfo() != Filter::kType) break;
+      if (!KeepsSlotsFilledBelow(*below, commits_part_way_through_)) break;
       below = below->HasSingleInput() ? below->input().get() : nullptr;
     }
     return {};
@@ -671,6 +695,8 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
   /// What this plan may write, which is what decides whether a slot one read filled answers
   /// another read.
   PropertyWrites writes_;
+  /// Whether the query commits part way through, which decides what a slot survives.
+  bool commits_part_way_through_;
   /// What each pass this rewrite hung leaves in the frame, so an operator above can read a slot
   /// rather than the record again. Keyed by address, which holds because this rewrite only ever
   /// adds a pass to the plan it is walking, and is itself gone before that plan runs.
@@ -688,7 +714,9 @@ std::unique_ptr<LogicalOperator> RewritePrefetchProperties(std::unique_ptr<Logic
   // operator one at a time: a write above a pass has already run for the rows after the first, so
   // it reaches a record the pass reads again whatever sits between the two.
   auto const writes = PropertyWritesOf(*root_op);
-  auto rewriter = impl::PrefetchPropertiesRewriter<TDbAccessor>{symbol_table, ast_storage, db, planning, writes};
+  auto const commits_part_way_through = impl::CommitsPartWayThrough(*root_op);
+  auto rewriter = impl::PrefetchPropertiesRewriter<TDbAccessor>{
+      symbol_table, ast_storage, db, planning, writes, commits_part_way_through};
   root_op->Accept(rewriter);
   return root_op;
 }
