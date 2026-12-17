@@ -11,7 +11,10 @@
 
 #include "query_plan_checker.hpp"
 
+#include <array>
 #include <memory>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -67,18 +70,43 @@ bool PlanContainsOp(LogicalOperator &root, const memgraph::utils::TypeInfo &type
 
 class OrderByIndexTest : public ::testing::Test {
  public:
+  using PropertyPair = std::pair<const char *, ms::PropertyId>;
+
   AstStorage storage;
+  FakeDbAccessor dba;
+  // The label every single-label test matches on, indexed by IndexedProperty and IndexedProperties.
+  const char *const label_name = "L";
+  const ms::LabelId label = dba.Label(label_name);
+
+  // Gives `label` a single-property index over `name` and returns the property.
+  PropertyPair IndexedProperty(const char *name, ms::IndexOrder order = ms::IndexOrder::ASC) {
+    dba.SetIndexCount(label, 1);
+    auto property = PROPERTY_PAIR(dba, name);
+    dba.SetIndexCount(label, property.second, 1, order);
+    return property;
+  }
+
+  // Gives `label` one composite index over the named properties and returns them in the same order.
+  template <size_t N>
+  std::array<PropertyPair, N> IndexedProperties(std::array<const char *, N> names,
+                                                ms::IndexOrder order = ms::IndexOrder::ASC) {
+    dba.SetIndexCount(label, 1);
+    std::array<PropertyPair, N> properties{};
+    std::vector<ms::PropertyPath> paths;
+    paths.reserve(N);
+    for (size_t i = 0; i < N; ++i) {
+      properties[i] = PROPERTY_PAIR(dba, names[i]);
+      paths.emplace_back(properties[i].second);
+    }
+    dba.SetIndexCount(label, std::span{paths}, 1, order);
+    return properties;
+  }
 };
 
 // Basic elimination - ORDER BY n.prop with :L(prop) index and range filter
 TEST_F(OrderByIndexTest, BasicElimination) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -95,14 +123,7 @@ TEST_F(OrderByIndexTest, BasicElimination) {
 // Composite prefix - ORDER BY n.a with index (a, b)
 TEST_F(OrderByIndexTest, CompositePrefix) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -120,14 +141,7 @@ TEST_F(OrderByIndexTest, EqualitySkipEliminated) {
   // MATCH (n:L) WHERE n.a = 5 AND n.b IS NOT NULL ORDER BY n.b RETURN n
   // b IS NOT NULL keeps the sort column non-nullable, so the index order (which
   // sorts a missing/NULL b first) cannot disagree with ORDER BY's NULL-last.
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5)),
@@ -146,14 +160,7 @@ TEST_F(OrderByIndexTest, EqualitySkipEliminated) {
 // sort: the index sorts a missing NULL first while ORDER BY places it last.
 TEST_F(OrderByIndexTest, NullableSuffixNotEliminated) {
   // MATCH (n:L) WHERE n.a = 5 ORDER BY n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -175,14 +182,7 @@ TEST_F(OrderByIndexTest, NullableSuffixNotEliminated) {
 // (nullable) suffix still disagrees on NULL placement and the sort must be kept.
 TEST_F(OrderByIndexTest, NullableSuffixDescNotEliminated) {
   // MATCH (n:L) WHERE n.a = 5 ORDER BY n.b DESC RETURN n, with a DESC index (a, b)
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::DESC);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"}, ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -200,14 +200,7 @@ TEST_F(OrderByIndexTest, NullableSuffixDescNotEliminated) {
 // Full composite - WHERE n.a = 5 ORDER BY n.a, n.b with index (a, b)
 TEST_F(OrderByIndexTest, FullCompositeWithEquality) {
   // MATCH (n:L) WHERE n.a = 5 ORDER BY n.a, n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -226,12 +219,7 @@ TEST_F(OrderByIndexTest, FullCompositeWithEquality) {
 // With LIMIT - ORDER BY n.prop LIMIT 10
 TEST_F(OrderByIndexTest, WithLimit) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop LIMIT 10 RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
@@ -248,12 +236,7 @@ TEST_F(OrderByIndexTest, WithLimit) {
 // DESC ordering is not eliminated -- index only provides ASC order
 TEST_F(OrderByIndexTest, DescRejected) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -268,12 +251,7 @@ TEST_F(OrderByIndexTest, DescRejected) {
 // Non-property expression in ORDER BY -- computed expressions can't match index columns
 TEST_F(OrderByIndexTest, NonPropertyExprRejected) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop + 1 RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -289,13 +267,8 @@ TEST_F(OrderByIndexTest, NonPropertyExprRejected) {
 // ORDER BY property differs from index property -- no elimination
 TEST_F(OrderByIndexTest, NoMatchingIndex) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
+  const auto prop_a = IndexedProperty("a");
   const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -311,13 +284,8 @@ TEST_F(OrderByIndexTest, NoMatchingIndex) {
 // ORDER BY has more columns than the single-property index -- can't fully satisfy
 TEST_F(OrderByIndexTest, OrderBySuperset) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a, n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
+  const auto prop_a = IndexedProperty("a");
   const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -334,12 +302,7 @@ TEST_F(OrderByIndexTest, OrderBySuperset) {
 // Expand preserves order - ORDER BY n.prop with Expand between OrderBy and ScanAll
 TEST_F(OrderByIndexTest, ExpandPreservesOrder) {
   // MATCH (n:L)-[r]->(m) WHERE n.prop > 5 ORDER BY n.prop RETURN n, m
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name), EDGE("r", Direction::OUT), NODE("m"))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -356,12 +319,7 @@ TEST_F(OrderByIndexTest, ExpandPreservesOrder) {
 // Only L has a property index, so the planner must scan n. ORDER BY m.prop can't be eliminated.
 TEST_F(OrderByIndexTest, ExpandOrderByExpandedSymbol) {
   // MATCH (n:L)-[r]->(m) WHERE n.prop > 5 ORDER BY m.prop RETURN n, m
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name), EDGE("r", Direction::OUT), NODE("m"))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -377,7 +335,6 @@ TEST_F(OrderByIndexTest, ExpandOrderByExpandedSymbol) {
 // Cartesian product between OrderBy and ScanAll breaks ordering guarantee
 TEST_F(OrderByIndexTest, CartesianBlocks) {
   // MATCH (n:L), (m:K) WHERE n.prop > 5 ORDER BY n.prop RETURN n, m
-  FakeDbAccessor dba;
   const auto *const label_l = "L";
   const auto *const label_k = "K";
   const auto label_l_id = dba.Label(label_l);
@@ -401,12 +358,7 @@ TEST_F(OrderByIndexTest, CartesianBlocks) {
 // Aggregate (hash grouping) between OrderBy and ScanAll destroys ordering
 TEST_F(OrderByIndexTest, AggregateBlocks) {
   // MATCH (n:L) WHERE n.prop > 5 RETURN n.prop AS p, count(*) AS c ORDER BY p
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *count_expr = COUNT(LITERAL(1), false);
   auto *query = QUERY(SINGLE_QUERY(
@@ -424,14 +376,7 @@ TEST_F(OrderByIndexTest, AggregateBlocks) {
 // Equality on first column + range on second, ORDER BY second -- pinned skip allows elimination
 TEST_F(OrderByIndexTest, EqualityPlusRangeOnSecondColumnEliminated) {
   // MATCH (n:L) WHERE n.a = 5 AND n.b > 3 ORDER BY n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5)),
@@ -449,14 +394,7 @@ TEST_F(OrderByIndexTest, EqualityPlusRangeOnSecondColumnEliminated) {
 // ORDER BY matches full composite index (a, b) with range on a -- elimination applies
 TEST_F(OrderByIndexTest, FullCompositeRangeOnFirst) {
   // MATCH (n:L) WHERE n.a > 5 AND n.b IS NOT NULL ORDER BY n.a, n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -475,14 +413,7 @@ TEST_F(OrderByIndexTest, FullCompositeRangeOnFirst) {
 // Equality on a + range on b, ORDER BY a, b -- equality-pinned column also in ORDER BY
 TEST_F(OrderByIndexTest, EqualityPlusRangeOrderByBoth) {
   // MATCH (n:L) WHERE n.a = 5 AND n.b > 3 ORDER BY n.a, n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -501,12 +432,7 @@ TEST_F(OrderByIndexTest, EqualityPlusRangeOrderByBoth) {
 // Equality-only filter -- all rows have the same value, ORDER BY is trivially satisfied
 TEST_F(OrderByIndexTest, EqualityOnlyElimination) {
   // MATCH (n:L) WHERE n.prop = 5 ORDER BY n.prop RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -523,12 +449,7 @@ TEST_F(OrderByIndexTest, EqualityOnlyElimination) {
 // Two separate MATCHes produce a Cartesian -- ORDER BY n.prop can't be eliminated
 TEST_F(OrderByIndexTest, MultiMatchDifferentSymbols) {
   // MATCH (n:L) WHERE n.prop > 5 MATCH (m:L) WHERE m.prop > 3 ORDER BY n.prop RETURN n, m
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -546,12 +467,7 @@ TEST_F(OrderByIndexTest, MultiMatchDifferentSymbols) {
 // WITH renames n to m -- rename is tracked through Produce, elimination still applies
 TEST_F(OrderByIndexTest, WithRenamingAllowsElimination) {
   // MATCH (n:L) WHERE n.prop > 5 WITH n AS m ORDER BY m.prop RETURN m
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *ident_n = IDENT("n");
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
@@ -575,9 +491,6 @@ TEST_F(OrderByIndexTest, WithRenamingAllowsElimination) {
 TEST_F(OrderByIndexTest, LabelOnlyIndexNoElimination) {
   // MATCH (n:L) ORDER BY n.prop RETURN n
   // Only a label index exists, no property index -- scan will be ScanAllByLabel, not ScanAllByLabelProperties.
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
   const auto property = PROPERTY_PAIR(dba, "prop");
   dba.SetIndexCount(label, 1);
   // No property index set -- only label index
@@ -595,12 +508,7 @@ TEST_F(OrderByIndexTest, LabelOnlyIndexNoElimination) {
 // WITH passes n through without renaming -- elimination still applies (complement of Test 18)
 TEST_F(OrderByIndexTest, WithoutRenamingAllowsElimination) {
   // MATCH (n:L) WHERE n.prop > 5 WITH n ORDER BY n.prop RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *ident_n = IDENT("n");
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
@@ -623,14 +531,7 @@ TEST_F(OrderByIndexTest, WithoutRenamingAllowsElimination) {
 // ORDER BY n.b, n.a with index (a, b) -- reversed column order doesn't match
 TEST_F(OrderByIndexTest, ReverseColumnOrderNotEliminated) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.b, n.a RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -649,14 +550,7 @@ TEST_F(OrderByIndexTest, ReverseColumnOrderNotEliminated) {
 // so the index does not provide global ordering on b alone.
 TEST_F(OrderByIndexTest, CompositeRangeOnFirstOrderBySecond) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -674,15 +568,8 @@ TEST_F(OrderByIndexTest, CompositeRangeOnFirstOrderBySecond) {
 // TODO: Could partially eliminate -- keep OrderBy only on n.c since (a, b) prefix is index-sorted.
 TEST_F(OrderByIndexTest, CompositeIndexPartialCoverage) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a, n.b, n.c RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
   const auto prop_c = PROPERTY_PAIR(dba, "c");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -701,12 +588,7 @@ TEST_F(OrderByIndexTest, CompositeIndexPartialCoverage) {
 // RETURN n AS m ORDER BY n.prop -- ORDER BY uses input scope name (dual-scope semantics)
 TEST_F(OrderByIndexTest, ReturnRenameOrderByInputScope) {
   // MATCH (n:L) WHERE n.prop > 5 RETURN n AS m ORDER BY n.prop
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -722,12 +604,7 @@ TEST_F(OrderByIndexTest, ReturnRenameOrderByInputScope) {
 // RETURN n AS m ORDER BY m.prop -- ORDER BY uses output scope name (dual-scope semantics)
 TEST_F(OrderByIndexTest, ReturnRenameOrderByOutputScope) {
   // MATCH (n:L) WHERE n.prop > 5 RETURN n AS m ORDER BY m.prop
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -743,16 +620,7 @@ TEST_F(OrderByIndexTest, ReturnRenameOrderByOutputScope) {
 // Equality on a, equality on b, ORDER BY c -- double equality skip with index (a, b, c)
 TEST_F(OrderByIndexTest, DoubleEqualitySkipEliminated) {
   // MATCH (n:L) WHERE n.a = 1 AND n.b = 2 AND n.c IS NOT NULL ORDER BY n.c RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  const auto prop_c = PROPERTY_PAIR(dba, "c");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{
-      ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}, ms::PropertyPath{prop_c.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b, prop_c] = IndexedProperties(std::array{"a", "b", "c"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(1)),
@@ -771,16 +639,7 @@ TEST_F(OrderByIndexTest, DoubleEqualitySkipEliminated) {
 // Equality on a, range on b, ORDER BY c -- range on b creates a gap, should NOT eliminate
 TEST_F(OrderByIndexTest, EqualityThenRangeGapNotEliminated) {
   // MATCH (n:L) WHERE n.a = 1 AND n.b > 2 ORDER BY n.c RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  const auto prop_c = PROPERTY_PAIR(dba, "c");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{
-      ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}, ms::PropertyPath{prop_c.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b, prop_c] = IndexedProperties(std::array{"a", "b", "c"});
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(1)),
@@ -798,14 +657,7 @@ TEST_F(OrderByIndexTest, EqualityThenRangeGapNotEliminated) {
 // IN on first column, ORDER BY second -- IN is multi-valued, b not globally sorted
 TEST_F(OrderByIndexTest, InFilterNotEqualityPinned) {
   // MATCH (n:L) WHERE n.a IN [1, 3] ORDER BY n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
@@ -823,14 +675,7 @@ TEST_F(OrderByIndexTest, InFilterNotEqualityPinned) {
 TEST_F(OrderByIndexTest, InFilterOrderBySameColumn) {
   // MATCH (n:L) WHERE n.a IN [3, 1] ORDER BY n.a RETURN n
   // Unwind yields 3, then 1 -- scan returns a=3 rows first, then a=1. Not sorted by a.
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
@@ -849,14 +694,7 @@ TEST_F(OrderByIndexTest, InFilterOrderBySameColumn) {
 // IN on first column, ORDER BY first and second -- a is sorted but b is only sorted within each a-group
 TEST_F(OrderByIndexTest, InFilterOrderByBothColumns) {
   // MATCH (n:L) WHERE n.a IN [1, 3] ORDER BY n.a, n.b RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", label_name))),
@@ -879,12 +717,7 @@ TEST_F(OrderByIndexTest, InFilterOrderByBothColumns) {
 // for the scan symbol, so elimination should still fire.
 TEST_F(OrderByIndexTest, UserUnwindPreservesOrder) {
   // MATCH (n:L) WHERE n.prop > 5 UNWIND [1, 2, 3] AS x RETURN n, x ORDER BY n.prop
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5)));
@@ -908,12 +741,7 @@ TEST_F(OrderByIndexTest, UserUnwindPreservesOrder) {
 // WITH n.prop AS a ORDER BY a -- bare Identifier resolved through Produce.
 TEST_F(OrderByIndexTest, WithPropertyAliasEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 WITH n.prop AS a RETURN a ORDER BY a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5)));
@@ -935,12 +763,7 @@ TEST_F(OrderByIndexTest, WithPropertyAliasEliminated) {
 // RETURN n.prop AS a ORDER BY a -- alias resolved through RETURN Produce above OrderBy.
 TEST_F(OrderByIndexTest, ReturnPropertyAliasEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 RETURN n.prop AS a ORDER BY a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -956,14 +779,7 @@ TEST_F(OrderByIndexTest, ReturnPropertyAliasEliminated) {
 // Composite index WITH n.a AS a, n.b AS b ORDER BY a, b -- both aliases resolved, order matches.
 TEST_F(OrderByIndexTest, CompositeWithPropertyAliasEliminated) {
   // MATCH (n:L) WHERE n.a > 0 AND n.b IS NOT NULL WITH n.a AS a, n.b AS b RETURN a, b ORDER BY a, b
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(0)),
@@ -987,14 +803,7 @@ TEST_F(OrderByIndexTest, CompositeWithPropertyAliasEliminated) {
 // Composite index WITH n.b AS b, n.a AS a ORDER BY b, a -- wrong order, not eliminated.
 TEST_F(OrderByIndexTest, CompositeWithPropertyAliasWrongOrderNotEliminated) {
   // MATCH (n:L) WHERE n.a > 0 WITH n.b AS b, n.a AS a RETURN b, a ORDER BY b, a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(0)));
@@ -1017,12 +826,7 @@ TEST_F(OrderByIndexTest, CompositeWithPropertyAliasWrongOrderNotEliminated) {
 // WITH n.a AS x ORDER BY x -- different alias name, still resolved.
 TEST_F(OrderByIndexTest, WithPropertyDifferentAliasEliminated) {
   // MATCH (n:L) WHERE n.a > 0 WITH n.a AS x RETURN x ORDER BY x
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
+  const auto prop_a = IndexedProperty("a");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(0)));
@@ -1044,14 +848,7 @@ TEST_F(OrderByIndexTest, WithPropertyDifferentAliasEliminated) {
 // Equality-pinned skip with alias -- WHERE a = 5 ORDER BY b, both through WITH.
 TEST_F(OrderByIndexTest, EqualityPinnedWithPropertyAlias) {
   // MATCH (n:L) WHERE n.a = 5 AND n.b IS NOT NULL WITH n.a AS a, n.b AS b RETURN a, b ORDER BY b
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5)),
@@ -1075,12 +872,7 @@ TEST_F(OrderByIndexTest, EqualityPinnedWithPropertyAlias) {
 // WITH n.a + 1 AS a ORDER BY a -- computed expression, not a direct property. Not eliminated.
 TEST_F(OrderByIndexTest, ComputedExpressionAliasNotEliminated) {
   // MATCH (n:L) WHERE n.a > 0 WITH n.a + 1 AS a RETURN a ORDER BY a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
+  const auto prop_a = IndexedProperty("a");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(0)));
@@ -1102,12 +894,7 @@ TEST_F(OrderByIndexTest, ComputedExpressionAliasNotEliminated) {
 // WITH n AS m WITH m.a AS a ORDER BY a -- rename chain before projection.
 TEST_F(OrderByIndexTest, RenameChainBeforeProjectionEliminated) {
   // MATCH (n:L) WHERE n.a > 0 WITH n AS m WITH m.a AS a RETURN a ORDER BY a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
+  const auto prop_a = IndexedProperty("a");
 
   auto *ident_n = IDENT("n");
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
@@ -1132,14 +919,7 @@ TEST_F(OrderByIndexTest, RenameChainBeforeProjectionEliminated) {
 // Composite rename chain -- WITH n AS m WITH m.a AS a, m.b AS b ORDER BY a, b.
 TEST_F(OrderByIndexTest, CompositeRenameChainEliminated) {
   // MATCH (n:L) WHERE n.a > 0 AND n.b IS NOT NULL WITH n AS m WITH m.a AS a, m.b AS b RETURN a, b ORDER BY a, b
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *ident_n = IDENT("n");
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
@@ -1166,12 +946,7 @@ TEST_F(OrderByIndexTest, CompositeRenameChainEliminated) {
 // RETURN DISTINCT n.prop AS a ORDER BY a -- Distinct between Produce and OrderBy.
 TEST_F(OrderByIndexTest, DistinctWithAliasEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 RETURN DISTINCT n.prop AS a ORDER BY a
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);
+  const auto property = IndexedProperty("prop");
 
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
@@ -1188,14 +963,7 @@ TEST_F(OrderByIndexTest, DistinctWithAliasEliminated) {
 // Mixed ORDER BY -- a is alias for n.a, n.b is PropertyLookup. Index on (a, b).
 TEST_F(OrderByIndexTest, MixedPropertyLookupAndAliasEliminated) {
   // MATCH (n:L) WHERE n.a > 0 AND n.b > 0 WITH n, n.a AS a RETURN n ORDER BY a, n.b
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"});
 
   auto *ident_n = IDENT("n");
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
@@ -1220,12 +988,7 @@ TEST_F(OrderByIndexTest, MixedPropertyLookupAndAliasEliminated) {
 TEST_F(OrderByIndexTest, NestedPropertyLookupOnAliasNotEliminated) {
   // MATCH (n:L) WHERE n.a > 0 WITH n.a AS m RETURN m ORDER BY m.a
   // m is a scalar/map from n.a -- m.a is a nested access, not an index-backed property.
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_a.second, 1);
+  const auto prop_a = IndexedProperty("a");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(0)));
@@ -1247,12 +1010,7 @@ TEST_F(OrderByIndexTest, NestedPropertyLookupOnAliasNotEliminated) {
 // PropertyLookup alias renamed through multiple WITHs -- ORDER BY t where t ← prop ← n.p.
 TEST_F(OrderByIndexTest, PropertyAliasRenameChainEliminated) {
   // MATCH (n:L) WHERE n.p > 0 WITH n.p AS prop WITH prop AS t RETURN t ORDER BY t
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_p = PROPERTY_PAIR(dba, "p");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, prop_p.second, 1);
+  const auto prop_p = IndexedProperty("p");
 
   auto *match_clause = MATCH(PATTERN(NODE("n", label_name)));
   match_clause->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_p.second), LITERAL(0)));
@@ -1278,12 +1036,7 @@ TEST_F(OrderByIndexTest, PropertyAliasRenameChainEliminated) {
 // DESC index + ORDER BY DESC → eliminated
 TEST_F(OrderByIndexTest, DescIndexDescOrderEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1, ms::IndexOrder::DESC);
+  const auto property = IndexedProperty("prop", ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -1299,12 +1052,7 @@ TEST_F(OrderByIndexTest, DescIndexDescOrderEliminated) {
 // DESC index + ORDER BY ASC → NOT eliminated
 TEST_F(OrderByIndexTest, DescIndexAscOrderNotEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1, ms::IndexOrder::DESC);
+  const auto property = IndexedProperty("prop", ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -1320,12 +1068,7 @@ TEST_F(OrderByIndexTest, DescIndexAscOrderNotEliminated) {
 // ASC index + ORDER BY DESC → NOT eliminated
 TEST_F(OrderByIndexTest, AscIndexDescOrderNotEliminated) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1);  // default ASC
+  const auto property = IndexedProperty("prop");  // default ASC
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(5))),
@@ -1341,14 +1084,7 @@ TEST_F(OrderByIndexTest, AscIndexDescOrderNotEliminated) {
 // Mixed ORDER BY (ASC, DESC) → NOT eliminated (even with matching index)
 TEST_F(OrderByIndexTest, MixedOrderDirectionsNotEliminated) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a ASC, n.b DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::DESC);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"}, ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5))),
@@ -1367,14 +1103,7 @@ TEST_F(OrderByIndexTest, MixedOrderDirectionsNotEliminated) {
 // DESC composite index + ORDER BY a DESC, b DESC → eliminated
 TEST_F(OrderByIndexTest, DescCompositeDescOrderEliminated) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a DESC, n.b DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::DESC);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"}, ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5)),
@@ -1396,14 +1125,7 @@ TEST_F(OrderByIndexTest, DescCompositeDescOrderEliminated) {
 // DESC index with equality-pinned column + ORDER BY second column DESC → eliminated
 TEST_F(OrderByIndexTest, DescIndexEqualityPinnedEliminated) {
   // MATCH (n:L) WHERE n.a = 5 ORDER BY n.b DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::DESC);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"}, ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
                                    WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop_a.second), LITERAL(5)),
@@ -1421,12 +1143,7 @@ TEST_F(OrderByIndexTest, DescIndexEqualityPinnedEliminated) {
 // Both ASC and DESC indices exist — ASC ORDER BY uses ASC, DESC ORDER BY uses DESC
 TEST_F(OrderByIndexTest, BothIndicesExistCorrectOneSelected) {
   // MATCH (n:L) WHERE n.prop > 5 ORDER BY n.prop [ASC|DESC] RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto property = PROPERTY_PAIR(dba, "prop");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, property.second, 1, ms::IndexOrder::ASC);
+  const auto property = IndexedProperty("prop", ms::IndexOrder::ASC);
   dba.SetIndexCount(label, property.second, 1, ms::IndexOrder::DESC);
 
   // ASC order
@@ -1461,14 +1178,8 @@ TEST_F(OrderByIndexTest, BothIndicesExistCorrectOneSelected) {
 // Both ASC and DESC indices exist, mixed ORDER BY (ASC, DESC) → NOT eliminated
 TEST_F(OrderByIndexTest, BothIndicesMixedOrderNotEliminated) {
   // MATCH (n:L) WHERE n.a > 5 ORDER BY n.a ASC, n.b DESC RETURN n
-  FakeDbAccessor dba;
-  const auto *const label_name = "L";
-  const auto label = dba.Label(label_name);
-  const auto prop_a = PROPERTY_PAIR(dba, "a");
-  const auto prop_b = PROPERTY_PAIR(dba, "b");
-  dba.SetIndexCount(label, 1);
-  std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
-  dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::ASC);
+  const auto [prop_a, prop_b] = IndexedProperties(std::array{"a", "b"}, ms::IndexOrder::ASC);
+  const std::vector<ms::PropertyPath> composite_props{ms::PropertyPath{prop_a.second}, ms::PropertyPath{prop_b.second}};
   dba.SetIndexCount(label, std::span{composite_props}, 1, ms::IndexOrder::DESC);
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", label_name))),
@@ -1492,7 +1203,6 @@ TEST_F(OrderByIndexTest, BothIndicesMixedOrderNotEliminated) {
 // The :Y scan is inner (runs per :X row), so ORDER BY n.id (:Y) is not globally sorted.
 TEST_F(OrderByIndexTest, WithNewQueryPartInnerScanNotEliminated) {
   // MATCH (n:X) WHERE n.id > 0 WITH n AS m MATCH (n:Y) WHERE n.id > 0 RETURN m, n ORDER BY n.id
-  FakeDbAccessor dba;
   const auto *const label_x = "X";
   const auto *const label_y = "Y";
   const auto lx = dba.Label(label_x);
@@ -1503,7 +1213,7 @@ TEST_F(OrderByIndexTest, WithNewQueryPartInnerScanNotEliminated) {
   dba.SetIndexCount(ly, 1);
   dba.SetIndexCount(ly, id_prop.second, 1);
 
-  // MATCH (n:X) WHERE n.id > 0
+  // MATCH (n:L) WHERE n.id > 0
   auto *match1 = MATCH(PATTERN(NODE("n", label_x)));
   match1->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
   // WITH n AS m
@@ -1535,14 +1245,9 @@ TEST_F(OrderByIndexTest, WithNewQueryPartInnerScanNotEliminated) {
 
 // SET n.x = 1 ORDER BY n.id -- different property, safe to eliminate.
 TEST_F(OrderByIndexTest, SetPropertyDifferentPropEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 SET n.x = 1 RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
+  // MATCH (n:L) WHERE n.id > 0 SET n.x = 1 RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
   const auto x_prop = PROPERTY_PAIR(dba, "x");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1559,13 +1264,8 @@ TEST_F(OrderByIndexTest, SetPropertyDifferentPropEliminated) {
 
 // SET n.id = 0 ORDER BY n.id -- same property, must NOT eliminate.
 TEST_F(OrderByIndexTest, SetPropertySamePropNotEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 SET n.id = 0 RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
+  // MATCH (n:L) WHERE n.id > 0 SET n.id = 0 RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1582,14 +1282,9 @@ TEST_F(OrderByIndexTest, SetPropertySamePropNotEliminated) {
 
 // REMOVE n.x ORDER BY n.id -- different property, safe to eliminate.
 TEST_F(OrderByIndexTest, RemovePropertyDifferentPropEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 REMOVE n.x RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
+  // MATCH (n:L) WHERE n.id > 0 REMOVE n.x RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
   const auto x_prop = PROPERTY_PAIR(dba, "x");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1606,13 +1301,8 @@ TEST_F(OrderByIndexTest, RemovePropertyDifferentPropEliminated) {
 
 // REMOVE n.id ORDER BY n.id -- same property, must NOT eliminate.
 TEST_F(OrderByIndexTest, RemovePropertySamePropNotEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 REMOVE n.id RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
+  // MATCH (n:L) WHERE n.id > 0 REMOVE n.id RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1629,15 +1319,10 @@ TEST_F(OrderByIndexTest, RemovePropertySamePropNotEliminated) {
 
 // SET n['x'] = 1 / REMOVE n['x'] ORDER BY n.id -- a key evaluated per row may name the ordered property.
 TEST_F(OrderByIndexTest, DynamicPropertyKeyNotEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 SET n['x'] = 1 RETURN n ORDER BY n.id, then the same with REMOVE n['x']
+  // MATCH (n:L) WHERE n.id > 0 SET n['x'] = 1 RETURN n ORDER BY n.id, then the same with REMOVE n['x']
   for (const bool remove : {false, true}) {
     SCOPED_TRACE(remove ? "REMOVE" : "SET");
-    FakeDbAccessor dba;
-    const auto *const label_name = "X";
-    const auto label = dba.Label(label_name);
-    const auto id_prop = PROPERTY_PAIR(dba, "id");
-    dba.SetIndexCount(label, 1);
-    dba.SetIndexCount(label, id_prop.second, 1);
+    const auto id_prop = IndexedProperty("id");
 
     auto *match = MATCH(PATTERN(NODE("n", label_name)));
     match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1666,13 +1351,8 @@ TEST_F(OrderByIndexTest, DynamicPropertyKeyNotEliminated) {
 
 // SET n :Label ORDER BY n.id -- SetLabels doesn't affect property order.
 TEST_F(OrderByIndexTest, SetLabelsEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 SET n :NewLabel RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
+  // MATCH (n:L) WHERE n.id > 0 SET n :NewLabel RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1689,13 +1369,8 @@ TEST_F(OrderByIndexTest, SetLabelsEliminated) {
 
 // REMOVE n :Label ORDER BY n.id -- RemoveLabels doesn't affect property order.
 TEST_F(OrderByIndexTest, RemoveLabelsEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 REMOVE n :SomeLabel RETURN n ORDER BY n.id
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
+  // MATCH (n:L) WHERE n.id > 0 REMOVE n :SomeLabel RETURN n ORDER BY n.id
+  const auto id_prop = IndexedProperty("id");
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1712,13 +1387,8 @@ TEST_F(OrderByIndexTest, RemoveLabelsEliminated) {
 
 // SET n.id = -n.id WITH n, n.id AS p RETURN n ORDER BY p -- alias resolves to the modified property.
 TEST_F(OrderByIndexTest, SetPropertySamePropAliasedThroughWithNotEliminated) {
-  // MATCH (n:X) WHERE n.id > 0 SET n.id = -n.id WITH n, n.id AS p RETURN n ORDER BY p
-  FakeDbAccessor dba;
-  const auto *const label_name = "X";
-  const auto label = dba.Label(label_name);
-  const auto id_prop = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(label, 1);
-  dba.SetIndexCount(label, id_prop.second, 1);
+  // MATCH (n:L) WHERE n.id > 0 SET n.id = -n.id WITH n, n.id AS p RETURN n ORDER BY p
+  const auto id_prop = IndexedProperty("id");
 
   auto *match = MATCH(PATTERN(NODE("n", label_name)));
   match->where_ = WHERE(GREATER(PROPERTY_LOOKUP(dba, "n", id_prop.second), LITERAL(0)));
@@ -1746,7 +1416,6 @@ TEST_F(OrderByIndexTest, SetPropertySamePropAliasedThroughWithNotEliminated) {
 // MATCH ()-[e:KNOWS]->() WHERE e.since > 2020 RETURN e.since ORDER BY e.since -- basic edge elimination.
 TEST_F(OrderByIndexTest, EdgeTypePropertyRangeEliminated) {
   // MATCH ()-[e:KNOWS]->() WHERE e.since > 2020 RETURN e.since AS es ORDER BY e.since
-  FakeDbAccessor dba;
   const auto *const edge_type_name = "KNOWS";
   const auto edge_type = dba.EdgeType(edge_type_name);
   const auto since_prop = PROPERTY_PAIR(dba, "since");
@@ -1771,7 +1440,6 @@ TEST_F(OrderByIndexTest, EdgeTypePropertyRangeEliminated) {
 // MATCH ()-[e:KNOWS]->() WHERE e.since > 2020 RETURN e ORDER BY e.name -- different property, not eliminated.
 TEST_F(OrderByIndexTest, EdgeTypePropertyRangeDifferentPropNotEliminated) {
   // MATCH ()-[e:KNOWS]->() WHERE e.since > 2020 RETURN e ORDER BY e.name
-  FakeDbAccessor dba;
   const auto *const edge_type_name = "KNOWS";
   const auto edge_type = dba.EdgeType(edge_type_name);
   const auto since_prop = PROPERTY_PAIR(dba, "since");
@@ -1793,7 +1461,6 @@ TEST_F(OrderByIndexTest, EdgeTypePropertyRangeDifferentPropNotEliminated) {
 // MATCH ()-[e]->() WHERE e.since > 2020 RETURN e.since ORDER BY e.since -- global edge property index.
 TEST_F(OrderByIndexTest, GlobalEdgePropertyRangeEliminated) {
   // MATCH ()-[e]->() WHERE e.since > 2020 RETURN e.since AS es ORDER BY e.since
-  FakeDbAccessor dba;
   const auto since_prop = PROPERTY_PAIR(dba, "since");
   dba.SetIndexCount(since_prop.second, 1);  // global edge property index
 
@@ -1815,7 +1482,6 @@ TEST_F(OrderByIndexTest, GlobalEdgePropertyRangeEliminated) {
 // eliminated.
 TEST_F(OrderByIndexTest, GlobalEdgePropertyRangeDifferentPropNotEliminated) {
   // MATCH ()-[e]->() WHERE e.since > 2020 RETURN e ORDER BY e.name
-  FakeDbAccessor dba;
   const auto since_prop = PROPERTY_PAIR(dba, "since");
   const auto name_prop = PROPERTY_PAIR(dba, "name");
   dba.SetIndexCount(since_prop.second, 1);  // global edge property index on "since"
@@ -1835,7 +1501,6 @@ TEST_F(OrderByIndexTest, GlobalEdgePropertyRangeDifferentPropNotEliminated) {
 // MATCH ()-[e:KNOWS]->() WHERE e.since = 2020 RETURN e.since ORDER BY e.since -- exact value, eliminated.
 TEST_F(OrderByIndexTest, EdgeTypePropertyValueEliminated) {
   // MATCH ()-[e:KNOWS]->() WHERE e.since = 2020 RETURN e.since AS es ORDER BY e.since
-  FakeDbAccessor dba;
   const auto *const edge_type_name = "KNOWS";
   const auto edge_type = dba.EdgeType(edge_type_name);
   const auto since_prop = PROPERTY_PAIR(dba, "since");
@@ -1860,7 +1525,6 @@ TEST_F(OrderByIndexTest, EdgeTypePropertyValueEliminated) {
 // MATCH ()-[e:KNOWS]->() WHERE e.since = 2020 RETURN e ORDER BY e.name -- different property, not eliminated.
 TEST_F(OrderByIndexTest, EdgeTypePropertyValueDifferentPropNotEliminated) {
   // MATCH ()-[e:KNOWS]->() WHERE e.since = 2020 RETURN e ORDER BY e.name
-  FakeDbAccessor dba;
   const auto *const edge_type_name = "KNOWS";
   const auto edge_type = dba.EdgeType(edge_type_name);
   const auto since_prop = PROPERTY_PAIR(dba, "since");
@@ -1882,7 +1546,6 @@ TEST_F(OrderByIndexTest, EdgeTypePropertyValueDifferentPropNotEliminated) {
 // MATCH ()-[e]->() WHERE e.since = 2020 RETURN e.since ORDER BY e.since -- global edge property value, eliminated.
 TEST_F(OrderByIndexTest, GlobalEdgePropertyValueEliminated) {
   // MATCH ()-[e]->() WHERE e.since = 2020 RETURN e.since AS es ORDER BY e.since
-  FakeDbAccessor dba;
   const auto since_prop = PROPERTY_PAIR(dba, "since");
   dba.SetIndexCount(since_prop.second, 1);  // global edge property index
 
@@ -1904,7 +1567,6 @@ TEST_F(OrderByIndexTest, GlobalEdgePropertyValueEliminated) {
 // eliminated.
 TEST_F(OrderByIndexTest, GlobalEdgePropertyValueDifferentPropNotEliminated) {
   // MATCH ()-[e]->() WHERE e.since = 2020 RETURN e ORDER BY e.name
-  FakeDbAccessor dba;
   const auto since_prop = PROPERTY_PAIR(dba, "since");
   const auto name_prop = PROPERTY_PAIR(dba, "name");
   dba.SetIndexCount(since_prop.second, 1);  // global edge property index on "since"
