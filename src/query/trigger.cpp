@@ -25,6 +25,7 @@
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "query/interpret/frame.hpp"
 #include "query/plan/operator.hpp"
+#include "query/plan/vertex_count_cache.hpp"
 #include "query/plan_v2/frontend/egraph_converter.hpp"
 #include "query/query_user.hpp"
 #include "query/serialization/property_value.hpp"
@@ -219,7 +220,8 @@ Trigger::PlanResult Trigger::GetPlan(DbAccessor *db_accessor, std::string_view d
                                         parsed_statements_.parameters,
                                         db_accessor,
                                         predefined_identifiers,
-                                        planner_context)
+                                        planner_context,
+                                        plan::PlanRunners::kAnySnapshot)
                             .plan;
 
     trigger_plan_ = std::make_shared<TriggerPlan>(std::move(logical_plan), std::move(identifiers));

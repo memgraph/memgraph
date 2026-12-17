@@ -11,6 +11,10 @@
 
 #include "query/cypher_query_interpreter.hpp"
 
+#include <optional>
+#include <string>
+
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "flags/experimental.hpp"
@@ -233,7 +237,7 @@ ParsedQuery ParseQuery(const std::string &raw_query_string, UserParameters const
 
 auto MakeLogicalPlan(AstStorage ast_storage, CypherQuery *query, const Parameters &parameters, DbAccessor *db_accessor,
                      const std::vector<Identifier *> &predefined_identifiers,
-                     plan::v2::QueryPlannerContext &planner_context) -> LogicalPlanResult {
+                     plan::v2::QueryPlannerContext &planner_context, plan::PlanRunners runners) -> LogicalPlanResult {
   // TODO: we need to make sure we decouple symbol position from frame position
   //       symbols are needed for debugging (a semantic name)
   //       during evaluation frame slots are dumping ground for temporary evaluation results
@@ -241,7 +245,7 @@ auto MakeLogicalPlan(AstStorage ast_storage, CypherQuery *query, const Parameter
   bool is_cacheable = false;
   auto result = std::invoke([&] {
     // TODO: this is problem multi tenant queries (ATM we assume a single active database for whole query)
-    auto vertex_counts = plan::VertexCountCache(db_accessor);
+    auto vertex_counts = plan::VertexCountCache(db_accessor, runners);
     auto symbol_table = MakeSymbolTable(query, predefined_identifiers);
 
     if (flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2)) {
@@ -291,6 +295,10 @@ bool RequiresNoIndices(storage::IndicesCollection const &indices) {
 
 }  // namespace
 
+auto NotSnapshotStableKey(frontend::StrippedQuery const &stripped_query) -> frontend::HashedString {
+  return frontend::HashedString{fmt::format("{}\n-- not snapshot stable", stripped_query.stripped_query().str())};
+}
+
 std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &stripped_query, AstStorage ast_storage,
                                                CypherQuery *query, const Parameters &parameters,
                                                PlanCacheLRU *plan_cache, DbAccessor *db_accessor,
@@ -311,9 +319,17 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   // plan and reusing it for different values would be parameter sniffing / plan
   // poisoning. Do not enable v2 plan caching without first removing that fold.
   const bool use_plan_cache = plan_cache && !flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2);
+  auto const runners = db_accessor != nullptr && db_accessor->IsSnapshotStable()
+                           ? plan::PlanRunners::kSnapshotStableOnly
+                           : plan::PlanRunners::kAnySnapshot;
+  // Runners that are not all snapshot-stable get their own key; a query planned without storage keeps the plain one.
+  std::optional<frontend::HashedString> not_snapshot_stable_key;
+  if (db_accessor != nullptr && runners == plan::PlanRunners::kAnySnapshot) {
+    not_snapshot_stable_key.emplace(NotSnapshotStableKey(stripped_query));
+  }
+  auto const &cache_key = not_snapshot_stable_key ? *not_snapshot_stable_key : stripped_query.stripped_query();
   if (use_plan_cache) {
-    auto existing_plan =
-        plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(stripped_query.stripped_query()); });
+    auto existing_plan = plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(cache_key); });
     if (existing_plan) {
       // validate the index usage
       auto &ptr = existing_plan.value();
@@ -325,17 +341,17 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
       if (all_satisfied && IsFresh(ptr->ast_storage(), ptr->module_generation(), module_generation)) {
         return ptr;
       } else {
-        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(stripped_query.stripped_query()); });
+        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(cache_key); });
       }
     }
   }
 
-  auto [logical_plan, is_cacheable_plan] =
-      MakeLogicalPlan(std::move(ast_storage), query, parameters, db_accessor, predefined_identifiers, planner_context);
+  auto [logical_plan, is_cacheable_plan] = MakeLogicalPlan(
+      std::move(ast_storage), query, parameters, db_accessor, predefined_identifiers, planner_context, runners);
   auto plan = std::make_shared<PlanWrapper>(std::move(logical_plan), module_generation);
 
   if (use_plan_cache && is_cacheable_plan) {
-    plan_cache->WithLock([&](auto &cache) { cache.put(stripped_query.stripped_query(), plan); });
+    plan_cache->WithLock([&](auto &cache) { cache.put(cache_key, plan); });
   }
 
   return plan;

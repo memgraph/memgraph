@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include "auth_query_handler_fixture.hpp"
 #include "auth_test_utils.hpp"
 #include "communication/bolt/v1/value.hpp"
@@ -904,6 +906,125 @@ TEST_F(InterpreterTest, PlanThatReachesStorageIsRefused) {
   // The session is usable afterwards: the refusal is one query's, not the connection's.
   auto stream = Interpret("MATCH (n) RETURN 1");
   EXPECT_EQ(stream.GetSummary().count("graph_free"), 0U);
+}
+
+namespace {
+// Ten `(:C:A {p: i})` vertices, indexed so `(n:(A|B)&C) WHERE n.p > 0` can seek `:C(p)` or scan `:C`.
+template <typename TFixture>
+void CreateLabelDisjunctionGraph(TFixture &fixture) {
+  for (auto const *query :
+       {"CREATE INDEX ON :A", "CREATE INDEX ON :B", "CREATE INDEX ON :C", "CREATE INDEX ON :C(p)"}) {
+    fixture.Interpret(query);
+  }
+  fixture.Interpret("UNWIND range(1, 10) AS i CREATE (:C:A {p: i})");
+}
+
+// Pulls one row of `query`, lets another transaction move the key p = 5 past the cursor, then pulls the rest.
+template <typename TFixture>
+auto RowsWithAKeyMovedMidScan(TFixture &fixture, std::string const &query) -> size_t {
+  auto [stream, qid] = fixture.Prepare(query);
+  fixture.Pull(&stream, 1, qid);
+  InterpreterFaker writer{&fixture.interpreter_context, fixture.db};
+  writer.Interpret("MATCH (n:C {p: 5}) SET n.p = 1000005");
+  fixture.Pull(&stream, {}, qid);
+  return stream.GetResults().size();
+}
+}  // namespace
+
+// A property seek's new entry is hidden from an open scan and its old entry no longer matches, so a key
+// that a concurrent commit moves ahead of the cursor is lost. Planning under snapshot isolation first also
+// checks that the plan cache does not hand that plan to a transaction that sees concurrent commits.
+TEST_F(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByAConcurrentCommit) {
+  CreateLabelDisjunctionGraph(*this);
+  const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
+  this->Interpret(query);
+
+  this->Interpret("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, query), 10U);
+}
+
+// A periodic commit renews the snapshot while the scan is open, so a read-only query under snapshot
+// isolation meets the same lost key as a READ COMMITTED one.
+TEST_F(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAConcurrentCommit) {
+  CreateLabelDisjunctionGraph(*this);
+
+  EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, "USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p"), 10U);
+}
+
+namespace {
+template <typename TFixture>
+auto ExplainText(TFixture &fixture, std::string const &query) -> std::string {
+  auto stream = fixture.Interpret(fmt::format("EXPLAIN {}", query));
+  std::string out;
+  for (auto const &row : stream.GetResults()) out += fmt::format("{}\n", row[0].ValueString());
+  return out;
+}
+
+// Seek cursors made on the database so far: one per ScanAllByLabelProperties pulled.
+template <typename TFixture>
+double SeekCursors(TFixture &fixture) {
+  return fixture.db->metric_handles()->scan_all_by_label_properties_operator.Value();
+}
+}  // namespace
+
+// An analytical transaction sees other transactions' writes at once, so it must not reuse a seek plan cached
+// under snapshot isolation. Red if the cache key or the planning input ignores the storage mode.
+TEST_F(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
+  CreateLabelDisjunctionGraph(*this);
+  const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
+  auto const before_snapshot = SeekCursors(*this);
+  this->Interpret(query);
+  ASSERT_EQ(SeekCursors(*this), before_snapshot + 1);
+
+  this->Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  auto const before_analytical = SeekCursors(*this);
+  auto stream = this->Interpret(query);
+  EXPECT_EQ(stream.GetResults().size(), 10U);
+  EXPECT_EQ(SeekCursors(*this), before_analytical);
+}
+
+// Expansion cost ignores degree, so beside a label disjunction an unhinted seek at an expansion's start, destination
+// or BFS destination can pick a dense traversal. Red if any of them seeks, or if a hint or a lone node loses its seek.
+TEST_F(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
+  for (auto const *query : {"CREATE INDEX ON :S(id)",
+                            "CREATE INDEX ON :A",
+                            "CREATE INDEX ON :B",
+                            "CREATE INDEX ON :C",
+                            "CREATE INDEX ON :C(p)"}) {
+    this->Interpret(query);
+  }
+  this->Interpret("CREATE (:S {id: 0})-[:R]->(:M)-[:R]->(:C:A {p: 1})");
+  this->Interpret("UNWIND range(1, 50) AS i CREATE (:C), (:A), (:B)");
+
+  for (auto const *path : {"-[*1..2]->", "-[*BFS]->", "-[]->()-[]->"}) {
+    auto const plan =
+        ExplainText(*this, fmt::format("MATCH (s:S {{id: 0}}){}(m:(A|B)&C) WHERE m.p = 1 RETURN count(*)", path));
+    EXPECT_EQ(plan.find("ScanAllByLabelProperties (m"), std::string::npos) << path << "\n" << plan;
+  }
+  auto const hinted =
+      ExplainText(*this, "USING INDEX :C(p) MATCH (s:S {id: 0})-[*1..2]->(m:(A|B)&C) WHERE m.p = 1 RETURN count(*)");
+  EXPECT_NE(hinted.find("ScanAllByLabelProperties (m"), std::string::npos) << hinted;
+  auto const subquery = ExplainText(
+      *this, "WITH [1] AS ids CALL (ids) { MATCH (t:(A|B)&C) WHERE t.p IN ids RETURN count(t) AS c } RETURN c");
+  EXPECT_NE(subquery.find("ScanAllByLabelProperties (t"), std::string::npos) << subquery;
+}
+
+// The planner reads a parameter list's length: two lookups outweigh the 10-vertex label scan, one does not.
+// Red if a parameter list beside a label disjunction seeks whatever its length.
+TEST_F(InterpreterTest, LabelDisjunctionBesideALongParameterListKeepsTheLabelScan) {
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  CreateLabelDisjunctionGraph(*this);
+  auto const explain = [&](std::string const &query, EPV::list_t list) {
+    auto stream = this->Interpret(fmt::format("EXPLAIN {}", query), {{"l", EPV(std::move(list))}});
+    std::string out;
+    for (auto const &row : stream.GetResults()) out += fmt::format("{}\n", row[0].ValueString());
+    return out;
+  };
+  // Distinct texts, as the plan cache serves a text's first plan whatever the list's length.
+  auto const two = explain("MATCH (n:(A|B)&C) WHERE n.p IN $l RETURN n", EPV::list_t{EPV(int64_t{1}), EPV(int64_t{2})});
+  EXPECT_EQ(two.find("ScanAllByLabelProperties"), std::string::npos) << two;
+  auto const one = explain("MATCH (n:(A|B)&C) WHERE n.p IN $l RETURN n.p", EPV::list_t{EPV(int64_t{1})});
+  EXPECT_NE(one.find("ScanAllByLabelProperties"), std::string::npos) << one;
 }
 
 #ifdef MG_ENTERPRISE

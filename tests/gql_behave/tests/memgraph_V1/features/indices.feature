@@ -280,6 +280,44 @@ Feature: Indices
             | 'c' |
             | 'm' |
 
+    Scenario: A conjunctive label's property index beside a label disjunction keeps the disjunction
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:C:A {p: 1, id: 1}), (:C:B {p: 1, id: 2}), (:C {p: 1, id: 3}), (:A {p: 1, id: 4}), (:C:A {p: 2, id: 5});
+            """
+        And with new index :A
+        And with new index :B
+        And with new index :C
+        And with new index :A(p)
+        And with new index :C(p)
+        When executing query:
+            """
+            MATCH (n:(A|B)&C) WHERE n.p IN [1] RETURN n.id AS id ORDER BY id;
+            """
+        Then the result should be:
+            | id |
+            | 1  |
+            | 2  |
+
+    Scenario: A label disjunction beside a property index meets each vertex once when a later subquery raises the property
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:C:A {p: 1}), (:C:B {p: 2}), (:O);
+            """
+        And with new index :A
+        And with new index :B
+        And with new index :C
+        And with new index :C(p)
+        When executing query:
+            """
+            MATCH (o:O) CALL { MATCH (n:(A|B)&C) WHERE n.p > 0 AND n.p < 25 RETURN n } CALL { WITH n SET n.p = n.p + 10 WITH n MATCH (m:O) RETURN count(m) AS k } RETURN count(*) AS c;
+            """
+        Then the result should be:
+            | c |
+            | 2 |
+
     Scenario: A correlated pattern comprehension returns the unindexed result
         Given an empty graph
         And having executed:

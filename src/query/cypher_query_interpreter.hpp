@@ -40,6 +40,7 @@ namespace memgraph::query {
 
 namespace plan {
 class LogicalOperator;
+enum class PlanRunners : uint8_t;
 
 namespace v2 {
 class QueryPlannerContext;
@@ -169,9 +170,15 @@ struct LogicalPlanResult {
   bool is_cacheable;
 };
 
+/// @param runners the transactions that will run the plan; only the caller knows, since a stored plan outlives the
+/// transaction that plans it.
 auto MakeLogicalPlan(AstStorage ast_storage, CypherQuery *query, const Parameters &parameters, DbAccessor *db_accessor,
                      const std::vector<Identifier *> &predefined_identifiers,
-                     plan::v2::QueryPlannerContext &planner_context) -> LogicalPlanResult;
+                     plan::v2::QueryPlannerContext &planner_context, plan::PlanRunners runners) -> LogicalPlanResult;
+
+/// The plan-cache key of a query run by a transaction that is not snapshot-stable; plans for such
+/// transactions never seek beside a label disjunction, so they are kept apart.
+auto NotSnapshotStableKey(frontend::StrippedQuery const &stripped_query) -> frontend::HashedString;
 
 /**
  * Return the parsed *Cypher* query's AST cached logical plan, or create and
