@@ -225,7 +225,9 @@ def test_password_not_masked_in_log_without_licence(test_name):
         return any(text in log.read_text() for log in log_dir.glob("main*.log"))
 
     masked, unmasked = uuid4().hex, uuid4().hex
-    execute_and_fetch_all(main_cursor, f"CREATE USER masked IDENTIFIED BY '{masked}';")
+    masked_user = f"masked_{uuid4().hex}"
+    execute_and_fetch_all(main_cursor, f"CREATE USER {masked_user} IDENTIFIED BY '{masked}';")
+    assert logged(f"CREATE USER {masked_user} IDENTIFIED BY '****'")
     assert not logged(masked)
 
     break_licence(main_cursor)
