@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "parameters/parameters.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 #include "utils/uuid.hpp"
 
@@ -52,12 +53,9 @@ class ParametersTest : public ::testing::Test {
  protected:
   void SetUp() override { memgraph::utils::EnsureDir(test_folder_); }
 
-  void TearDown() override { fs::remove_all(test_folder_); }
-
   auto MakeParameters(std::string_view name) -> Parameters { return Parameters{test_folder_ / name}; }
 
-  fs::path test_folder_{fs::temp_directory_path() /
-                        ("unit_parameters_test_" + std::to_string(static_cast<int>(getpid())))};
+  memgraph::tests::ScratchDir test_folder_{"unit_parameters_test"};
 };
 
 TEST_F(ParametersTest, SetGetUnset) {

@@ -10,6 +10,7 @@
 // licenses/APL.txt.
 
 #include "flags/logging.hpp"
+#include "scratch_dir.hpp"
 #include "utils/exit_codes.hpp"
 #include "utils/session_context.hpp"
 
@@ -51,7 +52,6 @@ namespace fs = std::filesystem;
 class CleanLogsDirTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    test_dir_ = fs::temp_directory_path() / ("mg_log_test_" + std::to_string(::getpid()));
     fs::create_directories(test_dir_);
     original_log_file_ = FLAGS_log_file;
     original_retention_days_ = FLAGS_log_retention_days;
@@ -60,8 +60,6 @@ class CleanLogsDirTest : public ::testing::Test {
   void TearDown() override {
     FLAGS_log_file = original_log_file_;
     FLAGS_log_retention_days = original_retention_days_;
-    std::error_code ec;
-    fs::remove_all(test_dir_, ec);
   }
 
   void CreateFile(const std::string &name, std::chrono::days age) {
@@ -82,7 +80,7 @@ class CleanLogsDirTest : public ::testing::Test {
     return result;
   }
 
-  fs::path test_dir_;
+  memgraph::tests::ScratchDir test_dir_{"mg_log_test"};
   std::string original_log_file_;
   uint64_t original_retention_days_{};
 };

@@ -17,20 +17,14 @@
 
 #include <gtest/gtest.h>
 
+#include "scratch_dir.hpp"
 #include "utils/stat.hpp"
 
 namespace fs = std::filesystem;
 
 class GetDirDiskUsageTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    // Per-process unique root so parallel test binaries (ctest -j) don't collide.
-    root_ = fs::temp_directory_path() / ("MG_test_get_dir_disk_usage_" + std::to_string(::getpid()));
-    fs::remove_all(root_);
-    fs::create_directories(root_);
-  }
-
-  void TearDown() override { fs::remove_all(root_); }
+  void SetUp() override { fs::create_directories(root_); }
 
   // Creates a file with `size` bytes of content and returns its path.
   fs::path MakeFile(const fs::path &path, size_t size) {
@@ -41,7 +35,7 @@ class GetDirDiskUsageTest : public ::testing::Test {
     return path;
   }
 
-  fs::path root_;
+  memgraph::tests::ScratchDir root_{"MG_test_get_dir_disk_usage"};
 };
 
 TEST_F(GetDirDiskUsageTest, NonExistentPathReturnsZero) {

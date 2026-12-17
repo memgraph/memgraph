@@ -28,6 +28,7 @@
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
 #include "replication/state.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/delta_container.hpp"
 #include "storage/v2/indices/property_path.hpp"
@@ -66,11 +67,9 @@ unsigned JemallocArenaCount() {
 
 class DbMemoryTrackingTest : public ::testing::Test {
  protected:
-  std::filesystem::path data_dir_{std::filesystem::temp_directory_path() / "mg_test_db_memory_tracking"};
+  memgraph::tests::ScratchDir data_dir_{"mg_test_db_memory_tracking"};
 
   void SetUp() override { std::filesystem::create_directories(data_dir_); }
-
-  void TearDown() override { std::filesystem::remove_all(data_dir_); }
 };
 
 #if USE_JEMALLOC

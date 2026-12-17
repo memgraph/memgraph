@@ -19,6 +19,7 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
 #include "gtest/gtest.h"
+#include "scratch_dir.hpp"
 
 import memgraph.csv.parsing;
 
@@ -37,26 +38,9 @@ struct TestParam {
 
 class CsvReaderTest : public ::testing::TestWithParam<TestParam> {
  protected:
-  const std::filesystem::path csv_directory{std::filesystem::temp_directory_path() / "csv_testing"};
+  memgraph::tests::ScratchDir const csv_directory{"csv_testing"};
 
-  void SetUp() override {
-    Clear();
-    CreateCsvDir();
-  }
-
-  void TearDown() override { Clear(); }
-
- private:
-  void CreateCsvDir() {
-    if (!std::filesystem::exists(csv_directory)) {
-      std::filesystem::create_directory(csv_directory);
-    }
-  }
-
-  void Clear() {
-    if (!std::filesystem::exists(csv_directory)) return;
-    std::filesystem::remove_all(csv_directory);
-  }
+  void SetUp() override { std::filesystem::create_directory(csv_directory); }
 };
 
 namespace {
