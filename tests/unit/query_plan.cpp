@@ -806,21 +806,55 @@ TEST_F(TestPlanner, ProjectionGetsABarrierBeforeAWrite) {
               ExpectProduce());
     DeleteListContent(&body);
   }
+  // The Accumulates under the outer write, and whether the first of them advances the command.
+  auto const below_write = [&](memgraph::query::CypherQuery *query) {
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *write = FindOpOfType<SetProperty>(&planner.plan());
+    EXPECT_NE(write, nullptr);
+    auto *first = FindOpOfType<Accumulate>(write);
+    return std::pair{CountAccumulates(write), first != nullptr && first->advance_command_};
+  };
+  // CALL { CALL { MATCH (n) RETURN n.prop AS c } RETURN c } MATCH (z) SET z.prop = 42 RETURN c
+  EXPECT_EQ(
+      below_write(QUERY(SINGLE_QUERY(
+          CALL_SUBQUERY(SINGLE_QUERY(
+              CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(PROPERTY_LOOKUP(dba, "n", prop), AS("c")))),
+              RETURN(IDENT("c"), AS("c")))),
+          MATCH(PATTERN(NODE("z"))),
+          SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+          RETURN(IDENT("c"), AS("c"))))),
+      std::pair(size_t{1}, false))
+      << "a nested body";
+  // UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN MATCH (n) RETURN n.prop AS c ELSE RETURN 0 AS c }
+  // MATCH (z) SET z.prop = 42 RETURN c
+  {
+    auto *branches =
+        WHEN_BRANCHES({EQ(IDENT("i"), LITERAL(1)),
+                       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(PROPERTY_LOOKUP(dba, "n", prop), AS("c")))},
+                      {nullptr, SINGLE_QUERY(RETURN(LITERAL(0), AS("c")))});
+    EXPECT_EQ(below_write(QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")),
+                                             CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"i"}),
+                                             MATCH(PATTERN(NODE("z"))),
+                                             SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+                                             RETURN(IDENT("c"), AS("c"))))),
+              std::pair(size_t{1}, false))
+        << "a WHEN branch";
+  }
+  // CALL { MATCH (n) SET n.prop = 1 RETURN n.prop AS c } MATCH (z) SET z.prop = 42 RETURN c
+  // The Accumulate a writing body already gets is the barrier too.
+  EXPECT_EQ(
+      below_write(QUERY(SINGLE_QUERY(CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                                                SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1)),
+                                                                RETURN(PROPERTY_LOOKUP(dba, "n", prop), AS("c")))),
+                                     MATCH(PATTERN(NODE("z"))),
+                                     SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+                                     RETURN(IDENT("c"), AS("c"))))),
+      std::pair(size_t{1}, true))
+      << "a writing body";
 }
 
-TEST_F(TestPlanner, NoBarrierForBareItems) {
-  // MATCH (n) WITH n, $p AS q, 1 AS one MATCH (z) SET z.prop = 42
-  FakeDbAccessor dba;
-  auto prop = dba.Property("prop");
-  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                                   WITH(IDENT("n"), AS("n"), PARAMETER_LOOKUP(1), AS("q"), LITERAL(1), AS("one")),
-                                   MATCH(PATTERN(NODE("z"))),
-                                   SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42))));
-  CheckPlan<Planner>(
-      query, storage, ExpectScanAll(), ExpectProduce(), ExpectScanAll(), ExpectSetProperty(), ExpectEmptyResult());
-}
-
-// A periodic commit streams its rows, so a barrier is not added under one: master's rows are kept (a divergence).
+// A periodic commit streams its rows, so it gets no barrier: a write changes the projection of a later row.
 TEST_F(TestPlanner, NoBarrierUnderPeriodicCommit) {
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -866,9 +900,26 @@ TEST_F(TestPlanner, NoBarrierUnderPeriodicCommit) {
     ASSERT_NE(periodic, nullptr);
     EXPECT_EQ(CountAccumulates(periodic->input().get()), 0);
   }
+  {
+    // CALL { MATCH (n) RETURN n.prop AS c } IN TRANSACTIONS OF 1 ROWS MATCH (z) SET z.prop = 42 RETURN c
+    // Nor is a periodic body buffered from outside before a later write.
+    auto *query =
+        QUERY(SINGLE_QUERY(CALL_PERIODIC_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                                               RETURN(PROPERTY_LOOKUP(dba, "n", prop), AS("c"))),
+                                                  COMMIT_FREQUENCY(LITERAL(1))),
+                           MATCH(PATTERN(NODE("z"))),
+                           SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)),
+                           RETURN(IDENT("c"), AS("c"))));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *write = FindOpOfType<SetProperty>(&planner.plan());
+    ASSERT_NE(write, nullptr);
+    EXPECT_EQ(CountAccumulates(write), 0);
+  }
 }
 
-// Bare items read nothing when the row is produced; every other item reads the graph, so a later write gets a barrier.
+// Bare items and aggregates read nothing when the row is produced; every other item reads the graph, so a later write
+// gets a barrier.
 TEST_F(TestPlanner, BarrierItemCases) {
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -885,6 +936,7 @@ TEST_F(TestPlanner, BarrierItemCases) {
   EXPECT_EQ(barriers_for(IDENT("n")), 0) << "identifier";
   EXPECT_EQ(barriers_for(LITERAL(1)), 0) << "literal";
   EXPECT_EQ(barriers_for(PARAMETER_LOOKUP(1)), 0) << "parameter";
+  EXPECT_EQ(barriers_for(COUNT(IDENT("n"), false)), 0) << "an aggregate, read from the rows Aggregate buffered";
   EXPECT_EQ(barriers_for(PROPERTY_LOOKUP(dba, "n", prop)), 1) << "property";
   EXPECT_EQ(barriers_for(storage.Create<memgraph::query::SubscriptOperator>(IDENT("n"), LITERAL("prop"))), 1)
       << "n['prop']";
