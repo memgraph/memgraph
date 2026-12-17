@@ -22,6 +22,7 @@
 #include "dbms/database.hpp"
 #include "memory/db_arena.hpp"
 #include "replication/state.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/snapshot.hpp"
@@ -33,16 +34,7 @@
 
 class CreateSnapshotTest : public testing::Test {
  protected:
-  void SetUp() override {
-    // Create a temporary directory for testing
-    storage_directory = std::filesystem::temp_directory_path() / "create_snapshot_test";
-    std::filesystem::create_directories(storage_directory);
-  }
-
-  void TearDown() override {
-    // Clean up the test directory
-    std::filesystem::remove_all(storage_directory);
-  }
+  void SetUp() override { std::filesystem::create_directories(storage_directory); }
 
   memgraph::storage::Config CreateConfig() {
     return memgraph::storage::Config{
@@ -55,7 +47,7 @@ class CreateSnapshotTest : public testing::Test {
     };
   }
 
-  std::filesystem::path storage_directory;
+  memgraph::tests::ScratchDir storage_directory{"create_snapshot_test"};
 };
 
 TEST_F(CreateSnapshotTest, CreateSnapshotReturnsPathOnSuccess) {

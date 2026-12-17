@@ -27,6 +27,7 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/ddl_abort_helpers.hpp"
 
+#include "scratch_dir.hpp"
 #include "storage/v2/exceptions.hpp"
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
@@ -63,7 +64,6 @@ class ConstraintsTest : public testing::Test {
     db_arena_scope_.reset();
     db_acc_.reset();
     db_gk_.reset();
-    std::filesystem::remove_all(data_directory_);
   }
 
   auto CreateConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
@@ -75,8 +75,7 @@ class ConstraintsTest : public testing::Test {
   }
 
   Storage *storage;
-  std::filesystem::path data_directory_{std::filesystem::temp_directory_path() /
-                                        "MG_tests_unit_storage_v2_constraints"};
+  memgraph::tests::ScratchDir data_directory_{"MG_tests_unit_storage_v2_constraints"};
   memgraph::storage::Config config_;
   std::optional<memgraph::dbms::DatabaseAccess> db_acc_;
   std::optional<memgraph::utils::Gatekeeper<memgraph::dbms::Database>> db_gk_;

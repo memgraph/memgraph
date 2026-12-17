@@ -26,6 +26,7 @@
 #include "query/context.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter_context.hpp"
+#include "scratch_dir.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 
 /*
@@ -34,7 +35,7 @@ corresponding interpreter/.
 */
 class TransactionQueueSimpleTest : public ::testing::Test {
  protected:
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_transaction_queue_intr"};
+  memgraph::tests::ScratchDir data_directory{"MG_tests_unit_transaction_queue_intr"};
 
   memgraph::storage::Config config{
       [&]() {
@@ -73,8 +74,6 @@ class TransactionQueueSimpleTest : public ::testing::Test {
 #endif
   };
   InterpreterFaker running_interpreter{&interpreter_context, db}, main_interpreter{&interpreter_context, db};
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
 };
 
 TEST_F(TransactionQueueSimpleTest, TwoInterpretersInterleaving) {
