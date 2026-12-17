@@ -2,7 +2,7 @@ name: "Project Board Status"
 
 on:
   pull_request:
-    types: [opened, ready_for_review, enqueued, dequeued]
+    types: [enqueued, dequeued]
 
 # The newest event for a PR wins: an enqueue that is immediately followed by a
 # dequeue must not be able to overwrite the dequeue's status.
@@ -45,7 +45,6 @@ jobs:
                 repository(owner: $owner, name: $repo) {
                   pullRequest(number: $pr) {
                     merged
-                    isDraft
                     projectItems(first: 20, includeArchived: false) {
                       nodes { id project { number } }
                     }
@@ -62,11 +61,6 @@ jobs:
 
           pr=$(jq -c '.data.repository.pullRequest' "$RUNNER_TEMP/pr.json")
 
-          # The payload's merged flag can lag a dequeue caused by the merge
-          # itself, so the freshly queried one decides.
-          echo "MERGED=$(jq -r '.merged' <<< "$pr")" >> "$GITHUB_ENV"
-          echo "IS_DRAFT=$(jq -r '.isDraft' <<< "$pr")" >> "$GITHUB_ENV"
-
           jq -r --argjson num "$PROJECT_NUMBER" '
             [ .projectItems.nodes[]?,
               .closingIssuesReferences.nodes[]?.projectItems.nodes[]? ]
@@ -76,26 +70,21 @@ jobs:
 
           echo "Tracked cards: $(wc -l < "$RUNNER_TEMP/item_ids.txt")"
 
-      - name: Choose the target status
-        run: |
+          # The queue reports a dequeue when it merges a pull request as well
+          # as when it rejects one. A merge closes the issues the pull request
+          # names, and the project's own Item closed workflow sets those cards
+          # to Done, so a merge is left alone here. The payload's merged flag
+          # can lag the merge that caused the dequeue, so the freshly queried
+          # one decides.
+          merged=$(jq -r '.merged' <<< "$pr")
           status=""
-          case "$ACTION" in
-            opened)
-              # A draft is not waiting on anyone, so it leaves the card alone.
-              [[ "$IS_DRAFT" == "true" ]] || status="In review"
-              ;;
-            ready_for_review)
-              status="In review"
-              ;;
-            enqueued)
-              status="In merge queue"
-              ;;
-            dequeued)
-              # The queue publishes dequeued when it merges a pull request too.
-              # A merge is the built-in Done workflow's job, not this one's.
-              [[ "$MERGED" == "true" ]] || status="In review"
-              ;;
-          esac
+          if [[ "$ACTION" == "enqueued" ]]; then
+            status="In merge queue"
+          elif [[ "$merged" != "true" ]]; then
+            # Rejected by the queue, often for a failure in another entry in
+            # the same batch. The card goes back to where it was queued from.
+            status="In review"
+          fi
           echo "TARGET_STATUS=$status" >> "$GITHUB_ENV"
 
       - name: Move the cards
