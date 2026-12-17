@@ -45,12 +45,24 @@ jobs:
                   pullRequest(number: $pr) {
                     merged
                     projectItems(first: 20, includeArchived: false) {
-                      nodes { id project { number } }
+                      nodes {
+                        id
+                        project { number }
+                        status: fieldValueByName(name: "Status") {
+                          ... on ProjectV2ItemFieldSingleSelectValue { name }
+                        }
+                      }
                     }
                     closingIssuesReferences(first: 20) {
                       nodes {
                         projectItems(first: 20, includeArchived: false) {
-                          nodes { id project { number } }
+                          nodes {
+                            id
+                            project { number }
+                            status: fieldValueByName(name: "Status") {
+                              ... on ProjectV2ItemFieldSingleSelectValue { name }
+                            }
+                          }
                         }
                       }
                     }
@@ -60,10 +72,13 @@ jobs:
 
           pr=$(jq -c '.data.repository.pullRequest' "$RUNNER_TEMP/pr.json")
 
+          # An epic sits in Epics for as long as it is open and a person
+          # closes it, so the queue leaves those cards where they are.
           jq -r --argjson num "$PROJECT_NUMBER" '
             [ .projectItems.nodes[]?,
               .closingIssuesReferences.nodes[]?.projectItems.nodes[]? ]
-            | map(select(.project.number == $num) | .id)
+            | map(select(.project.number == $num and .status.name != "Epics")
+                  | .id)
             | unique
             | .[]' <<< "$pr" > "$RUNNER_TEMP/item_ids.txt"
 
