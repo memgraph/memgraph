@@ -18,10 +18,13 @@
 #include <limits>
 #include <vector>
 
+#include <memory>
+
 #include "storage/v2/property_constants.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/property_value_utils.hpp"
 #include "storage/v2/temporal.hpp"
+#include "utils/bound.hpp"
 
 using namespace memgraph::storage;
 
@@ -340,4 +343,30 @@ TEST(EndOfStretchMarker, HoldsForAPrefixScanWithNoSuccessor) {
 
   EXPECT_FALSE(BoundsRunToTheEndOfAStretch(
       lower, memgraph::utils::MakeBoundExclusive(PropertyValue(std::string("\xFF\xFF\xFF", 3)))));
+}
+
+// A bound owns the value it is given. Taking a copy of it costs a container copy wherever one is built,
+// and a seek key is built once per scan, which an indexed join does once per row it is fed. Holding a
+// value that cannot be copied is the same statement, said so the compiler checks it.
+TEST(Bound, OwnsTheValueItIsGiven) {
+  auto owned = memgraph::utils::MakeBoundInclusive(std::make_unique<int>(42));
+  ASSERT_NE(owned.value(), nullptr);
+  EXPECT_EQ(*owned.value(), 42);
+  EXPECT_TRUE(owned.IsInclusive());
+
+  auto moved = memgraph::utils::MakeBoundExclusive(std::make_unique<int>(7));
+  EXPECT_EQ(*moved.value(), 7);
+  EXPECT_TRUE(moved.IsExclusive());
+}
+
+// The values a scan actually seeks with are vectors, and a bound must not duplicate one on the way in.
+TEST(Bound, TakesAVectorWithoutLeavingTheSourcePopulated) {
+  std::vector<memgraph::storage::PropertyValue> values;
+  values.emplace_back(int64_t{5});
+  values.emplace_back(int64_t{9});
+
+  auto const bound = memgraph::utils::MakeBoundInclusive(std::move(values));
+  EXPECT_EQ(bound.value().size(), 2);
+  // NOLINTNEXTLINE(bugprone-use-after-move,hicpp-invalid-access-moved): the point is that it was moved from.
+  EXPECT_TRUE(values.empty());
 }
