@@ -1376,34 +1376,6 @@ Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbo
 
 Symbol GetSymbol(EdgeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
 
-bool ProjectionNeedsBarrier(const ReturnBody &body) {
-  return std::ranges::any_of(body.named_expressions, [](const NamedExpression *named_expression) {
-    auto *expression = named_expression->expression_;
-    return !utils::IsSubtype(*expression, Identifier::kType) &&
-           !utils::IsSubtype(*expression, PrimitiveLiteral::kType) &&
-           !utils::IsSubtype(*expression, ParameterLookup::kType);
-  });
-}
-
-bool SubqueryNeedsBarrier(const QueryParts &subquery) {
-  auto const clause_needs_barrier = [](const Clause *clause) {
-    if (const auto *with = utils::Downcast<const With>(clause)) return ProjectionNeedsBarrier(with->body_);
-    if (const auto *ret = utils::Downcast<const Return>(clause)) return ProjectionNeedsBarrier(ret->body_);
-    return false;
-  };
-  auto const single_part_needs_barrier = [&](const SingleQueryPart &single_part) {
-    return std::ranges::any_of(single_part.remaining_clauses, clause_needs_barrier) ||
-           std::ranges::any_of(single_part.subqueries,
-                               [](const auto &nested) { return SubqueryNeedsBarrier(*nested); });
-  };
-  return std::ranges::any_of(subquery.query_parts, [&](const QueryPart &part) {
-    return std::ranges::any_of(part.single_query_parts, single_part_needs_barrier) ||
-           (part.conditional && std::ranges::any_of(part.conditional->branches, [](const auto &branch) {
-              return SubqueryNeedsBarrier(branch.body);
-            }));
-  });
-}
-
 std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part) {
   std::vector<std::pair<const Clause *, bool>> clause_writes;
   for (const auto &single_part : part.single_query_parts) {

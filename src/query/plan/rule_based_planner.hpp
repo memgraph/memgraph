@@ -254,13 +254,6 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
                                          bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
 
-/// Whether @p body projects an item that reads the graph when the row is produced: anything but an identifier, a
-/// literal or a parameter. A later write in the same query can change what such an item reads.
-bool ProjectionNeedsBarrier(const ReturnBody &body);
-
-/// Whether a WITH or RETURN anywhere in @p subquery, nested CALL bodies and UNION legs included, needs a barrier.
-bool SubqueryNeedsBarrier(const QueryParts &subquery);
-
 /// The clauses of @p part that a write follows in the same UNION leg. A write is a writing clause or a writing CALL
 /// body; a `CALL {} IN TRANSACTIONS` body is not, as nothing is buffered around a periodic commit.
 std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part);
@@ -544,7 +537,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      nullptr,
                                      context.in_subquery_body,
                                      context.scoped_call_imports);
-            if (before_write.contains(clause) && impl::ProjectionNeedsBarrier(with->body_)) {
+            if (before_write.contains(clause) && ProjectionNeedsBarrier(with->body_)) {
               input_op = std::make_unique<Accumulate>(
                   std::move(input_op),
                   std::vector<Symbol>(context.bound_symbols.begin(), context.bound_symbols.end()),
@@ -679,16 +672,13 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                       call_sub->cypher_query_->pre_query_directives_.commit_frequency_,
                                       call_sub->optional_,
                                       scoped_variables);
-            if (subquery->writes) {
-              wrote_since_with = true;
-              if (!has_periodic_commit) {
-                input_op = std::make_unique<Accumulate>(
-                    std::move(input_op), input_op->ModifiedSymbols(*context.symbol_table), is_root_query);
-              }
-            } else if (before_write.contains(clause) && impl::SubqueryNeedsBarrier(*subquery)) {
-              // Above the Apply, so a body run once per outer row is materialised across all of them.
-              input_op = std::make_unique<Accumulate>(
-                  std::move(input_op), input_op->ModifiedSymbols(*context.symbol_table), /*advance_command=*/false);
+            if (subquery->writes) wrote_since_with = true;
+            // Above the Apply, a barrier materialises a body run once per outer row across all of them.
+            bool const barrier = before_write.contains(clause) && subquery->projects_non_bare;
+            if ((subquery->writes && !has_periodic_commit) || barrier) {
+              input_op = std::make_unique<Accumulate>(std::move(input_op),
+                                                      input_op->ModifiedSymbols(*context.symbol_table),
+                                                      /*advance_command=*/subquery->writes && is_root_query);
             }
           } else {
             throw utils::NotYetImplemented("clause '{}' conversion to operator(s)", clause->GetTypeInfo().name);

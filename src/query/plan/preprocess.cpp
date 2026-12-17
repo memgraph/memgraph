@@ -1441,6 +1441,23 @@ bool PartWrites(const QueryPart &part) {
           std::ranges::any_of(part.conditional->branches, [](const auto &branch) { return branch.body.writes; }));
 }
 
+/// Whether a UNION leg projects a non-bare item: in its own WITH or RETURN, a CALL body, or a WHEN branch.
+bool PartProjectsNonBare(const QueryPart &part) {
+  auto const clause_projects_non_bare = [](const Clause *clause) {
+    if (const auto *with = utils::Downcast<const With>(clause)) return ProjectionNeedsBarrier(with->body_);
+    if (const auto *ret = utils::Downcast<const Return>(clause)) return ProjectionNeedsBarrier(ret->body_);
+    return false;
+  };
+  auto const single_part_projects_non_bare = [&](const SingleQueryPart &single_part) {
+    return std::ranges::any_of(single_part.remaining_clauses, clause_projects_non_bare) ||
+           std::ranges::any_of(single_part.subqueries,
+                               [](const auto &subquery) { return subquery->projects_non_bare; });
+  };
+  return std::ranges::any_of(part.single_query_parts, single_part_projects_non_bare) ||
+         (part.conditional && std::ranges::any_of(part.conditional->branches,
+                                                  [](const auto &branch) { return branch.body.projects_non_bare; }));
+}
+
 /// A conditional branch has no directives of its own and inherits the enclosing `IN TRANSACTIONS` frequency.
 QueryParts CollectQueryParts(SymbolTable &symbol_table, AstStorage &storage, CypherQuery *query, bool is_subquery,
                              Expression *commit_frequency) {
@@ -1463,17 +1480,28 @@ QueryParts CollectQueryParts(SymbolTable &symbol_table, AstStorage &storage, Cyp
   }
 
   bool const writes = std::ranges::any_of(query_parts, PartWrites);
+  bool const projects_non_bare = std::ranges::any_of(query_parts, PartProjectsNonBare);
   return QueryParts{.query_parts = query_parts,
                     .distinct = distinct,
                     .commit_frequency = commit_frequency,
                     .is_subquery = is_subquery,
-                    .writes = writes};
+                    .writes = writes,
+                    .projects_non_bare = projects_non_bare};
 }
 
 }  // namespace
 
 QueryParts CollectQueryParts(SymbolTable &symbol_table, AstStorage &storage, CypherQuery *query, bool is_subquery) {
   return CollectQueryParts(symbol_table, storage, query, is_subquery, query->pre_query_directives_.commit_frequency_);
+}
+
+bool ProjectionNeedsBarrier(const ReturnBody &body) {
+  return std::ranges::any_of(body.named_expressions, [](const NamedExpression *named_expression) {
+    auto *expression = named_expression->expression_;
+    return !utils::IsSubtype(*expression, Identifier::kType) &&
+           !utils::IsSubtype(*expression, PrimitiveLiteral::kType) &&
+           !utils::IsSubtype(*expression, ParameterLookup::kType);
+  });
 }
 
 // TODO: Think about converting all filtering expression into CNF to improve
