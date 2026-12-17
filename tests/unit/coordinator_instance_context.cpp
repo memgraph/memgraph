@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -12,6 +12,7 @@
 #include "gtest/gtest.h"
 
 #include "coordination/coordinator_instance_context.hpp"
+#include "scratch_dir.hpp"
 
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -20,19 +21,7 @@ using memgraph::coordination::CoordinatorInstanceContext;
 
 class CoordinatorInstanceContextTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    if (!std::filesystem::exists(test_folder_)) {
-      std::filesystem::create_directories(test_folder_);
-    }
-  }
-
-  void TearDown() override {
-    if (!std::filesystem::exists(test_folder_)) return;
-    std::filesystem::remove_all(test_folder_);
-  }
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() /
-                                     "MG_tests_unit_coordinator_instance_context"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_coordinator_instance_context"};
 };
 
 TEST_F(CoordinatorInstanceContextTest, MarshallingNonEmptyContext) {

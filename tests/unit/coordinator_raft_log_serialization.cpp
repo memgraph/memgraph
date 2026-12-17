@@ -12,6 +12,7 @@
 #include "coordination/coordinator_communication_config.hpp"
 #include "coordination/coordinator_state_machine.hpp"
 #include "io/network/endpoint.hpp"
+#include "scratch_dir.hpp"
 #include "utils/uuid.hpp"
 
 #include <gflags/gflags.h>
@@ -33,11 +34,7 @@ using memgraph::utils::UUID;
 // No networking communication in this test.
 class RaftLogSerialization : public ::testing::Test {
  protected:
-  void SetUp() override {}
-
-  void TearDown() override {}
-
-  std::filesystem::path test_folder_{std::filesystem::temp_directory_path() / "MG_tests_unit_raft_log_serialization"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_raft_log_serialization"};
 };
 
 TEST_F(RaftLogSerialization, ReplClientInfo) {

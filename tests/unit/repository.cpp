@@ -18,6 +18,7 @@
 
 #include "auth/repository.hpp"
 #include "kvstore/kvstore.hpp"
+#include "scratch_dir.hpp"
 #include "utils/file.hpp"
 
 namespace fs = std::filesystem;
@@ -33,8 +34,6 @@ class RepositoryTest : public ::testing::Test {
     direct_store_.emplace(test_folder_ / "direct");
     overlay_store_.emplace(test_folder_ / "overlay");
   }
-
-  void TearDown() override { fs::remove_all(test_folder_); }
 
   // Runs `body` against the durable store and against an overlay, then flushes the overlay.
   template <typename Fn>
@@ -59,7 +58,7 @@ class RepositoryTest : public ::testing::Test {
     EXPECT_EQ(direct, overlay);
   }
 
-  fs::path test_folder_{fs::temp_directory_path() / "MG_tests_unit_auth_repository"};
+  memgraph::tests::ScratchDir test_folder_{"MG_tests_unit_auth_repository"};
   std::optional<memgraph::kvstore::KVStore> direct_store_;
   std::optional<memgraph::kvstore::KVStore> overlay_store_;
 };
