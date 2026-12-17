@@ -247,7 +247,7 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
     /// Only a lookup proves it. A label test answers from a record's labels, which it can do
     /// without reading one at all when it names no labels, and a test naming some decides which
     /// rows go on to read a property, so taking it for proof reads for the rows it turns away.
-    [[nodiscard]] auto PropertiesWorthOnePass() const -> std::optional<Pass> {
+    [[nodiscard]] auto PropertiesWorthOnePass(bool keeps_the_value) const -> std::optional<Pass> {
       // A relationship's property permissions are decided from its type alone, so a lookup the user
       // may not read answers Null without reaching the record, and a row whose reads are all denied
       // touches nothing. Only the properties every row reads can stand for that, since a lookup the
@@ -264,9 +264,12 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
       auto taken = properties | std::views::filter(takes);
       auto const removes_a_read =
           std::ranges::any_of(taken, [](GatheredProperty const &property) { return property.lookups > 1; });
-      // A read every row makes anyway carries the record's other properties for the cost of a slot
-      // each and no read of its own.
-      auto const sharing_one_read = std::ranges::distance(taken) >= 2;
+      // A read every row makes anyway carries the record's other properties for no read of its own,
+      // but it charges a frame slot for each, which the lookups it replaces did not need. An
+      // operator that returns the values was going to fill those slots whatever happened, so it
+      // takes the trade; one that tests them and throws them away pays for slots it has no other
+      // use for, and loses more than the read is worth.
+      auto const sharing_one_read = keeps_the_value && std::ranges::distance(taken) >= 2;
       // Judged before anything is built, since most symbols fall short and a plan is one of hundreds.
       if (!removes_a_read && !sharing_one_read) return std::nullopt;
 
@@ -279,10 +282,10 @@ class PropertyLookupRewriter final : public ExpressionVisitor<void> {
 
   /// The symbols worth a pass of their own, by what the operator does with the values. A symbol
   /// whose lookups save it too little is left out and keeps reading as it did.
-  [[nodiscard]] auto SymbolsWorthOnePass() const -> std::vector<Pass> {
+  [[nodiscard]] auto SymbolsWorthOnePass(bool keeps_the_value) const -> std::vector<Pass> {
     auto passes = std::vector<Pass>{};
     for (auto const &gathered : gathered_) {
-      if (auto pass = gathered.PropertiesWorthOnePass()) passes.push_back(*std::move(pass));
+      if (auto pass = gathered.PropertiesWorthOnePass(keeps_the_value)) passes.push_back(*std::move(pass));
     }
     return passes;
   }
@@ -581,22 +584,27 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
     using Evaluation = OperatorEvaluation<TOperator>;
     static_assert(Evaluation::kEvaluatesAt.has_value(),
                   "an operator a pass serves has to say which view it evaluates a record at");
-    PrefetchBelow(op, kEvaluatedAt<TOperator>, [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
+    PrefetchBelow(op, kEvaluatedAt<TOperator>, Evaluation::kKeepsTheValue, [&op](auto &&each) {
+      Evaluation::ForEachExpression(op, each);
+    });
     return true;
   }
 
-  /// Puts a one-pass read below `op` for each symbol whose lookups save it enough, which is what
-  /// `value_use` decides.
+  /// Puts a one-pass read below `op` for each symbol whose lookups save it enough.
   ///
-  /// `view` is the one `op` evaluates its own expressions at, which is what the pass must read at:
-  /// a read moved out of an operator has to answer what that operator would have read of a record
-  /// this command has written.
+  /// `evaluated_at` is the view `op` evaluates its own expressions at, which is what the pass must
+  /// read at: a read moved out of an operator has to answer what that operator would have read of a
+  /// record this command has written.
+  ///
+  /// `keeps_the_value` says whether `op` puts what it reads in a frame slot of its own, which
+  /// decides whether a pass that only shares a read is worth the slots it takes.
   ///
   /// `for_each_expression` hands each expression the operator evaluates for every row to a visitor,
   /// which a projection and an aggregation hold differently. Each is passed by reference, since
   /// both replacing a lookup and copying an expression write back to the operator.
   template <class TForEachExpression>
-  void PrefetchBelow(LogicalOperator &op, storage::View evaluated_at, TForEachExpression for_each_expression) {
+  void PrefetchBelow(LogicalOperator &op, storage::View evaluated_at, bool keeps_the_value,
+                     TForEachExpression for_each_expression) {
     auto input = op.input();
     if (!input) return;
 
@@ -611,7 +619,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
 
     // Before a slot is taken or the input is walked, because most operators read nothing worth a
     // pass and should pay only for the gathering that says so.
-    auto const passes = rewriter.SymbolsWorthOnePass();
+    auto const passes = rewriter.SymbolsWorthOnePass(keeps_the_value);
     if (passes.empty() && !rewriter.ReadsAFilledSlot()) return;
 
     auto per_record = std::vector<PropertiesOfOneRecord>{};
