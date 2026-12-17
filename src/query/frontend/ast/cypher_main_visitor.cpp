@@ -73,6 +73,18 @@ namespace {
 /// `getText` recurses once per level of the tree, which a client controls, so asking a deeply
 /// nested tree for its text exhausts the stack inside the ANTLR runtime where no check can reach.
 /// This keeps its own stack of what is left to visit, so the depth costs heap rather than frames.
+/// Whether this operator is `=~`.
+///
+/// The token has no name in the grammar, so ANTLR generates no accessor for it and it has to be
+/// recognised by its text. Only the operator's own text is read: asking the operator for its text
+/// renders the operand beside it as well, one frame per level of it, which a client chooses the
+/// depth of.
+bool IsRegexOperator(antlr4::ParserRuleContext *op) {
+  if (op->children.empty()) return false;
+  auto *first = dynamic_cast<antlr4::tree::TerminalNode *>(op->children.front());
+  return first != nullptr && first->getText() == "=~";
+}
+
 std::string TreeText(antlr4::tree::ParseTree *tree) {
   auto text = std::string{};
   auto pending = std::vector<antlr4::tree::ParseTree *>{tree};
@@ -256,7 +268,7 @@ antlrcpp::Any CypherMainVisitor::visitDatabaseInfoQuery(MemgraphCypher::Database
     return info_query;
   }
   // Should never get here
-  throw utils::NotYetImplemented("Database info query: '{}'", ctx->getText());
+  throw utils::NotYetImplemented("Database info query: '{}'", TreeText(ctx));
 }
 
 antlrcpp::Any CypherMainVisitor::visitSystemInfoQuery(MemgraphCypher::SystemInfoQueryContext *ctx) {
@@ -290,7 +302,7 @@ antlrcpp::Any CypherMainVisitor::visitSystemInfoQuery(MemgraphCypher::SystemInfo
     return info_query;
   }
   // Should never get here
-  throw utils::NotYetImplemented("System info query: '{}'", ctx->getText());
+  throw utils::NotYetImplemented("System info query: '{}'", TreeText(ctx));
 }
 
 antlrcpp::Any CypherMainVisitor::visitTenantProfileQuery(MemgraphCypher::TenantProfileQueryContext *ctx) {
@@ -2071,13 +2083,6 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
     throw NestingTooDeepException("Query is nested too deeply to build.");
   }
-  // One clause becomes roughly one operator, and running the plan pulls through those one frame at a
-  // time. That pull is too late to refuse: it happens per row, on a thread whose stack says nothing
-  // about this one. A count of clauses is the measure available here, and a query nests barely at
-  // all however many of them it has, so the stop above never sees this coming.
-  if (ctx->clause().size() > utils::MaxClauseCount()) {
-    throw NestingTooDeepException("Query has too many clauses to execute.");
-  }
   auto *single_query = storage_->Create<SingleQuery>();
   // Parsed as `WITH *`; kept so that refusals name the clause.
   std::vector<Clause const *> order_skip_limit_clauses;
@@ -2280,7 +2285,7 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
     return static_cast<Clause *>(with);
   }
   // TODO: implement other clauses.
-  throw utils::NotYetImplemented("clause '{}'", ctx->getText());
+  throw utils::NotYetImplemented("clause '{}'", TreeText(ctx));
   return 0;
 }
 
@@ -4118,7 +4123,7 @@ antlrcpp::Any CypherMainVisitor::visitExpression7(MemgraphCypher::Expression7Con
     } else if (op->IN()) {
       expression = static_cast<Expression *>(
           storage_->Create<InListOperator>(expression, std::any_cast<Expression *>(op->expression6()->accept(this))));
-    } else if (utils::StartsWith(op->getText(), "=~")) {
+    } else if (IsRegexOperator(op)) {
       auto *regex_match = storage_->Create<RegexMatch>();
       regex_match->string_expr_ = expression;
       regex_match->regex_ = std::any_cast<Expression *>(op->expression6()->accept(this));
@@ -4132,7 +4137,7 @@ antlrcpp::Any CypherMainVisitor::visitExpression7(MemgraphCypher::Expression7Con
       } else if (op->CONTAINS()) {
         function_name = kContains;
       } else {
-        throw utils::NotYetImplemented("function '{}'", op->getText());
+        throw utils::NotYetImplemented("function '{}'", TreeText(op));
       }
       auto *expression2 = std::any_cast<Expression *>(op->expression6()->accept(this));
       std::vector<Expression *> args = {expression, expression2};

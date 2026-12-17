@@ -89,12 +89,42 @@ SHAPES = {
     "set chain": lambda n: "MATCH (a) " + "SET a.x = 1 " * n + "RETURN a",
     "optional match chain": lambda n: "MATCH (a) " + "OPTIONAL MATCH (a)-->(b) " * n + "RETURN a",
     "long pattern": lambda n: "MATCH (a)" + "-->()" * n + " RETURN a",
+    # Large in a way that a count of what the client typed does not see. One
+    # clause can make any number of operators, chains nest and their depths add,
+    # and a deep expression can sit at the bottom of a long plan.
+    "set items in one clause": lambda n: ("MATCH (a) SET " + ", ".join(["a.x = 1"] * n) + " RETURN a"),
+    "creates in one clause": lambda n: "CREATE " + ", ".join(["()"] * n),
+    "sets in a foreach body": lambda n: ("FOREACH (i IN [1] | " + " ".join(["SET i.x = 1"] * n) + ")"),
+    "stacked or chains": lambda n: "RETURN " + _stacked_chains(n) + " AS v",
+    "chain under a long plan": lambda n: (
+        "MATCH (a) SET a.x = true" + " OR true" * (n // 2) + " " + "SET a.x = 1 " * (n // 4) + "RETURN a"
+    ),
+    # The text of an operand is read by the walk that names these operators, and
+    # that walk is not the one the expression check covers.
+    "regex operand": lambda n: "RETURN 'a' =~ " + _nest("(", "'a'", ")", n) + " AS r",
+    "starts with operand": lambda n: "RETURN 'a' STARTS WITH " + _nest("(", "'a'", ")", n) + " AS r",
 }
+
+
+def _stacked_chains(total):
+    """Four chains, each a quarter of the depth, nested one inside the next."""
+    each = max(1, total // 4)
+    expression = "true"
+    for _ in range(4):
+        expression = "(" + expression + " OR true" * each + ")"
+    return expression
+
 
 # Chosen to sit either side of where each family stops. Past the largest of
 # these a query costs more to generate and parse than the coverage is worth, and
 # the shapes are already refused well below it.
-DEPTHS = (1_000, 20_000, 60_000)
+#
+# The rungs are close together because a shape fails in a band rather than above
+# a line: too small and it runs, too large and something refuses it first. Two
+# shapes here were reported as crashes and read as safe on a coarser ladder,
+# because their band fell between 1000 and 20000. A gap between rungs is a shape
+# this cannot see.
+DEPTHS = (1_000, 2_000, 8_000, 20_000, 32_000, 60_000)
 
 # Some shapes are refused quickly and some are planned slowly, and a shape that
 # takes a quarter of an hour at a depth buys nothing over the depth below it.
@@ -180,6 +210,14 @@ def run_one(binary, query, workdir):
         try:
             connection = mgclient.connect(host="127.0.0.1", port=server.port)
             connection.autocommit = True
+            # A cursor that pulls no row recurses no further than its first
+            # pull, so a plan long enough to matter needs something to read.
+            cursor = connection.cursor()
+            cursor.execute("CREATE ()")
+            try:
+                cursor.fetchall()
+            except Exception:
+                pass
             cursor = connection.cursor()
             cursor.execute(query)
             try:

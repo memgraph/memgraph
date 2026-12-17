@@ -144,47 +144,38 @@ inline auto ParsingStackReserve() -> std::size_t {
   return std::max(kRecursionStackReserve, StackSize() / kParsingReserveShare);
 }
 
-/// The share of a thread's stack kept in hand while a plan's cursors are built.
+/// How much of the stack each of the two depths below may claim.
 ///
-/// Building the cursors and pulling through them both descend once per operator, so a chain built to
-/// a depth is a chain that will be pulled to that depth. The pull happens after the building has
-/// returned, which means the reserve has to cover the whole of it rather than one level: it is the
-/// same shape as prediction during a parse, and a constant is too small at some depth for the same
-/// reason.
-constexpr std::size_t kCursorReserveShare = 4;
-
-/// What building a plan's cursors keeps in hand, so that pulling through them afterwards fits.
-inline auto CursorStackReserve() -> std::size_t {
-  return std::max(kRecursionStackReserve, StackSize() / kCursorReserveShare);
-}
+/// A query has two of them, and the stack has to hold both at once: a plan is pulled through to its
+/// full depth, and the expression at the bottom of that pull is then walked to its full depth. If
+/// each were allowed half, a query using both would need all of it and leave nothing for the frames
+/// in between. A quarter each leaves half the stack for everything that is not one of these two.
+constexpr std::size_t kDepthBudgetShare = 4;
 
 /// What one level of a left-associative chain costs the walk that evaluates it. Measured by finding
 /// the length at which evaluation runs out, and rounded up.
 constexpr std::size_t kBytesPerChainLevel = 256;
 
-/// The longest chain of left-associative operators this thread can walk.
+/// How deep an expression tree this thread can walk.
 ///
 /// `a OR b OR c` is a tree as deep as the chain is long, and it is built by a loop rather than by
 /// recursing, so no check on the way in sees any depth at all. What bounds it is the walks that come
-/// afterwards, and the hungriest of those evaluates it once per row. A length is the only measure
-/// available at the point the chain is built, since the stack spent there says nothing about the
-/// stack the walk will have.
-///
-/// The factor of two is margin for a walk costlier than evaluation, and for a build whose frames are
-/// larger than the one this was measured on.
-inline auto MaxOperatorChainLength() -> std::size_t { return StackSize() / (kBytesPerChainLevel * 2); }
+/// afterwards, and the hungriest of those evaluates it once per row. A depth is the only measure
+/// available where the chain is built, since the stack spent there says nothing about the stack the
+/// walk will have.
+inline auto MaxExpressionDepth() -> std::size_t { return StackSize() / (kBytesPerChainLevel * kDepthBudgetShare); }
 
 /// What one operator costs the pull that runs it. Larger than a chain level, because a cursor that
 /// writes builds an evaluator in its own frame. Measured by finding the length at which a chain of
 /// SET runs out, and rounded up.
 constexpr std::size_t kBytesPerOperatorFrame = 512;
 
-/// The most clauses a query may have, which is how long its plan may be.
+/// The longest chain of cursors a plan may have.
 ///
-/// Running a plan pulls through it one frame per operator, and that pull happens long after the
-/// clauses were counted, on a thread whose stack says nothing about the one that parsed them. The
-/// count is the only measure available early enough to refuse cheaply, and a clause is what a client
-/// writes to add an operator.
-inline auto MaxClauseCount() -> std::size_t { return StackSize() / (kBytesPerOperatorFrame * 2); }
+/// Running a plan pulls through it one frame per operator, and that pull happens per row, long after
+/// the plan was built. Counting what the client wrote does not reach it: one clause becomes as many
+/// operators as it likes, so a count of clauses reads twenty thousand writes as one. This counts the
+/// cursors as they are built, which is the same chain the pull descends.
+inline auto MaxCursorChainDepth() -> std::size_t { return StackSize() / (kBytesPerOperatorFrame * kDepthBudgetShare); }
 
 }  // namespace memgraph::utils
