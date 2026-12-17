@@ -3394,7 +3394,7 @@ TEST_F(QueryPlan, ScanAllByLabel) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label);
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
@@ -3470,7 +3470,7 @@ TEST_F(QueryPlan, EqualityAgainstAListHoldingNullKeepsNoRowWithOrWithoutAnIndex)
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -3518,7 +3518,7 @@ TEST_F(QueryPlan, ScanAllByLabelProperties) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3624,7 +3624,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyEqualityNoError) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3666,7 +3666,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyValueOverASoughtValueThatIsNotAPropertyV
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3702,7 +3702,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyRangeOverABoundThatIsNotAPropertyValue) 
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3762,7 +3762,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyEqualNull) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3798,7 +3798,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyRangeNull) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3835,7 +3835,7 @@ TEST_F(QueryPlan, ScanAllByLabelPropertyNoValueInIndexContinuation) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -3879,7 +3879,7 @@ TEST_F(QueryPlan, ScanAllEqualsScanAllByLabelProperty) {
   {
     auto unique_acc = db->UniqueAccess();
     [[maybe_unused]] auto _ = unique_acc->CreateIndex(label, {prop});
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   // Make sure there are `vertex_count` vertices

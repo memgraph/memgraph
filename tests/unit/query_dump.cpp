@@ -465,7 +465,7 @@ TEST_F(DumpTest, SingleVertex) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -489,7 +489,7 @@ TEST_F(DumpTest, VertexWithSingleLabel) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {"Label1"}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -513,7 +513,7 @@ TEST_F(DumpTest, VertexWithMultipleLabels) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -538,7 +538,7 @@ TEST_F(DumpTest, VertexWithSingleProperty) {
     auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     CreateVertex(dba.get(), {}, {{prop_id, memgraph::storage::PropertyValue(42)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -564,7 +564,7 @@ TEST_F(DumpTest, MultipleVertices) {
     CreateVertex(dba.get(), {}, {}, false);
     CreateVertex(dba.get(), {}, {}, false);
     CreateVertex(dba.get(), {}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -615,7 +615,7 @@ void test_PropertyValue(auto *test) {
     auto prop1_id = dba->NameToProperty("p1");
     auto prop2_id = dba->NameToProperty("p2");
     CreateVertex(dba.get(), {}, {{prop1_id, list_value}, {prop2_id, str_value}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -659,7 +659,7 @@ TEST_F(DumpTest, SingleEdge) {
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -691,7 +691,7 @@ TEST_F(DumpTest, MultipleEdges) {
     CreateEdge(dba.get(), &u, &v, "EdgeType", {}, false);
     CreateEdge(dba.get(), &v, &u, "EdgeType 2", {}, false);
     CreateEdge(dba.get(), &v, &w, "EdgeType `!\"", {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -726,7 +726,7 @@ TEST_F(DumpTest, EdgeWithProperties) {
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {{prop_id, memgraph::storage::PropertyValue(13)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -754,21 +754,21 @@ TEST_F(DumpTest, IndicesKeys) {
     auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_FALSE(!index_acc->CreateIndex(db->storage()->NameToLabel("Label1"), {db->storage()->NameToProperty("prop")})
                       .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_FALSE(
         !index_acc->CreateIndex(db->storage()->NameToLabel("Label 2"), {db->storage()->NameToProperty("prop `")})
              .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -794,7 +794,7 @@ TEST_F(DumpTest, CompositeIndicesKeys) {
     auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -805,7 +805,7 @@ TEST_F(DumpTest, CompositeIndicesKeys) {
                                    db->storage()->NameToProperty("prop_b"),
                                    db->storage()->NameToProperty("prop_c")})
                     .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -830,7 +830,7 @@ TEST_F(DumpTest, CompositeNestedIndicesKeys) {
     auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -842,7 +842,7 @@ TEST_F(DumpTest, CompositeNestedIndicesKeys) {
                 {ms::PropertyPath{db->storage()->NameToProperty("prop_a"), db->storage()->NameToProperty("prop_b")},
                  ms::PropertyPath{db->storage()->NameToProperty("prop_a"), db->storage()->NameToProperty("prop_c")}})
             .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -869,13 +869,13 @@ TEST_F(DumpTest, EdgeIndicesKeys) {
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateIndex(db->storage()->NameToEdgeType("EdgeType")).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -883,13 +883,13 @@ TEST_F(DumpTest, EdgeIndicesKeys) {
     ASSERT_FALSE(
         !index_acc->CreateIndex(db->storage()->NameToEdgeType("EdgeType"), db->storage()->NameToProperty("prop"))
              .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateGlobalEdgeIndex(db->storage()->NameToProperty("prop")).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -921,13 +921,13 @@ TEST_F(DumpTest, VertexPropertyIndex) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {{prop_id, memgraph::storage::PropertyValue(42)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateGlobalVertexIndex(prop_id).has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
 
   {
@@ -953,7 +953,7 @@ TEST_F(DumpTest, PointIndices) {
     auto prop_id = dba->NameToProperty("p");
     auto point = memgraph::storage::Point2d{memgraph::storage::CoordinateReferenceSystem::Cartesian_2d, 1., 1.};
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(point)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -961,14 +961,14 @@ TEST_F(DumpTest, PointIndices) {
     ASSERT_FALSE(
         !unique_acc->CreatePointIndex(db->storage()->NameToLabel("Label1"), db->storage()->NameToProperty("prop"))
              .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(
         unique_acc->CreatePointIndex(db->storage()->NameToLabel("Label 2"), db->storage()->NameToProperty("prop `"))
             .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -1002,7 +1002,7 @@ TEST_F(DumpTest, VectorIndices) {
     memgraph::storage::PropertyValue property_value(std::vector<memgraph::storage::PropertyValue>{
         memgraph::storage::PropertyValue(1.0), memgraph::storage::PropertyValue(1.0)});
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{vector_property_id, property_value}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   const auto property = db->storage()->NameToProperty("vector_property");
@@ -1055,7 +1055,7 @@ TEST_F(DumpTest, VectorIndices) {
   for (const auto &spec : specs) {
     auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -1095,7 +1095,7 @@ TEST_F(DumpTest, VectorEdgeIndices) {
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {{vector_property_id, property_value}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   const auto property = db->storage()->NameToProperty("vector_property");
@@ -1131,7 +1131,7 @@ TEST_F(DumpTest, VectorEdgeIndices) {
   for (const auto &spec : specs) {
     auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorEdgeIndex(spec).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -1227,7 +1227,7 @@ TEST_F(DumpTest, FloatSpelling) {
                                                            memgraph::storage::PropertyValue(not_a_number)})},
     };
     CreateVertex(dba.get(), {"NonFinite"}, non_finite, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -1280,7 +1280,7 @@ TEST_F(DumpTest, VectorIndexFloatSpelling) {
   for (const auto &spec : specs) {
     auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -1313,7 +1313,7 @@ TEST_F(DumpTest, VectorIndexFloatSpelling) {
          {negative_id, memgraph::storage::PropertyValue(memgraph::storage::Point2d(cartesian, -infinity, 2))},
          {not_a_number_id, memgraph::storage::PropertyValue(memgraph::storage::Point2d(cartesian, not_a_number, 2))}},
         false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -1347,14 +1347,14 @@ TEST_F(DumpTest, ExistenceConstraints) {
     auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     CreateVertex(dba.get(), {"L`abel 1"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("L`abel 1"),
                                                          db->storage()->NameToProperty("prop"));
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1387,7 +1387,7 @@ TEST_F(DumpTest, UniqueConstraints) {
                  {"Label"},
                  {{prop_id, memgraph::storage::PropertyValue(2)}, {prop2_id, memgraph::storage::PropertyValue(2)}},
                  false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -1396,7 +1396,7 @@ TEST_F(DumpTest, UniqueConstraints) {
         {db->storage()->NameToProperty("prop"), db->storage()->NameToProperty("prop2")});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
@@ -1436,7 +1436,7 @@ TEST_F(DumpTest, CheckStateVertexWithMultipleProperties) {
         {"Label1", "Label2"},
         {{prop1_id, memgraph::storage::PropertyValue(prop1)}, {prop2_id, memgraph::storage::PropertyValue("$'\t'")}});
 
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   memgraph::storage::Config config{};
@@ -1564,14 +1564,14 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                      memgraph::storage::TemporalType::Duration,
                      memgraph::utils::Duration({-3, -4, -5, -6, -10, -11}).microseconds))}});
     CreateEdge(dba.get(), &w, &z, "ZonedDateTime", {{time_id, memgraph::storage::PropertyValue(zdt)}});
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
     auto ret = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("Person"),
                                                          db->storage()->NameToProperty("name"));
     ASSERT_TRUE(ret.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -1579,14 +1579,14 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                                                       {db->storage()->NameToProperty("name")});
     ASSERT_TRUE(ret.has_value());
     ASSERT_EQ(ret.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
 
   {
     auto index_acc = CreateIndexAccessor();
     ASSERT_FALSE(!index_acc->CreateIndex(db->storage()->NameToLabel("Person"), {db->storage()->NameToProperty("id")})
                       .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto index_acc = CreateIndexAccessor();
@@ -1594,7 +1594,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
         index_acc
             ->CreateIndex(db->storage()->NameToLabel("Person"), {db->storage()->NameToProperty("unexisting_property")})
             .has_value());
-    ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(index_acc);
   }
   {
     auto unique_acc = db->UniqueAccess();
@@ -1602,7 +1602,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                     ->CreateTextIndex(memgraph::storage::TextIndexSpec{
                         "text_index_without_properties", db->storage()->NameToLabel("Person"), {}})
                     .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto unique_acc = db->UniqueAccess();
@@ -1611,7 +1611,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                                                                        db->storage()->NameToLabel("Person"),
                                                                        {db->storage()->NameToProperty("name")}})
                     .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto unique_acc = db->UniqueAccess();
@@ -1619,7 +1619,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                       ->CreateTextEdgeIndex(memgraph::storage::TextEdgeIndexSpec{
                           "text_edge_index_without_properties", db->storage()->NameToEdgeType("RELATES_TO"), {}})
                       .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto unique_acc = db->UniqueAccess();
@@ -1629,7 +1629,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
                           db->storage()->NameToEdgeType("RELATES_TO"),
                           {db->storage()->NameToProperty("title"), db->storage()->NameToProperty("content")}})
                       .has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   const auto &db_initial_state = GetState(db->storage());
@@ -1689,7 +1689,7 @@ TEST_F(DumpTest, ExecuteDumpDatabase) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -1755,7 +1755,7 @@ TEST_F(DumpTest, ExecuteDumpDatabaseInMulticommandTransaction) {
   {
     auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   // Verify that nothing is dumped.
@@ -1805,14 +1805,14 @@ TEST_F(DumpTest, MultiplePartialPulls) {
       ASSERT_FALSE(
           !index_acc->CreateIndex(db->storage()->NameToLabel("PERSON"), {db->storage()->NameToProperty("name")})
                .has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(index_acc);
     }
     {
       auto index_acc = CreateIndexAccessor();
       ASSERT_TRUE(
           index_acc->CreateIndex(db->storage()->NameToLabel("PERSON"), {db->storage()->NameToProperty("surname")})
               .has_value());
-      ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(index_acc);
     }
 
     // Create existence constraints
@@ -1821,14 +1821,14 @@ TEST_F(DumpTest, MultiplePartialPulls) {
       auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
                                                            db->storage()->NameToProperty("name"));
       ASSERT_TRUE(res.has_value());
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
     {
       auto constraint_acc = CreateConstraintAccessor();
       auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
                                                            db->storage()->NameToProperty("surname"));
       ASSERT_TRUE(res.has_value());
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
 
     // Create unique constraints
@@ -1838,7 +1838,7 @@ TEST_F(DumpTest, MultiplePartialPulls) {
                                                         {db->storage()->NameToProperty("name")});
       ASSERT_TRUE(res.has_value());
       ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
     {
       auto constraint_acc = CreateConstraintAccessor();
@@ -1846,7 +1846,7 @@ TEST_F(DumpTest, MultiplePartialPulls) {
                                                         {db->storage()->NameToProperty("surname")});
       ASSERT_TRUE(res.has_value());
       ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-      ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(constraint_acc);
     }
 
     auto dba = db->Access(memgraph::storage::WRITE);
@@ -1881,7 +1881,7 @@ TEST_F(DumpTest, MultiplePartialPulls) {
     CreateEdge(dba.get(), &p1, &p3, "REL", {}, false);
     CreateEdge(dba.get(), &p4, &p5, "REL", {}, false);
     CreateEdge(dba.get(), &p2, &p5, "REL", {}, false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   ResultStreamFaker stream(db->storage());
@@ -2188,7 +2188,7 @@ TEST_F(DumpTest, DumpDescriptions) {
     acc->SetLabelPropertyDescription(label_names, "age", "Age of the person");
     acc->SetEdgeTypePropertyDescription("KNOWS", "since", "Year the relationship started");
     acc->SetPropertyDescription("name", "A name property");
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -2214,7 +2214,7 @@ TEST_F(DumpTest, DumpTypeConstraints) {
     auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
                                                          db->storage()->NameToProperty("name"));
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -2222,7 +2222,7 @@ TEST_F(DumpTest, DumpTypeConstraints) {
                                                       {db->storage()->NameToProperty("name")});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -2230,7 +2230,7 @@ TEST_F(DumpTest, DumpTypeConstraints) {
                                                     db->storage()->NameToProperty("name"),
                                                     memgraph::storage::TypeConstraintKind::INTEGER);
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
   {
     auto constraint_acc = CreateConstraintAccessor();
@@ -2238,7 +2238,7 @@ TEST_F(DumpTest, DumpTypeConstraints) {
                                                     db->storage()->NameToProperty("surname"),
                                                     memgraph::storage::TypeConstraintKind::STRING);
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(constraint_acc);
   }
 
   ResultStreamFaker stream(db->storage());
@@ -2274,7 +2274,7 @@ TEST_F(DumpTest, PropertyFGAEdgeDeniedPropertyOmitted) {
                {{amount_prop, memgraph::storage::PropertyValue(100)},
                 {secret_prop, memgraph::storage::PropertyValue("hidden")}},
                false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {
@@ -2308,7 +2308,7 @@ TEST_F(DumpTest, PropertyFGAMultiLabelDenyOnAnyLabelDenies) {
         {"Person", "Employee"},
         {{name_prop, memgraph::storage::PropertyValue("Bob")}, {ssn_prop, memgraph::storage::PropertyValue("999")}},
         false);
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
 
   {

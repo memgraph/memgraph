@@ -70,7 +70,7 @@ Gid CreateVertexWithProp(InMemoryStorage &store, int value) {
   const auto gid = vertex.Gid();
   auto set = vertex.SetProperty(store.NameToProperty("p"), PropertyValue(value));
   EXPECT_TRUE(set.has_value());
-  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_COMMIT(acc);
   return gid;
 }
 
@@ -102,7 +102,7 @@ void CommitProp(InMemoryStorage &store, Gid gid, int value) {
   auto vertex = acc->FindVertex(gid, View::OLD);
   ASSERT_TRUE(vertex.has_value());
   ASSERT_TRUE(vertex->SetProperty(store.NameToProperty("p"), PropertyValue(value)).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 // Installs UNIQUE(label, "p") so a later duplicate commit aborts after minting its timestamp.
@@ -111,7 +111,7 @@ void CreateUniquePConstraint(InMemoryStorage &store, LabelId label) {
   auto res = acc->CreateUniqueConstraint(label, {store.NameToProperty("p")});
   EXPECT_TRUE(res.has_value());
   EXPECT_EQ(res.value(), UniqueConstraints::CreationStatus::SUCCESS);
-  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_COMMIT(acc);
 }
 
 Gid CommitLabeledVertex(InMemoryStorage &store, LabelId label, int value) {
@@ -120,7 +120,7 @@ Gid CommitLabeledVertex(InMemoryStorage &store, LabelId label, int value) {
   const auto gid = vertex.Gid();
   EXPECT_TRUE(vertex.AddLabel(label).has_value());
   EXPECT_TRUE(vertex.SetProperty(store.NameToProperty("p"), PropertyValue(value)).has_value());
-  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_COMMIT(acc);
   return gid;
 }
 
@@ -163,7 +163,7 @@ TEST(LockFreeReadSnapshot, OffPath_SameVisibility_AB) {
       auto vertex = acc->FindVertex(gid, View::OLD);
       ASSERT_TRUE(vertex.has_value());
       ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     EXPECT_EQ(ReadProp(*long_reader, gid), 1) << "flag_on=" << flag_on;
@@ -182,7 +182,7 @@ TEST(LockFreeReadSnapshot, WriterHappyPath_HeadBelowSnapshot_NoFalseAbort) {
   auto vertex = w->FindVertex(gid, View::OLD);
   ASSERT_TRUE(vertex.has_value());
   ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
-  ASSERT_TRUE(w->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(w);
 
   auto reader = store->Access(memgraph::storage::READ);
   EXPECT_EQ(ReadProp(*reader, gid), 2);
@@ -197,7 +197,7 @@ TEST(LockFreeReadSnapshot, WriterRewritesOwnUncommittedDelta_Succeeds) {
   const auto gid = vertex.Gid();
   ASSERT_TRUE(vertex.SetProperty(store->NameToProperty("p"), PropertyValue(1)).has_value());
   ASSERT_TRUE(vertex.SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
-  ASSERT_TRUE(w->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(w);
 
   auto reader = store->Access(memgraph::storage::READ);
   EXPECT_EQ(ReadProp(*reader, gid), 2);
@@ -213,7 +213,7 @@ TEST(LockFreeReadSnapshot, SameGapScenario_OFF_WriteSucceeds_AB) {
     auto vertex = c->FindVertex(gid, View::OLD);
     ASSERT_TRUE(vertex.has_value());
     ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
-    ASSERT_TRUE(c->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(c);
   }
 
   auto w = store->Access(memgraph::storage::WRITE);
@@ -221,7 +221,7 @@ TEST(LockFreeReadSnapshot, SameGapScenario_OFF_WriteSucceeds_AB) {
   auto w_vertex = w->FindVertex(gid, View::OLD);
   ASSERT_TRUE(w_vertex.has_value());
   ASSERT_TRUE(w_vertex->SetProperty(store->NameToProperty("p"), PropertyValue(3)).has_value());
-  ASSERT_TRUE(w->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(w);
 
   auto reader = store->Access(memgraph::storage::READ);
   EXPECT_EQ(ReadProp(*reader, gid), 3);
@@ -424,7 +424,7 @@ void WriteDurable(const std::filesystem::path &dir, bool flag_on) {
       auto vertex = acc->CreateVertex();
       ASSERT_TRUE(vertex.SetProperty(store->NameToProperty("p"), PropertyValue(i)).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   ASSERT_TRUE(store->CreateSnapshot(/*force=*/true).has_value());
   store.reset();
@@ -532,7 +532,7 @@ TEST(LockFreeReadSnapshot, IndexCreate_CompleteUnderConcurrentWrites_AB) {
         auto v = acc->CreateVertex();
         ASSERT_TRUE(v.AddLabel(label).has_value());
         ASSERT_TRUE(v.SetProperty(prop, PropertyValue(writer_id * kWritesPerWriter + i)).has_value());
-        ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(acc);
         committed.fetch_add(1, std::memory_order_relaxed);
       }
     };
@@ -545,7 +545,7 @@ TEST(LockFreeReadSnapshot, IndexCreate_CompleteUnderConcurrentWrites_AB) {
       auto idx_acc = store->ReadOnlyAccess();
       auto res = idx_acc->CreateIndex(label, {prop});
       ASSERT_TRUE(res.has_value()) << "CreateIndex failed unexpectedly (flag_on=" << flag_on << ").";
-      ASSERT_TRUE(idx_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(idx_acc);
     }
 
     for (auto &w : writers) w.join();
@@ -612,7 +612,7 @@ void CommitDelete(InMemoryStorage &store, Gid gid) {
   auto victim = acc->FindVertex(gid, View::OLD);
   ASSERT_TRUE(victim.has_value());
   ASSERT_TRUE(acc->DeleteVertex(&*victim).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 // Creates edge E from `from` to `to` through a STRICT_SYNC replica prepare: minted, not published.
@@ -712,8 +712,8 @@ TEST_F(LockFreeReadSnapshotRecovery, ConcurrentReadersWritersGc_NoCrash_Snapshot
       auto vertex = acc->FindVertex(gids[writer_id], View::OLD);
       ASSERT_TRUE(vertex.has_value());
       ASSERT_TRUE(vertex->SetProperty(p, PropertyValue(i)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value())
-          << "update of a writer-private vertex failed unexpectedly (writer " << writer_id << ", iter " << i << ")";
+      ASSERT_COMMIT(acc) << "update of a writer-private vertex failed unexpectedly (writer " << writer_id << ", iter "
+                         << i << ")";
       acc.reset();
       committed_upto[writer_id].store(i, std::memory_order_release);
     }
@@ -849,7 +849,7 @@ TEST(LockFreeReadSnapshot, NonSiReaderDoesNotPinGcFloorLow_ON) {
     auto victim = acc->FindVertex(victim_gid, View::OLD);
     ASSERT_TRUE(victim.has_value());
     ASSERT_TRUE(acc->DeleteVertex(&*victim).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   CommitProp(*store, gid, 2);
   CommitProp(*store, gid, 3);
@@ -945,7 +945,7 @@ TEST_F(LockFreeReadSnapshotRecovery, RecoveredUpdateChain_ReadsLatestUnderFlagOn
       auto vertex = acc->CreateVertex();
       gid = vertex.Gid();
       ASSERT_TRUE(vertex.SetProperty(p, PropertyValue(1)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     // Snapshot p=1 so the later updates persist as WAL deltas.
     ASSERT_TRUE(store->CreateSnapshot(/*force=*/true).has_value());
@@ -955,7 +955,7 @@ TEST_F(LockFreeReadSnapshotRecovery, RecoveredUpdateChain_ReadsLatestUnderFlagOn
       auto vertex = acc->FindVertex(gid, View::OLD);
       ASSERT_TRUE(vertex.has_value());
       ASSERT_TRUE(vertex->SetProperty(p, PropertyValue(value)).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     store.reset();
   }
@@ -1015,7 +1015,7 @@ TEST_F(LockFreeReadSnapshotRecovery, DestroyedPreparedReplicaAccessorReleasesCom
       auto victim = acc->FindVertex(victim_gid, View::OLD);
       ASSERT_TRUE(victim.has_value());
       ASSERT_TRUE(acc->DeleteVertex(&*victim).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     RunGc(*store);

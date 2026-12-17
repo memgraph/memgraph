@@ -96,7 +96,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotCreatesOldDirectory) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Create a snapshot
@@ -108,7 +108,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotCreatesOldDirectory) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Create another snapshot to have multiple snapshots
@@ -231,7 +231,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotFromLocalStorage) {
     {
       auto acc = storage->Access(memgraph::storage::WRITE);
       acc->CreateVertex();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Create a snapshot
@@ -331,7 +331,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotWithWALs) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Create a snapshot
@@ -343,7 +343,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotWithWALs) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Recover from the snapshot
@@ -419,7 +419,7 @@ TEST_F(RecoverSnapshotTest, RecoverSnapshotWithWALs) {
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify WAL was created

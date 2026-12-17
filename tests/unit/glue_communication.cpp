@@ -49,7 +49,7 @@ TEST_F(ToBoltTest, PropertyFGAVertexDeniedPropertyOmitted) {
   ASSERT_TRUE(vertex.SetProperty(acc->NameToProperty("name"), memgraph::storage::PropertyValue("Alice")).has_value());
   ASSERT_TRUE(
       vertex.SetProperty(acc->NameToProperty("ssn"), memgraph::storage::PropertyValue("123-45-6789")).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   StubPropertyFGAChecker checker(storage.get(), {{"Employee", "ssn"}});
   auto result = memgraph::glue::ToBoltVertex(vertex, *storage, memgraph::storage::View::NEW, &checker);
@@ -68,7 +68,7 @@ TEST_F(ToBoltTest, PropertyFGAVertexGrantedPropertyPresent) {
   ASSERT_TRUE(vertex.SetProperty(acc->NameToProperty("name"), memgraph::storage::PropertyValue("Alice")).has_value());
   ASSERT_TRUE(
       vertex.SetProperty(acc->NameToProperty("ssn"), memgraph::storage::PropertyValue("123-45-6789")).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   StubPropertyFGAChecker checker(storage.get(), {});
   auto result = memgraph::glue::ToBoltVertex(vertex, *storage, memgraph::storage::View::NEW, &checker);
@@ -87,7 +87,7 @@ TEST_F(ToBoltTest, PropertyFGANullCheckerMeansNoFiltering) {
   ASSERT_TRUE(vertex.SetProperty(acc->NameToProperty("name"), memgraph::storage::PropertyValue("Alice")).has_value());
   ASSERT_TRUE(
       vertex.SetProperty(acc->NameToProperty("ssn"), memgraph::storage::PropertyValue("123-45-6789")).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   auto result = memgraph::glue::ToBoltVertex(vertex, *storage, memgraph::storage::View::NEW, nullptr);
   ASSERT_TRUE(result.has_value());
@@ -106,7 +106,7 @@ TEST_F(ToBoltTest, PropertyFGAEdgeDeniedPropertyOmitted) {
   ASSERT_TRUE(edge.has_value());
   ASSERT_TRUE(edge->SetProperty(acc->NameToProperty("amount"), memgraph::storage::PropertyValue(100)).has_value());
   ASSERT_TRUE(edge->SetProperty(acc->NameToProperty("secret"), memgraph::storage::PropertyValue("hidden")).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   StubPropertyFGAChecker checker(storage.get(), {{"PAID", "secret"}});
   auto result = memgraph::glue::ToBoltEdge(*edge, *storage, memgraph::storage::View::NEW, &checker);
@@ -125,7 +125,7 @@ TEST_F(ToBoltTest, PropertyFGAMultiLabelDenyOnAnyLabelDenies) {
   ASSERT_TRUE(vertex.AddLabel(acc->NameToLabel("Employee")).has_value());
   ASSERT_TRUE(vertex.SetProperty(acc->NameToProperty("name"), memgraph::storage::PropertyValue("Bob")).has_value());
   ASSERT_TRUE(vertex.SetProperty(acc->NameToProperty("ssn"), memgraph::storage::PropertyValue("999")).has_value());
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 
   StubPropertyFGAChecker checker(storage.get(), {{"Employee", "ssn"}});
   auto result = memgraph::glue::ToBoltVertex(vertex, *storage, memgraph::storage::View::NEW, &checker);

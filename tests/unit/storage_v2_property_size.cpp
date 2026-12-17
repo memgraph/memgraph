@@ -47,7 +47,7 @@ auto CreateEdgeWithProperty(Storage &store, PropertyValue value) -> OneEdge {
   EXPECT_TRUE(edge.has_value());
   EXPECT_TRUE(edge->SetProperty(acc->NameToProperty("size_me"), std::move(value)).has_value());
   auto const result = OneEdge{.from = from.Gid(), .to = to.Gid()};
-  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_COMMIT(acc);
   return result;
 }
 
@@ -78,7 +78,7 @@ TEST(EdgePropertySize, AgreesWhetherOrNotTheEdgeCarriesADelta) {
     auto const size = edge.GetPropertySize(property, View::NEW);
     ASSERT_TRUE(size.has_value());
     size_with_a_delta = *size;
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = store->Access(memgraph::storage::READ);
@@ -101,7 +101,7 @@ TEST(EdgePropertySize, AnswersWhileTheEdgeIsBeingWritten) {
     auto acc = store->Access(memgraph::storage::WRITE);
     auto edge = FindEdge(*acc, ids);
     ASSERT_TRUE(edge.SetProperty(acc->NameToProperty("size_me"), PropertyValue{"measured once"}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   constexpr auto kReaders = 4;

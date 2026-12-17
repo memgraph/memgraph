@@ -207,7 +207,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].push_back({{"count", 1}, {"labels", jarray({})}, {"properties", jarray({})}});
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_TRUE(ConfrontJSON(json, expected_result));
@@ -219,7 +219,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -231,7 +231,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].push_back({{"count", 1}, {"labels", jarray({"L1"})}, {"properties", jarray({})}});
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_TRUE(ConfrontJSON(json, expected_result));
@@ -243,7 +243,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -258,7 +258,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{"12"}).has_value());
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{false}).has_value());
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].push_back({{"count", 1},
                                         {"labels", jarray({"L2"})},
                                         {"properties",
@@ -276,7 +276,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -296,7 +296,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     ASSERT_TRUE(v.RemoveLabel(l).has_value());
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
     ASSERT_TRUE(v.ClearProperties().has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].push_back({{"count", 1}, {"labels", jarray({"L2", "L3"})}, {"properties", jarray({})}});
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_TRUE(ConfrontJSON(json, expected_result));
@@ -308,7 +308,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -330,7 +330,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     ASSERT_FALSE(
         !v.SetProperty(p3, memgraph::storage::PropertyValue{memgraph::storage::PropertyValue::list_t{}}).has_value());
     ASSERT_TRUE(v.SetProperty(p2, memgraph::storage::PropertyValue{"abc"}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].push_back({{"count", 1},
                                         {"labels", jarray({})},
                                         {"properties",
@@ -348,7 +348,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     ASSERT_TRUE(acc->FindVertex(gid, memgraph::storage::View::OLD)
                     ->SetProperty(p2, memgraph::storage::PropertyValue{false})
                     .has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     auto &prop = FindProp(expected_result["nodes"][0], "p2");
     prop["types"][0]["type"] = "Boolean";
     const auto json2 = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -361,7 +361,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -376,7 +376,7 @@ TYPED_TEST(SchemaInfoTest, SingleVertex) {
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
     ASSERT_TRUE(v.SetProperty(p2, memgraph::storage::PropertyValue{"abc"}).has_value());
     ASSERT_TRUE(acc->DeleteVertex(&v).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     expected_result["nodes"].clear();
     expected_result["edges"].clear();
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -436,7 +436,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -450,7 +450,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -477,7 +477,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.AddLabel(l2).has_value());
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 3);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -519,7 +519,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     ASSERT_TRUE(v.RemoveLabel(l).has_value());
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
     ASSERT_TRUE(v.ClearProperties().has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -567,12 +567,12 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     ASSERT_FALSE(
         !v.SetProperty(p3, memgraph::storage::PropertyValue{memgraph::storage::PropertyValue::list_t{}}).has_value());
     ASSERT_TRUE(v.SetProperty(p2, memgraph::storage::PropertyValue{"abc"}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     acc = in_memory->Access(memgraph::storage::WRITE);
     ASSERT_TRUE(acc->FindVertex(tmp_gid, memgraph::storage::View::OLD)
                     ->SetProperty(p2, memgraph::storage::PropertyValue{false})
                     .has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -629,7 +629,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     ASSERT_TRUE(v.SetProperty(p, memgraph::storage::PropertyValue{12}).has_value());
     ASSERT_TRUE(v.SetProperty(p2, memgraph::storage::PropertyValue{"abc"}).has_value());
     ASSERT_TRUE(acc->DeleteVertex(&v).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -740,7 +740,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v);
     ASSERT_TRUE(v->SetProperty(p2, memgraph::storage::PropertyValue{"String"}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -799,7 +799,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     ASSERT_TRUE(v1.SetProperty(p2, memgraph::storage::PropertyValue{"String"}).has_value());
     ASSERT_TRUE(v3.SetProperty(p2, memgraph::storage::PropertyValue{123}).has_value());
     ASSERT_TRUE(v4.SetProperty(p2, memgraph::storage::PropertyValue{true}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -862,7 +862,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v);
     ASSERT_TRUE(v->AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -929,7 +929,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
     auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v);
     ASSERT_TRUE(acc->DeleteVertex(&*v).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1006,7 +1006,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     auto edge = acc->CreateEdge(&v1, &v2, e);
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 2);
@@ -1028,7 +1028,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 2);
@@ -1045,12 +1045,12 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     auto edge = acc->CreateEdge(&*v1, &*v2, e2);
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     acc = in_memory->Access(memgraph::storage::WRITE);
     v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1088,7 +1088,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v2);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1108,7 +1108,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
     ASSERT_TRUE(v2);
     ASSERT_TRUE(v2->AddLabel(l3).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1129,7 +1129,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     auto edge = acc->CreateEdge(&*v1, &*v2, e3);
     ASSERT_TRUE(edge.has_value());
     ASSERT_TRUE(acc->DeleteEdge(&edge.value()).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1154,7 +1154,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     ASSERT_TRUE(v1->RemoveLabel(l3).has_value());
     ASSERT_TRUE(v2);
     ASSERT_TRUE(v2->RemoveLabel(l3).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1166,7 +1166,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 0);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1181,7 +1181,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, e).has_value());
     ASSERT_TRUE(v2.AddLabel(l3).has_value());
     ASSERT_TRUE(v1.AddLabel(l2).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1228,7 +1228,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
     ASSERT_TRUE(edge2.has_value());
     e2_gid = edge2->Gid();
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, e3).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 3);
@@ -1266,7 +1266,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
     auto edge_acc = acc->FindEdge(e1_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 3);
@@ -1294,7 +1294,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
     auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["nodes"][0]["count"], 1);
@@ -1363,7 +1363,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
     ASSERT_TRUE(acc->CreateEdge(&v2, &v1, e2).has_value());
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, e3).has_value());
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, e).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 4);
     const auto &json_edges = json["edges"];
@@ -1408,7 +1408,7 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 0);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1445,7 +1445,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     auto edge = acc->CreateEdge(&v1, &v2, e);
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 2);
@@ -1469,7 +1469,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_TRUE(edge_acc->SetProperty(p2, PropertyValue{"a"}).has_value());
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{true}).has_value());
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{12}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 1);
     ASSERT_EQ(json["nodes"][0]["count"], 2);
@@ -1502,7 +1502,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1572,7 +1572,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v2);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1608,7 +1608,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
     ASSERT_TRUE(v2);
     ASSERT_TRUE(v2->AddLabel(l3).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1643,7 +1643,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     auto edges = v1->OutEdges(memgraph::storage::View::NEW);
     ASSERT_EQ(edges->edges.size(), 1);
     ASSERT_TRUE(edges->edges[0].SetProperty(p2, PropertyValue{}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 2);
     ASSERT_EQ(json["edges"].size(), 1);
@@ -1678,7 +1678,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
       ASSERT_TRUE(edge->SetProperty(p2, PropertyValue{"a"}).has_value());
       ASSERT_TRUE(edge->SetProperty(p, PropertyValue{true}).has_value());
       ASSERT_TRUE(edge->SetProperty(p, PropertyValue{12}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
 
       const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
       ASSERT_EQ(json["nodes"].size(), 3);
@@ -1693,7 +1693,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
 
     ASSERT_EQ(json["nodes"].size(), 3);
@@ -1730,7 +1730,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
       ASSERT_TRUE(edge->SetProperty(p, PropertyValue{true}).has_value());
       ASSERT_TRUE(edge2->SetProperty(p2, PropertyValue{"a"}).has_value());
       ASSERT_TRUE(edge2->SetProperty(p, PropertyValue{true}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
 
       const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
       ASSERT_EQ(json["nodes"].size(), 3);
@@ -1746,7 +1746,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{123}).has_value());
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
 
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 3);
@@ -1794,7 +1794,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 0);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1836,7 +1836,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
       ASSERT_TRUE(edge.has_value());
       ASSERT_TRUE(edge->SetProperty(p, PropertyValue{1}).has_value());
       e_gid = edge->Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Data manipulations
@@ -1855,7 +1855,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     ASSERT_TRUE(v2->AddLabel(l3).has_value());
     auto v1 = tx1->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
 
     // Check
     const auto json_mid = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1910,7 +1910,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     }
 
     // Commit tx2
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
 
     // Check
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1944,7 +1944,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 0);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -1966,7 +1966,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
       ASSERT_TRUE(edge.has_value());
       ASSERT_TRUE(edge->SetProperty(p, PropertyValue{1}).has_value());
       e_gid = edge->Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Data manipulations
@@ -1991,7 +1991,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto edge_acc = tx1->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx1_v1, &*tx1_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
 
     // Check
     const auto json_mid = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2109,7 +2109,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     for (auto v : acc->Vertices(memgraph::storage::View::NEW)) {
       ASSERT_TRUE(acc->DetachDelete({&v}, {}, true).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
     ASSERT_EQ(json["nodes"].size(), 0);
     ASSERT_EQ(json["edges"].size(), 0);
@@ -2130,7 +2130,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
       auto edge = acc->CreateEdge(&v1, &v2, e);
       ASSERT_TRUE(edge.has_value());
       e_gid = edge->Gid();
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Data manipulations
@@ -2155,7 +2155,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto edge_acc = tx2->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx2_v1, &*tx2_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
 
     // Check
     const auto json_mid = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2205,7 +2205,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     }
 
     // Commit tx2
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
 
     // Check
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2325,7 +2325,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, BigCommit) {
       auto v5 = acc->CreateVertex();
       auto edge3 = acc->CreateEdge(&v5, &v4, e3);
       ASSERT_TRUE(edge3->SetProperty(p3, PropertyValue{0.0}).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
 
       // Check
       const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2372,7 +2372,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
     from_gid = v1.Gid();
     to_gid = v2.Gid();
     edge_gid = edge->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   std::atomic_bool running = true;
@@ -2404,7 +2404,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
           can_commit &= v->RemoveLabel(l2).has_value();
         }
       }
-      if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      if (can_commit) ASSERT_COMMIT(acc);
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   };
@@ -2425,7 +2425,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
         } else {
           can_commit = edge->ClearProperties().has_value();
         }
-        if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        if (can_commit) ASSERT_COMMIT(acc);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -2447,7 +2447,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
           if (i % 3) {
             can_commit &= edge->SetProperty(p1, PropertyValue{true}).has_value();
           }
-          if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+          if (can_commit) ASSERT_COMMIT(acc);
         } else if (in_memory->storage_mode_ ==
                    memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {  // Analytical doesn't support mt
                                                                                // deletion/modification
@@ -2466,7 +2466,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgePropertyStressTest) {
             if (!edge) continue;
             edge_gid = edge->Gid();
           }
-          if (can_commit) ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+          if (can_commit) ASSERT_COMMIT(acc);
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -2588,7 +2588,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Transaction T_l1: Add label L1 to v1
@@ -2598,7 +2598,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
   ASSERT_TRUE(v1_l1->AddLabel(l1).has_value());
 
   // T_l1 commits first (L1 becomes committed)
-  ASSERT_TRUE(tx_l1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx_l1);
   tx_l1.reset();
 
   // Transaction T_ce: Create edge from v1 to v2 (sees committed L1)
@@ -2609,7 +2609,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, LabelCommitsFirst_EdgeCommitsAfter) {
   ASSERT_TRUE(tx_ce->CreateEdge(&*v1_ce, &*v2_ce, e1).has_value());
 
   // T_ce commits (edge created with committed L1)
-  ASSERT_TRUE(tx_ce->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx_ce);
   tx_ce.reset();
 
   const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2640,7 +2640,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, LabelAbortsFirst_EdgeCommitsAfter) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Transaction T_l1: Add label L1 to v1
@@ -2661,7 +2661,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, LabelAbortsFirst_EdgeCommitsAfter) {
   ASSERT_TRUE(tx_ce->CreateEdge(&*v1_ce, &*v2_ce, e1).has_value());
 
   // T_ce commits (edge created without L1)
-  ASSERT_TRUE(tx_ce->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx_ce);
   tx_ce.reset();
 
   const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -2728,7 +2728,7 @@ TYPED_TEST(SchemaInfoTest, AllPropertyTypes) {
     ASSERT_TRUE(v1.SetProperty(p14, PropertyValue{enum2}).has_value());
     ASSERT_TRUE(v1.SetProperty(p15, PropertyValue{Point2d{}}).has_value());
     ASSERT_TRUE(v1.SetProperty(p16, PropertyValue{Point3d{}}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
 
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
 
@@ -3048,7 +3048,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, AllPropertyTypes) {
     set_properties(v1);
     set_properties(edge.value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
 
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
 
@@ -3077,7 +3077,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, NonSequentialLabelChangesOnBothEndpoints) {
     ASSERT_TRUE(edge.has_value());
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // T1: Add L1 to v1 (uncommitted)
@@ -3093,11 +3093,11 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, NonSequentialLabelChangesOnBothEndpoints) {
   ASSERT_TRUE(v2_tx2->AddLabel(l2).has_value());
 
   // T2 commits first
-  ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx2);
   tx2.reset();
 
   // T1 commits after
-  ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(tx1);
   tx1.reset();
 
   // After both commit: edge should be [L1]:[L2], not duplicated
@@ -3128,7 +3128,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, BothEndpointsModifiedSameTransaction) {
     ASSERT_TRUE(edge.has_value());
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Add labels to both v1 and v2 in same transaction
@@ -3139,7 +3139,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, BothEndpointsModifiedSameTransaction) {
     ASSERT_TRUE(v1.has_value() && v2.has_value());
     ASSERT_TRUE(v1->AddLabel(l1).has_value());
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
-    ASSERT_TRUE(tx->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx);
   }
 
   // Edge should be [L1]:[L2], counted once
@@ -3177,7 +3177,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgeDeletedAndRecreatedAfterLabelChange) {
     ASSERT_TRUE(edge.has_value());
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // T1: Add label L1 to v1
@@ -3186,7 +3186,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgeDeletedAndRecreatedAfterLabelChange) {
     auto v1 = tx1->FindVertex(v1_gid, View::NEW);
     ASSERT_TRUE(v1.has_value());
     ASSERT_TRUE(v1->AddLabel(l1).has_value());
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
   }
 
   // After T1: edge should be [L1]:[]
@@ -3215,7 +3215,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, EdgeDeletedAndRecreatedAfterLabelChange) {
     auto new_edge = tx2->CreateEdge(&*v1, &*v2, e1);
     ASSERT_TRUE(new_edge.has_value());
 
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
   }
 
   // After T2: edge should still be [L1]:[], counted once (not duplicated)

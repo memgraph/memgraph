@@ -51,7 +51,7 @@ class TextIndexTest : public testing::Test {
     const auto label = unique_acc->NameToLabel(test_label.data());
 
     EXPECT_FALSE(!unique_acc->CreateTextIndex(TextIndexSpec{test_index.data(), label, {}}).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   static VertexAccessor CreateVertex(Storage::Accessor *accessor, std::string_view title, std::string_view content) {
@@ -76,7 +76,7 @@ class TextIndexTest : public testing::Test {
       if (status.has_value()) {
         // The drop is deferred to commit time — we must commit to actually
         // flip deferred_drop and tear down the on-disk tantivy directory.
-        ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+        ASSERT_COMMIT(unique_acc);
         return;
       }
       std::this_thread::sleep_for(retry_delay);
@@ -113,7 +113,7 @@ TEST_F(TextIndexTest, DeletePropertyTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = TextIndexTest_DeletePropertyTest_Test::CreateVertex(acc.get(), "Test Title", "Test content");
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify vertex is found before property deletion
@@ -129,7 +129,7 @@ TEST_F(TextIndexTest, DeletePropertyTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     MG_ASSERT(vertex.SetProperty(acc->NameToProperty("title"), null_value).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Expect the vertex to not be found when searching for title, as the property was removed
@@ -161,7 +161,7 @@ TEST_F(TextIndexTest, CoveredPropertiesReachTheDocumentWhateverOrderTheIndexName
     ASSERT_LT(alpha.AsUint(), gamma.AsUint());
 
     ASSERT_FALSE(!unique_acc->CreateTextIndex(TextIndexSpec{test_index.data(), label, {gamma, alpha}}).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -171,7 +171,7 @@ TEST_F(TextIndexTest, CoveredPropertiesReachTheDocumentWhateverOrderTheIndexName
     // "gamma" is covered by the index but left unset here, so the index names a property this node
     // does not carry.
     MG_ASSERT(vertex.SetProperty(acc->NameToProperty("alpha"), PropertyValue("apricot")).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -197,7 +197,7 @@ TEST_F(TextIndexTest, ConcurrencyTest) {
         auto acc = this->storage->Access(memgraph::storage::WRITE);
         [[maybe_unused]] const auto vertex = TextIndexTest_ConcurrencyTest_Test::CreateVertex(
             acc.get(), "Title" + std::to_string(i), "Content for document " + std::to_string(i));
-        ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+        ASSERT_COMMIT(acc);
       });
     }
   }
@@ -216,7 +216,7 @@ TEST_F(TextIndexTest, PinnedSearcherSnapshotConsistency) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     TextIndexTest_PinnedSearcherSnapshotConsistency_Test::CreateVertex(acc.get(), "Alpha", "first document");
     TextIndexTest_PinnedSearcherSnapshotConsistency_Test::CreateVertex(acc.get(), "Beta", "second document");
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Open a search accessor — its searcher snapshot is pinned on first search
@@ -229,7 +229,7 @@ TEST_F(TextIndexTest, PinnedSearcherSnapshotConsistency) {
   {
     auto writer_acc = this->storage->Access(memgraph::storage::WRITE);
     TextIndexTest_PinnedSearcherSnapshotConsistency_Test::CreateVertex(writer_acc.get(), "Gamma", "third document");
-    ASSERT_NO_ERROR(writer_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(writer_acc);
   }
 
   // Second search in the same accessor should see the SAME snapshot (2 results, not 3)
@@ -256,7 +256,7 @@ TEST_F(TextIndexTest, ConcurrentDeleteAddAbortTest) {
     auto vertex =
         TextIndexTest_ConcurrentDeleteAddAbortTest_Test::CreateVertex(acc.get(), "Initial Title", "Initial content");
     initial_vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Verify initial node is in the index
@@ -281,7 +281,7 @@ TEST_F(TextIndexTest, ConcurrentDeleteAddAbortTest) {
         TextIndexTest_ConcurrentDeleteAddAbortTest_Test::CreateVertex(add_acc.get(), "New Title 1", "New content 1");
     [[maybe_unused]] auto vertex2 =
         TextIndexTest_ConcurrentDeleteAddAbortTest_Test::CreateVertex(add_acc.get(), "New Title 2", "New content 2");
-    ASSERT_NO_ERROR(add_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(add_acc);
   }
 
   // Step 3: Abort the delete transaction
@@ -336,7 +336,7 @@ TEST_F(TextIndexTest, CreateTextEdgeIndexAbortLeavesNoGhostEntry) {
   {
     auto drop_acc = this->storage->UniqueAccess();
     ASSERT_TRUE(drop_acc->DropTextIndex(edge_index_name.data()).has_value());
-    ASSERT_NO_ERROR(drop_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(drop_acc);
   }
 }
 
@@ -349,7 +349,7 @@ TEST_F(TextIndexTest, DropTextEdgeIndexAbortRestoresIndex) {
     auto const prop = acc->NameToProperty("text_prop");
     ASSERT_TRUE(
         acc->CreateTextEdgeIndex(TextEdgeIndexSpec{edge_index_name.data(), edge_type, std::vector{prop}}).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->UniqueAccess();
@@ -362,7 +362,7 @@ TEST_F(TextIndexTest, DropTextEdgeIndexAbortRestoresIndex) {
     auto acc = this->storage->UniqueAccess();
     ASSERT_TRUE(acc->DropTextIndex(edge_index_name.data()).has_value())
         << "After an aborted DROP, the text edge index must be visible again and droppable.";
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -379,7 +379,7 @@ TEST_F(TextIndexTest, DropTextIndexAbortRestoresIndex) {
     auto acc = this->storage->UniqueAccess();
     ASSERT_TRUE(acc->DropTextIndex(test_index.data()).has_value())
         << "After an aborted DROP, the text index must be visible again and droppable.";
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -390,7 +390,7 @@ TEST_F(TextIndexTest, FuzzySearchToleratesSingleEdit) {
     this->CreateVertex(acc.get(), "memgraph", "");
     this->CreateVertex(acc.get(), "memgrap", "");
     this->CreateVertex(acc.get(), "coffee", "");
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -412,7 +412,7 @@ TEST_F(TextIndexTest, PhrasePrefixAndSlopApplyToANamedProperty) {
     this->CreateVertex(acc.get(), "big bad wolf", "");
     this->CreateVertex(acc.get(), "big bad world", "");
     this->CreateVertex(acc.get(), "big brave wolf", "");
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   auto acc = this->storage->Access(memgraph::storage::WRITE);
   auto const search = [&](std::string const &query) {
@@ -431,7 +431,7 @@ TEST_F(TextIndexTest, FuzzySearchAllProperties) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     this->CreateVertex(acc.get(), "memgraph", "");
     this->CreateVertex(acc.get(), "coffee", "");
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -449,7 +449,7 @@ TEST_F(TextIndexTest, FuzzyDistanceAboveTwoThrows) {
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     this->CreateVertex(acc.get(), "memgraph", "");
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);

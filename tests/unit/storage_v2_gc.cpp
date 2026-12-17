@@ -111,7 +111,7 @@ TEST(StorageV2Gc, Sanity) {
       EXPECT_EQ(vertex_new.has_value(), i % 5 != 0);
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify existing vertices and add labels to some of them.
@@ -150,7 +150,7 @@ TEST(StorageV2Gc, Sanity) {
       }
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Add and remove some edges.
@@ -208,7 +208,7 @@ TEST(StorageV2Gc, Sanity) {
       }
     }
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -227,7 +227,7 @@ TEST(StorageV2Gc, Indices) {
   {
     auto unique_acc = storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel("label")).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -236,7 +236,7 @@ TEST(StorageV2Gc, Indices) {
       auto vertex = acc0->CreateVertex();
       ASSERT_TRUE(*vertex.AddLabel(acc0->NameToLabel("label")));
     }
-    ASSERT_TRUE(acc0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc0);
   }
   {
     auto acc1 = storage->Access(memgraph::storage::WRITE);
@@ -245,7 +245,7 @@ TEST(StorageV2Gc, Indices) {
     for (auto vertex : acc2->Vertices(memgraph::storage::View::OLD)) {
       ASSERT_TRUE(*vertex.RemoveLabel(acc2->NameToLabel("label")));
     }
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
 
     // Wait for GC.
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -286,7 +286,7 @@ TEST_F(StorageV2GcDurable, DestroyedPreparedAccessorReleasesItsCommitTimestamp) 
   {
     auto acc = storage->Access(memgraph::storage::WRITE);
     victim = acc->CreateVertex().Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // The abort this accessor's destructor runs returns the vertex it writes, so the one deleted
@@ -304,7 +304,7 @@ TEST_F(StorageV2GcDurable, DestroyedPreparedAccessorReleasesItsCommitTimestamp) 
     auto vertex = acc->FindVertex(victim, memgraph::storage::View::OLD);
     ASSERT_TRUE(vertex.has_value());
     ASSERT_TRUE(acc->DeleteVertex(&*vertex).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // More passes than reclaiming one vertex needs, because the point is that no number of them
@@ -330,7 +330,7 @@ TEST_F(StorageV2GcMetricsTest, PublishedCommitThatThrowsRetainsItsDeltas) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // An older reader denies the committing transaction below the fast-discard path, so its deltas
@@ -374,7 +374,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithCommittedContributorsAreGa
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -403,9 +403,9 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithCommittedContributorsAreGa
     // Commit in order `acc1` and `acc2`. This means that even though `acc2` does
     // have non-sequential deltas, everything downstream from them is committed
     // and so garbage collection can skip the waiting list.
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
 
     ASSERT_EQ(6, handles().unreleased_delta_objects.Value());
@@ -427,7 +427,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithAbortedContributorsAreGarb
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -449,7 +449,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithAbortedContributorsAreGarb
 
     ASSERT_EQ(6, handles().unreleased_delta_objects.Value());
 
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
     acc1->Abort();
     acc1.reset();
@@ -483,7 +483,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithMultipleAbortsAreGarbageCo
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -545,7 +545,7 @@ TEST_F(StorageV2GcMetricsTest, DownstreamDeltaChainsAreGarbageCollected) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -574,7 +574,7 @@ TEST_F(StorageV2GcMetricsTest, DownstreamDeltaChainsAreGarbageCollected) {
 
     // Commit TX1, abort TX2 and TX3
     // TX3's deltas are downstream from TX2, which are downstream from TX1
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
     acc3->Abort();
     acc3.reset();
@@ -602,7 +602,7 @@ TEST_F(StorageV2GcMetricsTest, MixedCommitAbortCommitNonSequentialDeltasAreGarba
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -630,11 +630,11 @@ TEST_F(StorageV2GcMetricsTest, MixedCommitAbortCommitNonSequentialDeltasAreGarba
     ASSERT_EQ(9, handles().unreleased_delta_objects.Value());
 
     // TX1 commits, TX2 aborts, TX3 commits
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
     acc2->Abort();
     acc2.reset();
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc3);
     acc3.reset();
     acc0.reset();
 
@@ -658,7 +658,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithTwoContributorsAreGarbaged
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -687,11 +687,11 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithTwoContributorsAreGarbaged
 
     ASSERT_EQ(9, handles().unreleased_delta_objects.Value());
 
-    ASSERT_TRUE(acc3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc3);
     acc3.reset();
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
 
     ASSERT_EQ(9, handles().unreleased_delta_objects.Value());
@@ -716,7 +716,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   // A commit that overlaps a periodic GC pass leaves its deltas for the next pass; free them now.
   // Exclusive, so it waits out a running periodic pass instead of skipping it.
@@ -750,7 +750,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     // When acc2 commits, its transaction has non-sequential deltas which are
     // uncommitted, meaning these deltas must sit in the waiting list until
     // all contributors have committed.
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
 
     // wait for GC to clean up
@@ -760,7 +760,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     // Wait for GC to run but deltas should remain due to uncommitted acc1
     ASSERT_EQ(12, handles().unreleased_delta_objects.Value());
 
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
   }
 
@@ -779,7 +779,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   // A commit that overlaps a periodic GC pass leaves its deltas for the next pass; free them now.
   // Exclusive, so it waits out a running periodic pass instead of skipping it.
@@ -813,7 +813,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     // When acc1 commits first, its transaction has non-sequential deltas which are
     // uncommitted, meaning these deltas must sit in the waiting list until
     // all contributors have committed.
-    ASSERT_TRUE(acc1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc1);
     acc1.reset();
 
     // wait for GC to clean up
@@ -823,7 +823,7 @@ TEST_F(StorageV2GcMetricsTest, NonSequentialDeltasWithUncommittedContributorsAre
     // Wait for GC to run but deltas should remain due to uncommitted acc2
     ASSERT_EQ(12, handles().unreleased_delta_objects.Value());
 
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
   }
 
@@ -844,7 +844,7 @@ TEST(StorageV2Gc, ConcurrentEdgeOperationsAbortDeleteRepeat) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx1 = storage->Access(memgraph::storage::WRITE);
@@ -896,7 +896,7 @@ TEST(StorageV2Gc, RapidGcOutOfOrderCommitTimestamps) {
     auto acc = storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->CreateVertex();
     vertex_gid = vertex.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // blocker transaction prevents rapid GC
@@ -908,7 +908,7 @@ TEST(StorageV2Gc, RapidGcOutOfOrderCommitTimestamps) {
     auto v = accessor_a->FindVertex(vertex_gid, memgraph::storage::View::OLD);
     ASSERT_TRUE(v.has_value());
     ASSERT_TRUE(v->AddLabel(accessor_a->NameToLabel("LabelA")).has_value());
-    ASSERT_TRUE(accessor_a->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(accessor_a);
   }
 
   {
@@ -917,7 +917,7 @@ TEST(StorageV2Gc, RapidGcOutOfOrderCommitTimestamps) {
     ASSERT_TRUE(v.has_value());
     ASSERT_TRUE(v->AddLabel(accessor_b->NameToLabel("LabelB")).has_value());
 
-    ASSERT_TRUE(accessor_b->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(accessor_b);
   }
 
   accessor_a.reset();
@@ -928,7 +928,7 @@ TEST(StorageV2Gc, RapidGcOutOfOrderCommitTimestamps) {
   {
     auto gc_trigger = storage->Access(memgraph::storage::WRITE);
     gc_trigger->CreateVertex();
-    ASSERT_TRUE(gc_trigger->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(gc_trigger);
   }
 
   {
@@ -955,7 +955,7 @@ TEST(StorageV2Gc, AbortsWithWithNoNonSequentialDeltas) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1003,7 +1003,7 @@ TEST(StorageV2Gc, AbortsWhenDeltasAreNonSequential) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1029,7 +1029,7 @@ TEST(StorageV2Gc, AbortsWhenDeltasAreNonSequential) {
     ASSERT_EQ(v1_t1->vertex_->delta(), delta_v1_t1_head);
     ASSERT_EQ(v1_t1->vertex_->out_edges.size(), 1);
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
   }
 
   {
@@ -1057,7 +1057,7 @@ TEST(StorageV2Gc, AbortsWithUpstreamNonSequentialDeltas) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1083,7 +1083,7 @@ TEST(StorageV2Gc, AbortsWithUpstreamNonSequentialDeltas) {
     EXPECT_EQ(v1_t2->vertex_->delta(), delta_v1_t2);
     EXPECT_EQ(v1_t2->vertex_->out_edges.size(), 1);
 
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
   }
 
   {
@@ -1111,7 +1111,7 @@ TEST(StorageV2Gc, AbortsWithUpstreamAndDownstreamNonSequentialDeltas) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1143,8 +1143,8 @@ TEST(StorageV2Gc, AbortsWithUpstreamAndDownstreamNonSequentialDeltas) {
     EXPECT_EQ(v1_t3->vertex_->delta(), delta_v1_t3);
     EXPECT_EQ(v1_t3->vertex_->out_edges.size(), 2);
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
+    ASSERT_COMMIT(tx3);
   }
 
   {
@@ -1172,7 +1172,7 @@ TEST(StorageV2Gc, AbortsWithCommittedDownstreamDeltas) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1181,7 +1181,7 @@ TEST(StorageV2Gc, AbortsWithCommittedDownstreamDeltas) {
     auto v2_t1 = tx1->FindVertex(v2_gid, ms::View::OLD);
     ASSERT_TRUE(v1_t1.has_value() && v2_t1.has_value());
     ASSERT_TRUE(tx1->CreateEdge(&*v1_t1, &*v2_t1, tx1->NameToEdgeType("EDGE1")).has_value());
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
   }
 
   {
@@ -1207,7 +1207,7 @@ TEST(StorageV2Gc, AbortsWithCommittedDownstreamDeltas) {
     EXPECT_EQ(v1_t3->vertex_->delta(), delta_v1_t3);
     EXPECT_EQ(v1_t3->vertex_->out_edges.size(), 2);
 
-    ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx3);
   }
 
   {
@@ -1235,7 +1235,7 @@ TEST(StorageV2Gc, AbortsAtEndOfNonSequentialChain) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1261,7 +1261,7 @@ TEST(StorageV2Gc, AbortsAtEndOfNonSequentialChain) {
     EXPECT_EQ(v1_t2->vertex_->delta(), delta_v1_t2);
     EXPECT_EQ(v1_t2->vertex_->out_edges.size(), 1);
 
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
   }
 
   {
@@ -1289,7 +1289,7 @@ TEST(StorageV2Gc, AbortsWithMultipleTransactionsPrepending) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1318,8 +1318,8 @@ TEST(StorageV2Gc, AbortsWithMultipleTransactionsPrepending) {
 
     EXPECT_EQ(v1_t3->vertex_->out_edges.size(), 2);
 
-    ASSERT_TRUE(tx2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx2);
+    ASSERT_COMMIT(tx3);
   }
 
   {
@@ -1347,7 +1347,7 @@ TEST(StorageV2Gc, AbortsTwoTransactions) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1377,7 +1377,7 @@ TEST(StorageV2Gc, AbortsTwoTransactions) {
 
     EXPECT_EQ(v1_t0->vertex_->out_edges.size(), 1);
 
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1403,7 +1403,7 @@ TEST(StorageV2Gc, HasNonSequentialDeltasFlagRemainsAfterAbort) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1431,7 +1431,7 @@ TEST(StorageV2Gc, HasNonSequentialDeltasFlagRemainsAfterAbort) {
       ASSERT_TRUE(v1_t2->vertex_->has_uncommitted_non_sequential_deltas());
     }
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
   }
 
   {
@@ -1454,7 +1454,7 @@ TEST(StorageV2Gc, HasNonSequentialDeltasFlagRemainsAfterPartialAbort) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1488,8 +1488,8 @@ TEST(StorageV2Gc, HasNonSequentialDeltasFlagRemainsAfterPartialAbort) {
       ASSERT_TRUE(v1_t3->vertex_->has_uncommitted_non_sequential_deltas());
     }
 
-    ASSERT_TRUE(tx1->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    ASSERT_TRUE(tx3->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx1);
+    ASSERT_COMMIT(tx3);
   }
 
   {
@@ -1512,7 +1512,7 @@ TEST(StorageV2Gc, HasNonSequentialDeltasFlagClearedWhenAllDeltasRemoved) {
     auto v2 = tx0->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(tx0->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(tx0);
   }
 
   {
@@ -1556,7 +1556,7 @@ TEST(StorageV2Gc, ClearDrainsWaitingGcDeltas) {
     auto acc = storage->Access(ms::WRITE);
     v1_gid = acc->CreateVertex().Gid();
     v2_gid = acc->CreateVertex().Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1576,7 +1576,7 @@ TEST(StorageV2Gc, ClearDrainsWaitingGcDeltas) {
     ASSERT_TRUE(v1_t2.has_value() && v2_t2.has_value());
     ASSERT_TRUE(acc2->CreateEdge(&*v1_t2, &*v2_t2, acc2->NameToEdgeType("Edge2")).has_value());
 
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
     acc2.reset();
     acc1->Abort();
     acc1.reset();
@@ -1595,7 +1595,7 @@ TEST(StorageV2Gc, ClearDrainsWaitingGcDeltas) {
   {
     auto acc = storage->Access(ms::WRITE);
     acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1633,7 +1633,7 @@ TEST_F(StorageV2GcLightEdge, Sanity) {
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, acc->NameToEdgeType("e")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Reader keeps an open transaction.
@@ -1648,7 +1648,7 @@ TEST_F(StorageV2GcLightEdge, Sanity) {
     ASSERT_EQ(edges->edges.size(), 1U);
     auto edge = edges->edges[0];
     ASSERT_TRUE(writer->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(writer);
   }
 
   // Let GC run while reader is still alive — it must NOT free the edge yet.
@@ -1689,7 +1689,7 @@ TEST_F(StorageV2GcLightEdge, ConcurrentEdgeOperationsAbortDeleteRepeat) {
     auto v2 = acc->CreateVertex();
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto tx1 = storage->Access(memgraph::storage::WRITE);
@@ -1731,7 +1731,7 @@ TEST_F(StorageV2GcLightEdge, Indices) {
   {
     auto unique_acc = storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateIndex(storage->NameToLabel("label")).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   ms::Gid v1_gid, v2_gid;
@@ -1744,7 +1744,7 @@ TEST_F(StorageV2GcLightEdge, Indices) {
     v1_gid = v1.Gid();
     v2_gid = v2.Gid();
     ASSERT_TRUE(acc->CreateEdge(&v1, &v2, acc->NameToEdgeType("e")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1760,7 +1760,7 @@ TEST_F(StorageV2GcLightEdge, Indices) {
     ASSERT_TRUE(acc2->DeleteEdge(&edge).has_value());
     ASSERT_TRUE(*v1.RemoveLabel(acc2->NameToLabel("label")));
     ASSERT_TRUE(*v2.RemoveLabel(acc2->NameToLabel("label")));
-    ASSERT_TRUE(acc2->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc2);
 
     // GC runs while acc1 still holds a snapshot — must not collect index entries visible to acc1.
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -1794,7 +1794,7 @@ TEST_F(StorageV2GcLightEdge, AnalyticalModeDeleteGoesToGraveyard) {
     ASSERT_TRUE(edge_res.has_value());
     // Set a property so the PropertyStore has a heap allocation — caught by ASan if ~Edge() is skipped.
     ASSERT_TRUE(edge_res->SetProperty(acc->NameToProperty("key"), ms::PropertyValue{"value"}).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Switch to analytical mode and delete the edge there.
@@ -1808,7 +1808,7 @@ TEST_F(StorageV2GcLightEdge, AnalyticalModeDeleteGoesToGraveyard) {
     ASSERT_EQ(edges->edges.size(), 1U);
     auto edge = edges->edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Switch back — this triggers a FreeMemory/GC pass which must not crash.
@@ -1865,7 +1865,7 @@ TEST(StorageV2Gc, ConcurrentDeleteAndGcUAFSmoke) {
     auto acc = store->Access(ms::WRITE);
     gid_from = acc->CreateVertex().Gid();
     gid_to = acc->CreateVertex().Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   for (int round = 0; round < kRounds; ++round) {
@@ -1877,7 +1877,7 @@ TEST(StorageV2Gc, ConcurrentDeleteAndGcUAFSmoke) {
       for (int i = 0; i < kEdges; ++i) {
         ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     std::atomic<bool> gc_running{true};

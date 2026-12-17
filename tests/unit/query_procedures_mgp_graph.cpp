@@ -601,7 +601,7 @@ TEST_F(MgpGraphTest, EdgeSetProperty) {
     const auto result =
         edge.SetProperty(accessor->NameToProperty(property_to_update), memgraph::storage::PropertyValue(42));
     ASSERT_TRUE(result.has_value());
-    ASSERT_TRUE(accessor->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(accessor);
   }
 
   auto read_uncommited_accessor = storage->Access(

@@ -3287,7 +3287,7 @@ class SetPropertiesIndexedPropertyFixture : public testing::Test {
         .capacity = 16,
         .scalar_kind = unum::usearch::scalar_kind_t::f32_k};
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
 
   // Every label is readable and writable and no property is writable, so a refusal is a property
@@ -3314,7 +3314,7 @@ class SetPropertiesIndexedPropertyFixture : public testing::Test {
     auto acc = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba{acc.get()};
     write(dba);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 };
 

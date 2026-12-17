@@ -426,7 +426,7 @@ auto EntriesLeftAfterRepeatedWrites(StorageMode mode, int writes) -> uint64_t {
   {
     auto acc = storage->ReadOnlyAccess();
     EXPECT_TRUE(acc->CreateIndex(edge_type, property).has_value());
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
   }
 
   storage->SetStorageMode(mode);
@@ -440,7 +440,7 @@ auto EntriesLeftAfterRepeatedWrites(StorageMode mode, int writes) -> uint64_t {
     EXPECT_TRUE(edge.has_value());
     EXPECT_TRUE(edge->SetProperty(property, PropertyValue{0}).has_value());
     from_gid = from.Gid();
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
   }
 
   for (int i = 1; i <= writes; ++i) {
@@ -452,7 +452,7 @@ auto EntriesLeftAfterRepeatedWrites(StorageMode mode, int writes) -> uint64_t {
     for (auto edge : out->edges) {
       EXPECT_TRUE(edge.SetProperty(property, PropertyValue{i}).has_value());
     }
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
   }
 
   storage->FreeMemory({}, false);

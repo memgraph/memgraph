@@ -61,7 +61,7 @@ TEST_F(CreateSnapshotTest, CreateSnapshotReturnsPathOnSuccess) {
   {
     auto acc = mem_storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test CreateSnapshot returns path on success
@@ -104,7 +104,7 @@ TEST_F(CreateSnapshotTest, CreateSnapshotReturnsErrorWhenNothingNewToWrite) {
   {
     auto acc = mem_storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   auto result1 = mem_storage->CreateSnapshot();
@@ -132,7 +132,7 @@ TEST_F(CreateSnapshotTest, CreateSnapshotPathFormat) {
   {
     auto acc = mem_storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Create snapshot and verify path format
@@ -180,7 +180,7 @@ TEST_F(CreateSnapshotTest, SuccessCaseWithPathRetrieval) {
   {
     auto acc = mem_storage->Access(memgraph::storage::WRITE);
     (void)acc->CreateVertex();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Test the new functionality - getting the path on success
@@ -214,7 +214,7 @@ TEST_F(CreateSnapshotTest, ModeSwitchSnapshotDurableTimestampCoversAnalyticalWri
       auto acc = mem_storage->Access(memgraph::storage::WRITE);
       auto v = acc->CreateVertex();
       ASSERT_TRUE(v.AddLabel(label).has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     ldt_before_switch = mem_storage->repl_storage_state_.commit_ts_info_.load().ldt_;
     mem_storage->SetStorageMode(memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
@@ -296,7 +296,7 @@ DurabilityTestGids WriteDurabilityTestGraph(memgraph::storage::InMemoryStorage *
     gids.v1 = v1.Gid();
     gids.v2 = v2.Gid();
     gids.v3 = v3.Gid();
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
   }
 
   {
@@ -325,7 +325,7 @@ DurabilityTestGids WriteDurabilityTestGraph(memgraph::storage::InMemoryStorage *
     EXPECT_TRUE(acc->CreateEdge(&*v1, &*v2, et_knows).has_value());
     EXPECT_TRUE(acc->CreateEdge(&*v1, &*v2, et_knows).has_value());
 
-    EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    EXPECT_COMMIT(acc);
   }
 
   return gids;
@@ -464,7 +464,7 @@ TEST_F(CreateSnapshotTest, ParallelSnapshotOverLongDeltaChains) {
         gids.push_back(vertex.Gid());
         ASSERT_TRUE(vertex.SetProperty(prop, s::PropertyValue{0}).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Left uncommitted on purpose: these deltas are what the snapshot's workers walk back.
@@ -558,7 +558,7 @@ TEST_F(CreateSnapshotTest, LightEdgeWalReplayRoundTrip) {
       auto et = acc->NameToEdgeType("TEMP");
       auto e = acc->CreateEdge(&*v2, &*v3, et);
       ASSERT_TRUE(e.has_value());
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
     {
       auto acc = mem_storage->Access(s::WRITE);
@@ -571,7 +571,7 @@ TEST_F(CreateSnapshotTest, LightEdgeWalReplayRoundTrip) {
           ASSERT_TRUE(acc->DeleteEdge(&ea).has_value());
         }
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
   }
   {

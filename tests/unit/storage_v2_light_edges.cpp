@@ -51,7 +51,7 @@ auto CreateTwoVertices(Storage *store) -> std::pair<Gid, Gid> {
   auto v2 = acc->CreateVertex();
   auto gid1 = v1.Gid();
   auto gid2 = v2.Gid();
-  EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_COMMIT(acc);
   return {gid1, gid2};
 }
 
@@ -82,7 +82,7 @@ TEST(LightEdgesConfig, LightEdgeWithPropertiesOnEdges) {
   ASSERT_EQ(props->size(), 1);
   ASSERT_EQ(props->at(prop).ValueInt(), 42);
 
-  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  ASSERT_COMMIT(acc);
 }
 
 // ===========================================================================
@@ -113,7 +113,7 @@ TEST(LightEdgesCreateEdge, BasicCreateAndCommit) {
     ASSERT_EQ(vt->InEdges(View::NEW)->edges.size(), 1);
     ASSERT_EQ(vt->InEdges(View::OLD)->edges.size(), 0);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // After commit: both views show the edge
@@ -152,7 +152,7 @@ TEST(LightEdgesCreateEdge, EdgeWithProperties) {
     ASSERT_DOUBLE_EQ(props->at(prop_weight).ValueDouble(), 3.14);
     ASSERT_EQ(props->at(prop_name).ValueString(), "test");
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify properties after commit
@@ -175,7 +175,7 @@ TEST(LightEdgesCreateEdge, SelfLoop) {
     auto acc = store->Access(WRITE);
     auto v = acc->CreateVertex();
     gid = v.Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -185,7 +185,7 @@ TEST(LightEdgesCreateEdge, SelfLoop) {
     auto et = acc->NameToEdgeType("SELF");
     auto res = acc->CreateEdge(&*v, &*v, et);
     ASSERT_TRUE(res.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -220,7 +220,7 @@ TEST(LightEdgesCreateEdge, MultipleEdgesBetweenSameVertices) {
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 3);
     ASSERT_EQ(vt->InEdges(View::NEW)->edges.size(), 3);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -251,7 +251,7 @@ TEST(LightEdgesFindEdge, EdgeAccessibleViaVertexWithMetadata) {
     auto res = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(res.has_value());
     edge_gid = res->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Edge should be findable via vertex out_edges
@@ -281,7 +281,7 @@ TEST(LightEdgesFindEdge, FindEdgeWithStaleFromVertexSoftMisses) {
     auto res = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(res.has_value());
     edge_gid = res->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -311,7 +311,7 @@ TEST(LightEdgesFindEdge, EdgeAccessibleViaVertexWithoutMetadata) {
     auto res = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(res.has_value());
     edge_gid = res->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -352,7 +352,7 @@ TEST(LightEdgesCleanup, DestructorFreesAllEdges) {
     for (int i = 0; i < 100; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     // Accessor drops, then store destroys -> should free all 100 edges from pool
   }
   // If we get here without ASAN/MSAN errors, cleanup worked
@@ -372,7 +372,7 @@ TEST(LightEdgesCleanup, DestroyAndRecreateStorage) {
     for (int i = 0; i < 50; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
     // store destructor frees everything, next iteration creates fresh storage
   }
 }
@@ -399,7 +399,7 @@ TEST(LightEdgesCleanup, DropGraphFreesEdgesAndPool) {
     for (int idx = 0; idx < kEdges; ++idx) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, etype).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // DropGraph requires IN_MEMORY_ANALYTICAL mode.
@@ -428,7 +428,7 @@ TEST(LightEdgesCleanup, DropGraphFreesEdgesAndPool) {
     auto vf = acc->FindVertex(gf2, View::NEW);
     auto vt = acc->FindVertex(gt2, View::NEW);
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, acc->NameToEdgeType("NEW")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -450,7 +450,7 @@ TEST(LightEdgesDeleteEdge, BasicDeleteAndCommit) {
     auto res = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(res.has_value());
     edge_gid = res->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete edge
@@ -467,7 +467,7 @@ TEST(LightEdgesDeleteEdge, BasicDeleteAndCommit) {
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 0);
     ASSERT_EQ(vf->OutEdges(View::OLD)->edges.size(), 1);
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // After commit: edge gone
@@ -489,7 +489,7 @@ TEST(LightEdgesDeleteEdge, DetachDeleteVertex) {
     auto vt = acc->FindVertex(gid_to, View::NEW);
     auto et = acc->NameToEdgeType("REL");
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Detach delete from_vertex
@@ -499,7 +499,7 @@ TEST(LightEdgesDeleteEdge, DetachDeleteVertex) {
     ASSERT_TRUE(vf);
     auto del = acc->DetachDeleteVertex(&*vf);
     ASSERT_TRUE(del.has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // to_vertex should have no in_edges
@@ -588,7 +588,7 @@ TEST(LightEdgesAbort, AbortDeletion) {
     auto vt = acc->FindVertex(gid_to, View::NEW);
     auto et = acc->NameToEdgeType("PERM");
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete edge then abort
@@ -659,7 +659,7 @@ TEST(LightEdgesMVCC, ConcurrentTxnSeesDeletedEdge) {
     auto prop = acc->NameToProperty("val");
     ASSERT_TRUE(res->SetProperty(prop, PropertyValue(42)).has_value());
 
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Start reader txn BEFORE the delete
@@ -674,7 +674,7 @@ TEST(LightEdgesMVCC, ConcurrentTxnSeesDeletedEdge) {
     auto vf = writer->FindVertex(gid_from, View::NEW);
     auto edge = vf->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(writer->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(writer);
   }
 
   // GC runs but reader is still active -> graveyard shouldn't drain
@@ -718,7 +718,7 @@ TEST(LightEdgesMVCC, GCDrainsGraveyardAfterAllReadersGone) {
     for (int i = 0; i < kEdges; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete all edges
@@ -730,7 +730,7 @@ TEST(LightEdgesMVCC, GCDrainsGraveyardAfterAllReadersGone) {
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     }
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 0);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Run GC
@@ -771,7 +771,7 @@ TEST(LightEdgesGraveyard, EdgesMetadataConsistentThroughDeleteAndDrain) {
     for (int i = 0; i < kEdges; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete + commit all of them.
@@ -783,7 +783,7 @@ TEST(LightEdgesGraveyard, EdgesMetadataConsistentThroughDeleteAndDrain) {
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     }
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 0);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // GC collects the deleted light edges: CollectGarbage removes their metadata
@@ -810,7 +810,7 @@ TEST(LightEdgesGraveyard, EdgesMetadataConsistentThroughDeleteAndDrain) {
     auto vt = acc->FindVertex(gid_to, View::NEW);
     auto et = acc->NameToEdgeType("META2");
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(WRITE);
@@ -818,7 +818,7 @@ TEST(LightEdgesGraveyard, EdgesMetadataConsistentThroughDeleteAndDrain) {
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 1);
     auto edge = vf->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   store->FreeMemory();
   store->FreeMemory();
@@ -850,7 +850,7 @@ TEST(LightEdgesGraveyard, MultipleBatchesAccumulateAndDrain) {
       ASSERT_TRUE(res.has_value());
       ASSERT_TRUE(res->SetProperty(prop, PropertyValue(i)).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete edges one-by-one in separate transactions -> one graveyard batch each
@@ -862,7 +862,7 @@ TEST(LightEdgesGraveyard, MultipleBatchesAccumulateAndDrain) {
     ASSERT_FALSE(out->edges.empty());
     auto edge = out->edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // All edges deleted, verify vertex shows 0
@@ -903,7 +903,7 @@ TEST(LightEdgesGraveyard, FastDiscardRouteKeepsMetadataConsistent) {
     auto res = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(res.has_value());
     edge_gid = res->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Verify edge is visible.
@@ -926,7 +926,7 @@ TEST(LightEdgesGraveyard, FastDiscardRouteKeepsMetadataConsistent) {
     auto edge = vf->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     ASSERT_EQ(vf->OutEdges(View::NEW)->edges.size(), 0);
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Step 3: run GC twice — CollectGarbage picks up deleted_edges_, removes
@@ -967,7 +967,7 @@ TEST(LightEdgesCleanup, DestructorFreesGraveyardEdges) {
       for (int i = 0; i < 50; ++i) {
         ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Delete all edges (they go to graveyard)
@@ -978,7 +978,7 @@ TEST(LightEdgesCleanup, DestructorFreesGraveyardEdges) {
         auto edge = vf->OutEdges(View::NEW).value().edges[0];
         ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // DON'T run GC - leave edges in graveyard
@@ -1008,7 +1008,7 @@ TEST(LightEdgesCleanup, DeletedButNotGCedEdgesFreedAtTeardown) {
       for (int i = 0; i < 100; ++i) {
         ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // DELETE + commit all edges. These go to deleted_edges_, NOT the graveyard.
@@ -1021,7 +1021,7 @@ TEST(LightEdgesCleanup, DeletedButNotGCedEdgesFreedAtTeardown) {
         auto edge = out->edges[0];
         ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
       }
-      ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+      ASSERT_COMMIT(acc);
     }
 
     // Deliberately DO NOT run GC/FreeMemory: the deleted Edge* stay in
@@ -1049,7 +1049,7 @@ TEST(LightEdgesCleanup, DeletedButNotGCedEdgesFreedAtClear) {
     for (int i = 0; i < 100; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // DELETE + commit all edges -> deleted_edges_ (not graveyard, no GC run).
@@ -1062,7 +1062,7 @@ TEST(LightEdgesCleanup, DeletedButNotGCedEdgesFreedAtClear) {
       auto edge = out->edges[0];
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // DropGraph routes through ClearLightEdges (analytical). Use it as the
@@ -1095,7 +1095,7 @@ TEST(LightEdgesCleanup, DropGraphWithGraveyardEdges) {
     for (int idx = 0; idx < 50; ++idx) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, etype).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = store->Access(WRITE);
@@ -1106,7 +1106,7 @@ TEST(LightEdgesCleanup, DropGraphWithGraveyardEdges) {
       auto edge = out->edges[0];
       ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
   // Deliberately skip GC so edges remain in graveyard.
 
@@ -1141,7 +1141,7 @@ TEST(LightEdgesGraveyard, PartialDrainMultipleBatches) {
     auto prop = acc->NameToProperty("batch");
     ASSERT_TRUE(r1->SetProperty(prop, PropertyValue(1)).has_value());
     ASSERT_TRUE(r2->SetProperty(prop, PropertyValue(2)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete edge1 in txn A (graveyard batch 1)
@@ -1156,7 +1156,7 @@ TEST(LightEdgesGraveyard, PartialDrainMultipleBatches) {
         break;
       }
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // GC to advance timestamps and drain batch 1
@@ -1174,7 +1174,7 @@ TEST(LightEdgesGraveyard, PartialDrainMultipleBatches) {
     auto edge = out->edges[0];
     ASSERT_EQ(edge.Gid(), edge2_gid);
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // GC: batch 2 should NOT drain because reader is still active
@@ -1225,7 +1225,7 @@ TEST(LightEdgesGraveyard, ConcurrentDeleteAndGC) {
     for (int i = 0; i < kEdges; ++i) {
       ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete edges from multiple threads while GC runs
@@ -1297,7 +1297,7 @@ TEST(LightEdgesGraveyard, ReaderPinsMultipleGraveyardBatches) {
       ASSERT_TRUE(res.has_value());
       ASSERT_TRUE(res->SetProperty(prop, PropertyValue(i * 10)).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Open a reader that sees all edges
@@ -1316,7 +1316,7 @@ TEST(LightEdgesGraveyard, ReaderPinsMultipleGraveyardBatches) {
     ASSERT_FALSE(out->edges.empty());
     auto edge = out->edges[0];
     ASSERT_TRUE(acc->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // GC multiple times - nothing should drain because reader is active
@@ -1376,7 +1376,7 @@ TEST(LightEdgesGraveyard, PostCommitIndexIterableBlocksDrain) {
     auto acc = store->UniqueAccess();
     et = acc->NameToEdgeType("REL");
     ASSERT_TRUE(acc->CreateIndex(et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Create edge.
@@ -1385,7 +1385,7 @@ TEST(LightEdgesGraveyard, PostCommitIndexIterableBlocksDrain) {
     auto vf = acc->FindVertex(gid_from, View::NEW);
     auto vt = acc->FindVertex(gid_to, View::NEW);
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete the edge — defers the Edge* into deleted_edges_ (no graveyard push
@@ -1395,7 +1395,7 @@ TEST(LightEdgesGraveyard, PostCommitIndexIterableBlocksDrain) {
     auto vf = writer->FindVertex(gid_from, View::NEW);
     auto edge = vf->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(writer->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(writer);
   }
 
   // Start a post-commit reader.  It acquires epoch id e_R (the delete has not
@@ -1456,7 +1456,7 @@ TEST(LightEdgesGraveyard, PostCommitIterateAfterDrainNoUseAfterFreeFastDiscard) 
     auto acc = store->UniqueAccess();
     et = acc->NameToEdgeType("REL");
     ASSERT_TRUE(acc->CreateIndex(et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   Gid edge_gid{};
@@ -1467,7 +1467,7 @@ TEST(LightEdgesGraveyard, PostCommitIterateAfterDrainNoUseAfterFreeFastDiscard) 
     auto e = acc->CreateEdge(&*vf, &*vt, et);
     ASSERT_TRUE(e.has_value());
     edge_gid = e->Gid();
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Delete + commit. The commit fast-path (FastDiscard) defers the Edge* to
@@ -1477,7 +1477,7 @@ TEST(LightEdgesGraveyard, PostCommitIterateAfterDrainNoUseAfterFreeFastDiscard) 
     auto vf = writer->FindVertex(gid_from, View::NEW);
     auto edge = vf->OutEdges(View::NEW).value().edges[0];
     ASSERT_TRUE(writer->DeleteEdge(&edge).has_value());
-    ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(writer);
   }
 
   // Post-commit reader: opens an edge-type-index iterable that still references
@@ -1543,7 +1543,7 @@ TEST(LightEdgesStress, ConcurrentCrudWithIndices) {
       auto v = acc->CreateVertex();
       vertex_gids.push_back(v.Gid());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // --- Setup: create edge indices (requires UniqueAccess, single-threaded) ---
@@ -1556,7 +1556,7 @@ TEST(LightEdgesStress, ConcurrentCrudWithIndices) {
     auto acc = store->UniqueAccess();
     stress_et = acc->NameToEdgeType("STRESS_ET");
     ASSERT_TRUE(acc->CreateIndex(stress_et).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Edge type + property index on (STRESS_ET, weight)
@@ -1565,7 +1565,7 @@ TEST(LightEdgesStress, ConcurrentCrudWithIndices) {
     stress_et = acc->NameToEdgeType("STRESS_ET");
     weight_prop = acc->NameToProperty("weight");
     ASSERT_TRUE(acc->CreateIndex(stress_et, weight_prop).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Global edge property index on weight
@@ -1573,7 +1573,7 @@ TEST(LightEdgesStress, ConcurrentCrudWithIndices) {
     auto acc = store->UniqueAccess();
     weight_prop = acc->NameToProperty("weight");
     ASSERT_TRUE(acc->CreateGlobalEdgeIndex(weight_prop).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Vector edge index on (VEC_ET, embedding) with dimension=4
@@ -1594,7 +1594,7 @@ TEST(LightEdgesStress, ConcurrentCrudWithIndices) {
         .capacity = static_cast<std::size_t>(kWriterThreads * kWriterIterations),
         .scalar_kind = unum::usearch::scalar_kind_t::f32_k};
     ASSERT_TRUE(acc->CreateVectorEdgeIndex(spec).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // --- Concurrent phase ---
@@ -1915,7 +1915,7 @@ TEST(LightEdgesCleanup, DropGraphFreesDeltaChainOnlyEdges) {
     ASSERT_TRUE(edge_res.has_value());
     // Delete the edge in the same transaction before committing.
     ASSERT_TRUE(acc->DeleteEdge(&*edge_res).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Deliberately do NOT call FreeMemory — GC must NOT have collected the delta
@@ -1948,7 +1948,7 @@ TEST(LightEdgesCleanup, DropGraphFreesDeltaChainOnlyEdges) {
     auto vf = acc->FindVertex(gf2, View::NEW);
     auto vt = acc->FindVertex(gt2, View::NEW);
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, acc->NameToEdgeType("NEW")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1988,7 +1988,7 @@ TEST(LightEdgesCleanup, DropGraphFreesDeltaChainOnlyEdgesWithConcurrentTxn) {
     auto edge_res = acc_b->CreateEdge(&*vf, &*vt, etype);
     ASSERT_TRUE(edge_res.has_value());
     ASSERT_TRUE(acc_b->DeleteEdge(&*edge_res).has_value());
-    ASSERT_TRUE(acc_b->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc_b);
   }
 
   // Abort txn A WITHOUT calling FreeMemory so committed_transactions_ still
@@ -2028,6 +2028,6 @@ TEST(LightEdgesCleanup, DropGraphFreesDeltaChainOnlyEdgesWithConcurrentTxn) {
     auto vf = acc->FindVertex(gf3, View::NEW);
     auto vt = acc->FindVertex(gt3, View::NEW);
     ASSERT_TRUE(acc->CreateEdge(&*vf, &*vt, acc->NameToEdgeType("NEW")).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 }

@@ -132,7 +132,7 @@ class AiLicenseEmbeddingTest : public ::testing::Test {
       std::vector<double> embedding(dim, static_cast<double>(i % 7) + 0.5);
       ASSERT_TRUE(v.SetProperty(prop, PropertyValue(embedding)).has_value());
     }
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   static void CreateIndex(memgraph::dbms::Database *db, memgraph::storage::LabelId label,
@@ -140,7 +140,7 @@ class AiLicenseEmbeddingTest : public ::testing::Test {
     memgraph::memory::DbArenaScope scope{&db->Arena()};
     auto acc = db->UniqueAccess();
     ASSERT_TRUE(acc->CreateVectorIndex(MakeSpec(label, prop, dim, count)).has_value());
-    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(acc);
   }
 
   // Vertex i holds an embedding whose elements all equal (i % 7) + 0.5 (see Populate).
@@ -473,7 +473,7 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_WhatLetsAnEmbeddingStayAReference) {
   {
     auto unique_acc = env.db->UniqueAccess();
     ASSERT_TRUE(unique_acc->DropVectorIndex("emb_index").has_value());
-    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = env.db->Access();
@@ -518,7 +518,7 @@ TEST_F(AiLicenseEmbeddingTest, Variant1Lazy_SnapshotStableGateAndReadsUnderEvery
       {
         auto unique_acc = env.db->UniqueAccess();
         ASSERT_TRUE(unique_acc->DropVectorIndex("emb_index").has_value());
-        ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+        ASSERT_COMMIT(unique_acc);
       }
       auto acc = env.db->Access();
       memgraph::query::DbAccessor dba{acc.get()};

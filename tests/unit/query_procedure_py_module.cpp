@@ -119,7 +119,7 @@ TEST_F(PyModule, PyVertex) {
     auto e = dba->CreateEdge(&v1, &v2, dba->NameToEdgeType("type"));
     ASSERT_TRUE(e.has_value());
 
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   // Get the first vertex as an mgp_value.
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -169,7 +169,7 @@ TEST_F(PyModule, PyEdge) {
     ASSERT_TRUE(
         e.value().SetProperty(dba->NameToProperty("key1"), memgraph::storage::PropertyValue("value1")).has_value());
     ASSERT_TRUE(e.value().SetProperty(dba->NameToProperty("key2"), memgraph::storage::PropertyValue(1337)).has_value());
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   // Get the edge as an mgp_value.
   auto storage_dba = db->Access(memgraph::storage::WRITE);
@@ -218,7 +218,7 @@ TEST_F(PyModule, PyPath) {
     auto v1 = dba->CreateVertex();
     auto v2 = dba->CreateVertex();
     ASSERT_TRUE(dba->CreateEdge(&v1, &v2, dba->NameToEdgeType("type")).has_value());
-    ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    ASSERT_COMMIT(dba);
   }
   auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());

@@ -88,7 +88,7 @@ class VectorIndexTest : public testing::Test {
                         .scalar_kind = scalar_kind};
 
     EXPECT_FALSE(!unique_acc->CreateVectorIndex(spec).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   // Asserts test_property on `gid` is a plain empty list, not a tag; also checks the index size if given.
@@ -130,7 +130,7 @@ TEST_F(VectorIndexTest, ReadingASetOfPropertiesFetchesAVectorFromItsIndex) {
                                      test_label);
     MG_ASSERT(vertex.SetProperty(acc->NameToProperty(other), PropertyValue("x")).has_value());
     gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateIndex(2, 10);
 
@@ -168,7 +168,7 @@ TEST_F(VectorIndexTest, ReadingASetOfPropertiesCanLeaveAVectorAReference) {
                                      test_label);
     MG_ASSERT(vertex.SetProperty(acc->NameToProperty(other), PropertyValue("x")).has_value());
     gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateIndex(2, 10);
 
@@ -205,7 +205,7 @@ TEST_F(VectorIndexTest, HighDimensionalSearchTest) {
   }
   auto property_value = MakeVectorIndexProperty(acc.get(), high_dim_vector);
   const auto vertex = this->CreateVertex(acc.get(), test_property, property_value, test_label);
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   memgraph::utils::small_vector<float> query_vector;
   query_vector.reserve(1000);
@@ -224,7 +224,7 @@ TEST_F(VectorIndexTest, VectorIndexedPropertiesRespectsLabelFilter) {
   const PropertyValue vec(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
   const auto indexed = this->CreateVertex(acc.get(), test_property, vec, test_label);
   const auto other = this->CreateVertex(acc.get(), test_property, vec, "other_label");
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto indexed_labels = indexed.Labels(View::NEW);
   ASSERT_NO_ERROR(indexed_labels);
@@ -246,7 +246,7 @@ TEST_F(VectorIndexTest, VectorIndexedPropertiesMatchesOneOfManyLabels) {
                   .SetProperty(acc->NameToProperty(test_property.data()),
                                PropertyValue(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)}))
                   .has_value());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto labels = vertex.Labels(View::NEW);
   ASSERT_NO_ERROR(labels);
@@ -266,7 +266,7 @@ TEST_F(VectorIndexTest, VectorIndexedPropertiesWildcardMatchesAnyLabel) {
                                       .capacity = 10,
                                       .scalar_kind = scalar_kind};
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   auto acc = this->storage->Access(memgraph::storage::WRITE);
   auto vertex = acc->CreateVertex();
@@ -275,7 +275,7 @@ TEST_F(VectorIndexTest, VectorIndexedPropertiesWildcardMatchesAnyLabel) {
                   .SetProperty(acc->NameToProperty(test_property.data()),
                                PropertyValue(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)}))
                   .has_value());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto labels = vertex.Labels(View::NEW);
   ASSERT_NO_ERROR(labels);
@@ -306,7 +306,7 @@ TEST_F(VectorIndexTest, ToBoltVertexOmitsVectorIndexedPropertyWhenFlagOn) {
                   .SetProperty(acc->NameToProperty("tags"),
                                PropertyValue(std::vector<PropertyValue>{PropertyValue(int64_t{1})}))
                   .has_value());
-  ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  ASSERT_COMMIT(acc);
 
   auto with_prop = memgraph::glue::ToBoltVertex(vertex, *this->storage, View::NEW, nullptr);
   ASSERT_TRUE(with_prop.has_value());
@@ -335,7 +335,7 @@ TEST_F(VectorIndexTest, ConcurrencyTest) {
 
       // Each thread adds a node to the index
       [[maybe_unused]] const auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     });
   }
 
@@ -356,7 +356,7 @@ TEST_F(VectorIndexTest, GetVectorIntoNeverReadsUncommittedFloats) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto properties = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 1.0F});
     vertex_gid = this->CreateVertex(acc.get(), test_property, properties, test_label).Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   std::atomic<bool> stop{false};
@@ -422,7 +422,7 @@ TEST_F(VectorIndexTest, DeleteVertexTest) {
     auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
     auto maybe_deleted_vertex = acc->DeleteVertex(&vertex);
     EXPECT_EQ(maybe_deleted_vertex.has_value(), true);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->storage->FreeMemory();
   {
@@ -462,7 +462,7 @@ TEST_F(VectorIndexTest, MultipleAbortsAndUpdatesTest) {
 
     auto properties = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 1.0F});
     auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     // Remove label and then abort
     acc = this->storage->Access(memgraph::storage::WRITE);
@@ -492,7 +492,7 @@ TEST_F(VectorIndexTest, MultipleAbortsAndUpdatesTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     MG_ASSERT(vertex.RemoveLabel(acc->NameToLabel(test_label)).has_value());  // NOLINT
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     // Expect the index to have 0 entries, as the transaction was committed
     EXPECT_EQ(acc->ListAllVectorIndices()[0].size, 0);
@@ -516,7 +516,7 @@ TEST_F(VectorIndexTest, MultipleAbortsAndUpdatesTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     MG_ASSERT(vertex.AddLabel(acc->NameToLabel(test_label)).has_value());  // NOLINT
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     // Expect the index to have 1 entry, as the transaction was committed
     EXPECT_EQ(acc->ListAllVectorIndices()[0].size, 1);
@@ -530,7 +530,7 @@ TEST_F(VectorIndexTest, MultipleAbortsAndUpdatesTest) {
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     auto empty_vector_value = MakeEmptyVectorIndexProperty(acc.get());
     MG_ASSERT(vertex.SetProperty(acc->NameToProperty(test_property), empty_vector_value).has_value());  // NOLINT
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     // Expect the index to have 0 entries, as the transaction was committed
     EXPECT_EQ(acc->ListAllVectorIndices()[0].size, 0);
@@ -559,7 +559,7 @@ TEST_F(VectorIndexTest, RemoveVertexTest) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Delete the vertex
@@ -568,7 +568,7 @@ TEST_F(VectorIndexTest, RemoveVertexTest) {
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     auto maybe_deleted_vertex = acc->DeleteVertex(&vertex);
     EXPECT_EQ(maybe_deleted_vertex.has_value(), true);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     auto *mem_storage = static_cast<InMemoryStorage *>(this->storage.get());
     mem_storage->indices_.vector_index_.RemoveVertices({vertex.vertex_});
   }
@@ -611,7 +611,7 @@ TEST_F(VectorIndexTest, SerializeAllVectorIndicesConcurrentAddRemoveTest) {
         auto val = static_cast<float>((t * kVerticesPerThread) + i);
         auto properties = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{val, val + 1.0F});
         [[maybe_unused]] const auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-        ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+        ASSERT_COMMIT(acc);
       }
     });
   }
@@ -626,7 +626,7 @@ TEST_F(VectorIndexTest, IndexResizeTest) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto properties = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 1.0F});
     [[maybe_unused]] const auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
     size++;
   }
 
@@ -645,14 +645,14 @@ TEST_F(VectorIndexTest, DropIndexTest) {
 
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     [[maybe_unused]] const auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Drop the index
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index.data()).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   // Expect the index to have been dropped
@@ -669,7 +669,7 @@ TEST_F(VectorIndexTest, ClearTest) {
 
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(1.0)});
     [[maybe_unused]] const auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
 
     // Clear the index
     auto *mem_storage = static_cast<InMemoryStorage *>(this->storage.get());
@@ -691,7 +691,7 @@ TEST_F(VectorIndexTest, CreateIndexWhenNodesExistsAlreadyTest) {
     static constexpr std::string_view test_label_2 = "test_label2";
     [[maybe_unused]] const auto vertex1 = this->CreateVertex(acc.get(), test_property, properties, test_label);
     [[maybe_unused]] const auto vertex2 = this->CreateVertex(acc.get(), test_property, properties, test_label_2);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   // Index created with test_label. The vertex vertex2 shouldn't be seen
   this->CreateIndex(2, 10);
@@ -725,7 +725,7 @@ TEST_F(VectorIndexTest, IndexCreationFailsWhenNodeHasNonVectorPropertyAndDatabas
     create_vertex(2, PropertyValue("not_a_vector"));
     create_vertex(3, PropertyValue(PropertyValue::double_list_t{5.5, 5.5}));
 
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -791,7 +791,7 @@ TEST_F(VectorIndexTest, CreateIndexWithWrongDimensionRollsBack) {
     good_vertex_gid = v1.Gid();
     auto v2 = this->CreateVertex(acc.get(), test_property, bad_vec, test_label);
     bad_vertex_gid = v2.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   auto read_property = [&](Gid gid) {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -815,7 +815,7 @@ TEST_F(VectorIndexTest, FailedCreateIndexKeepsOtherIndexTagOnly) {
     auto vertex = this->CreateVertex(acc.get(), test_property, vec, test_label);
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel(other_label)));
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateIndex(2, 10);
   {
@@ -835,7 +835,7 @@ TEST_F(VectorIndexTest, FailedCreateIndexKeepsOtherIndexTagOnly) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   auto acc = this->storage->Access(memgraph::storage::READ);
   EXPECT_EQ(acc->FindVertex(vertex_gid, View::OLD)->GetProperty(acc->NameToProperty(test_property), View::OLD).value(),
@@ -849,7 +849,7 @@ TEST_F(VectorIndexTest, CreateIndexConvertsPropertiesToVectorIndexId) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -878,7 +878,7 @@ TEST_F(VectorIndexTest, DropIndexRestoresPropertiesToLists) {
     PropertyValue properties(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     auto vertex = this->CreateVertex(acc.get(), test_property, properties, test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateIndex(2, 10);
   {
@@ -889,7 +889,7 @@ TEST_F(VectorIndexTest, DropIndexRestoresPropertiesToLists) {
   {
     auto unique_acc = this->storage->UniqueAccess();
     EXPECT_FALSE(!unique_acc->DropVectorIndex(test_index.data()).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::READ);
@@ -1002,7 +1002,7 @@ TEST_F(VectorIndexTest, DropVectorIndexAbortRestoresIndex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto property_value = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 2.0F});
     [[maybe_unused]] auto v = this->CreateVertex(acc.get(), test_property, property_value, test_label);
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   // Aborted DROP must leave the index live (and the vertex property reachable
@@ -1030,7 +1030,7 @@ TEST_F(VectorIndexTest, DropVectorIndexAbortRestoresIndex) {
   {
     auto acc = this->storage->UniqueAccess();
     ASSERT_TRUE(acc->DropVectorIndex(test_index).has_value());
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 }
 
@@ -1047,7 +1047,7 @@ TEST_F(VectorIndexTest, CreateVectorIndexAbortLeavesNoGhostEntry) {
                            .resize_coefficient = resize_coefficient,
                            .capacity = 16,
                            .scalar_kind = scalar_kind};
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   memgraph::tests::ExpectCreateAbortLeavesNoGhostEntry(
       this, memgraph::tests::UniqueAcc, [&](auto *acc) { return acc->CreateVectorIndex(spec); });
@@ -1347,7 +1347,7 @@ TEST_F(VectorIndexTest, OverlappingLabelIndicesBothUpdatedOnAddLabel) {
                                          .capacity = 10,
                                          .scalar_kind = scalar_kind})
                     .has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
 
   {
@@ -1356,7 +1356,7 @@ TEST_F(VectorIndexTest, OverlappingLabelIndicesBothUpdatedOnAddLabel) {
     PropertyValue prop(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty(test_property.data()), prop));
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel(label_a_name)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::WRITE);
@@ -1411,7 +1411,7 @@ TEST_F(VectorIndexTest, AddLabelToVertexAlreadyInIndexDoesNotDuplicateId) {
                                          .capacity = 10,
                                          .scalar_kind = scalar_kind})
                     .has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   Gid vertex_gid;
   {
@@ -1421,13 +1421,13 @@ TEST_F(VectorIndexTest, AddLabelToVertexAlreadyInIndexDoesNotDuplicateId) {
     PropertyValue prop(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty(test_property.data()), prop));
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel("A")));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel("B")));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   auto acc = this->storage->Access(memgraph::storage::READ);
   auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
@@ -1453,7 +1453,7 @@ TEST_F(VectorIndexTest, RemoveLabelFromNonMemberOfAllOfIndexIsNoOp) {
                                          .capacity = 10,
                                          .scalar_kind = scalar_kind})
                     .has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   Gid vertex_gid;
   {
@@ -1463,13 +1463,13 @@ TEST_F(VectorIndexTest, RemoveLabelFromNonMemberOfAllOfIndexIsNoOp) {
     PropertyValue prop(std::vector<PropertyValue>{PropertyValue(1.0), PropertyValue(2.0)});
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty(test_property.data()), prop));
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel("A")));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     EXPECT_NO_THROW(ASSERT_NO_ERROR(vertex.RemoveLabel(acc->NameToLabel("A"))));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   auto acc = this->storage->Access(memgraph::storage::READ);
   auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
@@ -1487,7 +1487,7 @@ TEST_F(VectorIndexTest, SetPropertyToScalarRemovesIndexedVertex) {
     auto property_value = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 2.0F});
     auto vertex = this->CreateVertex(acc.get(), test_property, property_value, test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   {
@@ -1499,7 +1499,7 @@ TEST_F(VectorIndexTest, SetPropertyToScalarRemovesIndexedVertex) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     ASSERT_NO_ERROR(vertex.SetProperty(acc->NameToProperty(test_property), PropertyValue("not a vector")));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto acc = this->storage->Access(memgraph::storage::READ);
@@ -1514,14 +1514,14 @@ TEST_F(VectorIndexTest, SetEmptyListKeepsPlainListAndLeavesIndex) {
     auto property_value = MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 1.0F});
     auto vertex = this->CreateVertex(acc.get(), test_property, property_value, test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     ASSERT_NO_ERROR(
         vertex.SetProperty(acc->NameToProperty(test_property), PropertyValue(std::vector<PropertyValue>{})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->ExpectPlainEmptyList(vertex_gid, 0);
 }
@@ -1532,7 +1532,7 @@ TEST_F(VectorIndexTest, CreateIndexOverExistingEmptyListLeavesEmptyList) {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = this->CreateVertex(acc.get(), test_property, PropertyValue(std::vector<PropertyValue>{}), test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->CreateIndex(2, 10);
   this->ExpectPlainEmptyList(vertex_gid, 0);
@@ -1547,13 +1547,13 @@ TEST_F(VectorIndexTest, AddLabelToVertexWithEmptyListStaysPlainList) {
     vertex_gid = vertex.Gid();
     ASSERT_NO_ERROR(
         vertex.SetProperty(acc->NameToProperty(test_property), PropertyValue(std::vector<PropertyValue>{})));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   {
     auto acc = this->storage->Access(memgraph::storage::WRITE);
     auto vertex = acc->FindVertex(vertex_gid, View::OLD).value();
     ASSERT_NO_ERROR(vertex.AddLabel(acc->NameToLabel(test_label)));
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->ExpectPlainEmptyList(vertex_gid, 0);
 }
@@ -1585,7 +1585,7 @@ TEST_F(VectorIndexTest, AbortRestoresPriorValueAndIndexMembership) {
                                ? MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 2.0F})
                                : PropertyValue(std::vector<PropertyValue>{});
       vertex_gid = this->CreateVertex(acc.get(), test_property, initial, test_label).Gid();
-      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+      ASSERT_COMMIT(acc);
     }
     const std::size_t expected_size = row.initially_indexed ? 1 : 0;
     {
@@ -1620,13 +1620,13 @@ TEST_F(VectorIndexTest, SetEmptyVectorIndexTagStoresPlainEmptyList) {
     auto empty_tag = MakeEmptyVectorIndexProperty(acc.get());
     ASSERT_TRUE(empty_tag.IsVectorIndexId());
     vertex_gid = this->CreateVertex(acc.get(), test_property, empty_tag, test_label).Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
   this->ExpectPlainEmptyList(vertex_gid, 0);
   {
     auto unique_acc = this->storage->UniqueAccess();
     ASSERT_TRUE(unique_acc->DropVectorIndex(test_index.data()).has_value());
-    ASSERT_NO_ERROR(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(unique_acc);
   }
   this->ExpectPlainEmptyList(vertex_gid, std::nullopt);
 }
@@ -1697,7 +1697,7 @@ TEST_F(VectorIndexTest, AbortMapStyleWriteRestoresEmbedding) {
                            MakeVectorIndexProperty(acc.get(), memgraph::utils::small_vector<float>{1.0F, 2.0F, 3.0F}),
                            test_label);
     vertex_gid = vertex.Gid();
-    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    ASSERT_COMMIT(acc);
   }
 
   auto const expect_original = [&](Storage::Accessor *acc) {
