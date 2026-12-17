@@ -7246,6 +7246,10 @@ PreparedQuery PrepareParameterQuery(ParsedQuery parsed_query, const bool in_expl
 
   auto *parameter_query = utils::Downcast<ParameterQuery>(parsed_query.query);
   MG_ASSERT(parameter_query);
+  if (parameter_query->action_ != ParameterQuery::Action::SHOW_PARAMETERS &&
+      interpreter_context->repl_state->ReadLock()->IsReplica()) {
+    throw QueryException("Query forbidden on the replica!");
+  }
 
   auto callback = HandleParameterQuery(parameter_query, parsed_query.parameters, interpreter_context, &interpreter);
 
