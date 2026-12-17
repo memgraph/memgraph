@@ -69,7 +69,7 @@ template <typename TDbAccessor>
 auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                        ListLiteral const &list, size_t slot, std::vector<storage::PropertyValueRange> &pvrs,
                        Parameters const &parameters) -> std::optional<double> {
-  auto *mapper = db->GetStorageAccessor()->GetNameIdMapper();
+  auto *mapper = db->GetNameIdMapper();
   double sum = 0.0;
   for (auto *elem : list.elements_) {
     auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
@@ -1412,7 +1412,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return to_score(found.filters) < to_score(candidate_filters);
     };
 
-    auto const admitted = RowsAdmittedByEach(candidate_label_properties_indices | rv::values);
+    auto const counted_rows = RowsAdmittedByEach(candidate_label_properties_indices | rv::values);
 
     std::size_t candidate_index = 0;
     for (const auto &[key, candidate] : candidate_label_properties_indices) {
@@ -1431,7 +1431,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       // 6. The index with fewer vertices is better (minor tie-breaker)
       // 7. The index with more optimized filter type is better (final tie-breaker)
 
-      int64_t vertex_count = admitted.empty() ? db_->VerticesCount(storage_label, storage_properties) : admitted[at];
+      int64_t vertex_count = counted_rows ? (*counted_rows)[at] : db_->VerticesCount(storage_label, storage_properties);
       std::optional<storage::LabelPropertyIndexStats> new_stats = db_->GetIndexStats(storage_label, storage_properties);
       auto const make_label_property_index = [&]() -> LabelPropertyIndex {
         return {
@@ -1467,7 +1467,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       // An average group size says how many rows one equality yields. Where every candidate's bounds could
       // be counted, that count already says how many rows this scan yields, whatever the filter is, so it
       // decides. Statistics rank only what no count could reach, which is a list read an element per row.
-      int const cmp_res = admitted.empty() ? compare_indices(found, new_stats, vertex_count) : 0;
+      int const cmp_res = counted_rows ? 0 : compare_indices(found, new_stats, vertex_count);
       if (cmp_res == -1 ||
           (cmp_res == 0 && (vertex_count < found->vertex_count ||
                             (vertex_count == found->vertex_count && is_better_type(candidate.filters_, *found))))) {
@@ -1488,15 +1488,16 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
     return found;
   }
 
-  /// What each candidate's bounds admit, in the order given, or nothing at all. Ranking is all or nothing:
-  /// every candidate by what its bounds admit, or every candidate by what its index holds. Mixing the two
-  /// compares unlike numbers, and the candidate that cannot be estimated loses every time.
-  auto RowsAdmittedByEach(std::ranges::range auto &&candidates) -> std::vector<int64_t> {
+  /// What each candidate's bounds admit, in the order given, or absent if even one could not be counted.
+  /// Ranking is all or nothing: every candidate by what its bounds admit, or every candidate by what its
+  /// index holds. Mixing the two compares unlike numbers, and the candidate that cannot be counted loses
+  /// every time. Absent is a different answer from an empty list, which is what no candidates would give.
+  auto RowsAdmittedByEach(std::ranges::range auto &&candidates) -> std::optional<std::vector<int64_t>> {
     std::vector<int64_t> admitted;
     for (auto const &candidate : candidates) {
       auto const estimate =
           RowsAdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
-      if (!estimate) return {};
+      if (!estimate) return std::nullopt;
       admitted.push_back(*estimate);
     }
     return admitted;
@@ -1504,8 +1505,12 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   /// How many entries this candidate's own filters admit, which is what its scan would read. How many the index
   /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
-  /// small index. Absent when the bounds are not known until the query runs, and for an `IN`, whose scan reads
-  /// one element per input row rather than a range.
+  /// small index. Absent when a value is not known until the query runs, and for a list.
+  ///
+  /// A list could be counted here, element by element, the way the scan's cost already is. Measured, it moved
+  /// no shape's execution and added a count per element per candidate to every planning run, so a list is left
+  /// to the statistics instead. They are the right question for one: a list is a set of equalities, which is
+  /// what an average group size describes.
   auto RowsAdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                                std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
     if (filters.size() > properties.size()) return std::nullopt;
@@ -1560,13 +1565,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         std::optional<LabelPropertiesIndexCandidate> best_label_property_index;
         bool best_has_hint = false;
         auto indices = indices_with_label(label);
-        auto const admitted = RowsAdmittedByEach(indices);
+        auto const counted_rows = RowsAdmittedByEach(indices);
         std::size_t at = 0;
 
         // Try to find the best LabelPropertyIndex
         for (const auto &label_prop : indices) {
           auto storage_properties = label_prop.info_.properties_;
-          auto vertex_count = admitted.empty() ? db_->VerticesCount(label_id, storage_properties) : admitted[at++];
+          auto vertex_count = counted_rows ? (*counted_rows)[at++] : db_->VerticesCount(label_id, storage_properties);
           bool has_hint = index_hints_.HasLabelPropertiesIndex(db_, label_id, storage_properties);
           if (vertex_count < best_vertex_count || (has_hint && !best_has_hint)) {
             if (!best_has_hint && has_hint) {

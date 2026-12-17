@@ -1917,10 +1917,10 @@ TEST_F(TestPlanner, CountedBoundsDecideOverStatisticsThatDescribeEqualities) {
               ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{loose.second}}}));
 }
 
-// A list is read an element per input row, so no count of the bounds is available for either candidate and
-// the statistics are all the planner has. They are the right thing to ask here, because a list is a set of
-// equalities, which is what an average group size describes.
-TEST_F(TestPlanner, StatisticsStillRankAListNoCountCanReach) {
+// A list is left uncounted, so neither candidate has a count and the statistics are all the planner has.
+// They are the right thing to ask: a list is a set of equalities, which is what an average group size
+// describes.
+TEST_F(TestPlanner, StatisticsRankAListNoCountCanReach) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
   auto tight = PROPERTY_PAIR(dba, "tight");
