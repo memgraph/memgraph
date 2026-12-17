@@ -16,7 +16,6 @@ permissions:
 env:
   PROJECT_OWNER: memgraph
   PROJECT_NUMBER: 37
-  DEQUEUED_LABEL: dequeued
 
 jobs:
   SyncStatus:
@@ -25,9 +24,8 @@ jobs:
       run:
         shell: bash
     env:
-      # Needs project write on the organization and pull request write on the
-      # repository. The job token cannot write organization projects, and on a
-      # pull request from a fork it cannot write the pull request either.
+      # Needs project write on the organization, which the job token cannot
+      # do. Nothing here writes to the repository.
       GH_TOKEN: ${{ secrets.PROJECT_BOARD_TOKEN }}
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -154,20 +152,3 @@ jobs:
                 }' > /dev/null
             echo "$item_id -> $TARGET_STATUS"
           done < "$RUNNER_TEMP/item_ids.txt"
-
-      - name: Mark or clear the dequeued label
-        if: ${{ github.event.action == 'enqueued' || github.event.action == 'dequeued' }}
-        run: |
-          # The label says the author has to look, which distinguishes a card
-          # the queue rejected from one still waiting on a reviewer.
-          if [[ ! -s "$RUNNER_TEMP/item_ids.txt" ]]; then
-            exit 0
-          fi
-
-          if [[ "$ACTION" == "dequeued" && "$MERGED" != "true" ]]; then
-            gh pr edit "$PR_NUMBER" --add-label "$DEQUEUED_LABEL" \
-              || echo "::warning::Could not add the '$DEQUEUED_LABEL' label; does it exist?"
-          else
-            gh pr edit "$PR_NUMBER" --remove-label "$DEQUEUED_LABEL" \
-              || true
-          fi
