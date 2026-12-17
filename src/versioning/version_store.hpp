@@ -71,6 +71,9 @@ class Branch {
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
 
+  // The branch's directory; its WAL is in BranchWalDirectory(directory()).
+  const std::filesystem::path &directory() const { return directory_; }
+
   // Makes `core` this branch's core and returns the one it replaces. Only before the branch is shared.
   std::unique_ptr<BranchCore> AttachCore(std::unique_ptr<BranchCore> core);
 
