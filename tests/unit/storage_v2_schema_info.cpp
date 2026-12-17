@@ -52,6 +52,15 @@ auto FindVertices(const auto &acc, Gid first, Gid second, View view = View::NEW)
   return std::pair{FindVertex(acc, first, view), FindVertex(acc, second, view)};
 }
 
+// One entry of a schema info "properties" array: the key, the single type its values have, how many objects carry it,
+// and the share of the objects in the group that do.
+nlohmann::json PropertyJson(std::string_view key, std::string_view type, int count = 1, double filling_factor = 100.0) {
+  return nlohmann::json::object({{"count", count},
+                                 {"filling_factor", filling_factor},
+                                 {"key", std::string{key}},
+                                 {"types", nlohmann::json::array({{{"count", count}, {"type", std::string{type}}}})}});
+}
+
 struct InMemTransactional {};
 
 struct InMemAnalytical {};
@@ -835,12 +844,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 2}});
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop1));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop2));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop3));
 
         const auto json_p3 =
             std::find_if(json_prop.begin(), json_prop.end(), [&](const auto &in) { return in["key"] == "p3"; });
@@ -894,12 +900,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 1}});
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop1));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop2));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop3));
       } else if (json_node["labels"] == nlohmann::json::array({"L1"})) {
         EXPECT_EQ(json_node["count"], 2);
         const auto &json_prop = json_node["properties"];
@@ -960,12 +963,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 1}});
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop1));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop2));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop3));
       } else if (json_node["labels"] == nlohmann::json::array({"L1"})) {
         EXPECT_EQ(json_node["count"], 1);
         const auto &json_prop = json_node["properties"];
@@ -1247,9 +1247,9 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 3);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e1; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e1));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // delete edge
@@ -1277,8 +1277,8 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // change vertex label
@@ -1305,8 +1305,8 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // delete edge - rollback
@@ -1335,8 +1335,8 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // create multiple edges
@@ -1384,11 +1384,11 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                                 {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 5);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e_new; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2_new; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3_new; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
+    ASSERT_THAT(json_edges, testing::Contains(e_new));
+    ASSERT_THAT(json_edges, testing::Contains(e2_new));
+    ASSERT_THAT(json_edges, testing::Contains(e3_new));
   }
 
   // delete vertices
@@ -1466,20 +1466,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change from label
@@ -1498,20 +1490,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // delete edge - rollback
@@ -1532,20 +1516,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change to label
@@ -1564,20 +1540,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change to and from label->edges
@@ -1600,20 +1568,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // delete edge property
@@ -1634,14 +1594,10 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
 
     ASSERT_EQ(json_edges_properties.size(), 1);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
   }
 
   // delete edge
@@ -1681,10 +1637,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
 
     ASSERT_EQ(json_edges_properties.size(), 1);
     EXPECT_EQ(json_edges_properties[0], p1);
@@ -1732,11 +1685,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
         ASSERT_EQ(edge["end_node_labels"], nlohmann::json::array({"L2", "L3"}));
         ASSERT_EQ(edge["count"], 1);
         const auto &json_edges_properties = edge["properties"];
-        const auto p1 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p1"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+        const auto p1 = PropertyJson("p1", "Integer");
         ASSERT_EQ(json_edges_properties.size(), 1);
         EXPECT_EQ(json_edges_properties[0], p1);
       } else {
@@ -1746,16 +1695,8 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
         ASSERT_EQ(edge["count"], 1);
         const auto &json_edges_properties = edge["properties"];
         ASSERT_EQ(json_edges_properties.size(), 2);
-        const auto p1 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p1"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "Boolean"}, {"count", 1}}})}});
-        const auto p2 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p2"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+        const auto p1 = PropertyJson("p1", "Boolean");
+        const auto p2 = PropertyJson("p2", "String");
         EXPECT_TRUE(json_edges_properties[0] == p1 || json_edges_properties[1] == p1);
         EXPECT_TRUE(json_edges_properties[0] == p2 || json_edges_properties[1] == p2);
       }
@@ -2705,122 +2646,21 @@ TYPED_TEST(SchemaInfoTest, AllPropertyTypes) {
     const auto &prop_json = node_json[0]["properties"];
     ASSERT_EQ(prop_json.size(), 15);
 
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p2"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Boolean"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p3"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Integer"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p4"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Float"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p5"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "String"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p6"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "List"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p7"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Map"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p8"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Date"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p9"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Duration"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p10"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p11"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p12"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "ZonedDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p13"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum1"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p14"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum2"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p15"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point2D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p16"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point3D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p2", "Boolean")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p3", "Integer")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p4", "Float")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p5", "String")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p6", "List")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p7", "Map")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p8", "Date")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p9", "Duration")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p10", "LocalTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p11", "LocalDateTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p12", "ZonedDateTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p13", "Enum::enum1")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p14", "Enum::enum2")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p15", "Point2D")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p16", "Point3D")));
   }
 }
 
@@ -2880,122 +2720,21 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, AllPropertyTypes) {
     const auto &prop_json = json[0]["properties"];
     ASSERT_EQ(prop_json.size(), 15);
 
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p2"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Boolean"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p3"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Integer"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p4"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Float"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p5"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "String"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p6"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "List"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p7"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Map"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p8"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Date"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p9"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Duration"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p10"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p11"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p12"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "ZonedDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p13"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum1"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p14"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum2"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p15"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point2D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p16"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point3D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p2", "Boolean", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p3", "Integer", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p4", "Float", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p5", "String", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p6", "List", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p7", "Map", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p8", "Date", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p9", "Duration", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p10", "LocalTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p11", "LocalDateTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p12", "ZonedDateTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p13", "Enum::enum1", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p14", "Enum::enum2", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p15", "Point2D", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p16", "Point3D", 1, fill_factor)));
   };
 
   // Empty
