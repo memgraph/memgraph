@@ -117,6 +117,7 @@ target_sources(mg-storage-v2
         indices/point_iterator.hpp
         indices/text_edge_index.hpp
         indices/text_index.hpp
+        indices/text_index_base.hpp
         indices/text_index_utils.hpp
         indices/vector_edge_index.hpp
         indices/vector_index.hpp

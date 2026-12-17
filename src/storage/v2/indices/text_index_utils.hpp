@@ -80,6 +80,10 @@ std::string ToLowerCasePreservingBooleanOperators(std::string_view input);
 // Make index path from base directory and index name
 std::string MakeIndexPath(const std::string &base_path, std::string_view index_name);
 
+/// Unlinks the on-disk tantivy index `context` owns. Called from a destructor, so a failure is
+/// logged rather than thrown.
+void DropTantivyIndex(mgcxx::text_search::Context &context, std::string_view index_kind);
+
 /// The two forms a text index holds a record's properties in: the properties, and all their values
 /// run together as the one string a search matches against.
 ///

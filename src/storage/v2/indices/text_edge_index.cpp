@@ -28,11 +28,7 @@ namespace memgraph::storage {
 
 TextEdgeIndexData::~TextEdgeIndexData() {
   if (deferred_drop) {
-    try {
-      mgcxx::text_search::drop_index(std::move(context));
-    } catch (...) {
-      spdlog::error("Failed to drop text edge index during deferred cleanup");
-    }
+    DropTantivyIndex(context, "text edge index");
   }
 }
 
@@ -212,59 +208,6 @@ void TextEdgeIndex::RecoverIndex(const TextEdgeIndexSpec &index_info, utils::Ski
   PublishActiveIndices(updater);
 }
 
-std::shared_ptr<TextEdgeIndexData> TextEdgeIndex::DropIndex(const std::string &index_name) {
-  auto it = index_->find(index_name);
-  if (it == index_->end()) {
-    throw TextSearchException("Text index {} doesn't exist.", index_name);
-  }
-  auto evicted = it->second;  // Keep alive until the caller's commit callback.
-
-  // Copy-on-write: work on a new map so existing ActiveIndices snapshots are not affected.
-  auto new_map = std::make_shared<IndexContainer>(*index_);
-  new_map->erase(index_name);
-  index_ = std::move(new_map);
-
-  // deferred_drop stays false here on purpose. The caller flips it only after
-  // the DDL transaction commits; if the transaction aborts, the flag stays
-  // false and ~TextEdgeIndexData leaves the on-disk tantivy directory intact.
-  return evicted;
-}
-
-void TextEdgeIndex::RestoreIndex(std::string const &index_name, std::shared_ptr<TextEdgeIndexData> data) {
-  if (!data) return;
-  if (index_->contains(index_name)) return;
-  auto new_map = std::make_shared<IndexContainer>(*index_);
-  new_map->emplace(index_name, std::move(data));
-  index_ = std::move(new_map);
-}
-
-bool TextEdgeIndex::IndexExists(const std::string &index_name) const { return index_->contains(index_name); }
-
-std::vector<TextEdgeIndexSpec> TextEdgeIndex::ListIndices() const {
-  std::vector<TextEdgeIndexSpec> ret;
-  ret.reserve(index_->size());
-  for (const auto &[index_name, data_ptr] : *index_) {
-    ret.emplace_back(index_name, data_ptr->scope, data_ptr->properties);
-  }
-  return ret;
-}
-
-std::vector<std::shared_ptr<TextEdgeIndexData>> TextEdgeIndex::Clear() {
-  // Evict every entry, returning the shared_ptrs to the caller. The caller is
-  // responsible for flipping `deferred_drop = true` on each — mirrors the
-  // per-index DropIndex contract. DatabaseInfoQuery readers holding older
-  // ActiveIndices snapshots continue to alias the same TextEdgeIndexData
-  // safely; the tantivy drop_index call happens in ~TextEdgeIndexData when
-  // the last snapshot reference is released (only if deferred_drop was flipped).
-  std::vector<std::shared_ptr<TextEdgeIndexData>> evicted;
-  evicted.reserve(index_->size());
-  for (auto &[_, data_ptr] : *index_) {
-    evicted.push_back(data_ptr);
-  }
-  index_ = std::make_shared<IndexContainer>();
-  return evicted;
-}
-
 // ---- TextEdgeIndex::ActiveIndices (snapshot) methods ----
 
 std::vector<TextEdgeIndexData *> TextEdgeIndex::ActiveIndices::EdgeTypeApplicableTextIndices(
@@ -276,17 +219,6 @@ std::vector<TextEdgeIndexData *> TextEdgeIndex::ActiveIndices::EdgeTypeApplicabl
     }
   }
   return applicable_text_indices;
-}
-
-std::vector<TextEdgeIndexData *> TextEdgeIndex::ActiveIndices::GetIndicesMatchingProperties(
-    std::span<TextEdgeIndexData *const> edge_type_indices, std::span<const PropertyId> properties) {
-  std::vector<TextEdgeIndexData *> result;
-  for (const auto &text_edge_index_data : edge_type_indices) {
-    if (IndexPropertiesMatch(text_edge_index_data->properties, properties)) {
-      result.push_back(text_edge_index_data);
-    }
-  }
-  return result;
 }
 
 void TextEdgeIndex::ActiveIndices::RemoveEdge(const Edge *edge, const Vertex *from_vertex, const Vertex *to_vertex,
@@ -393,50 +325,6 @@ std::vector<TextEdgeSearchResult> TextEdgeIndex::ActiveIndices::Search(const std
                    .score = doc.score};
          }) |
          r::to<std::vector>();
-}
-
-std::string TextEdgeIndex::ActiveIndices::Aggregate(const std::string &index_name, const std::string &search_query,
-                                                    const std::string &aggregation_query) {
-  auto &context = std::invoke([&]() -> mgcxx::text_search::Context & {
-    if (const auto it = index_container_->find(index_name); it != index_container_->end()) {
-      return it->second->context;
-    }
-    throw TextSearchException("Text index {} doesn't exist.", index_name);
-  });
-  mgcxx::text_search::DocumentOutput aggregation_result;
-  try {
-    aggregation_result = mgcxx::text_search::aggregate(
-        context,
-        mgcxx::text_search::SearchInput{
-            .search_fields = {kDataField}, .search_query = search_query, .aggregation_query = aggregation_query});
-
-  } catch (const std::exception &e) {
-    throw TextSearchException("Tantivy error: {}", e.what());
-  }
-  // The CXX .data() method (https://cxx.rs/binding/string.html) may overestimate string length, causing JSON parsing
-  // errors downstream. We prevent this by resizing the converted string with the correctly-working .length() method.
-  std::string result_string(aggregation_result.data.data(), aggregation_result.data.length());
-  return result_string;
-}
-
-bool TextEdgeIndex::ActiveIndices::IndexExists(const std::string &index_name) const {
-  return index_container_->contains(index_name);
-}
-
-std::vector<TextEdgeIndexSpec> TextEdgeIndex::ActiveIndices::ListIndices() const {
-  std::vector<TextEdgeIndexSpec> ret;
-  ret.reserve(index_container_->size());
-  for (const auto &[index_name, data_ptr] : *index_container_) {
-    ret.emplace_back(index_name, data_ptr->scope, data_ptr->properties);
-  }
-  return ret;
-}
-
-std::optional<uint64_t> TextEdgeIndex::ActiveIndices::ApproximateEdgesTextCount(std::string_view index_name) const {
-  if (const auto it = index_container_->find(index_name); it != index_container_->end()) {
-    return mgcxx::text_search::get_num_docs(it->second->context);
-  }
-  return std::nullopt;
 }
 
 void TextEdgeIndex::ActiveIndices::ApplyTrackedChanges(Transaction &tx, NameIdMapper *name_id_mapper) {
