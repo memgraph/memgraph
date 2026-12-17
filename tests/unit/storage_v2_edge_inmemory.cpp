@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
+#include <tuple>
 #include <vector>
 
 #include "materialise_edges.hpp"
@@ -24,6 +26,59 @@
 
 using memgraph::test::Materialise;
 using testing::UnorderedElementsAre;
+
+namespace {
+
+using memgraph::storage::EdgeTypeId;
+using memgraph::storage::Gid;
+using memgraph::storage::VertexAccessor;
+using memgraph::storage::View;
+
+enum class Dir { kIn, kOut };
+
+auto EdgesOf(VertexAccessor const &vertex, Dir dir, View view) {
+  return dir == Dir::kOut ? vertex.OutEdges(view) : vertex.InEdges(view);
+}
+
+auto DegreeOf(VertexAccessor const &vertex, Dir dir, View view) {
+  return dir == Dir::kOut ? vertex.OutDegree(view) : vertex.InDegree(view);
+}
+
+// Assertions live in helpers so that a failure aborts the whole test; every call site wraps them in
+// ASSERT_NO_FATAL_FAILURE, which propagates the fatal failure out of the helper.
+void ExpectSingleEdge(VertexAccessor const &vertex, Dir dir, View view, EdgeTypeId et, VertexAccessor const &from,
+                      VertexAccessor const &to) {
+  auto ret = EdgesOf(vertex, dir, view);
+  ASSERT_TRUE(ret.has_value());
+  auto edges = ret.value().edges;
+  ASSERT_EQ(edges.size(), 1);
+  ASSERT_EQ(*DegreeOf(vertex, dir, view), 1);
+  auto e = edges[0];
+  ASSERT_EQ(e.EdgeType(), et);
+  ASSERT_EQ(e.FromVertex(), from);
+  ASSERT_EQ(e.ToVertex(), to);
+}
+
+void ExpectNoEdges(VertexAccessor const &vertex, Dir dir, View view) {
+  auto ret = EdgesOf(vertex, dir, view);
+  ASSERT_TRUE(ret.has_value());
+  ASSERT_EQ(ret.value().edges.size(), 0);
+  ASSERT_EQ(*DegreeOf(vertex, dir, view), 0);
+}
+
+void ExpectNoEdges(VertexAccessor const &vertex, Dir dir) {
+  ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex, dir, View::OLD));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex, dir, View::NEW));
+}
+
+auto AccessWithVertices(memgraph::storage::Storage &store, Gid gid_first, Gid gid_second) {
+  auto acc = store.Access(memgraph::storage::WRITE);
+  auto first = acc->FindVertex(gid_first, View::NEW);
+  auto second = acc->FindVertex(gid_second, View::NEW);
+  return std::tuple{std::move(acc), std::move(first), std::move(second)};
+}
+
+}  // namespace
 
 struct StorageEdgeConfig {
   bool properties_on_edges{true};
@@ -59,9 +114,7 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerCommit) {
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -75,40 +128,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -133,67 +158,19 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -251,9 +228,7 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerCommit) {
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -267,40 +242,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -319,67 +266,19 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -436,32 +335,10 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -487,50 +364,10 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameCommit) {
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -572,9 +409,7 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
 
   // Create edge, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -588,40 +423,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -640,38 +447,22 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -685,40 +476,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -737,67 +500,19 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSmallerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -843,9 +558,7 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
 
   // Create edge, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -859,40 +572,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -911,38 +596,22 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -956,40 +625,12 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1008,67 +649,19 @@ TEST_P(StorageEdgeTest, EdgeCreateFromLargerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1125,32 +718,10 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1174,14 +745,8 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameAbort) {
     ASSERT_TRUE(vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -1202,32 +767,10 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1253,50 +796,10 @@ TEST_P(StorageEdgeTest, EdgeCreateFromSameAbort) {
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1342,9 +845,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -1358,40 +859,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1410,67 +883,19 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1497,9 +922,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
 
   // Delete edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -1512,40 +935,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1564,29 +959,15 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -1612,9 +993,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -1628,40 +1007,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1680,67 +1031,19 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1767,9 +1070,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
 
   // Delete edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -1782,40 +1083,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1834,29 +1107,15 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerCommit) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -1893,32 +1152,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameCommit) {
     ASSERT_EQ(edge.ToVertex(), *vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -1944,50 +1181,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameCommit) {
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2027,32 +1224,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameCommit) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2076,14 +1251,8 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameCommit) {
     ASSERT_TRUE(vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -2109,9 +1278,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Create edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -2125,40 +1292,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2177,67 +1316,19 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2264,9 +1355,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Delete the edge, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -2279,40 +1368,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2331,67 +1392,19 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2418,9 +1431,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Delete the edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -2433,40 +1444,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2485,29 +1468,15 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSmallerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -2549,40 +1518,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2601,67 +1542,19 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2688,9 +1581,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
 
   // Delete the edge, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -2703,40 +1594,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2755,30 +1618,15 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
     {
       auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
       ASSERT_TRUE(ret.has_value());
@@ -2791,32 +1639,9 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
       ASSERT_EQ(e.FromVertex(), *vertex_from);
       ASSERT_EQ(e.ToVertex(), *vertex_to);
     }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2843,9 +1668,7 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
 
   // Delete the edge
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -2858,40 +1681,12 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -2910,29 +1705,15 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromLargerAbort) {
 
   // Check whether the edge exists
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     // Check edges without filters
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kOut));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -2969,32 +1750,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     ASSERT_EQ(edge.ToVertex(), *vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::OLD));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -3020,50 +1779,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -3103,32 +1822,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -3154,50 +1851,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::NEW, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::NEW, et, *vertex, *vertex));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -3237,32 +1894,10 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     ASSERT_TRUE(res.value());
 
     // Check edges without filters
-    {
-      auto ret = vertex->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex);
-      ASSERT_EQ(e.ToVertex(), *vertex);
-    }
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kIn, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex, Dir::kOut, View::OLD, et, *vertex, *vertex));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut, View::NEW));
 
     auto other_et = acc->NameToEdgeType("other");
 
@@ -3286,14 +1921,8 @@ TEST_P(StorageEdgeTest, EdgeDeleteFromSameAbort) {
     ASSERT_TRUE(vertex);
 
     // Check edges without filters
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -3326,41 +1955,17 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleCommit) {
     gid_to = vertex_to.Gid();
 
     // Check edges
-    ASSERT_EQ(vertex_from.InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from.InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from.OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from.OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), vertex_from);
-      ASSERT_EQ(e.ToVertex(), vertex_to);
-    }
-    {
-      auto ret = vertex_to.InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to.InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), vertex_from);
-      ASSERT_EQ(e.ToVertex(), vertex_to);
-    }
-    ASSERT_EQ(vertex_to.OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to.OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex_from, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(vertex_from, Dir::kOut, View::NEW, et, vertex_from, vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(vertex_to, Dir::kIn, View::NEW, et, vertex_from, vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex_to, Dir::kOut, View::NEW));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   // Detach delete vertex
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -3381,40 +1986,15 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleCommit) {
     }
 
     // Check edges
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn, View::OLD));
     ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->InDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
     ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->OutDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -3428,14 +2008,8 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleCommit) {
     ASSERT_TRUE(vertex_to);
 
     // Check edges
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
   }
 }
 
@@ -3576,9 +2150,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
 
   // Detach delete vertex
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex1 = acc->FindVertex(gid_vertex1, memgraph::storage::View::NEW);
-    auto vertex2 = acc->FindVertex(gid_vertex2, memgraph::storage::View::NEW);
+    auto [acc, vertex1, vertex2] = AccessWithVertices(*store, gid_vertex1, gid_vertex2);
     ASSERT_TRUE(vertex1);
     ASSERT_TRUE(vertex2);
 
@@ -3666,17 +2238,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::NEW, et4, *vertex2, *vertex2));
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
@@ -3697,17 +2259,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::NEW, et4, *vertex2, *vertex2));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -3723,50 +2275,10 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleCommit) {
     auto et4 = acc->NameToEdgeType("et4");
 
     // Check edges
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::OLD, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::NEW, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::OLD, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::NEW, et4, *vertex2, *vertex2));
   }
 }
 
@@ -3797,41 +2309,17 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleAbort) {
     gid_to = vertex_to.Gid();
 
     // Check edges
-    ASSERT_EQ(vertex_from.InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from.InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from.OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from.OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), vertex_from);
-      ASSERT_EQ(e.ToVertex(), vertex_to);
-    }
-    {
-      auto ret = vertex_to.InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to.InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), vertex_from);
-      ASSERT_EQ(e.ToVertex(), vertex_to);
-    }
-    ASSERT_EQ(vertex_to.OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to.OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex_from, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(vertex_from, Dir::kOut, View::NEW, et, vertex_from, vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(vertex_to, Dir::kIn, View::NEW, et, vertex_from, vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(vertex_to, Dir::kOut, View::NEW));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   // Detach delete vertex, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -3852,90 +2340,39 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleAbort) {
     }
 
     // Check edges
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn, View::OLD));
     ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->InDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
     ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->OutDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     acc->Abort();
   }
 
   // Check dataset
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
     auto et = acc->NameToEdgeType("et5");
 
     // Check edges
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::NEW), 0);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::NEW, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut, View::NEW));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   // Detach delete vertex
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex_from = acc->FindVertex(gid_from, memgraph::storage::View::NEW);
-    auto vertex_to = acc->FindVertex(gid_to, memgraph::storage::View::NEW);
+    auto [acc, vertex_from, vertex_to] = AccessWithVertices(*store, gid_from, gid_to);
     ASSERT_TRUE(vertex_from);
     ASSERT_TRUE(vertex_to);
 
@@ -3956,40 +2393,15 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleAbort) {
     }
 
     // Check edges
-    ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_from->InDegree(memgraph::storage::View::OLD), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_from, Dir::kIn, View::OLD));
     ASSERT_EQ(vertex_from->InEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->InDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_from->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_from->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_from, Dir::kOut, View::OLD, et, *vertex_from, *vertex_to));
     ASSERT_EQ(vertex_from->OutEdges(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
     ASSERT_EQ(vertex_from->OutDegree(memgraph::storage::View::NEW).error(), memgraph::storage::Error::DELETED_OBJECT);
-    {
-      auto ret = vertex_to->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et);
-      ASSERT_EQ(e.FromVertex(), *vertex_from);
-      ASSERT_EQ(e.ToVertex(), *vertex_to);
-    }
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex_to, Dir::kIn, View::OLD, et, *vertex_from, *vertex_to));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn, View::NEW));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -4003,14 +2415,8 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteSingleAbort) {
     ASSERT_TRUE(vertex_to);
 
     // Check edges
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->InEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->InDegree(memgraph::storage::View::NEW), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::OLD)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::OLD), 0);
-    ASSERT_EQ(vertex_to->OutEdges(memgraph::storage::View::NEW)->edges.size(), 0);
-    ASSERT_EQ(*vertex_to->OutDegree(memgraph::storage::View::NEW), 0);
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kIn));
+    ASSERT_NO_FATAL_FAILURE(ExpectNoEdges(*vertex_to, Dir::kOut));
   }
 }
 
@@ -4151,9 +2557,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
 
   // Detach delete vertex, but abort the transaction
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex1 = acc->FindVertex(gid_vertex1, memgraph::storage::View::NEW);
-    auto vertex2 = acc->FindVertex(gid_vertex2, memgraph::storage::View::NEW);
+    auto [acc, vertex1, vertex2] = AccessWithVertices(*store, gid_vertex1, gid_vertex2);
     ASSERT_TRUE(vertex1);
     ASSERT_TRUE(vertex2);
 
@@ -4241,17 +2645,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::NEW, et4, *vertex2, *vertex2));
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
@@ -4272,26 +2666,14 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::NEW, et4, *vertex2, *vertex2));
 
     acc->Abort();
   }
 
   // Check dataset
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex1 = acc->FindVertex(gid_vertex1, memgraph::storage::View::NEW);
-    auto vertex2 = acc->FindVertex(gid_vertex2, memgraph::storage::View::NEW);
+    auto [acc, vertex1, vertex2] = AccessWithVertices(*store, gid_vertex1, gid_vertex2);
     ASSERT_TRUE(vertex1);
     ASSERT_TRUE(vertex2);
 
@@ -4467,9 +2849,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
 
   // Detach delete vertex
   {
-    auto acc = store->Access(memgraph::storage::WRITE);
-    auto vertex1 = acc->FindVertex(gid_vertex1, memgraph::storage::View::NEW);
-    auto vertex2 = acc->FindVertex(gid_vertex2, memgraph::storage::View::NEW);
+    auto [acc, vertex1, vertex2] = AccessWithVertices(*store, gid_vertex1, gid_vertex2);
     ASSERT_TRUE(vertex1);
     ASSERT_TRUE(vertex2);
 
@@ -4557,17 +2937,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::NEW, et4, *vertex2, *vertex2));
     {
       auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
       ASSERT_TRUE(ret.has_value());
@@ -4588,17 +2958,7 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
         ASSERT_EQ(e.ToVertex(), *vertex2);
       }
     }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::NEW, et4, *vertex2, *vertex2));
 
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -4614,50 +2974,10 @@ TEST_P(StorageEdgeTest, VertexDetachDeleteMultipleAbort) {
     auto et4 = acc->NameToEdgeType("et4");
 
     // Check edges
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->InEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->InDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::OLD);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::OLD), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
-    {
-      auto ret = vertex2->OutEdges(memgraph::storage::View::NEW);
-      ASSERT_TRUE(ret.has_value());
-      auto edges = ret.value().edges;
-      ASSERT_EQ(edges.size(), 1);
-      ASSERT_EQ(*vertex2->OutDegree(memgraph::storage::View::NEW), 1);
-      auto e = edges[0];
-      ASSERT_EQ(e.EdgeType(), et4);
-      ASSERT_EQ(e.FromVertex(), *vertex2);
-      ASSERT_EQ(e.ToVertex(), *vertex2);
-    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::OLD, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kIn, View::NEW, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::OLD, et4, *vertex2, *vertex2));
+    ASSERT_NO_FATAL_FAILURE(ExpectSingleEdge(*vertex2, Dir::kOut, View::NEW, et4, *vertex2, *vertex2));
   }
 }
 
