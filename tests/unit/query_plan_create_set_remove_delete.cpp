@@ -1581,6 +1581,7 @@ TYPED_TEST(QueryPlanTest, DeniedDynamicLabelIsNotInterned) {
 // it holds by id needs its name: once per query, not once per row.
 TYPED_TEST(QueryPlanTest, FineGrainedSetLabelsResolvesEachNamedLabelOnce) {
   memgraph::license::global_license_checker.EnableTesting();
+  // Swapped in right after construction, well inside the storage GC's first 1 s period.
   auto counting_mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
   auto *mapper = counting_mapper.get();
   this->db->name_id_mapper_ = std::move(counting_mapper);

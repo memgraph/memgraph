@@ -27,15 +27,6 @@
 #include "storage/v2/name_lookup_cache.hpp"
 #include "tests/test_commit_args_helper.hpp"
 
-#ifdef MG_ENTERPRISE
-
-namespace {
-
-using StubPropertyFGAChecker = memgraph::tests::StubPropertyFGAChecker<memgraph::storage::Storage>;
-using BoltValueType = memgraph::communication::bolt::Value::Type;
-
-}  // namespace
-
 class ToBoltTest : public ::testing::Test {
  public:
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_glue_communication"};
@@ -43,6 +34,8 @@ class ToBoltTest : public ::testing::Test {
   memgraph::storage::Config config{[&]() {
     memgraph::storage::Config config{};
     config.durability.storage_directory = data_directory;
+    // No periodic GC: a test may swap the storage's mapper.
+    config.gc.type = memgraph::storage::Config::Gc::Type::NONE;
     return config;
   }()};
 
@@ -52,6 +45,54 @@ class ToBoltTest : public ::testing::Test {
 
   void TearDown() override { std::filesystem::remove_all(data_directory); }
 };
+
+namespace {
+
+// Counts the lookups the storage's mapper answers.
+class ToBoltNameCacheTest : public ToBoltTest {
+ public:
+  memgraph::storage::CountingNameIdMapper *mapper{nullptr};
+
+  void SetUp() override {
+    ToBoltTest::SetUp();
+    auto counting_mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
+    mapper = counting_mapper.get();
+    storage->name_id_mapper_ = std::move(counting_mapper);
+  }
+
+  // A vertex with a label, a scalar property and a map property: four names, a, l, m, x.
+  memgraph::storage::VertexAccessor MakeVertex(memgraph::storage::Storage::Accessor &acc) {
+    auto vertex = acc.CreateVertex();
+    EXPECT_TRUE(vertex.AddLabel(acc.NameToLabel("l")).has_value());
+    EXPECT_TRUE(vertex.SetProperty(acc.NameToProperty("a"), memgraph::storage::PropertyValue(1)).has_value());
+    memgraph::storage::PropertyValue::map_t map{{acc.NameToProperty("x"), memgraph::storage::PropertyValue(2)}};
+    EXPECT_TRUE(
+        vertex.SetProperty(acc.NameToProperty("m"), memgraph::storage::PropertyValue(std::move(map))).has_value());
+    return vertex;
+  }
+};
+
+// Records what a Bolt session's encoder would be handed.
+struct RecordingEncoder {
+  void MessageRecordHeader(size_t /*fields*/) {}
+
+  void MessageRecordAppendValue(const memgraph::communication::bolt::Value &value) { values.push_back(value); }
+
+  bool MessageRecordFinalize() { return true; }
+
+  std::vector<memgraph::communication::bolt::Value> values;
+};
+
+}  // namespace
+
+#ifdef MG_ENTERPRISE
+
+namespace {
+
+using StubPropertyFGAChecker = memgraph::tests::StubPropertyFGAChecker<memgraph::storage::Storage>;
+using BoltValueType = memgraph::communication::bolt::Value::Type;
+
+}  // namespace
 
 TEST_F(ToBoltTest, PropertyFGAVertexDeniedPropertyOmitted) {
   auto acc = storage->Access(memgraph::storage::WRITE);
@@ -166,10 +207,7 @@ struct UncountedNames {
 };
 
 // A denied property is left out, and the names of the rest come from the cache.
-TEST_F(ToBoltTest, PropertyFGADeniedPropertyOmittedWithACache) {
-  auto counting_mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
-  auto *mapper = counting_mapper.get();
-  storage->name_id_mapper_ = std::move(counting_mapper);
+TEST_F(ToBoltNameCacheTest, PropertyFGADeniedPropertyOmittedWithACache) {
   auto acc = storage->Access(memgraph::storage::WRITE);
   auto vertex = acc->CreateVertex();
   ASSERT_TRUE(vertex.AddLabel(acc->NameToLabel("Employee")).has_value());
@@ -194,70 +232,6 @@ TEST_F(ToBoltTest, PropertyFGADeniedPropertyOmittedWithACache) {
 
 #endif
 
-namespace {
-
-// Counts the lookups a storage's mapper answers; install before any data.
-class ToBoltNameCacheTest : public ::testing::Test {
- public:
-  std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_glue_name_cache"};
-  memgraph::storage::Config config{[&]() {
-    memgraph::storage::Config config{};
-    config.durability.storage_directory = data_directory;
-    return config;
-  }()};
-  std::unique_ptr<memgraph::storage::Storage> storage{std::make_unique<memgraph::storage::InMemoryStorage>(config)};
-  memgraph::storage::CountingNameIdMapper *mapper{nullptr};
-
-  void TearDown() override { std::filesystem::remove_all(data_directory); }
-
-  void SetUp() override {
-    std::filesystem::create_directories(data_directory);
-    auto counting_mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
-    mapper = counting_mapper.get();
-    storage->name_id_mapper_ = std::move(counting_mapper);
-  }
-
-  // A vertex with a label, a scalar property and a map property: four names, a, l, m, x.
-  memgraph::storage::VertexAccessor MakeVertex(memgraph::storage::Storage::Accessor &acc) {
-    auto vertex = acc.CreateVertex();
-    EXPECT_TRUE(vertex.AddLabel(acc.NameToLabel("l")).has_value());
-    EXPECT_TRUE(vertex.SetProperty(acc.NameToProperty("a"), memgraph::storage::PropertyValue(1)).has_value());
-    memgraph::storage::PropertyValue::map_t map{{acc.NameToProperty("x"), memgraph::storage::PropertyValue(2)}};
-    EXPECT_TRUE(
-        vertex.SetProperty(acc.NameToProperty("m"), memgraph::storage::PropertyValue(std::move(map))).has_value());
-    return vertex;
-  }
-};
-
-// Records what a Bolt session's encoder would be handed.
-struct RecordingEncoder {
-  void MessageRecordHeader(size_t /*fields*/) {}
-
-  void MessageRecordAppendValue(const memgraph::communication::bolt::Value &value) { values.push_back(value); }
-
-  bool MessageRecordFinalize() { return true; }
-
-  std::vector<memgraph::communication::bolt::Value> values;
-};
-
-}  // namespace
-
-TEST_F(ToBoltNameCacheTest, AVertexResolvesEachNameOnce) {
-  auto acc = storage->Access(memgraph::storage::WRITE);
-  auto vertex = MakeVertex(*acc);
-  memgraph::storage::NameLookupCache cache{*mapper};
-  const auto before = mapper->id_to_name;
-
-  for (int row = 0; row < 2; ++row) {
-    auto result = memgraph::glue::ToBoltVertex(vertex, *storage, memgraph::storage::View::NEW, nullptr, &cache);
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->labels, std::vector<std::string>{"l"});
-    EXPECT_EQ(result->properties.at("m").ValueMap().at("x").ValueInt(), 2);
-  }
-
-  EXPECT_EQ(mapper->id_to_name - before, 4);
-}
-
 // The stream Bolt sessions encode results with resolves names through the cache it is handed.
 TEST_F(ToBoltNameCacheTest, TheSessionStreamResolvesEachNameOnce) {
   auto acc = storage->Access(memgraph::storage::WRITE);
@@ -270,6 +244,9 @@ TEST_F(ToBoltNameCacheTest, TheSessionStreamResolvesEachNameOnce) {
   for (int row = 0; row < 3; ++row) stream.Result({node}, &cache);
 
   ASSERT_EQ(encoder.values.size(), 3);
-  EXPECT_EQ(encoder.values.back().ValueVertex().properties.at("a").ValueInt(), 1);
+  const auto &vertex = encoder.values.back().ValueVertex();
+  EXPECT_EQ(vertex.labels, std::vector<std::string>{"l"});
+  EXPECT_EQ(vertex.properties.at("a").ValueInt(), 1);
+  EXPECT_EQ(vertex.properties.at("m").ValueMap().at("x").ValueInt(), 2);
   EXPECT_EQ(mapper->id_to_name - before, 4);
 }

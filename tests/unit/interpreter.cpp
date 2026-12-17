@@ -4010,15 +4010,16 @@ TEST_F(ParameterQueryTest, MinInt64LiteralExceedsRange) {
 template <typename StorageType>
 class InterpreterNameLookupTest : public InterpreterTest<StorageType> {
  protected:
-  // A, B, p1, p2, p3, m, a, b, c, l, x, R, q1, q2, and score from the derive() tests.
+  // A, B, p1, p2, p3, m, a, b, c, l, x, R, q1, q2, plus score (derive() tests) or s (write-plan tests).
   static constexpr uint64_t kDistinctNames = 15;
 
   void SetUp() override {
+    // Swapped in right after construction, well inside the storage GC's first 1 s period.
     auto mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
     mapper_ = mapper.get();
     this->db->storage()->name_id_mapper_ = std::move(mapper);
     this->Interpret("UNWIND range(1, 50) AS i CREATE (:A:B {p1: i, p2: i, p3: i, m: {a: i, b: {c: i}}, l: [{x: i}]})");
-    this->Interpret("MATCH (x:A), (y:A) WHERE y.p1 = x.p1 + 1 CREATE (x)-[:R {q1: x.p1, q2: x.p1}]->(y)");
+    this->Interpret("MATCH (x:A), (y:A) WHERE y.p1 = x.p1 + 1 CREATE (x)-[:R {q1: x.p1, q2: {a: x.p1}}]->(y)");
   }
 
   uint64_t IdToNameLookups(const std::string &query) {
@@ -4041,7 +4042,12 @@ TYPED_TEST(InterpreterNameLookupTest, FunctionsResolveEachNameOnce) {
                             "MATCH (n:A) RETURN values(n)",
                             "MATCH ()-[r:R]->() RETURN type(r)",
                             "MATCH ()-[r:R]->() RETURN properties(r)",
-                            "MATCH ()-[r:R]->() RETURN keys(r)"}) {
+                            "MATCH ()-[r:R]->() RETURN keys(r)",
+                            "MATCH p = (:A)-[:R]->(:A) WITH derive(p, {virtualEdgeType: 'V'}) AS g "
+                            "UNWIND g.nodes AS v RETURN properties(v), values(v), v {.*}, v.m",
+                            "MATCH p = (:A)-[:R]->(:A) "
+                            "WITH derive(p, {virtualEdgeType: 'V', relationshipProperties: {score: {a: 1}}}) AS g "
+                            "UNWIND g.edges AS e RETURN properties(e), values(e), e {.*}, e.score"}) {
     EXPECT_LE(this->IdToNameLookups(query), this->kDistinctNames) << query;
   }
 }
@@ -4055,6 +4061,9 @@ TYPED_TEST(InterpreterNameLookupTest, MapProjectionsResolveEachNameOnce) {
 TYPED_TEST(InterpreterNameLookupTest, AMapPropertyResolvesEachKeyOnce) {
   EXPECT_LE(this->IdToNameLookups("MATCH (n:A) RETURN n.m"), this->kDistinctNames);
   EXPECT_LE(this->IdToNameLookups("MATCH (n:A) SET n.s = 1 RETURN n.m"), this->kDistinctNames);
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) SET n.s = 1 RETURN n['m']"), this->kDistinctNames);
+  // Two properties of one record are read through PrefetchProperties.
+  EXPECT_LE(this->IdToNameLookups("MATCH (n:A) RETURN n.m, n.p1"), this->kDistinctNames);
 }
 
 TYPED_TEST(InterpreterNameLookupTest, NestedSetAndRemoveResolveEachNameOnce) {
@@ -4072,13 +4081,13 @@ TYPED_TEST(InterpreterNameLookupTest, DeriveResolvesEachLabelOnce) {
 // Returned nodes, edges, paths and graphs are encoded for Bolt through the query's cache,
 // including nodes inside lists and maps and the map- and list-valued properties they hold.
 TYPED_TEST(InterpreterNameLookupTest, ReturningEntitiesResolvesEachNameOnce) {
-  for (const auto *query :
-       {"MATCH (n:A) RETURN n",
-        "MATCH ()-[r:R]->() RETURN r",
-        "MATCH p = (:A)-[:R]->(:A) RETURN p",
-        "MATCH (n:A) RETURN collect(n)",
-        "MATCH (n:A) RETURN {k: n}",
-        "MATCH p = (:A)-[:R]->(:A) RETURN derive(p, {virtualEdgeType: 'V', relationshipProperties: {score: 1}})"}) {
+  for (const auto *query : {"MATCH (n:A) RETURN n",
+                            "MATCH ()-[r:R]->() RETURN r",
+                            "MATCH p = (:A)-[:R]->(:A) RETURN p",
+                            "MATCH (n:A) RETURN collect(n)",
+                            "MATCH (n:A) RETURN {k: n}",
+                            "MATCH p = (:A)-[:R]->(:A) RETURN derive(p, {virtualEdgeType: 'V', relationshipProperties: "
+                            "{score: {a: 1}}})"}) {
     EXPECT_LE(this->IdToNameLookups(query), this->kDistinctNames) << query;
   }
 }
@@ -4093,6 +4102,7 @@ TYPED_TEST(InterpreterNameLookupTest, ACacheOutlivesEachPull) {
   EXPECT_LE(this->mapper_->id_to_name - before, this->kDistinctNames);
 }
 
+// Kills `&*ctx_.name_cache` (an empty optional) only in Debug, where _GLIBCXX_ASSERTIONS aborts.
 TYPED_TEST(InterpreterNameLookupTest, AGraphFreeQueryStreamsWithoutACache) {
   EXPECT_EQ(this->Interpret("RETURN 1").GetResults().size(), 1U);
   EXPECT_EQ(this->Interpret("UNWIND [1, 2] AS x RETURN x").GetResults().size(), 2U);
