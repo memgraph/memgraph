@@ -246,6 +246,19 @@ def test_delete_all_parameters_replication(connection, test_name, clean_dirs):
         assert len(rows) == 0
 
 
+def test_replica_refuses_parameter_writes(connection, test_name, clean_dirs):
+    interactive_mg_runner.start_all(_instances(test_name), keep_directories=False)
+    cursor = connection(BOLT_PORTS["main"], "main").cursor()
+    execute_and_fetch_all(cursor, 'SET GLOBAL PARAMETER x="value";')
+    mg_sleep_and_assert_collection(_expected_replicas_ts(3), show_replicas_func(cursor))
+
+    repl_cursor = connection(BOLT_PORTS["replica_1"], "replica").cursor()
+    for query in ('SET GLOBAL PARAMETER y="value";', "UNSET GLOBAL PARAMETER x;", "DELETE ALL PARAMETERS;"):
+        with pytest.raises(mgclient.DatabaseError, match="Query forbidden on the replica!"):
+            execute_and_fetch_all(repl_cursor, query)
+    assert [row[0] for row in _show_parameters(repl_cursor)] == ["x"]
+
+
 def test_parameter_replication_after_replica_recovery(connection, test_name, clean_dirs):
     # Goal: same as test_attempt_to_write_data_on_main_when_sync_replica_is_down (data) and
     #       test_multitenancy_replication_restart_replica_w_fc_w_rec (dbms) — replica down, op on main, recover replica, check sync.

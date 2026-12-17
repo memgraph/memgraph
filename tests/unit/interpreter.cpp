@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <future>
@@ -52,6 +53,8 @@
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage_mode.hpp"
+#include "system/main_write_gate.hpp"
+#include "system/system.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/logging.hpp"
 #include "utils/lru_cache.hpp"
@@ -193,6 +196,37 @@ TEST_F(InterpreterTest, AFailedAuthCommitLeavesTheTransactionOpenUntilRollback) 
 
   default_interpreter.Interpret("ROLLBACK");
   EXPECT_EQ(default_interpreter.interpreter.transaction_status_.load(), memgraph::query::TransactionStatus::IDLE);
+}
+
+TEST_F(InterpreterTest, ASystemWriteIsRefusedWhileTheGateIsClosed) {
+  AuthQueryHandlerFixture auth{data_directory / "auth"};
+  interpreter_context.auth = &auth.handler;
+  ASSERT_TRUE(system_state.MainWrites().CloseAndDrain(std::chrono::milliseconds{0}));
+
+  EXPECT_THROW(default_interpreter.Interpret("CREATE USER alice"), memgraph::query::QueryException);
+  EXPECT_FALSE(auth.auth.ReadLock()->GetUser("alice").has_value());
+}
+
+TEST_F(InterpreterTest, AnAuthCommitIsRefusedWhileTheGateIsClosed) {
+  AuthQueryHandlerFixture auth{data_directory / "auth"};
+  interpreter_context.auth = &auth.handler;
+
+  default_interpreter.Interpret("BEGIN");
+  default_interpreter.Interpret("CREATE USER alice");
+  ASSERT_TRUE(system_state.MainWrites().CloseAndDrain(std::chrono::milliseconds{0}));
+  EXPECT_THROW(default_interpreter.Interpret("COMMIT"), memgraph::query::QueryException);
+  default_interpreter.Interpret("ROLLBACK");
+
+  EXPECT_FALSE(auth.auth.ReadLock()->GetUser("alice").has_value());
+}
+
+TEST_F(InterpreterTest, ASystemReadPassesAClosedGate) {
+  AuthQueryHandlerFixture auth{data_directory / "auth"};
+  interpreter_context.auth = &auth.handler;
+  default_interpreter.Interpret("CREATE USER alice");
+  ASSERT_TRUE(system_state.MainWrites().CloseAndDrain(std::chrono::milliseconds{0}));
+
+  EXPECT_EQ(default_interpreter.Interpret("SHOW USERS").GetResults().size(), 1);
 }
 
 #ifdef MG_ENTERPRISE
