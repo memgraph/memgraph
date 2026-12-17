@@ -1934,7 +1934,6 @@ TEST(TriggerPlan, BodyBesideALabelDisjunctionKeepsTheLabelScan) {
   const memgraph::utils::OnScopeExit cleanup{[&] { std::filesystem::remove_all(data_directory); }};
   memgraph::storage::Config config;
   config.durability.storage_directory = data_directory;
-  config.disk.main_storage_directory = data_directory / "disk";
   memgraph::utils::Gatekeeper<memgraph::dbms::Database> db_gk{config};
   auto db_acc_opt = db_gk.access();
   ASSERT_TRUE(db_acc_opt);

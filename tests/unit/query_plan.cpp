@@ -127,8 +127,8 @@ class TestPlanner : public ::testing::Test {
 
   // node:Label1 OR node:Label2, the label disjunction the OR-group tests put beside a seek.
   auto *OrLabelGroup(std::string const &node) {
-    return OR(LABELS_TEST(IDENT(node), std::vector{this->storage.GetLabelIx("Label1")}),
-              LABELS_TEST(IDENT(node), std::vector{this->storage.GetLabelIx("Label2")}));
+    return OR(LABELS_TEST(IDENT(node), std::vector{storage.GetLabelIx("Label1")}),
+              LABELS_TEST(IDENT(node), std::vector{storage.GetLabelIx("Label2")}));
   }
 
   // (node:Label1 OR node:Label2) AND node.prop = lit.
@@ -152,8 +152,6 @@ void SetOrGroupExpansionCounts(FakeDbAccessor &dba, memgraph::storage::PropertyI
   dba.SetIndexCount(dba.Label("Label3"), 100);
   dba.SetIndexCount(dba.Label("Label3"), prop, 5);
 }
-
-using PlannerTypes = ::testing::Types<Planner>;
 
 void DeleteListContent(std::list<BaseOpChecker *> *list) {
   for (BaseOpChecker *ptr : *list) {
@@ -6595,7 +6593,7 @@ TEST_F(TestPlanner, ORLabelGroupTieAboveZeroGoesToASeekOutsideTheScan) {
 
 // An IN seek costs about 12 scanned vertices per element: beside a 100-vertex label scan 8 elements seek and 9 do
 // not. Red if the per-element cost moves off 12.
-TYPED_TEST(TestPlanner, ORLabelGroupInListLengthBoundaryBesideAScanOf100) {
+TEST_F(TestPlanner, ORLabelGroupInListLengthBoundaryBesideAScanOf100) {
   for (int const length : {8, 9}) {
     SCOPED_TRACE(length);
     FakeDbAccessor dba;
@@ -6608,13 +6606,13 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListLengthBoundaryBesideAScanOf100) {
 
     std::vector<memgraph::query::Expression *> elements;
     for (int i = 0; i < length; ++i) elements.push_back(LITERAL(i));
-    auto *list = this->storage.template Create<memgraph::query::ListLiteral>(elements);
+    auto *list = storage.template Create<memgraph::query::ListLiteral>(elements);
     auto *query = QUERY(
         SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
                      WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()) != nullptr, length == 8);
     EXPECT_EQ(FindOpOfType<ScanAllByLabel>(&planner.plan()) != nullptr, length == 9);
@@ -6623,7 +6621,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListLengthBoundaryBesideAScanOf100) {
 
 // Without a label index the seek competes with ScanAll over all 100 vertices. Red if the seek ignores the list
 // length when no index scan is left.
-TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexCountsEveryVertex) {
+TEST_F(TestPlanner, ORLabelGroupWithoutALabelIndexCountsEveryVertex) {
   for (int const length : {2, 10}) {
     SCOPED_TRACE(length);
     FakeDbAccessor dba;
@@ -6634,13 +6632,13 @@ TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexCountsEveryVertex) {
 
     std::vector<memgraph::query::Expression *> elements;
     for (int i = 0; i < length; ++i) elements.push_back(LITERAL(i));
-    auto *list = this->storage.template Create<memgraph::query::ListLiteral>(elements);
+    auto *list = storage.template Create<memgraph::query::ListLiteral>(elements);
     auto *query = QUERY(
         SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
                      WHERE(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", property.second), list))),
                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     if (length == 2) {
       CheckPlan(planner.plan(),
@@ -6677,13 +6675,13 @@ TEST_F(TestPlanner, ORLabelGroupIndexHints) {
     }
     dba.SetIndexCount(label2_id, hint_on_group ? 100 : 1);
 
-    auto index_hint =
-        hint_on_group ? memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL,
-                                                   .label_ix_ = storage.GetLabelIx(hinted)}
-                      : memgraph::query::IndexHint{
-                            .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
-                            .label_ix_ = storage.GetLabelIx(hinted),
-                            .property_ixs_ = {memgraph::query::PropertyIxPath{storage.GetPropertyIx("prop")}}};
+    auto index_hint = hint_on_group
+                          ? memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL,
+                                                       .label_ix_ = storage.GetLabelIx(hinted)}
+                          : memgraph::query::IndexHint{
+                                .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
+                                .label_ix_ = storage.GetLabelIx(hinted),
+                                .property_ixs_ = {memgraph::query::PropertyIxPath{storage.GetPropertyIx("prop")}}};
     auto lit_1 = LITERAL(1);
     auto *query = this->OrGroupBesideSeekQuery(dba, property.second, lit_1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
@@ -6728,12 +6726,11 @@ TEST_F(TestPlanner, ORLabelGroupBesideACheaperOrHintedLabelScanTakesTheLabelScan
     }
     // MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n:Label4 AND n.prop = 1 RETURN n
     auto node_identifier = IDENT("n");
-    auto *query =
-        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
-                           WHERE(AND(AND(this->OrLabelGroup("n"),
-                                         LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label4")})),
-                                     EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
-                           RETURN("n")));
+    auto *query = QUERY(SINGLE_QUERY(
+        MATCH(PATTERN(NODE("n", "Label3"))),
+        WHERE(AND(AND(this->OrLabelGroup("n"), LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label4")})),
+                  EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
+        RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
     auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query, hints);
 
@@ -6773,7 +6770,7 @@ TEST_F(TestPlanner, ORLabelGroupSeekCheaperThanTheLabelScanKeepsTheSeekBesideACh
 
 // With both sides hinted the counts decide: the seek's real 1 against the union's 5 + 1.
 // Red if the hinted seek's INT64_MAX vertex_count is compared instead of its real count.
-TYPED_TEST(TestPlanner, ORLabelGroupBothHintedComparesTheSeekRealCount) {
+TEST_F(TestPlanner, ORLabelGroupBothHintedComparesTheSeekRealCount) {
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
@@ -6786,15 +6783,14 @@ TYPED_TEST(TestPlanner, ORLabelGroupBothHintedComparesTheSeekRealCount) {
   // A label hint on Label1 keeps the union a scan of whole indexes, which the seek may replace.
   std::vector<memgraph::query::IndexHint> hints{
       memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL,
-                                 .label_ix_ = this->storage.GetLabelIx("Label1")},
-      memgraph::query::IndexHint{
-          .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
-          .label_ix_ = this->storage.GetLabelIx("Label3"),
-          .property_ixs_ = {memgraph::query::PropertyIxPath{this->storage.GetPropertyIx("prop")}}}};
+                                 .label_ix_ = storage.GetLabelIx("Label1")},
+      memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
+                                 .label_ix_ = storage.GetLabelIx("Label3"),
+                                 .property_ixs_ = {memgraph::query::PropertyIxPath{storage.GetPropertyIx("prop")}}}};
   auto lit_1 = LITERAL(1);
   auto *query = this->OrGroupBesideSeekQuery(dba, property.second, lit_1);
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, hints);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query, hints);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -6806,7 +6802,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupBothHintedComparesTheSeekRealCount) {
 
 // IS NOT NULL reads the whole index: a tie with the label scan keeps the label scan, a smaller index seeks.
 // Red if a tie seeks without narrowing the index, or if IS NOT NULL never seeks.
-TYPED_TEST(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) {
+TEST_F(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) {
   for (int64_t const seek_count : {1000, 900}) {
     SCOPED_TRACE(seek_count);
     FakeDbAccessor dba;
@@ -6822,7 +6818,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) 
                      WHERE(AND(this->OrLabelGroup("n"), NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", property.second))))),
                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     if (seek_count == 1000) {
       CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label3_id), ExpectFilter(), ExpectProduce());
@@ -6840,7 +6836,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupIsNotNullSeekMustBeSmallerThanTheLabelScan) 
 
 // Two IN lists on a composite index unwind into every combination: 20 x 20 lookups outweigh the Label3 scan (1000)
 // though each list alone does not. Red if the lookups are counted per list rather than per combination.
-TYPED_TEST(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombination) {
+TEST_F(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombination) {
   FakeDbAccessor dba;
   auto label3_id = dba.Label("Label3");
   auto prop = dba.Property("prop");
@@ -6854,7 +6850,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombinatio
   auto const make_list = [&] {
     std::vector<memgraph::query::Expression *> elements;
     for (int64_t i = 0; i < 20; ++i) elements.push_back(LITERAL(i));
-    return this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+    return storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
   };
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
@@ -6862,7 +6858,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombinatio
                                    IN_LIST(PROPERTY_LOOKUP(dba, "n", q), make_list()))),
                          RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
   EXPECT_NE(FindOpOfType<ScanAllByLabel>(&planner.plan()), nullptr);
@@ -6870,7 +6866,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupInListsOnACompositeIndexCountEveryCombinatio
 
 // An IN list of unknown length (an unset parameter) on a composite index makes the lookups unknown, so a long literal
 // list beside it does not refuse the seek. Red if the unknown list is skipped and the literal one counted.
-TYPED_TEST(TestPlanner, ORLabelGroupUnknownInListOnACompositeIndexKeepsTheSeek) {
+TEST_F(TestPlanner, ORLabelGroupUnknownInListOnACompositeIndexKeepsTheSeek) {
   FakeDbAccessor dba;
   auto label3_id = dba.Label("Label3");
   auto prop = dba.Property("prop");
@@ -6883,14 +6879,14 @@ TYPED_TEST(TestPlanner, ORLabelGroupUnknownInListOnACompositeIndexKeepsTheSeek) 
 
   std::vector<memgraph::query::Expression *> elements;
   for (int64_t i = 0; i < 200; ++i) elements.push_back(LITERAL(i));
-  auto *long_list = this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+  auto *long_list = storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "Label3"))),
       WHERE(AND(AND(this->OrLabelGroup("n"), IN_LIST(PROPERTY_LOOKUP(dba, "n", prop), PARAMETER_LOOKUP(0))),
                 IN_LIST(PROPERTY_LOOKUP(dba, "n", q), long_list))),
       RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto const *seek = FindOpOfType<ScanAllByLabelProperties>(&planner.plan());
   ASSERT_NE(seek, nullptr);
@@ -6899,7 +6895,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupUnknownInListOnACompositeIndexKeepsTheSeek) 
 
 // A composite index counts every vertex holding any of its properties, so an IS NOT NULL member reads fewer entries
 // than its count; and one narrowing member makes the union seek. Red if either union counts as whole indexes.
-TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
+TEST_F(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
   for (int const kind : {0, 1, 2}) {
     SCOPED_TRACE(kind == 0 ? "composite, q IS NOT NULL" : kind == 1 ? "composite, q and r IS NOT NULL" : "mixed");
     FakeDbAccessor dba;
@@ -6926,7 +6922,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
     if (kind == 1) filter = AND(filter, NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
     EXPECT_NE(FindOpOfType<Union>(&planner.plan()), nullptr);
@@ -6935,7 +6931,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACompositeOrAMixedUnion) {
 
 // A dearer or equal IS NOT NULL vertex-property scan beside a label scan or a union keeps the seek, as the plan
 // without it keeps the label scan on a tie. Red if any vertex-property scan refuses the seek, or a tie does.
-TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
+TEST_F(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
   for (int const kind : {0, 1, 2}) {
     SCOPED_TRACE(kind == 0 ? "label scan" : kind == 1 ? "union of label scans" : "tie");
     FakeDbAccessor dba;
@@ -6954,7 +6950,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
     auto *filter = AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", r))));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_NE(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
   }
@@ -6962,7 +6958,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupDearerVertexPropertyScanKeepsTheSeek) {
 
 // With no label index the plan takes any vertex-property scan, so the seek never replaces it: not when stale entries
 // or every vertex make its estimate reach the vertex count, nor on an empty graph. Red if the seek counts it.
-TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexPropertyScan) {
+TEST_F(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexPropertyScan) {
   for (int const kind : {0, 1, 2}) {
     SCOPED_TRACE(kind == 0 ? "stale" : kind == 1 ? "every vertex" : "empty graph");
     FakeDbAccessor dba;
@@ -6979,7 +6975,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexProper
     auto *filter = AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), q_filter);
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
     EXPECT_NE(FindOpOfType<ScanAllByVertexProperty>(&planner.plan()), nullptr);
@@ -6988,7 +6984,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupWithoutALabelIndexNeverReplacesAVertexProper
 
 // A tie at 0 says nothing about the rows after a load: it keeps the Label4 scan, which the seek is not inside, and
 // goes to the seek inside the Label3 scan or ScanAll. Red if the tie at 0 ignores where the seek reads.
-TYPED_TEST(TestPlanner, ORLabelGroupTieAtZeroGoesOnlyToASeekInsideTheScan) {
+TEST_F(TestPlanner, ORLabelGroupTieAtZeroGoesOnlyToASeekInsideTheScan) {
   for (int const kind : {0, 1, 2}) {
     SCOPED_TRACE(kind == 0 ? "Label4 label scan" : kind == 1 ? "Label3 label scan" : "ScanAll");
     FakeDbAccessor dba;
@@ -7000,14 +6996,13 @@ TYPED_TEST(TestPlanner, ORLabelGroupTieAtZeroGoesOnlyToASeekInsideTheScan) {
     if (kind == 1) dba.SetIndexCount(label3_id, 0);
     dba.SetIndexCount(label3_id, property.second, 0);
     // MATCH (n:Label3) WHERE (n:Label1 OR n:Label2) AND n:Label4 AND n.prop = 1 RETURN n
-    auto *query =
-        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
-                           WHERE(AND(AND(this->OrLabelGroup("n"),
-                                         LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label4")})),
-                                     EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
-                           RETURN("n")));
+    auto *query = QUERY(SINGLE_QUERY(
+        MATCH(PATTERN(NODE("n", "Label3"))),
+        WHERE(AND(AND(this->OrLabelGroup("n"), LABELS_TEST(IDENT("n"), std::vector{storage.GetLabelIx("Label4")})),
+                  EQ(PROPERTY_LOOKUP(dba, "n", property.second), LITERAL(1)))),
+        RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()) != nullptr, kind != 0);
     if (kind == 0) EXPECT_NE(FindOpOfType<ScanAllByLabel>(&planner.plan()), nullptr);
@@ -7016,7 +7011,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupTieAtZeroGoesOnlyToASeekInsideTheScan) {
 
 // A hinted seek outranks a cheaper vertex-property scan, as it outranks a label scan, with and without a Label3
 // label index. Red if the vertex-property refusal comes before the hint compare.
-TYPED_TEST(TestPlanner, ORLabelGroupHintedSeekBeatsACheaperVertexPropertyScan) {
+TEST_F(TestPlanner, ORLabelGroupHintedSeekBeatsACheaperVertexPropertyScan) {
   for (bool const label_index : {true, false}) {
     SCOPED_TRACE(label_index ? "beside a label scan" : "without a label index");
     FakeDbAccessor dba;
@@ -7028,15 +7023,15 @@ TYPED_TEST(TestPlanner, ORLabelGroupHintedSeekBeatsACheaperVertexPropertyScan) {
     dba.SetIndexCount(label3_id, prop, 500);
     // q = 1 is estimated at a quarter of 400, below the label scan and the vertex count.
     dba.SetVertexPropertyIndexCount(q, 400);
-    auto index_hint = memgraph::query::IndexHint{
-        .index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
-        .label_ix_ = this->storage.GetLabelIx("Label3"),
-        .property_ixs_ = {memgraph::query::PropertyIxPath{this->storage.GetPropertyIx("prop")}}};
+    auto index_hint =
+        memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL_PROPERTIES,
+                                   .label_ix_ = storage.GetLabelIx("Label3"),
+                                   .property_ixs_ = {memgraph::query::PropertyIxPath{storage.GetPropertyIx("prop")}}};
     auto *filter =
         AND(this->OrGroupBesideSeek(dba, "n", prop, LITERAL(1)), EQ(PROPERTY_LOOKUP(dba, "n", q), LITERAL(1)));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))), WHERE(filter), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, {index_hint});
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query, {index_hint});
 
     EXPECT_NE(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
   }
@@ -7044,7 +7039,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupHintedSeekBeatsACheaperVertexPropertyScan) {
 
 // A vertex-property scan cheaper than the label scan takes its own plan, by a value, a range, a list or IS NOT NULL.
 // Red if a cheaper vertex-property scan is weighed by its estimate (FB1c).
-TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACheaperVertexPropertyScan) {
+TEST_F(TestPlanner, ORLabelGroupSeekNeverReplacesACheaperVertexPropertyScan) {
   for (int const kind : {0, 1, 2, 3}) {
     SCOPED_TRACE(kind);
     FakeDbAccessor dba;
@@ -7071,7 +7066,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACheaperVertexPropertyScan)
                   q_filter)),
         RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()), nullptr);
     EXPECT_NE(FindOpOfType<ScanAllByVertexProperty>(&planner.plan()), nullptr);
@@ -7080,7 +7075,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupSeekNeverReplacesACheaperVertexPropertyScan)
 
 // A composite seek's Unwinds run in index order and stop at an empty list: 200 x [] unwinds 200 rows against the
 // Label3 scan (1000), [] x 200 none. Red if an empty list makes every order free, or every order dear (FB2).
-TYPED_TEST(TestPlanner, ORLabelGroupEmptyInListOnACompositeIndexCountsTheListsBeforeIt) {
+TEST_F(TestPlanner, ORLabelGroupEmptyInListOnACompositeIndexCountsTheListsBeforeIt) {
   for (bool const empty_first : {false, true}) {
     SCOPED_TRACE(empty_first ? "empty first" : "empty second");
     FakeDbAccessor dba;
@@ -7096,7 +7091,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupEmptyInListOnACompositeIndexCountsTheListsBe
     auto const make_list = [&](int64_t size) {
       std::vector<memgraph::query::Expression *> elements;
       for (int64_t i = 0; i < size; ++i) elements.push_back(LITERAL(i));
-      return this->storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
+      return storage.template Create<memgraph::query::ListLiteral>(std::move(elements));
     };
     auto *query =
         QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
@@ -7105,7 +7100,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupEmptyInListOnACompositeIndexCountsTheListsBe
                                      IN_LIST(PROPERTY_LOOKUP(dba, "n", q), make_list(empty_first ? 200 : 0)))),
                            RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     EXPECT_EQ(FindOpOfType<ScanAllByLabelProperties>(&planner.plan()) != nullptr, empty_first);
     EXPECT_EQ(FindOpOfType<ScanAllByLabel>(&planner.plan()) != nullptr, !empty_first);
@@ -7114,7 +7109,7 @@ TYPED_TEST(TestPlanner, ORLabelGroupEmptyInListOnACompositeIndexCountsTheListsBe
 
 // MATCH (m:Label3)<-[r]-(x) or <-[r*]-(x): a start the cost planner may have picked for the seek's low count.
 // Red if `ExpansionMeetsNode` misses the Expand or the ExpandVariable branch, or is not called.
-TYPED_TEST(TestPlanner, ORLabelSeekAtAnExpansionStartTakesTheLabelScan) {
+TEST_F(TestPlanner, ORLabelSeekAtAnExpansionStartTakesTheLabelScan) {
   for (bool const variable : {false, true}) {
     SCOPED_TRACE(variable ? "variable length" : "fixed length");
     FakeDbAccessor dba;
@@ -7126,7 +7121,7 @@ TYPED_TEST(TestPlanner, ORLabelSeekAtAnExpansionStartTakesTheLabelScan) {
                                      WHERE(this->OrGroupBesideSeek(dba, "m", property.second, LITERAL(1))),
                                      RETURN("m")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     if (variable) {
       CheckPlan(planner.plan(),

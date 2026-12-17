@@ -885,18 +885,6 @@ TEST_F(InterpreterTest, CypherQueriesTakeTheAccessTheyNeed) {
   }
 }
 
-namespace {
-// On disk the transaction is not snapshot-stable, so its plans sit under a key of their own.
-template <typename TStorage>
-auto PlanCacheKey(memgraph::query::frontend::StrippedQuery const &stripped) -> memgraph::query::frontend::HashedString {
-  if constexpr (std::is_same_v<TStorage, memgraph::storage::DiskStorage>) {
-    return memgraph::query::NotSnapshotStableKey(stripped);
-  } else {
-    return stripped.stripped_query();
-  }
-}
-}  // namespace
-
 // The graph-access analysis reads the query and the storage-access check reads the plan built from it.
 // Nothing makes them disagree today, so the disagreement is forced: a plan that scans is planted in the
 // plan cache under a graph-free query's key. Preparing that query must refuse it, because running a plan
@@ -909,7 +897,7 @@ TEST_F(InterpreterTest, PlanThatReachesStorageIsRefused) {
   const memgraph::query::frontend::StrippedQuery scanning{"MATCH (n) RETURN 1"};
   const memgraph::query::frontend::StrippedQuery ping{"RETURN 1"};
 
-  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(PlanCacheKey<TypeParam>(scanning)); });
+  auto scanning_plan = plan_cache->WithLock([&](auto &cache) { return cache.get(scanning.stripped_query()); });
   ASSERT_TRUE(scanning_plan.has_value());
   plan_cache->WithLock([&](auto &cache) { cache.put(ping.stripped_query(), *scanning_plan); });
 
@@ -946,10 +934,7 @@ auto RowsWithAKeyMovedMidScan(TFixture &fixture, std::string const &query) -> si
 // A property seek's new entry is hidden from an open scan and its old entry no longer matches, so a key
 // that a concurrent commit moves ahead of the cursor is lost. Planning under snapshot isolation first also
 // checks that the plan cache does not hand that plan to a transaction that sees concurrent commits.
-TYPED_TEST(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByAConcurrentCommit) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
+TEST_F(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByAConcurrentCommit) {
   CreateLabelDisjunctionGraph(*this);
   const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
   this->Interpret(query);
@@ -960,10 +945,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionUnderReadCommittedSeesAKeyMovedByACo
 
 // A periodic commit renews the snapshot while the scan is open, so a read-only query under snapshot
 // isolation meets the same lost key as a READ COMMITTED one.
-TYPED_TEST(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAConcurrentCommit) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
+TEST_F(InterpreterTest, LabelDisjunctionUnderPeriodicCommitSeesAKeyMovedByAConcurrentCommit) {
   CreateLabelDisjunctionGraph(*this);
 
   EXPECT_EQ(RowsWithAKeyMovedMidScan(*this, "USING PERIODIC COMMIT 1 MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p"), 10U);
@@ -987,10 +969,7 @@ double SeekCursors(TFixture &fixture) {
 
 // An analytical transaction sees other transactions' writes at once, so it must not reuse a seek plan cached
 // under snapshot isolation. Red if the cache key or the planning input ignores the storage mode.
-TYPED_TEST(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage has no analytical mode.";
-  }
+TEST_F(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
   CreateLabelDisjunctionGraph(*this);
   const std::string query = "MATCH (n:(A|B)&C) WHERE n.p > 0 RETURN n.p";
   auto const before_snapshot = SeekCursors(*this);
@@ -1006,10 +985,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionInAnalyticalModeKeepsTheLabelScan) {
 
 // Expansion cost ignores degree, so beside a label disjunction an unhinted seek at an expansion's start, destination
 // or BFS destination can pick a dense traversal. Red if any of them seeks, or if a hint or a lone node loses its seek.
-TYPED_TEST(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
+TEST_F(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
   for (auto const *query : {"CREATE INDEX ON :S(id)",
                             "CREATE INDEX ON :A",
                             "CREATE INDEX ON :B",
@@ -1035,10 +1011,7 @@ TYPED_TEST(InterpreterTest, LabelDisjunctionAtAnExpansionEndKeepsTheLabelScan) {
 
 // The planner reads a parameter list's length: two lookups outweigh the 10-vertex label scan, one does not.
 // Red if a parameter list beside a label disjunction seeks whatever its length.
-TYPED_TEST(InterpreterTest, LabelDisjunctionBesideALongParameterListKeepsTheLabelScan) {
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::DiskStorage>) {
-    GTEST_SKIP() << "Disk storage never seeks a property index beside a label disjunction.";
-  }
+TEST_F(InterpreterTest, LabelDisjunctionBesideALongParameterListKeepsTheLabelScan) {
   using EPV = memgraph::storage::ExternalPropertyValue;
   CreateLabelDisjunctionGraph(*this);
   auto const explain = [&](std::string const &query, EPV::list_t list) {
@@ -2807,7 +2780,7 @@ TEST_F(InterpreterTest, ProcedurePlanReuseAndGenerationInvalidation) {
 // can invalidate, so a reload must leave its cached plan and AST alone.
 TEST_F(InterpreterTest, ModuleFreePlanSurvivesModuleReload) {
   const std::string query = "MATCH (n) RETURN n";
-  const auto key = PlanCacheKey<TypeParam>(memgraph::query::frontend::StrippedQuery{query});
+  const auto key = memgraph::query::frontend::StrippedQuery{query}.stripped_query();
   auto cached_plan = [&] {
     return db->plan_cache()->WithLock([&](auto &cache) {
       auto entry = cache.get(key);
