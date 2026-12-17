@@ -38,6 +38,7 @@
 #include "glue/communication.hpp"
 #include "glue/query_user.hpp"
 #include "glue/run_id.hpp"
+#include "glue/typed_value_result_stream.hpp"
 #include "license/license.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "query/discard_value_stream.hpp"
@@ -94,46 +95,6 @@ auto ToQueryExtras(const memgraph::glue::bolt_value_t &extra) -> memgraph::query
   }
   return memgraph::query::QueryExtras{std::move(metadata_pv), tx_timeout, is_read};
 }
-
-/// Wrapper around TEncoder which converts TypedValue to Value
-/// before forwarding the calls to original TEncoder.
-template <typename TEncoder>
-class TypedValueResultStream {
- public:
-  TypedValueResultStream(TEncoder *encoder, memgraph::storage::Storage *storage,
-                         memgraph::query::FineGrainedAuthChecker const *auth_checker)
-      : storage_{storage}, auth_checker_{auth_checker}, encoder_(encoder) {}
-
-  void Result(const std::vector<memgraph::query::TypedValue> &values) {
-    // Splitting the MessageRecord allows us to skip vector insertion and just directly encode the value
-    encoder_->MessageRecordHeader(values.size());
-    for (const auto &v : values) {
-      auto maybe_value = memgraph::glue::ToBoltValue(v, storage_, memgraph::storage::View::NEW, auth_checker_);
-      if (!maybe_value) {
-        switch (maybe_value.error()) {
-          case memgraph::storage::Error::DELETED_OBJECT:
-            throw memgraph::communication::bolt::ClientError("Returning a deleted object as a result.");
-          case memgraph::storage::Error::NONEXISTENT_OBJECT:
-            throw memgraph::communication::bolt::ClientError("Returning a nonexistent object as a result.");
-          case memgraph::storage::Error::VERTEX_HAS_EDGES:
-          case memgraph::storage::Error::SERIALIZATION_ERROR:
-          case memgraph::storage::Error::PROPERTIES_DISABLED:
-            throw memgraph::communication::bolt::ClientError("Unexpected storage error when streaming results.");
-        }
-      }
-      encoder_->MessageRecordAppendValue(maybe_value.value());
-    }
-    if (!encoder_->MessageRecordFinalize()) {
-      throw memgraph::communication::bolt::ClientError("Failed to send result to client!");
-    }
-  }
-
- private:
-  // NOTE: Needed only for ToBoltValue conversions
-  memgraph::storage::Storage *storage_;
-  memgraph::query::FineGrainedAuthChecker const *auth_checker_;
-  TEncoder *encoder_;
-};
 
 #ifdef MG_ENTERPRISE
 void MultiDatabaseAuth(memgraph::query::QueryUserOrRole *user, std::string_view db) {
@@ -564,7 +525,7 @@ bolt_map_t SessionHL::Pull(std::optional<int> n, std::optional<int> qid) {
         communication::bolt::Encoder<communication::bolt::ChunkedEncoderBuffer<communication::v2::OutputStream>>;
     auto &db = interpreter_.current_db_.db_acc_;
     auto *storage = db ? db->get()->storage() : nullptr;
-    TypedValueResultStream<TEncoder> stream(&encoder_, storage, interpreter_.GetCachedFga());
+    memgraph::glue::TypedValueResultStream<TEncoder> stream(&encoder_, storage, interpreter_.GetCachedFga());
     return DecodeSummary(interpreter_.Pull(&stream, n, qid));
   } catch (const memgraph::query::QueryException &e) {
     RewrapQueryException(e);
