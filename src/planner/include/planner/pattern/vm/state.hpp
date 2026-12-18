@@ -12,6 +12,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -37,15 +42,22 @@ namespace memgraph::planner::core::pattern::vm {
 /// Empty span = inactive/exhausted
 template <typename Id>
 struct SpanIter {
-  std::span<Id const> items;
+  SpanIter() = default;
 
-  [[nodiscard]] auto exhausted() const -> bool { return items.empty(); }
+  explicit SpanIter(std::span<Id const> items) : it_(items.data()), end_(items.data() + items.size()) {}
 
-  [[nodiscard]] auto remaining() const -> std::size_t { return items.size(); }
+  [[nodiscard]] auto exhausted() const -> bool { return it_ == end_; }
 
-  [[nodiscard]] auto current() const -> Id { return items.front(); }
+  [[nodiscard]] auto remaining() const -> std::size_t { return static_cast<std::size_t>(end_ - it_); }
 
-  void advance() { items = items.subspan(1); }
+  [[nodiscard]] auto current() const -> Id { return *it_; }
+
+  /// One pointer bump: a span's advance rewrites both its pointer and its size.
+  void advance() { ++it_; }
+
+ private:
+  Id const *it_ = nullptr;
+  Id const *end_ = nullptr;
 };
 
 /// Iterating e-nodes in an e-class
@@ -67,33 +79,53 @@ using FastEClassSet = boost::unordered_flat_set<EClassId>;
 struct VMStateConfig {
   std::size_t num_eclass_regs;
   std::size_t num_enode_regs;
-  std::span<SlotIdx const> binding_order;  // size == num_slots
-  std::span<uint8_t const> slot_to_order;  // size == num_slots
+  std::size_t num_slots;
+};
+
+/// Where the yielded set's matches live and how many bindings each holds.
+struct TupleLayout {
+  MatchArena const *arena = nullptr;
+  std::size_t width = 0;
 };
 
 /// Hashes and compares interned matches by their bindings, which live in the
-/// arena: the set of yielded matches stores only offsets.
+/// arena: the set of yielded matches stores only offsets. Reads the layout
+/// through a pointer, so the set keeps its buckets when the layout changes.
 struct InternedTuple {
-  MatchArena const *arena = nullptr;
-  std::size_t width = 0;
+  TupleLayout const *layout = nullptr;
 
+  /// One multiply per binding, as FxHash does: every yield waits on this
+  /// chain before it can probe the set, so it is kept short. The set mixes the
+  /// result once more, since this hasher does not claim to avalanche.
   auto operator()(PatternMatch match) const -> std::size_t {
-    auto const tuple = arena->bindings(match, width);
-    return boost::hash_range(tuple.begin(), tuple.end());
+    std::uint64_t hash = 0;
+    for (auto const id : layout->arena->bindings(match, layout->width)) {
+      hash = (std::rotl(hash, 5) ^ id.value_of()) * 0x517cc1b727220a95ULL;
+    }
+    return static_cast<std::size_t>(hash);
   }
 
   auto operator()(PatternMatch a, PatternMatch b) const -> bool {
-    return std::ranges::equal(arena->bindings(a, width), arena->bindings(b, width));
+    auto const &arena = *layout->arena;
+    return std::ranges::equal(arena.bindings(a, layout->width), arena.bindings(b, layout->width));
   }
 };
+
+/// Registers and iterator state, one entry per possible register number. An
+/// instruction names a register with a uint8_t, so an index cannot fall
+/// outside. Held in the state itself rather than in vectors: an access is an
+/// offset from the state, where a vector first loads its data pointer, which
+/// the handlers' own stores kept the compiler reloading.
+template <typename T>
+using RegisterFile = std::array<T, std::size_t{std::numeric_limits<std::uint8_t>::max()} + 1>;
 
 /// VM execution state
 struct VMState {
   // E-class registers (result of navigation)
-  std::vector<EClassId> eclass_regs;
+  RegisterFile<EClassId> eclass_regs{};
 
   // E-node registers (current e-node in iteration)
-  std::vector<ENodeId> enode_regs;
+  RegisterFile<ENodeId> enode_regs{};
 
   // Variable binding slots
   boost::container::small_vector<EClassId, 8> slots;
@@ -101,7 +133,10 @@ struct VMState {
   /// The matches yielded so far in this execution. One tuple can be reached
   /// along several paths (different e-nodes, different wildcard or root
   /// choices), so a tuple is emitted only the first time it is reached.
-  boost::unordered_flat_set<PatternMatch, InternedTuple, InternedTuple> yielded;
+  /// On the heap so its address, which the set's hasher holds, survives a move.
+  std::unique_ptr<TupleLayout> layout = std::make_unique<TupleLayout>();
+  boost::unordered_flat_set<PatternMatch, InternedTuple, InternedTuple> yielded{
+      0, InternedTuple{layout.get()}, InternedTuple{layout.get()}};
 
   // Program counter
   std::size_t pc{0};
@@ -110,10 +145,10 @@ struct VMState {
   // Each type uses exhausted state as inactive indicator (no explicit deactivation needed)
   // The compiler statically determines which type each register uses
   // When an iteration exhausts, its state is naturally inert; fresh iterations overwrite
-  std::vector<ENodesIter> enodes_iters;                   // E-node iterations (span-based)
-  std::vector<ParentsIter> parents_iters;                 // Parent iterations
-  std::vector<AllEClassesIter> eclasses_iters;            // All e-classes iterations (span-based)
-  std::vector<SymbolEClassesIter> symbol_eclasses_iters;  // Symbol-filtered e-class iterations (set-based)
+  RegisterFile<ENodesIter> enodes_iters{};                   // E-node iterations
+  RegisterFile<ParentsIter> parents_iters{};                 // Parent iterations
+  RegisterFile<AllEClassesIter> eclasses_iters{};            // All e-classes iterations
+  RegisterFile<SymbolEClassesIter> symbol_eclasses_iters{};  // Symbol-filtered e-class iterations
 
   /// Initialize state for execution
   void reset(VMStateConfig const &cfg);
@@ -160,24 +195,19 @@ struct VMState {
     return symbol_eclasses_iters[reg];
   }
 
-  /// Binds a slot. Always succeeds: whether a value was explored before
+  /// Binds a slot. Never rejects a value: whether one was explored before
   /// depends on every enclosing loop, not only on the slots bound so far, so
   /// pruning on it loses matches.
-  [[nodiscard]] auto try_bind(std::size_t slot, EClassId eclass) -> bool {
-    slots[slot] = eclass;
-    return true;
-  }
-
-  /// Kept so that compiled MarkSeen instructions stay valid; does nothing.
-  void mark_seen(std::size_t /*slot*/) {}
+  void bind(std::size_t slot, EClassId eclass) { slots[slot] = eclass; }
 
   /// Interns the current slots into `arena` and answers the match, unless
   /// this execution already yielded the same tuple: then nothing is kept.
-  [[nodiscard]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
-    auto const &key = yielded.hash_function();
-    if (key.arena != &arena || key.width != slots.size()) {
-      auto const fresh = InternedTuple{.arena = &arena, .width = slots.size()};
-      yielded = decltype(yielded)(0, fresh, fresh);
+  /// Inlined into the dispatch loop: it runs once per match, and as a call it
+  /// saved and restored the loop's registers each time.
+  [[nodiscard]] [[gnu::always_inline]] auto yield_into(MatchArena &arena) -> std::optional<PatternMatch> {
+    if (layout->arena != &arena) [[unlikely]] {
+      yielded.clear();
+      layout->arena = &arena;
     }
     auto const match = arena.intern(slots);
     auto const [_, first_time] = yielded.insert(match);
@@ -191,24 +221,13 @@ struct VMState {
 };
 
 inline void VMState::reset(VMStateConfig const &cfg) {
-  assert(cfg.binding_order.size() == cfg.slot_to_order.size());
-  auto const num_slots = cfg.binding_order.size();
-  slots.assign(num_slots, EClassId{});
+  slots.assign(cfg.num_slots, EClassId{});
   pc = 0;
 
-  // Resize register arrays if needed
-  if (eclass_regs.size() < cfg.num_eclass_regs) {
-    eclass_regs.resize(cfg.num_eclass_regs);
-    eclasses_iters.resize(cfg.num_eclass_regs);
-    symbol_eclasses_iters.resize(cfg.num_eclass_regs);
-  }
-  if (enode_regs.size() < cfg.num_enode_regs) {
-    enode_regs.resize(cfg.num_enode_regs);
-    enodes_iters.resize(cfg.num_enode_regs);
-    parents_iters.resize(cfg.num_enode_regs);
-  }
+  assert(cfg.num_eclass_regs <= eclass_regs.size() && cfg.num_enode_regs <= enode_regs.size());
 
   yielded.clear();
+  layout->width = cfg.num_slots;
 }
 
 }  // namespace memgraph::planner::core::pattern::vm

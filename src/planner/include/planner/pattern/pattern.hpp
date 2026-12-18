@@ -584,9 +584,12 @@ auto Pattern<Symbol>::compute_var_slots() const -> VarSlotMap {
     }
   }
 
-  // Collect from symbol node bindings
-  for (auto const &var : bindings_ | std::views::values) {
-    assign_slot(var);
+  // Collect from symbol node bindings, in node order so that the numbering
+  // does not depend on the bindings map's iteration order
+  for (std::size_t id = 0; id < nodes_.size(); ++id) {
+    if (auto const var = binding_for(PatternNodeId{static_cast<uint32_t>(id)})) {
+      assign_slot(*var);
+    }
   }
 
   return slots;
