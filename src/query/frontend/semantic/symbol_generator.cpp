@@ -1049,7 +1049,8 @@ bool SymbolGenerator::PreVisit(LabelsTest &labels_test) {
 }
 
 bool SymbolGenerator::PreVisit(NodeAtom &node_atom) {
-  // Not a `Scope &` past the first `Accept`: a label leaf can push onto `scopes_`, reallocating it.
+  // A label leaf's `Accept` can push onto `scopes_` and reallocate it, so `scope` serves only up to the
+  // first one; `scopes_[scope_idx]` names the same scope after it.
   auto const scope_idx = scopes_.size() - 1;
   auto &scope = scopes_[scope_idx];
   const auto labels = node_atom.LabelConjunction();
