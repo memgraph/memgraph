@@ -19,10 +19,32 @@ namespace CostParam {
 inline constexpr double kMinimumCost{0.001};  // everything has some runtime cost
 inline constexpr double kScanAll{1.0};
 inline constexpr double kScanAllByLabel{1.1};
-inline constexpr double kScanAllByLabelProperties{1.1};
+// A label-property scan pays twice over: once to step an entry and check its bounds, and again,
+// far more, to turn a surviving entry into a row, which costs a visibility check and a re-read of
+// the current version. The two are separate because a range that rejects most of what it walks
+// pays the first and not the second. Yielding also costs more on a wider index, by a constant for
+// each property the entry carries.
+//
+// The three were measured against a labelled vertex scan and then scaled to leave a single-slot
+// index yielding everything it walks priced where it was. Every other operator here is a nominal
+// figure, so raising one measured operator against them decides contests it was never measured
+// for: an indexed join pays its inner scan once per outer row, and at the unscaled figures it
+// loses to a cartesian product. What the measurement settles is how these three stand to each
+// other, not where they all stand against the rest.
+inline constexpr double kScanAllByLabelPropertiesEntry{0.267};
+inline constexpr double kScanAllByLabelPropertiesRow{0.295};
+inline constexpr double kScanAllByLabelPropertiesRowPerSlot{0.538};
+/// What a scan of a single-slot index costs per entry. One bound makes the walk and the result the
+/// same set, so every entry it steps becomes a row and both terms are paid on each.
+inline constexpr double kScanAllByLabelProperties{kScanAllByLabelPropertiesEntry + kScanAllByLabelPropertiesRow +
+                                                  kScanAllByLabelPropertiesRowPerSlot};
 inline constexpr double kScanAllByPointDistance{1.1};
 inline constexpr double kScanAllByPointWithinbbox{1.1};
 inline constexpr double kScanAllByEdgeType{1.1};
+// Reading a property index does cost more per row than reading a label or an edge-type one, by about a
+// quarter again, whether the index is kept per edge type or across the whole graph. The figures stay nominal
+// until the operators they are weighed against are measured too, since moving one of them alone decides
+// contests on a difference that is an artefact of which constant got measured.
 inline constexpr double kScanAllByEdgeTypeProperty{1.1};
 inline constexpr double kScanAllByEdgeProperty{1.1};
 inline constexpr double kScanAllByVertexProperty{1.1};

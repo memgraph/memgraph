@@ -423,7 +423,9 @@ std::optional<storage::ExternalPropertyValue> ConstExternalPropertyValue(const E
   if (auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) {
     return literal->value_;
   } else if (auto *param_lookup = utils::Downcast<const ParameterLookup>(expression)) {
-    return parameters.AtTokenPosition(param_lookup->token_position_);
+    // A parameter the caller has not bound is not known at plan time, which is what the absent result says.
+    if (auto const *value = parameters.MaybeAtTokenPosition(param_lookup->token_position_)) return *value;
+    return std::nullopt;
   }
   return std::nullopt;
 }

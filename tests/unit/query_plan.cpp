@@ -1859,6 +1859,133 @@ TEST_F(TestPlanner, EdgeRangeFilterWIndex5) {
             ExpectProduce());
 }
 
+// Two indexes can answer one query, and the one holding fewer entries need not be the one the scan
+// reads fewer of. A bound admitting a single entry of a large index beats one admitting half of a
+// small index, so the choice follows what the bounds admit rather than what the index holds.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeast) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  dba.SetIndexCount(label, 100000);
+  // The selective index is the larger of the two, and this query's bound admits one of its entries.
+  dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+  // The broad index is half the size, and its bound admits half of what it holds.
+  dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(
+      planner.plan(),
+      symbol_table,
+      ExpectScanAllByLabelProperties(
+          label, std::vector{ms::PropertyPath{selective.second}}, std::vector{ExpressionRange::Equal(LITERAL(5))}),
+      ExpectFilter(),
+      ExpectProduce());
+}
+
+// An average group size says how many rows one equality yields, which is no answer for a range. Where the
+// bounds can be counted, that count is what the scan will read, and it decides even against statistics
+// saying the other index groups more tightly.
+TEST_F(TestPlanner, CountedBoundsDecideOverStatisticsThatDescribeEqualities) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // One vertex per value, so an equality on it would yield one row and ANALYZE GRAPH prefers it outright.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{tight.second}}, 100000);
+  // Ten per value, but this query's range admits well under half of what the other one does. The gap is
+  // inside the order of magnitude at which a count overrides the statistics outright, so the statistics
+  // are what decide unless a counted bound is preferred to them.
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{loose.second}}, 40000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", tight), LITERAL(0)),
+                                             GREATER(PROPERTY_LOOKUP(dba, "n", loose), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{loose.second}}}));
+}
+
+// A list is left uncounted, so neither candidate has a count and the statistics are all the planner has.
+// They are the right thing to ask: a list is a set of equalities, which is what an average group size
+// describes.
+TEST_F(TestPlanner, StatisticsRankAListNoCountCanReach) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // The larger index, so ranking by size alone would pass it over, and the tighter groups, so the
+  // statistics prefer it. Three elements against one vertex each beats three against ten.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(IN_LIST(PROPERTY_LOOKUP(dba, "n", tight), LIST(LITERAL(1), LITERAL(2))),
+                                             IN_LIST(PROPERTY_LOOKUP(dba, "n", loose), LIST(LITERAL(1), LITERAL(2))))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{tight.second}}}));
+}
+
+// The same choice where the labels are disjoined. Each label is served by its own scan, and each picks the
+// index its bounds read least of rather than the one holding fewest entries.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeastUnderDisjoinedLabels) {
+  FakeDbAccessor dba;
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  std::vector<memgraph::storage::LabelId> labels;
+  for (auto const *name : {"Label1", "Label2"}) {
+    auto label = dba.Label(name);
+    labels.push_back(label);
+    dba.SetIndexCount(label, 100000);
+    // As in the single-label case: the selective index is the larger of the two, and holding fewer entries
+    // is what the broad one has going for it.
+    dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+    dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+  }
+
+  auto *node = NODE_WITH_TERM("n", LABEL_TERM_OR(LABEL_TERM_LEAF("Label1"), LABEL_TERM_LEAF("Label2")));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::UnorderedElementsAre(std::pair{labels[0], std::vector{ms::PropertyPath{selective.second}}},
+                                              std::pair{labels[1], std::vector{ms::PropertyPath{selective.second}}}));
+}
+
 TEST_F(TestPlanner, MatchFilterPropIsNotNull) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
