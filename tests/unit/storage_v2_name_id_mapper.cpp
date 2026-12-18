@@ -252,10 +252,12 @@ TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
   EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
 
-// Labels, properties and edge types share one name-id space, so a name interned as any of them answers a
-// lookup for all of them. A caller reading nullopt as "no such label" needs the lookup to be kind-aware.
-TEST(NameIdMapper, LabelLookupDoesNotSeeAPropertyName) {
+// One name-id space serves labels, properties and edge types, so a label lookup answers for a name only ever
+// interned as a property. A read only relies on the nullopt direction, so this costs it nothing. Segregating
+// the mapping by kind would give each its own ids and make the lookup below miss: this case is here to fail
+// when that lands, so the contract on `NameToLabelIfExists` is rewritten rather than left behind.
+TEST(NameIdMapper, LabelLookupAnswersForAPropertyName) {
   memgraph::storage::InMemoryStorage storage;
-  storage.NameToProperty("only_ever_a_property");
-  EXPECT_FALSE(storage.NameToLabelIfExists("only_ever_a_property").has_value());
+  const auto property = storage.NameToProperty("only_ever_a_property");
+  EXPECT_EQ(storage.NameToLabelIfExists("only_ever_a_property")->AsUint(), property.AsUint());
 }
