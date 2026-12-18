@@ -271,14 +271,12 @@ std::ostream &operator<<(std::ostream &os, const QueryLogWrapper &qlw) {
   auto final_query = memgraph::utils::NoCopyStr{qlw.query};
 #if MG_ENTERPRISE
   os << "[Run - " << qlw.db_name << "] ";
-  if (memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
-    if (auto masked = memgraph::logging::MaskSensitiveInformation(final_query.view())) {
-      final_query = *std::move(masked);
-    }
-  }
 #else
   os << "[Run] ";
 #endif
+  if (auto masked = memgraph::logging::MaskSensitiveInformation(final_query.view())) {
+    final_query = *std::move(masked);
+  }
   os << "'" << final_query.view() << "'";
   if (!qlw.metadata->empty()) {
     os << " - {";
