@@ -54,6 +54,13 @@ class NameResolver {
 
   storage::EdgeTypeId ToEdgeType(std::string_view name) const { return storage::EdgeTypeId::FromUint(ToId(name)); }
 
+  /// The name of an id, as a view of the mapper's own string.
+  std::string_view LabelName(storage::LabelId label) const { return ToName(label.AsUint()); }
+
+  std::string_view PropertyName(storage::PropertyId property) const { return ToName(property.AsUint()); }
+
+  std::string_view EdgeTypeName(storage::EdgeTypeId edge_type) const { return ToName(edge_type.AsUint()); }
+
   /// The id of a name the mapper already holds, interning nothing.
   std::optional<storage::PropertyId> ToPropertyIfExists(std::string_view name) const {
     if (cache_ == nullptr) [[unlikely]] {
@@ -66,6 +73,14 @@ class NameResolver {
   }
 
  private:
+  std::string_view ToName(uint64_t id) const {
+    if (cache_ == nullptr) [[unlikely]] {
+      MG_ASSERT(dba_ != nullptr, "Resolving a name needs a cache or an accessor");
+      return dba_->GetStorageAccessor()->GetNameIdMapper()->IdToName(id);
+    }
+    return cache_->IdToName(id);
+  }
+
   uint64_t ToId(std::string_view name) const {
     if (cache_ == nullptr) [[unlikely]] {
       MG_ASSERT(dba_ != nullptr, "Resolving a name needs a cache or an accessor");
@@ -103,6 +118,18 @@ inline storage::LabelId NameToLabel(ExecutionContext const &context, std::string
 
 inline storage::EdgeTypeId NameToEdgeType(ExecutionContext const &context, std::string_view name) {
   return ResolverOf(context).ToEdgeType(name);
+}
+
+inline std::string_view NameOf(ExecutionContext const &context, storage::LabelId label) {
+  return ResolverOf(context).LabelName(label);
+}
+
+inline std::string_view NameOf(ExecutionContext const &context, storage::PropertyId property) {
+  return ResolverOf(context).PropertyName(property);
+}
+
+inline std::string_view NameOf(ExecutionContext const &context, storage::EdgeTypeId edge_type) {
+  return ResolverOf(context).EdgeTypeName(edge_type);
 }
 
 }  // namespace memgraph::query

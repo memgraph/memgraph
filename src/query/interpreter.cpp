@@ -93,6 +93,7 @@
 #include "query/interpret/frame.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/metadata.hpp"
+#include "query/name_cache.hpp"
 #include "query/parameters.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/plan/fmt.hpp"
@@ -3663,7 +3664,7 @@ struct PullPlanVector {
   bool Pull(AnyStream *stream, std::optional<int> n) {
     int local_counter{0};
     while (global_counter < values_.size() && (!n || local_counter < n)) {
-      stream->Result(values_[global_counter]);
+      stream->Result(values_[global_counter], nullptr);
       ++global_counter;
       ++local_counter;
     }
@@ -3875,7 +3876,7 @@ std::optional<plan::ProfilingStatsWithTotalTime> PullPlan::Pull(AnyStream *strea
       for (auto const i : rv::iota(0UL, output_symbols.size())) {
         values[i] = frame_[output_symbols[i]];
       }
-      stream->Result(values);
+      stream->Result(values, ResolverOf(ctx_).Cache());
     };
 
     // Get the execution time of all possible result pulls and streams.
@@ -7898,7 +7899,7 @@ PreparedQuery PrepareVersionQuery(ParsedQuery parsed_query, bool in_explicit_tra
                              version_value.reserve(1);
 
                              version_value.emplace_back(gflags::VersionString());
-                             stream->Result(version_value);
+                             stream->Result(version_value, nullptr);
                              return QueryHandlerResult::COMMIT;
                            },
                        .rw_type = RWType::NONE,

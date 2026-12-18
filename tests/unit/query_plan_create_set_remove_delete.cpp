@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "auth/models.hpp"
+#include "counting_name_id_mapper.hpp"
 #include "glue/auth_checker.hpp"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -1557,6 +1558,42 @@ TEST_F(QueryPlanTest, DeniedDynamicLabelIsNotInterned) {
   auto const after = dba.NameToLabel("marker_after").AsUint();
 
   EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
+// A write that names a label by an expression asks the checker by name, so each label
+// it holds by id needs its name: once per query, not once per row.
+TYPED_TEST(QueryPlanTest, FineGrainedSetLabelsResolvesEachNamedLabelOnce) {
+  memgraph::license::global_license_checker.EnableTesting();
+  // Swapped in right after construction, well inside the storage GC's first 1 s period.
+  auto counting_mapper = std::make_unique<memgraph::storage::CountingNameIdMapper>();
+  auto *mapper = counting_mapper.get();
+  this->db->name_id_mapper_ = std::move(counting_mapper);
+
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  constexpr int kRows = 50;
+  for (int i = 0; i < kRows; ++i) {
+    auto vertex = dba.InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  }
+  dba.AdvanceCommand();
+
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  std::vector<StorageLabelType> labels_variant;
+  labels_variant.emplace_back(dba.NameToLabel("Static"));
+  labels_variant.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("Dynamic")));
+  auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels_variant);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+
+  const auto before = mapper->id_to_name;
+  EXPECT_EQ(PullAll(*label_set, &context), kRows);
+  EXPECT_LE(mapper->id_to_name - before, 1);
 }
 
 // A rule matching EXACTLY compares the size of its label set with the set the write names, so a name the

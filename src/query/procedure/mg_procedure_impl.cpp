@@ -5894,7 +5894,8 @@ struct MgProcedureResultStream final {
   PmrRows rows;
   mgp_memory *memory;
 
-  void Result(const Row &row) {
+  // Keeps the values as they are: nothing here resolves a name.
+  void Result(const Row &row, memgraph::storage::NameLookupCache * /*names*/) {
     PmrRow pmr_row(memory->impl);
     pmr_row.reserve(row.size());
 

@@ -528,7 +528,7 @@ class Interpreter final {
    * i.e. `Prepare` has to be called before *every* call to `PullAll`.
    *
    * TStream should be a type implementing the `Stream` concept, i.e. it should
-   * contain the member function `void Result(const std::vector<TypedValue> &)`.
+   * contain the member function `void Result(const std::vector<TypedValue> &, storage::NameLookupCache *)`.
    * The provided vector argument is valid only for the duration of the call to
    * `Result`. The stream should make an explicit copy if it wants to use it
    * further.
@@ -545,7 +545,7 @@ class Interpreter final {
    * Execute a prepared query and stream result into the given stream.
    *
    * TStream should be a type implementing the `Stream` concept, i.e. it should
-   * contain the member function `void Result(const std::vector<TypedValue> &)`.
+   * contain the member function `void Result(const std::vector<TypedValue> &, storage::NameLookupCache *)`.
    * The provided vector argument is valid only for the duration of the call to
    * `Result`. The stream should make an explicit copy if it wants to use it
    * further.

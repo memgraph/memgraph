@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include "counting_name_id_mapper.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/name_lookup_cache.hpp"
 
@@ -187,6 +188,61 @@ TEST(NameLookupCache, ACopyResolvesAgainstTheSameMapper) {
   EXPECT_EQ(copy.NameToId("fresh"), seen + 1);
   EXPECT_EQ(original.NameToId("fresh"), seen + 1);
   EXPECT_EQ(mapper.IdToName(seen + 1), "fresh");
+}
+
+// The second ask for an id is answered by the cache, with a view of the mapper's own string.
+TEST(NameLookupCache, AnIdResolvesFromTheMapperOnce) {
+  memgraph::storage::CountingNameIdMapper mapper;
+  const auto id = mapper.NameToId("prop");
+  memgraph::storage::NameLookupCache cache{mapper};
+  const auto before = mapper.id_to_name;
+
+  const auto first = cache.IdToName(id);
+  const auto second = cache.IdToName(id);
+
+  EXPECT_EQ(mapper.id_to_name - before, 1);
+  EXPECT_EQ(first, "prop");
+  EXPECT_EQ(second, "prop");
+  EXPECT_EQ(second.data(), mapper.IdToName(id).data());
+}
+
+// A copy, and a cache assigned from another, start with neither map filled: both reach
+// the mapper on their first lookup in each direction.
+TEST(NameLookupCache, ACopyStartsWithoutNames) {
+  memgraph::storage::CountingNameIdMapper mapper;
+  memgraph::storage::NameLookupCache original{mapper};
+  const auto id = original.NameToId("seen");
+  ASSERT_EQ(original.IdToName(id), "seen");
+
+  memgraph::storage::NameLookupCache copy{original};
+  memgraph::storage::NameIdMapper other_mapper;
+  memgraph::storage::NameLookupCache assigned{other_mapper};
+  ASSERT_EQ(assigned.IdToName(assigned.NameToId("seen")), "seen");
+  assigned = original;
+
+  for (auto *cache : {&copy, &assigned}) {
+    const auto name_to_id = mapper.name_to_id;
+    const auto id_to_name = mapper.id_to_name;
+    EXPECT_EQ(cache->NameToId("seen"), id);
+    EXPECT_EQ(cache->IdToName(id), "seen");
+    EXPECT_EQ(mapper.name_to_id - name_to_id, 1);
+    EXPECT_EQ(mapper.id_to_name - id_to_name, 1);
+  }
+}
+
+// The cache keys on its own view of the name, not on the caller's buffer.
+TEST(NameLookupCache, AKeyOutlivesTheCallersString) {
+  memgraph::storage::CountingNameIdMapper mapper;
+  memgraph::storage::NameLookupCache cache{mapper};
+  std::string name = "abc";
+  const auto id = cache.NameToId(name);
+  name = "xyz";
+  const auto before = mapper.Lookups();
+
+  EXPECT_EQ(cache.NameToIdIfExists("abc"), id);
+  EXPECT_EQ(cache.NameToIdIfExists("xyz"), std::nullopt);
+
+  EXPECT_EQ(mapper.Lookups() - before, 1);  // only "xyz", which the cache has not seen
 }
 
 // Each worker holds its own cache and they race to resolve the same new names. Every
