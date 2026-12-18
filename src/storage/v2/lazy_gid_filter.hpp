@@ -25,6 +25,8 @@
 
 namespace memgraph::storage {
 
+class VertexAccessor;
+
 /// A read-only view of a lock-free register-blocked bloom filter of gids (k=2 bits in one 64-bit word, Fibonacci hash).
 /// The owner of the words (LazyGidFilter) inserts through `Locate`, so both sides share the layout.
 struct GidBloomProbe {
@@ -52,14 +54,22 @@ struct GidBloomProbe {
     return shift;
   }
 
+  // A probe of a LazyGidFilter that had no words yet carries `slot`: it re-reads the filter's word pointer, so a scan
+  // that began before the first insert still sees later ones.
   [[nodiscard]] bool MayContain(Gid gid) const noexcept {
-    if (words == nullptr) return false;
+    auto const *w = words;
+    if (w == nullptr) [[unlikely]] {
+      if (slot == nullptr) return false;
+      w = slot->load(std::memory_order_acquire);
+      if (w == nullptr) return false;
+    }
     auto const [idx, bits] = Locate(gid.AsUint(), index_shift);
-    return (words[idx].load(std::memory_order_acquire) & bits) == bits;
+    return (w[idx].load(std::memory_order_acquire) & bits) == bits;
   }
 
   std::atomic<uint64_t> const *words{nullptr};
   unsigned index_shift{0};
+  std::atomic<std::atomic<uint64_t> *> const *slot{nullptr};
 };
 
 /// The owner of a GidBloomProbe's words, allocated on the first Insert so an empty filter holds no memory. Fixed size
@@ -93,6 +103,11 @@ class LazyGidFilter {
     return GidBloomProbe{.words = words, .index_shift = index_shift_}.MayContain(gid);
   }
 
+  /// The same filter as a read-only view an index scan can test inline.
+  [[nodiscard]] GidBloomProbe Probe() const noexcept {
+    return {.words = words_.load(std::memory_order_acquire), .index_shift = index_shift_, .slot = &words_};
+  }
+
  private:
   std::atomic<uint64_t> *Allocate() {
     auto *fresh = memory::DbAllocate<std::atomic<uint64_t>>(num_words_, memory::tls_db_arena_state.arena);
@@ -108,6 +123,28 @@ class LazyGidFilter {
   size_t num_words_;
   unsigned index_shift_;
   std::atomic<std::atomic<uint64_t> *> words_{nullptr};
+};
+
+/// A per-row veto an index scan applies in its skip loop, after MVCC visibility and the index predicate. The loop tests
+/// the `branched()` hint, then this filter's inline probe of the gid; only a row both pass reaches virtual `HidesSlow`.
+class VertexRowFilter {
+ public:
+  explicit VertexRowFilter(GidBloomProbe may_hide) : may_hide_(may_hide) {}
+
+  VertexRowFilter(VertexRowFilter const &) = delete;
+  VertexRowFilter &operator=(VertexRowFilter const &) = delete;
+  virtual ~VertexRowFilter() = default;
+
+  /// True if the scan must not yield `row`; `gid` is row's gid.
+  [[nodiscard]] bool Hides(Gid gid, VertexAccessor const &row) const {
+    return may_hide_.MayContain(gid) && HidesSlow(row);
+  }
+
+ protected:
+  virtual bool HidesSlow(VertexAccessor const &row) const = 0;
+
+ private:
+  GidBloomProbe may_hide_;
 };
 
 }  // namespace memgraph::storage

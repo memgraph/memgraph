@@ -21,6 +21,8 @@
 #include <tuple>
 #include <vector>
 
+#include "storage/v2/indices/active_indices.hpp"
+#include "storage/v2/indices/vector_index.hpp"
 #include "versioning/branch_engine.hpp"
 #endif
 
@@ -100,6 +102,12 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> VertexAcc
 }
 
 bool VertexAccessor::BranchIsDeleted() const { return branch_ctx()->IsDeleted(impl_); }
+
+std::vector<storage::PropertyId> VertexAccessor::BranchVectorIndexedProperties(
+    std::span<storage::LabelId const> labels) const {
+  if (!branch_ctx()->InBranchStorage(impl_)) return impl_.VectorIndexedProperties(labels);
+  return branch_ctx()->historical().GetTransaction()->active_indices_->vector_->IndexedProperties(labels);
+}
 
 // Counts the merged expansion: base and branch-native edges, not a cheaper count.
 storage::Result<size_t> VertexAccessor::BranchDegree(storage::EdgeDirection direction, storage::View view) const {

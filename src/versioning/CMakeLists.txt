@@ -7,6 +7,7 @@ target_sources(mg-versioning
         FILES
         branch_change_filter.hpp
         branch_engine.hpp
+        branch_index_scan.hpp
         branch_info.hpp
         branch_ledger.hpp
         branch_recovery.hpp
@@ -15,6 +16,7 @@ target_sources(mg-versioning
         gate.hpp
         gid_table.hpp
         history_replay.hpp
+        index_key_parts.hpp
         overlay_state.hpp
         overlay_index.hpp
         overlay_merge.hpp
@@ -23,6 +25,7 @@ target_sources(mg-versioning
 
         PRIVATE
         branch_engine.cpp
+        branch_index_scan.cpp
         branch_info.cpp
         branch_ledger.cpp
         branch_recovery.cpp

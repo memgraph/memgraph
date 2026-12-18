@@ -30,6 +30,7 @@
 #include "dbms/database.hpp"
 #include "memory/db_arena.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/key_bloom.hpp"
 #include "storage/v2/property_value.hpp"
 #include "versioning/branch_engine.hpp"
 #include "versioning/version_store.hpp"
@@ -488,6 +489,167 @@ INSTANTIATE_TEST_SUITE_P(Seeds, RandomizedRecoveryTest,
                            return std::string{kEdgeSetups[(info.param - 1) / kSeedsPerSetup].name} + "Seed" +
                                   std::to_string(info.param);
                          });
+
+// The keys the branch-storage index holds for `label` over `properties` (one value per property), per gid. Each yielded
+// vertex is identified with its base vertex.
+using BranchKeys = std::map<uint64_t, std::vector<ms::PropertyValue>>;
+
+BranchKeys KeysOfBranchIndex(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch,
+                             std::string_view label, std::vector<std::string_view> properties) {
+  auto &st = *db.storage();
+  auto ctx_owner = branch->core()->Access(branch, ms::READ);
+  auto &ctx = *ctx_owner;
+  ms::Storage::Accessor &branch_acc = ctx;
+  std::vector<ms::PropertyId> ids;
+  for (auto const property : properties) ids.push_back(st.NameToProperty(property));
+  std::vector<ms::PropertyPath> paths(ids.begin(), ids.end());
+  BranchKeys keys;
+  for (auto v : branch_acc.Vertices(st.NameToLabel(label), paths, ms::View::NEW)) {
+    if (ctx.IsBaseVertexGid(v.Gid())) {
+      if (auto const base_vertex = ctx.FindBaseVertex(v.Gid()); base_vertex.has_value()) {
+        EXPECT_EQ(ctx.BaseIdentity(v).vertex_, base_vertex->vertex_) << "g" << v.Gid().AsUint();
+      }
+    }
+    auto &key = keys[v.Gid().AsUint()];
+    for (auto const id : ids) key.push_back(*v.GetProperty(id, ms::View::NEW));
+  }
+  return keys;
+}
+
+// True if the branch's key bloom has every key of `keys` (null-only keys are never indexed).
+bool BloomCoversKeys(memgraph::dbms::Database &db, mv::BranchCore &core, std::string_view label,
+                     std::vector<std::string_view> properties, BranchKeys const &keys) {
+  auto &st = *db.storage();
+  std::vector<ms::PropertyPath> paths;
+  for (auto const property : properties) paths.emplace_back(st.NameToProperty(property));
+  for (auto const &[gid, key] : keys) {
+    if (std::ranges::all_of(key, [](auto const &value) { return value.IsNull(); })) continue;
+    if (!core.MayHaveBranchKey(ms::KeyHash(st.NameToLabel(label), paths, key))) return false;
+  }
+  return true;
+}
+
+// Every insertion into the branch-storage index feeds the branch's key bloom, and each of the two insertion hooks is
+// what does it: with a hook off, the key is in the index and not in the bloom, so a lookup could not rely on a miss.
+TEST_F(VersioningRecoveryEquivalenceTest, EveryDiffIndexInsertionFeedsTheKeyBloomAndEachHookIsNeeded) {
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto const base = CreateBase(db);
+  {
+    auto acc = db.storage()->UniqueAccess();
+    ASSERT_TRUE(acc->CreateIndex(db.storage()->NameToLabel("L"), {db.storage()->NameToProperty("p")}).has_value());
+    Commit(*acc);
+  }
+  ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  Env env{db, ctx, base};
+  auto const p = env.Prop("p");
+  auto const probe = [&](ms::PropertyValue value) {
+    std::vector<ms::PropertyPath> paths{ms::PropertyPath(p)};
+    std::vector<ms::PropertyValue> key{std::move(value)};
+    return ctx->core()->MayHaveBranchKey(ms::KeyHash(env.Label("L"), paths, key));
+  };
+  auto const in_index = [&](int64_t value) {
+    for (auto const &[gid, key] : KeysOfBranchIndex(db, ctx, "L", {"p"})) {
+      if (key[0].IsInt() && key[0].ValueInt() == value) return true;
+    }
+    return false;
+  };
+  EXPECT_FALSE(probe(ms::PropertyValue(31))) << "nothing was written";
+
+  // v3 is {L}: a property write is an UpdateOnSetProperty insertion.
+  env.Txn([&](mv::BranchContext &c) {
+    auto v3 = env.BaseVertex(base.v3);
+    ASSERT_TRUE(c.SetProperty(v3, p, ms::PropertyValue(31)).has_value());
+  });
+  ASSERT_TRUE(in_index(31));
+  EXPECT_TRUE(probe(ms::PropertyValue(31)));
+  // v4 is bare: the property first (no entry yet), then the label, an UpdateOnAddLabel insertion of a value the label
+  // write did not set.
+  env.Txn([&](mv::BranchContext &c) {
+    auto v4 = env.BaseVertex(base.v4);
+    ASSERT_TRUE(c.SetProperty(v4, p, ms::PropertyValue(32)).has_value());
+    ASSERT_TRUE(c.AddLabel(v4, env.Label("L")).has_value());
+  });
+  ASSERT_TRUE(in_index(32));
+  EXPECT_TRUE(probe(ms::PropertyValue(32)));
+  EXPECT_TRUE(probe(ms::PropertyValue(32.0))) << "a key reached through an equal double is the same key";
+}
+
+// A map update moving two keys, and a base label removed and re-added around a key change, leave the same index live
+// and replayed from the WAL, in the branch's key bloom too.
+TEST_F(VersioningRecoveryEquivalenceTest, KeyChangingWritersLeaveTheSameIndexLiveAndRecovered) {
+  Base base{};
+  const auto keys = [](memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch) {
+    return std::pair{KeysOfBranchIndex(db, branch, "L", {"p", "q"}), KeysOfBranchIndex(db, branch, "M", {"q"})};
+  };
+  const auto ints = [](std::initializer_list<int64_t> values) {
+    std::vector<ms::PropertyValue> out;
+    for (auto const value : values) out.emplace_back(value);
+    return out;
+  };
+  std::pair<BranchKeys, BranchKeys> live_keys;
+  std::string live;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    for (auto const &[label, properties] :
+         std::vector<std::pair<std::string_view, std::vector<std::string_view>>>{{"L", {"p", "q"}}, {"M", {"q"}}}) {
+      std::vector<ms::PropertyPath> paths;
+      for (auto const property : properties) paths.emplace_back(db.storage()->NameToProperty(property));
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(db.storage()->NameToLabel(label), std::move(paths)).has_value());
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    const auto p = env.Prop("p"), q = env.Prop("q");
+    // v1 is {L, M} p=1 q=5: a map touching both keys, then L removed, p set while L is off, L back.
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      std::map<ms::PropertyId, ms::PropertyValue> map{{p, ms::PropertyValue(2)}, {q, ms::PropertyValue(6)}};
+      ASSERT_TRUE(c.UpdateProperties(v1, map).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(*c.RemoveLabel(v1, env.Label("L")));
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, p, ms::PropertyValue(14)).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(*c.AddLabel(v1, env.Label("L")));
+    });
+    // v2 is {M}: the label first, then the map.
+    env.Txn([&](mv::BranchContext &c) {
+      auto v2 = env.BaseVertex(base.v2);
+      ASSERT_TRUE(c.AddLabel(v2, env.Label("L")).has_value());
+      std::map<ms::PropertyId, ms::PropertyValue> map{{p, ms::PropertyValue(3)}, {q, ms::PropertyValue(4)}};
+      ASSERT_TRUE(c.UpdateProperties(v2, map).has_value());
+    });
+    live_keys = keys(db, ctx);
+    ASSERT_EQ(live_keys.first, (BranchKeys{{base.v1.AsUint(), ints({14, 6})}, {base.v2.AsUint(), ints({3, 4})}}));
+    ASSERT_EQ(live_keys.second, (BranchKeys{{base.v1.AsUint(), ints({6})}, {base.v2.AsUint(), ints({4})}}));
+    EXPECT_TRUE(BloomCoversKeys(db, *ctx->core(), "L", {"p", "q"}, live_keys.first));
+    EXPECT_TRUE(BloomCoversKeys(db, *ctx->core(), "M", {"q"}, live_keys.second));
+    live = Capture(db, ctx, base).Render();
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  const auto recovered = keys(db, ctx);
+  EXPECT_EQ(recovered, live_keys);
+  EXPECT_TRUE(BloomCoversKeys(db, *ctx->core(), "L", {"p", "q"}, recovered.first)) << "after the WAL replay";
+  EXPECT_TRUE(BloomCoversKeys(db, *ctx->core(), "M", {"q"}, recovered.second)) << "after the WAL replay";
+  EXPECT_EQ(Capture(db, ctx, base).Render(), live);
+}
 
 // A reader opened after the restart keeps its snapshot while the branch and main commit; a later one sees the branch's.
 TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhileAWriterCommits) {
