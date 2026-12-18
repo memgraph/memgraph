@@ -1379,6 +1379,11 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   /// Whether the vertex carries every label (`$()`, `$all`) or one label (`$any`) the leaf names on this row.
   /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
   bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
+    // Symbol generation refuses this spelling in a read position, so a leaf reaching here came from a term
+    // built below it. Refusing holds it to the write-only contract instead of reading it as `$(m.k)` would.
+    if (leaf.IsPropertyLookup()) {
+      throw QueryRuntimeException("A label named by a property lookup can only be written by CREATE, SET and REMOVE.");
+    }
     const bool all = leaf.RequiresEveryLabel();
     std::optional<bool> decided;  // set by the first name that settles the answer
     ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
