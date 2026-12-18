@@ -34,9 +34,10 @@ namespace memgraph::versioning {
 
 class BranchCore;
 
-// Builds a new branch's core from its fork point and runtime pin; the message of a failure is shown to the user.
+// Builds a new branch's core from its info (id and fork point) and runtime pin; the message of a failure is shown to
+// the user.
 using CoreFactory =
-    std::function<std::expected<std::unique_ptr<BranchCore>, std::string>(const ForkPoint &fork, uint64_t fork_ts)>;
+    std::function<std::expected<std::unique_ptr<BranchCore>, std::string>(const BranchInfo &info, uint64_t fork_ts)>;
 
 enum class DropResult : uint8_t { kDropped, kNotFound };
 

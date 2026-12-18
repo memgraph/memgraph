@@ -451,6 +451,24 @@ TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
   EXPECT_FALSE(storage_->HistoricalAccess(never_pinned_ts).has_value()) << "a failed build must leak no pin";
 }
 
+TEST_F(VersioningBranchCoreTest, BuildOnALentHoldKeepsTheCallersMainReadHold) {
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  ASSERT_TRUE(guard.owns_lock());
+  auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0, ms::LentHold{guard});
+  ASSERT_TRUE(built.has_value());
+  EXPECT_TRUE(guard.owns_lock()) << "the hold goes back to its lender";
+  EXPECT_EQ(storage_->TryAccess(ms::StorageAccessType::UNIQUE), nullptr) << "still the caller's";
+  guard.unlock();
+  EXPECT_NE(storage_->TryAccess(ms::StorageAccessType::UNIQUE), nullptr);
+}
+
+TEST_F(VersioningBranchCoreTest, FailedBuildOnALentHoldReturnsTheHold) {
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  auto result = mv::BranchCore::Build(*storage_, fork_, fork_ts_ + 1000, /*branch_id=*/0, ms::LentHold{guard});
+  ASSERT_FALSE(result.has_value());
+  EXPECT_TRUE(guard.owns_lock());
+}
+
 // Commits through vertex and edge overlays, so their deltas stay linked into the overlays for teardown to free.
 void WriteThroughOverlays(mv::BranchCore &core, ms::InMemoryStorage &branch_storage) {
   auto acc = branch_storage.Access(ms::WRITE);

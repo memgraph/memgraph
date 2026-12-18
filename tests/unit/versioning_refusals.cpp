@@ -245,4 +245,9 @@ TEST_F(VersioningRefusalsTest, VersioningOffLeavesDatabaseGlobalOperationsUnrefu
   ASSERT_EQ((*acc)->version_store(), nullptr);
   InterpreterFaker off{&interpreter_context, *acc};
   EXPECT_NO_THROW(off.Interpret("CREATE ENUM Mood VALUES { Happy, Sad }"));
+  for (const auto *query : {"CREATE BRANCH 'c'", "DROP BRANCH 'b'"}) {
+    EXPECT_EQ(ThrownMessage([&] { off.Interpret(query); }),
+              memgraph::versioning::GateErrorMessage(memgraph::versioning::GateError::kDisabled))
+        << query << " is disabled with versioning off";
+  }
 }

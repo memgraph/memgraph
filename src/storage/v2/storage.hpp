@@ -612,6 +612,10 @@ class Accessor {
   // `build_transaction` runs after `guard_` is held (member order), so its snapshot cannot race UNIQUE ops.
   Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction,
            std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+  /// A historical borrower; see HistoricalAccess(fork_ts, LentHold). The lender's hold must be a held guard on
+  /// `storage`'s main_lock_. The most-derived constructor takes it with TakeHold() as its last step.
+  Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction, LentHold hold);
 #endif
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
@@ -648,6 +652,25 @@ class Accessor {
   };
 
   using BorrowedAccessor = std::unique_ptr<Accessor, ReturnHold>;
+
+#ifdef MG_ENTERPRISE
+  /// Like ReturnHold, for a lender that is a bare guard rather than an accessor.
+  struct ReturnGuard {
+    utils::ResourceLockGuard *lender;
+    void operator()(Accessor *borrower) const;
+  };
+
+  using GuardBorrowedAccessor = std::unique_ptr<Accessor, ReturnGuard>;
+#endif
+
+#ifdef MG_ENTERPRISE
+  /// This accessor's hold, for a borrower built with InMemoryStorage::HistoricalAccess(fork_ts, LentHold). The hold is
+  /// back here when the borrower is destroyed; this accessor must not be used meanwhile.
+  auto LendHold() -> LentHold {
+    DMG_ASSERT(guard_.owns_lock(), "only a held guard can be lent");
+    return LentHold{guard_};
+  }
+#endif
 
   /// A second accessor, with a transaction of its own, on this accessor's hold of main_lock_.
   ///

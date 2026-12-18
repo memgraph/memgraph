@@ -495,6 +495,13 @@ class Interpreter final {
  public:
   explicit Interpreter(InterpreterContext *interpreter_context);
   Interpreter(InterpreterContext *interpreter_context, memgraph::dbms::DatabaseAccess db);
+
+#ifdef MG_ENTERPRISE
+  /// Marks an interpreter a procedure runs a query on: its caller already holds an accessor, so statements that take
+  /// storage access of their own (branch management) are refused.
+  void MarkNested() noexcept { nested_ = true; }
+#endif
+
   Interpreter(const Interpreter &) = delete;
   Interpreter &operator=(const Interpreter &) = delete;
   Interpreter(Interpreter &&) = delete;
@@ -553,6 +560,9 @@ class Interpreter final {
   std::atomic<std::shared_ptr<QueryUserOrRole>> foreign_user_view_{};
   std::atomic<std::shared_ptr<const SessionInfo>> foreign_session_view_{};
   bool in_explicit_transaction_{false};
+#ifdef MG_ENTERPRISE
+  bool nested_{false};
+#endif
   // Fixed by the first statement of an explicit transaction. An auth transaction releases the storage accessor that
   // BEGIN opened, so the two modes cannot be mixed: a data query afterwards would have no accessor to run against.
   enum class TxMode : uint8_t { Data, Auth };

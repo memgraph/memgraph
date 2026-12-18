@@ -48,6 +48,9 @@ std::expected<void, GateError> CheckVersioningGate(GateOperation op, GateState c
 
 std::string_view GateErrorMessage(GateError err);
 
+// Without a valid license branches are read-only; reads and leaving or dropping a branch keep working.
+constexpr bool BranchWriteRefused(bool on_branch, bool enterprise_valid) { return on_branch && !enterprise_valid; }
+
 // With versioning on, why the startup settings cannot host branches (storage mode, then WAL and recovery on startup),
 // naming the setting; ok when they can. Storage mode uses the CREATE BRANCH gate's reason. Checked once at startup,
 // before any database is built: nothing is read from disk, so it is the same with or without branch files.

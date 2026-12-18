@@ -249,7 +249,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
     branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory);
     unowned_pin.reset();
     if (build_core) {
-      if (auto built = build_core(info.fork, branch->fork_ts())) {
+      if (auto built = build_core(info, branch->fork_ts())) {
         branch->AttachCore(std::move(*built));
       } else {
         build_error = std::move(built.error());

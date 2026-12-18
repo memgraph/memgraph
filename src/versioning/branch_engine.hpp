@@ -82,9 +82,11 @@ class BranchCore {
   // WAL) with `fork`'s gid floors and main's enum definitions. It has properties_on_edges and heavy edges whatever
   // main's config says, so code that interprets an EdgeRef read from main must consult MAIN's config
   // (`main().config_`). `fork_ts` is the branch's runtime fork pin (Branch::fork_ts()).
-  static std::expected<std::unique_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
-                                                                      const ForkPoint &fork, uint64_t fork_ts,
-                                                                      uint64_t branch_id);
+  // `main_hold` is a main_lock_ READ hold the caller owns: Build reads under it instead of taking a second one, which
+  // would queue behind a waiting UNIQUE the caller's own hold blocks. It is back with the caller on return.
+  static std::expected<std::unique_ptr<BranchCore>, BuildError> Build(
+      storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, uint64_t branch_id,
+      std::optional<storage::LentHold> main_hold = std::nullopt);
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;

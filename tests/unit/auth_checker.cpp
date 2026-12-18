@@ -318,6 +318,7 @@ TEST(AuthChecker, BranchPrivilegesAreIndependent) {
   auth->SaveUser(user);
   auto query_user = auth_checker.GenQueryUser("branch_user", {});
   EXPECT_TRUE(query_user->IsAuthorized({BRANCH_USE}, "memgraph", &policy));
+  EXPECT_FALSE(query_user->IsAuthorized({BRANCH_EDIT}, "memgraph", &policy));
   EXPECT_FALSE(query_user->IsAuthorized({MULTI_DATABASE_USE}, "memgraph", &policy));
 }
 
