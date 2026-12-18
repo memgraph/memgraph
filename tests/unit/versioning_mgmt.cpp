@@ -41,6 +41,7 @@
 using memgraph::tests::versioning_fixture::GateMessage;
 using memgraph::tests::versioning_fixture::IntRows;
 using memgraph::tests::versioning_fixture::Rows;
+using memgraph::tests::versioning_fixture::ScopedDatabaseUser;
 using memgraph::tests::versioning_fixture::ThrownMessage;
 using memgraph::versioning::GateError;
 
@@ -67,35 +68,6 @@ void ExpectShowRefusedWith(InterpreterFaker &session, std::string_view message) 
     EXPECT_EQ(ThrownMessage([&] { session.Interpret(query); }), message) << query;
   }
 }
-
-// Authorizes every privilege, but only on the databases it was built with, and records what each database was asked
-// for.
-struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
-  using Asked = std::vector<std::pair<std::string, std::vector<memgraph::query::AuthQuery::Privilege>>>;
-
-  explicit ScopedDatabaseUser(std::set<std::string, std::less<>> dbs)
-      : memgraph::query::QueryUserOrRole{"scoped", {}}, dbs_{std::move(dbs)} {}
-
-  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
-                    std::optional<std::string_view> db_name, memgraph::query::UserPolicy * /*policy*/) const override {
-    if (db_name) asked_->emplace_back(std::string{*db_name}, privileges);
-    return !db_name || dbs_.contains(*db_name);
-  }
-
-  std::shared_ptr<QueryUserOrRole> clone() const override { return std::make_shared<ScopedDatabaseUser>(*this); }
-
-  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
-
-  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
-                      std::optional<std::string_view> /*db_name*/) const override {
-    return false;
-  }
-
-  std::string GetDefaultDB() const override { return "memgraph"; }
-
-  std::set<std::string, std::less<>> dbs_;
-  std::shared_ptr<Asked> asked_ = std::make_shared<Asked>();
-};
 
 // Versioning flag on, no enterprise license.
 class VersioningNoLicenseTest : public VersioningInterpreterTest {
@@ -349,7 +321,8 @@ TEST_F(VersioningMgmtTest, ShowBranchesCountsMainsAndTheBranchsUnreleasedDeltasA
 // query, none aborts the server.
 TEST_F(VersioningGatedTest, BranchStatementsWithoutACurrentDatabaseAreRefused) {
   faker.interpreter.ResetDB();
-  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES FOR DATABASE memgraph", "CREATE BRANCH x", "DROP BRANCH x"}) {
+  for (const auto *query :
+       {"SHOW BRANCH", "SHOW BRANCHES FOR DATABASE memgraph", "CREATE BRANCH x", "DROP BRANCH x", "USE BRANCH x"}) {
     EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }), ::testing::StartsWith("Database required for"))
         << query;
   }
@@ -357,7 +330,7 @@ TEST_F(VersioningGatedTest, BranchStatementsWithoutACurrentDatabaseAreRefused) {
 
 TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
   faker.Interpret("BEGIN");
-  for (const auto *query : {"SHOW BRANCHES", "CREATE BRANCH 'a'", "DROP BRANCH 'a'"}) {
+  for (const auto *query : {"SHOW BRANCHES", "CREATE BRANCH 'a'", "DROP BRANCH 'a'", "USE BRANCH 'a'"}) {
     EXPECT_THROW(faker.Interpret(query), memgraph::query::VersioningQueryInMulticommandTxException) << query;
   }
   faker.Interpret("ROLLBACK");
@@ -487,6 +460,8 @@ TEST_F(VersioningGatedTest, WithoutLicenseBranchesAreReadOnlyAndDroppable) {
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH 'c'"); }), no_license);
   EXPECT_FALSE(db->version_store()->Exists("c"));
   EXPECT_EQ(faker.Interpret("SHOW BRANCHES").GetResults().size(), 3U);
+  faker.Interpret("USE BRANCH 'keep'");
+  faker.Interpret("USE BRANCH main");
 
   faker.Interpret("DROP BRANCH 'b'");
   faker.Interpret("DROP BRANCH 'keep'");

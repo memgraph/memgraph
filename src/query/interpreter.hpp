@@ -398,6 +398,7 @@ struct CurrentDB {
   void LeaveBranch() {
     ClearBranch();
     gone_branch_.reset();
+    foreign_branch_id_.store(0, std::memory_order_release);
   }
 
   // Caller contract: `branch` is available (it has a core), and any previous branch was released or parked.
@@ -414,6 +415,16 @@ struct CurrentDB {
   // query throws here until the session switches.
   // `on_replica` swaps the USE BRANCH hint, refused on a REPLICA, for USE DATABASE alone.
   void ThrowIfBranchGone(bool on_replica = false);
+
+  // The session is on a branch that no longer exists (or that was dropped and re-created under the same name).
+  bool BranchGone() const;
+
+  // Moves a session whose branch is gone to main; false when it was not on a gone branch.
+  bool LeaveBranchIfGone();
+
+  // Moves the session to `target` (a branch name, or main); a failure leaves it where it was. False when it already
+  // was there: a session whose branch was dropped is never on it, even when the name was reused.
+  bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
 
   // Parks the session's branch so another can be attached; Restore puts it back (releasing what was attached
   // meanwhile), Discard drops it. USE BRANCH keeps the old branch on failure; USING BRANCH is per-transaction.
