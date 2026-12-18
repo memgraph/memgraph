@@ -61,7 +61,8 @@ void MirrorMainEnumsIntoBranchStorage(storage::InMemoryStorage &branch_storage, 
             "BranchCore::Build: failed to obtain a database protector for the freshly-built branch "
             "storage while mirroring main's enum definitions -- should be impossible (a null "
             "database_protector_factory_ always resolves to a non-null DefaultDatabaseProtector, storage.cpp).");
-  auto commit_res = unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)));
+  auto commit_res =
+      unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)).without_wal());
   MG_ASSERT(commit_res.has_value(), "BranchCore::Build: enum-definition mirror commit failed.");
 }
 
@@ -103,8 +104,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
   // delta).
   config.experimental_commit_lock_narrowing = false;
   // config.gc stays main's: the branch storage needs its own GC or committed branch deltas are never freed while
-  // another transaction is active. The branch storage is never durable: no WAL, snapshot or recovery (a recovery
-  // failure would Clear() the shared mapper).
+  // another transaction is active. No snapshot or recovery (a recovery failure would Clear() the shared mapper); Build
+  // enables the WAL.
   config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::DISABLED;
   config.durability.snapshot_interval = utils::SchedulerInterval{};
   config.durability.recover_on_startup = false;
@@ -117,7 +118,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
 
 std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
                                                                                      const ForkPoint &fork,
-                                                                                     uint64_t fork_ts) {
+                                                                                     uint64_t fork_ts,
+                                                                                     uint64_t branch_id) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -129,7 +131,16 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   }
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
-  const storage::Config config = BranchStorageConfig(main.config_);
+  storage::Config config = BranchStorageConfig(main.config_);
+  MG_ASSERT(main.config_.durability.snapshot_wal_mode ==
+                storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL,
+            "A branch needs a main with WAL durability.");
+  // The branch's own WAL is what the replay reads after a restart: never moved aside.
+  config.durability.keep_existing_files = true;
+  config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+  config.durability.storage_directory =
+      main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(branch_id);
+  config.durability.root_data_directory = config.durability.storage_directory;
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
       config,
       std::nullopt,
@@ -142,7 +153,8 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
       storage::durability::HistoryFloor{},
       storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor});
 
-  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards.
+  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards. Mirror
+  // commits are rebuilt on every build, so they stay out of the branch WAL.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
   return std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
@@ -306,7 +318,7 @@ std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid
     // Stock FindEdge ignores from_gid with edge metadata on and throws with it off and from_gid absent.
     auto const from = InMemoryAccessor::FindVertex(from_gid, view);
     if (!from) return std::nullopt;
-    auto found = InMemoryAccessor::FindEdge(edge_gid, view);
+    auto found = InMemoryAccessor::FindEdge(edge_gid, from_gid, view);
     return found && found->FromVertex().Gid() == from_gid ? found : std::nullopt;
   }
   // A native edge off a base vertex hangs on its overlay.
@@ -490,10 +502,15 @@ storage::Result<storage::EdgeAccessor> BranchContext::CreateEdge(storage::Vertex
                                                                  storage::EdgeTypeId edge_type) {
   auto from_vertex = VertexForWrite(*from);
   auto to_vertex = VertexForWrite(*to);
-  // Plain fetch_add on main's counter; CreateEdgeEx raises the branch storage's own counter past the gid by fetch_max,
-  // so concurrent creators are safe.
   auto const gid = storage::Gid::FromUint(main().edge_id_.fetch_add(1, std::memory_order_acq_rel));
-  return CreateEdgeEx(&from_vertex, &to_vertex, edge_type, gid);
+  return CreateEdgeAt(gid, from_vertex, to_vertex, edge_type);
+}
+
+storage::Result<storage::EdgeAccessor> BranchContext::CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
+                                                                   storage::VertexAccessor &to,
+                                                                   storage::EdgeTypeId edge_type) {
+  // CreateEdgeEx raises the branch storage's own counter past the gid by fetch_max, so concurrent creators are safe.
+  return CreateEdgeEx(&from, &to, edge_type, gid);
 }
 
 storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, storage::LabelId label) {

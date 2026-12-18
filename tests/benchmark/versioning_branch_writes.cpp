@@ -18,6 +18,7 @@
 #include <benchmark/benchmark.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "storage/v2/property_value.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/logging.hpp"
+#include "utils/uuid.hpp"
 #include "versioning/branch_engine.hpp"
 #include "versioning_core_from_fork.hpp"
 
@@ -43,6 +45,11 @@ struct Fixture {
     scope = std::make_unique<memgraph::memory::DbArenaScope>(pool.get());
     ms::Config config;
     config.gc = {.type = ms::Config::Gc::Type::NONE};
+    directory =
+        std::filesystem::temp_directory_path() / ("versioning_branch_writes_" + memgraph::utils::GenerateUUID());
+    config.durability.storage_directory = directory;
+    config.durability.root_data_directory = directory;
+    config.durability.snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     main = std::make_unique<ms::InMemoryStorage>(config,
                                                  std::nullopt,
                                                  std::make_unique<ms::PlanInvalidatorDefault>(),
@@ -61,7 +68,7 @@ struct Fixture {
       MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     fork_ts = main->RegisterForkPin();
-    auto built = memgraph::tests::versioning_core::BranchFromFork(*main, fork_ts);
+    auto built = memgraph::tests::versioning_core::BranchFromFork(*main, fork_ts, /*branch_id=*/0);
     MG_ASSERT(built.has_value());
     branch = std::move(*built);
     for (int64_t round = 0; round < history; ++round) {
@@ -80,6 +87,8 @@ struct Fixture {
     main.reset();
     scope.reset();
     pool.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
   }
 
   Fixture(const Fixture &) = delete;
@@ -95,6 +104,7 @@ struct Fixture {
     MG_ASSERT(ctx->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
+  std::filesystem::path directory;
   memgraph::utils::MemoryTracker tracker;
   std::unique_ptr<memgraph::memory::ArenaPool> pool;
   std::unique_ptr<memgraph::memory::DbArenaScope> scope;
