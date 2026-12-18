@@ -9,12 +9,14 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Graph Versioning: USE BRANCH and what a session does on a branch that is dropped under it.
+// Graph Versioning: USE BRANCH, the Bolt db="<database>@<branch>" pin, and what a session does on a branch that is
+// dropped under it.
 
 #include <chrono>
 #include <cstdlib>
 #include <future>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -358,4 +360,135 @@ TEST_F(VersioningGatedTest, SwitchingBranchesBetweenTransactionsSeesEachBranchsO
   EXPECT_EQ(IntRows(faker, kRead), (Rows{{10}, {11}}));
   writer.Interpret("MATCH (n:K {v: 11}) SET n.v = 12");
   EXPECT_EQ(IntRows(faker, kRead), (Rows{{10}, {12}})) << "the next transaction sees the other session's commit";
+}
+
+// Bolt db="<database>@<branch>": RuntimeConfig::Configure pins the session to the database (in_explicit_db) and calls
+// SelectPinnedBranch with the branch part; these drive that pair without a Bolt session.
+TEST_F(VersioningGatedTest, PinnedBranchRunsOnTheBranchAndAPlainPinIsMain) {
+  faker.Interpret("CREATE BRANCH b");
+  InterpreterFaker other{&interpreter_context, db};
+  auto &current_db = faker.interpreter.current_db_;
+  faker.interpreter.SetCurrentDB(*db_gk.access(), /*in_explicit_db=*/true);
+
+  faker.interpreter.SelectPinnedBranch("b");
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+  faker.Interpret("CREATE (:OnB)");
+  EXPECT_EQ(IntRows(faker, "MATCH (n:OnB) RETURN count(n)"), (Rows{{1}}));
+  EXPECT_EQ(IntRows(other, "MATCH (n:OnB) RETURN count(n)"), (Rows{{0}})) << "the write is the branch's";
+
+  faker.interpreter.SelectPinnedBranch(std::nullopt);
+  EXPECT_FALSE(current_db.CurrentVersion().has_value());
+  EXPECT_EQ(IntRows(faker, "MATCH (n:OnB) RETURN count(n)"), (Rows{{0}}));
+
+  faker.interpreter.SelectPinnedBranch("b");
+  faker.interpreter.SelectPinnedBranch("main");
+  EXPECT_FALSE(current_db.CurrentVersion().has_value()) << "'x@main' is main";
+}
+
+TEST_F(VersioningGatedTest, PinnedBranchThatCannotBeEnteredLeavesTheSessionWhereItWas) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.Interpret("CREATE BRANCH bad");
+  auto *store = db->version_store();
+  store->MarkUnavailable(store->Get("bad")->info.id, "the branch directory is not a directory");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+  auto &current_db = faker.interpreter.current_db_;
+
+  for (const auto *where : {"main", "b"}) {
+    faker.interpreter.SelectPinnedBranch(std::string{where});
+    EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SelectPinnedBranch("nope"); }), "Branch 'nope' does not exist.");
+    EXPECT_THAT(ThrownMessage([&] { faker.interpreter.SelectPinnedBranch("bad"); }),
+                ::testing::HasSubstr("Branch 'bad' is unavailable: the branch directory is not a directory."));
+    EXPECT_EQ(current_db.CurrentVersion() == "b", where == std::string_view{"b"}) << where;
+  }
+}
+
+TEST_F(VersioningGatedTest, PinnedBranchPassesTheGateOfUseBranch) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+
+  SetVersioningFlag(false);
+  EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SelectPinnedBranch("b"); }), GateMessage(GateError::kDisabled));
+  EXPECT_NO_THROW(faker.interpreter.SelectPinnedBranch(std::nullopt)) << "no '@' part, no gate";
+  SetVersioningFlag(true);
+
+  ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
+      memgraph::replication::ReplicationServerConfig{.repl_server =
+                                                         memgraph::io::network::Endpoint("127.0.0.1", 30246)},
+      /*maybe_main_uuid=*/std::nullopt));
+  EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SelectPinnedBranch("b"); }),
+            "Graph Versioning branches are not supported with replication in v1: branch operations are refused on a "
+            "REPLICA. Run them on the MAIN instance.");
+}
+
+// A db-pinned session cannot USE BRANCH, so Prepare checks BRANCH_USE for its attach on every query; main asks nothing.
+TEST_F(VersioningGatedTest, PinnedBranchChecksBranchUseOnEveryQuery) {
+  faker.Interpret("CREATE BRANCH b");
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  faker.interpreter.SetUser(user);
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+
+  faker.interpreter.SelectPinnedBranch("b");
+  user->asked_->clear();
+  faker.Interpret("RETURN 1");
+  EXPECT_THAT(
+      *user->asked_,
+      ::testing::Contains(::testing::Pair("memgraph", std::vector{memgraph::query::AuthQuery::Privilege::BRANCH_USE})));
+
+  faker.interpreter.SelectPinnedBranch("main");
+  user->asked_->clear();
+  faker.Interpret("RETURN 1");
+  EXPECT_THAT(*user->asked_,
+              ::testing::Not(::testing::Contains(
+                  ::testing::Pair("memgraph", std::vector{memgraph::query::AuthQuery::Privilege::BRANCH_USE}))));
+}
+
+TEST_F(VersioningGatedTest, PinnedSessionAllowsUsingBranch) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.Interpret("USING BRANCH b CREATE (:OnB)");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+  faker.interpreter.SelectPinnedBranch("b");
+
+  EXPECT_EQ(IntRows(faker, "USING BRANCH main MATCH (n:OnB) RETURN count(n)"), (Rows{{0}}));
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b") << "USING BRANCH changes no session state";
+}
+
+// The pin is by name: selecting it again (a Configure with changed metadata) must not follow the name to a re-created
+// branch.
+TEST_F(VersioningGatedTest, PinnedBranchDroppedFailsEveryTransactionUntilTheDbChanges) {
+  faker.Interpret("CREATE (:K {v: 10})");
+  faker.Interpret("CREATE BRANCH b");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+  faker.interpreter.SelectPinnedBranch("b");
+  faker.Interpret("CREATE (:K {v: 20})");
+  ASSERT_EQ(*db->version_store()->DropBranch("b"), memgraph::versioning::DropResult::kDropped);
+
+  for (const auto *query : {"MATCH (n:K) RETURN n.v", "CREATE (:K {v: 30})", "BEGIN"}) {
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), "Branch 'b' no longer exists.") << query;
+  }
+  faker.Interpret("ROLLBACK");
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b");
+
+  InterpreterFaker other{&interpreter_context, db};
+  other.Interpret("CREATE BRANCH b");
+  EXPECT_NO_THROW(faker.interpreter.SelectPinnedBranch("b"));
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("MATCH (n:K) RETURN n.v"); }),
+              ::testing::HasSubstr("this connection stays on the dropped one"));
+
+  faker.interpreter.SelectPinnedBranch(std::nullopt);
+  EXPECT_EQ(IntRows(faker, "MATCH (n:K) RETURN n.v"), (Rows{{10}}));
+}
+
+// A db-pinned session that drops its own branch stays on it, so a later query cannot write to main by accident.
+TEST_F(VersioningGatedTest, PinnedSessionDroppingItsOwnBranchStaysOnTheDeadOne) {
+  faker.Interpret("CREATE (:K {v: 10})");
+  faker.Interpret("CREATE BRANCH b");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true);
+  faker.interpreter.SelectPinnedBranch("b");
+  faker.Interpret("DROP BRANCH b");
+
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b");
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE (:K {v: 20})"); }), "Branch 'b' no longer exists.");
+
+  faker.interpreter.SelectPinnedBranch(std::nullopt);
+  EXPECT_EQ(IntRows(faker, "MATCH (n:K) RETURN count(n)"), (Rows{{1}}));
 }
