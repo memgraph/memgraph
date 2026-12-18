@@ -52,6 +52,7 @@
 #include "utils/resource_monitoring.hpp"
 #include "utils/typeinfo.hpp"
 #include "utils/variant_helpers.hpp"
+#include "versioning/branch_info.hpp"
 
 namespace {
 
@@ -816,7 +817,10 @@ bool RuntimeConfig::BoundDbMatches(const bolt_map_t &run_time_info) const {
   if (!db_acc || db_acc->is_marked_for_deletion()) return false;
   if (it == run_time_info.end()) return true;
   if (!it->second.IsString()) return false;
-  return *db_acc->get()->name_view() == it->second.ValueString();
+  const auto name_view = db_acc->get()->name_view();
+  if (!pinned_branch_) return *name_view == it->second.ValueString();
+  const auto split = memgraph::versioning::SplitDatabaseBranch(it->second.ValueString());
+  return split && split->database == *name_view && split->branch == *pinned_branch_;
 }
 
 void RuntimeConfig::Configure(const bolt_map_t &run_time_info, bool in_explicit_tx) {
@@ -841,6 +845,7 @@ void RuntimeConfig::Configure(const bolt_map_t &run_time_info, bool in_explicit_
   // Step 2: Handle database configuration with consideration for user impersonation
   bool db_explicit = false;
   std::optional<std::string> defined_db;
+  std::optional<std::string> branch;
   if (run_time_info.contains("db")) {
     db_explicit = true;
     const auto &info = run_time_info.at("db");
@@ -848,6 +853,15 @@ void RuntimeConfig::Configure(const bolt_map_t &run_time_info, bool in_explicit_
       throw memgraph::communication::bolt::ClientError("Malformed config input.");
     }
     defined_db = info.ValueString();
+    // Versioning on: "<database>@<branch>" splits at the '@'; off, the value stays a plain database name.
+    if (session_->interpreter_context_->dbms_handler->default_config().experimental_versioning) {
+      const auto split = memgraph::versioning::SplitDatabaseBranch(*defined_db);
+      if (!split) throw memgraph::communication::bolt::ClientError("{}", split.error());
+      if (split->branch) {
+        branch = std::string{*split->branch};
+        defined_db->resize(split->database.size());
+      }
+    }
   }
 
   // Step 3: Determine final target database
@@ -869,6 +883,15 @@ void RuntimeConfig::Configure(const bolt_map_t &run_time_info, bool in_explicit_
   }
   const auto &target = user ? user : session_->session_user_or_role_;
   MultiDatabaseAuth(target.get(), *defined_db);
+  if (branch) {
+    std::vector<memgraph::query::AuthQuery::Privilege> privileges{memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+    memgraph::query::ExemptMainFromBranchUse(privileges, *branch);
+    if (target && !target->IsAuthorized(privileges, *defined_db, &memgraph::query::session_long_policy)) {
+      throw memgraph::communication::bolt::ClientError(
+          "You are not authorized to use branches on the database \"{}\"! Please contact your database administrator.",
+          *defined_db);
+    }
+  }
 
   auto db_acc = [&]() -> std::optional<memgraph::dbms::DatabaseAccess> {
     try {
@@ -890,6 +913,15 @@ void RuntimeConfig::Configure(const bolt_map_t &run_time_info, bool in_explicit_
   // The session changes from here on; a failure below must not leave the old entry cached.
   previous_run_time_info_.reset();
   session_->interpreter_.SetCurrentDB(std::move(*db_acc), db_explicit);
+  // db="x" means main; a request without "db" clears the pin too, so none outlives the request that set it.
+  if (db_explicit || pinned_branch_) {
+    pinned_branch_ = std::move(branch);
+    try {
+      session_->interpreter_.SelectPinnedBranch(pinned_branch_);
+    } catch (const memgraph::query::QueryException &e) {
+      throw memgraph::communication::bolt::ClientError(e.what());
+    }
+  }
 
   previous_run_time_info_ = run_time_info;
   db_selected_by_use_ = false;

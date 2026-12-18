@@ -40,7 +40,10 @@ class RuntimeConfig {
 
   // Invalidate Configure()'s "run_time_info unchanged => skip" cache on LOGOFF so re-used
   // connections fully re-derive user + db even when the next session's metadata matches the previous one's.
-  void ResetForConnectionReuse() { previous_run_time_info_.reset(); }
+  void ResetForConnectionReuse() {
+    previous_run_time_info_.reset();
+    pinned_branch_.reset();
+  }
 
   void OnUseDatabase() { db_selected_by_use_ = true; }
 
@@ -51,6 +54,8 @@ class RuntimeConfig {
   SessionHL *session_;
   std::optional<bolt_map_t> previous_run_time_info_;
   bool db_selected_by_use_{false};
+  // Branch of the last applied "db" ("<database>@<branch>"); nullopt for a plain name or no "db".
+  std::optional<std::string> pinned_branch_;
 };
 #endif
 

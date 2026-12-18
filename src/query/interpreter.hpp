@@ -263,6 +263,13 @@ struct QueryExtras {
   bool is_read{false};
 };
 
+#ifdef MG_ENTERPRISE
+// main is the way off a branch, so a switch to it needs database access only.
+inline void ExemptMainFromBranchUse(std::vector<AuthQuery::Privilege> &privileges, std::string_view target) {
+  if (target == versioning::kMainBranchName) std::erase(privileges, AuthQuery::Privilege::BRANCH_USE);
+}
+#endif
+
 struct CurrentDB {
   CurrentDB() = default;  // TODO: remove, we should always have an implicit default obtainable from somewhere
                           //       ATM: it is provided by the DatabaseAccess
@@ -425,6 +432,16 @@ struct CurrentDB {
   // Moves the session to `target` (a branch name, or main); a failure leaves it where it was. False when it already
   // was there: a session whose branch was dropped is never on it, even when the name was reused.
   bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
+
+  // Bolt db="<database>@<branch>": nullopt or main leaves the branch. Re-selecting the current one keeps the checkout,
+  // even a dead one, so a dropped branch is never followed to a re-created namesake. `require_store` gives the store.
+  void PinBranch(std::optional<std::string> const &branch, auto &&require_store) {
+    if (!branch || *branch == versioning::kMainBranchName) {
+      LeaveBranch();
+    } else if (CurrentVersion() != *branch) {
+      UseBranch(require_store(), *branch);
+    }
+  }
 
   // USING BRANCH: like UseBranch, but the old branch stays parked for CleanupDBTransaction to restore.
   bool UseBranchForTransaction(versioning::VersionStore &version_store, std::string const &target);
@@ -593,6 +610,10 @@ class Interpreter final {
 #ifdef MG_ENTERPRISE
   void SetCurrentDB(std::string_view db_name, bool explicit_db);
   void SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db);
+
+  // Bolt db="<database>@<branch>": moves the session to `branch` of its current database; nullopt (or "main") means
+  // main. Throws QueryRuntimeException, leaving the branch where it was, if the branch cannot be entered.
+  void SelectPinnedBranch(std::optional<std::string> const &branch);
 
   void ResetDB() { current_db_.ResetDB(); }
 

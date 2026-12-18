@@ -9115,6 +9115,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
   auto *db_handler = interpreter_context->dbms_handler;
 
   const bool is_replica = interpreter_context->repl_state->ReadLock()->IsReplica();
+  const bool versioning_enabled = db_handler->default_config().experimental_versioning;
 
   switch (query->action_) {
     case MultiDatabaseQuery::Action::CREATE: {
@@ -9122,6 +9123,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("Query forbidden on the replica!");
       }
       if (!utils::IsValidObjectName(query->db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(query->db_name_, versioning_enabled); !valid) {
+        throw QueryException("{}", valid.error());
+      }
       return PreparedQuery{
           .header = {"STATUS"},
           .privileges = std::move(parsed_query.required_privileges),
@@ -9250,6 +9254,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("New database name is required for RENAME DATABASE query.");
       }
       if (!utils::IsValidObjectName(*query->new_db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(*query->new_db_name_, versioning_enabled); !valid) {
+        throw QueryException("{}", valid.error());
+      }
 
       return PreparedQuery{
           .header = {"STATUS"},
@@ -9576,7 +9583,8 @@ PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
           throw QueryRuntimeException("Branch '{}' does not exist.", name);
         }
         // The session's own attach moves to main only after the drop succeeded.
-        if (on_it) current_db.LeaveBranch();
+        // A client-pinned session never falls back to main; its next query reports the dropped branch.
+        if (on_it && !current_db.in_explicit_db_) current_db.LeaveBranch();
         return QueryHandlerResult::COMMIT;
       },
       .rw_type = RWType::W};
@@ -9607,11 +9615,6 @@ PreparedQuery PrepareUseBranchQuery(ParsedQuery parsed_query, std::string target
         return std::nullopt;
       },
       .rw_type = RWType::NONE};
-}
-
-// main is the way off a branch, so a switch to it needs database access only.
-void ExemptMainFromBranchUse(std::vector<AuthQuery::Privilege> &privileges, std::string_view target) {
-  if (target == versioning::kMainBranchName) std::erase(privileges, AuthQuery::Privilege::BRANCH_USE);
 }
 
 struct UsingBranch {
@@ -11151,6 +11154,13 @@ void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_ex
   }
   current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db);
 }
+
+void Interpreter::SelectPinnedBranch(std::optional<std::string> const &branch) {
+  DMG_ASSERT(current_db_.db_acc_, "A branch pin needs the session's database.");
+  current_db_.PinBranch(branch, [&]() -> versioning::VersionStore & {
+    return RequireBranches(versioning::GateOperation::kObserve, interpreter_context_, *current_db_.db_acc_);
+  });
+}
 #else
 // Default database only
 void Interpreter::SetCurrentDB() { current_db_.SetCurrentDB(interpreter_context_->dbms_handler->Get(), false); }
@@ -11408,6 +11418,10 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
         current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
       }
       const auto branch_policy = parsed_query.query->Traits().branch;
+      // A db-pinned session cannot USE BRANCH, so its attach is checked again here; USE BRANCH is checked once.
+      if (current_db_.in_explicit_db_ && current_db_.db_acc_) {
+        CheckAuthorized({AuthQuery::Privilege::BRANCH_USE}, std::string{(*current_db_.db_acc_)->name()});
+      }
       // Under USING BRANCH the query's target decides (below).
       if ((parsed_query.using_schema_assert && branch_target == nullptr) ||
           (branch_policy != BranchPolicy::kAllowed && branch_policy != BranchPolicy::kRunsOnMain)) {
