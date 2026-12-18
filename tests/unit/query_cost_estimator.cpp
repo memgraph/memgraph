@@ -594,12 +594,12 @@ TEST_F(QueryCostEstimator, AChunkTakesNothingFromAnEarlierParallelSection) {
       auto const &earlier = symbol_table_.CreateSymbol("earlier", true);
       auto const &earlier_state = symbol_table_.CreateSymbol("earlier_state", true);
       plan = std::make_shared<ScanParallelByLabel>(plan, ms::View::OLD, 1, earlier_state, label);
-      plan = std::make_shared<ScanChunk>(plan, earlier, ms::View::OLD, earlier_state);
+      plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), earlier, ms::View::OLD, earlier_state);
     }
     auto const &scanned = symbol_table_.CreateSymbol("m", true);
     auto const &state = symbol_table_.CreateSymbol("state", true);
     plan = std::make_shared<ScanParallel>(plan, ms::View::OLD, 1, state);
-    plan = std::make_shared<ScanChunk>(plan, scanned, ms::View::OLD, state);
+    plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), scanned, ms::View::OLD, state);
     plan = std::make_shared<Expand>(plan,
                                     scanned,
                                     NextSymbol(),
@@ -648,7 +648,7 @@ TEST_F(QueryCostEstimator, WhatAParallelScanLearnedReachesItsChunk) {
                                                              label,
                                                              std::vector{ms::PropertyPath{prop_a}},
                                                              std::vector{ExpressionRange::IsNotNull()});
-      plan = std::make_shared<ScanChunk>(plan, scanned, ms::View::OLD, state);
+      plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), scanned, ms::View::OLD, state);
     } else {
       plan = std::make_shared<ScanAllByLabelProperties>(
           plan, scanned, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
