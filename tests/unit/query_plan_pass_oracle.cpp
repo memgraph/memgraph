@@ -76,6 +76,10 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // this predicate.
       "WHERE EXISTS { MATCH ({r})-[:E]->() } AND {r}.p > 1 AND {r}.p < 50",
       "WHERE size([({r})-[:E]->() | 1]) >= 0 AND {r}.p > 1 AND {r}.p < 50",
+      // Puts every lookup of the record behind a short circuit, so the rows the first term accepts
+      // read nothing of it. Nothing here says the record is touched, and reading it ahead would
+      // reach one the query never asked about.
+      "WHERE a.id >= 1 OR {r}.p > 1",
   };
   static constexpr std::string_view kMiddles[] = {
       "",
@@ -106,6 +110,11 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // thing at one view and another at the other.
       "SET {r}:Secret",
       "REMOVE {r}:Secret",
+      // Takes the record away entirely, so the clauses above read one that is gone and both plans
+      // have to say the same thing about it. Every write here follows the predicate, so the record
+      // is still there when a pass below that predicate reads it; a pass meeting a record already
+      // deleted needs the delete and the read in one clause, which is written out by hand.
+      "DETACH DELETE {r}",
   };
   static constexpr std::string_view kTails[] = {
       "RETURN {r}.p AS x",

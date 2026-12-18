@@ -9885,6 +9885,26 @@ TEST_F(TestPlanner, PrefetchPropertiesAProjectionSharesOneReadWithAPropertyBehin
 
 // Two reads of the record without a pass and one with it, so the two properties share that read
 // whether or not the predicate keeps either value.
+// Two properties named once each in a sort key are two reads of the record that one pass turns
+// into one. The sort has nowhere to spend that saving: it throws the key away once the rows are in
+// order, so the frame slots a pass takes are writes it would not otherwise make.
+TEST_F(TestPlanner, PrefetchPropertiesASortKeyOfTwoPropertiesEarnsNoPass) {
+  PrefetchPropertiesFlagGuard guard{true};
+  FakeDbAccessor dba;
+  auto returned = PROPERTY_PAIR(dba, "a");
+  auto first = PROPERTY_PAIR(dba, "b");
+  auto second = PROPERTY_PAIR(dba, "c");
+  auto *node_n = NODE("n");
+  auto ret = RETURN(PROPERTY_LOOKUP(dba, "n", returned),
+                    AS("a"),
+                    ORDER_BY(ADD(PROPERTY_LOOKUP(dba, "n", first), PROPERTY_LOOKUP(dba, "n", second))),
+                    LIMIT(LITERAL(10)));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectOrderBy(), ExpectLimit(), ExpectProduce());
+}
+
 // A sort key is read once per row of the input, the same as a predicate's operand, and naming one
 // property twice reads the record twice. The sort throws the key away once the rows are in order,
 // so what earns the pass here is the lookup it removes rather than any slot the operator wanted.
