@@ -25,6 +25,7 @@
 
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/durability/used_ids.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/name_lookup_cache.hpp"
 
@@ -288,4 +289,21 @@ TEST(UsedIdsDeathTest, RefusesAnIdUsedAsTwoKinds) {
   used.Insert(memgraph::storage::LabelId::FromUint(0));
 
   EXPECT_DEATH(used.Insert(memgraph::storage::PropertyId::FromUint(0)), "used as two kinds");
+}
+
+// One name-id space serves labels, properties and edge types, so a name interned as any of them answers a
+// lookup for all of them. Only the nullopt direction carries a guarantee, and that is the one a read needs,
+// so this costs a reader nothing today.
+//
+// It is recorded because the migration path is where it bites. A snapshot written before the kinds were
+// numbered apart carries a section that does not say which kind a name was used as, and interning each name
+// into all three mappers would recover the data correctly while quietly restoring exactly the behaviour
+// below. This case fails when the numbering is separated, which is where that has to be decided.
+TEST(NameIdMapper, PropertyLookupAnswersForALabelName) {
+  memgraph::storage::InMemoryStorage storage;
+  const auto label = storage.NameToLabel("only_ever_a_label");
+
+  const auto as_property = storage.NameToPropertyIfExists("only_ever_a_label");
+  ASSERT_TRUE(as_property.has_value());
+  EXPECT_EQ(as_property->AsUint(), label.AsUint());
 }
