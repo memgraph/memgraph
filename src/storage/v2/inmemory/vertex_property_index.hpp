@@ -35,7 +35,14 @@
 
 namespace memgraph::storage {
 
-class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
+class VertexPropertyIndex {
+ public:
+  using AbortableInfo = VertexPropertyIndexAbortableInfo;
+  using AbortProcessor = VertexPropertyIndexAbortProcessor;
+  using ActiveIndices = VertexPropertyIndexActiveIndices;
+
+  friend struct VertexPropertyIndexActiveIndices;
+
  private:
   struct Entry {
     PropertyValue value;
@@ -57,7 +64,7 @@ class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
   };
 
  public:
-  explicit InMemoryVertexPropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
+  explicit VertexPropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
 
   struct IndividualIndex {
     IndividualIndex() : skip_list_{} {}
@@ -206,53 +213,6 @@ class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
     Gid max_gid_;
   };
 
-  struct ActiveIndices : VertexPropertyIndex::ActiveIndices {
-    explicit ActiveIndices(std::shared_ptr<IndicesContainer const> indices = std::make_shared<IndicesContainer>())
-        : index_container_{std::move(indices)} {}
-
-    void UpdateOnSetProperty(PropertyId property, PropertyValue value, Vertex *vertex, uint64_t timestamp) override;
-
-    uint64_t ApproximateVertexCount(PropertyId property) const override;
-
-    uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const override;
-
-    uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
-                                    std::optional<utils::Bound<PropertyValue>> const &upper) const override;
-
-    bool IndexExists(PropertyId property) const override;
-
-    bool IndexReady(PropertyId property) const override;
-
-    std::vector<PropertyId> ListIndices(uint64_t start_timestamp) const override;
-
-    Iterable Vertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                      std::optional<utils::Bound<PropertyValue>> const &lower_bound,
-                      std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view, Storage *storage,
-                      Transaction *transaction);
-
-    Iterable Vertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                      PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction);
-
-    ChunkedIterable ChunkedVertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                                    std::optional<utils::Bound<PropertyValue>> const &lower_bound,
-                                    std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view,
-                                    Storage *storage, Transaction *transaction, size_t num_chunks);
-
-    ChunkedIterable ChunkedVertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                                    PropertyValueRange const &range, View view, Storage *storage,
-                                    Transaction *transaction, size_t num_chunks);
-
-    auto GetAbortProcessor() const -> AbortProcessor override;
-    void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp) override;
-
-   private:
-    std::shared_ptr<IndicesContainer const> index_container_;
-    // Derived from index_container_ on first use and shared from then on; several transactions
-    // can abort against this snapshot at once, so the build has to happen exactly once.
-    mutable std::once_flag indexed_built_;
-    mutable std::vector<PropertyId> indexed_;
-  };
-
   bool CreateIndexOnePass(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
                           std::optional<durability::ParallelizedSchemaCreationInfo> const &parallel_exec_info,
                           ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress = {});
@@ -272,11 +232,11 @@ class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
   uint64_t RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp, std::stop_token token,
                                  IndexArming const &arming);
 
-  void DropGraphClearIndices() override;
+  void DropGraphClearIndices();
 
   void RunGC();
 
-  auto GetActiveIndices() const -> std::shared_ptr<VertexPropertyIndex::ActiveIndices> override;
+  auto GetActiveIndices() const -> std::shared_ptr<VertexPropertyIndex::ActiveIndices>;
 
  private:
   auto GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex>;
@@ -291,6 +251,64 @@ class InMemoryVertexPropertyIndex : public VertexPropertyIndex {
   using AllIndicesEntry = std::pair<PropertyId, std::shared_ptr<IndividualIndex>>;
   utils::Synchronized<std::shared_ptr<std::vector<AllIndicesEntry> const>, utils::WritePrioritizedRWLock> all_indices_{
       std::make_shared<std::vector<AllIndicesEntry> const>()};
+};
+
+/// One transaction's view of these indexes, fixed when it started.
+struct VertexPropertyIndexActiveIndices {
+  using AbortableInfo = VertexPropertyIndexAbortableInfo;
+  using AbortProcessor = VertexPropertyIndexAbortProcessor;
+  using AllIndicesEntry = VertexPropertyIndex::AllIndicesEntry;
+  using ChunkedIterable = VertexPropertyIndex::ChunkedIterable;
+  using Entry = VertexPropertyIndex::Entry;
+  using IndicesContainer = VertexPropertyIndex::IndicesContainer;
+  using IndividualIndex = VertexPropertyIndex::IndividualIndex;
+  using Iterable = VertexPropertyIndex::Iterable;
+
+  explicit VertexPropertyIndexActiveIndices(
+      std::shared_ptr<IndicesContainer const> indices = std::make_shared<IndicesContainer>())
+      : index_container_{std::move(indices)} {}
+
+  void UpdateOnSetProperty(PropertyId property, PropertyValue value, Vertex *vertex, uint64_t timestamp);
+
+  uint64_t ApproximateVertexCount(PropertyId property) const;
+
+  uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const;
+
+  uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
+                                  std::optional<utils::Bound<PropertyValue>> const &upper) const;
+
+  bool IndexExists(PropertyId property) const;
+
+  bool IndexReady(PropertyId property) const;
+
+  std::vector<PropertyId> ListIndices(uint64_t start_timestamp) const;
+
+  Iterable Vertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                    std::optional<utils::Bound<PropertyValue>> const &lower_bound,
+                    std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view, Storage *storage,
+                    Transaction *transaction);
+
+  Iterable Vertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                    PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction);
+
+  ChunkedIterable ChunkedVertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                                  std::optional<utils::Bound<PropertyValue>> const &lower_bound,
+                                  std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view,
+                                  Storage *storage, Transaction *transaction, size_t num_chunks);
+
+  ChunkedIterable ChunkedVertices(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                                  PropertyValueRange const &range, View view, Storage *storage,
+                                  Transaction *transaction, size_t num_chunks);
+
+  auto GetAbortProcessor() const -> AbortProcessor;
+  void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp);
+
+ private:
+  std::shared_ptr<IndicesContainer const> index_container_;
+  // Derived from index_container_ on first use and shared from then on; several transactions
+  // can abort against this snapshot at once, so the build has to happen exactly once.
+  mutable std::once_flag indexed_built_;
+  mutable std::vector<PropertyId> indexed_;
 };
 
 }  // namespace memgraph::storage

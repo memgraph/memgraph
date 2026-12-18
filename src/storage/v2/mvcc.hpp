@@ -245,37 +245,6 @@ inline Delta *CreateDeleteObjectDelta(Transaction *transaction) {
 
 /// TODO: what if in-memory analytical
 
-inline Delta *CreateDeleteDeserializedObjectDelta(Transaction *transaction,
-                                                  std::optional<std::string_view> old_disk_key, std::string &&ts) {
-  transaction->EnsureCommitInfoExists();
-
-  // Should use utils::DecodeFixed64(ts.c_str()) once we will move to RocksDB real timestamps
-  uint64_t ts_id = utils::ParseStringToUint<uint64_t>(ts);
-  return &transaction->deltas.emplace(Delta::DeleteDeserializedObjectTag(), ts_id, std::move(old_disk_key));
-}
-
-inline Delta *CreateDeleteDeserializedObjectDelta(delta_container *deltas, std::optional<std::string_view> old_disk_key,
-                                                  std::string &&ts) {
-  // Should use utils::DecodeFixed64(ts.c_str()) once we will move to RocksDB real timestamps
-  uint64_t ts_id = utils::ParseStringToUint<uint64_t>(ts);
-  return &deltas->emplace(Delta::DeleteDeserializedObjectTag(), ts_id, std::move(old_disk_key));
-}
-
-inline Delta *CreateDeleteDeserializedIndexObjectDelta(delta_container &deltas,
-                                                       std::optional<std::string_view> old_disk_key,
-                                                       const uint64_t ts) {
-  return &deltas.emplace(Delta::DeleteDeserializedObjectTag(), ts, std::move(old_disk_key));
-}
-
-/// TODO: what if in-memory analytical
-inline Delta *CreateDeleteDeserializedIndexObjectDelta(delta_container &deltas,
-                                                       std::optional<std::string_view> old_disk_key,
-                                                       const std::string &ts) {
-  // Should use utils::DecodeFixed64(ts.c_str()) once we will move to RocksDB real timestamps
-  uint64_t ts_id = utils::ParseStringToUint<uint64_t>(ts);
-  return CreateDeleteDeserializedIndexObjectDelta(deltas, old_disk_key, ts_id);
-}
-
 /// Computes whether a new edge creation delta should have FORCED_SEQUENTIAL state.
 /// Returns true if there exists a blocking (non-edge-creation) uncommitted delta
 /// upstream in this transaction's chain.

@@ -28,34 +28,12 @@ struct Vertex;
 struct Edge;
 
 struct EdgeTypePropertyIndexActiveIndices;
+
+// Defined beside the skip lists it is made of, so a caller naming it here takes on none of them.
+class EdgeTypePropertyIndex;
 struct EdgeTypePropertyIndexAbortProcessor;
 using EdgeTypePropertyIndexAbortableInfo =
     std::map<std::pair<EdgeTypeId, PropertyId>, std::vector<std::tuple<Vertex *, Vertex *, Edge *, PropertyValue>>>;
-
-class EdgeTypePropertyIndex {
- public:
-  using AbortableInfo = EdgeTypePropertyIndexAbortableInfo;
-  using AbortProcessor = EdgeTypePropertyIndexAbortProcessor;
-  using ActiveIndices = EdgeTypePropertyIndexActiveIndices;
-
-  struct IndexStats {
-    std::map<EdgeTypeId, std::vector<PropertyId>> et2p;
-    std::map<PropertyId, std::vector<EdgeTypeId>> p2et;
-  };
-
-  virtual auto GetActiveIndices() const -> std::shared_ptr<ActiveIndices> = 0;
-
-  EdgeTypePropertyIndex() = default;
-
-  EdgeTypePropertyIndex(const EdgeTypePropertyIndex &) = delete;
-  EdgeTypePropertyIndex(EdgeTypePropertyIndex &&) = delete;
-  EdgeTypePropertyIndex &operator=(const EdgeTypePropertyIndex &) = delete;
-  EdgeTypePropertyIndex &operator=(EdgeTypePropertyIndex &&) = delete;
-
-  virtual ~EdgeTypePropertyIndex() = default;
-
-  virtual void DropGraphClearIndices() = 0;
-};
 
 /// Which edge types and properties are indexed. Both are sorted, so looking one up is a binary
 /// search rather than a map built for every abort.
@@ -80,34 +58,6 @@ struct EdgeTypePropertyIndexAbortProcessor {
   bool IsInteresting(EdgeTypeId edge_type, PropertyId property) const;
 
   EdgeTypePropertyIndexAbortableInfo cleanup_collection_;
-};
-
-struct EdgeTypePropertyIndexActiveIndices {
-  virtual ~EdgeTypePropertyIndexActiveIndices() = default;
-
-  virtual void UpdateOnSetProperty(Vertex *from_vertex, Vertex *to_vertex, Edge *edge, EdgeTypeId edge_type,
-                                   PropertyId property, PropertyValue value, uint64_t timestamp) = 0;
-
-  virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                        const PropertyValue &value) const = 0;
-
-  virtual uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
-                                        const std::optional<utils::Bound<PropertyValue>> &lower,
-                                        const std::optional<utils::Bound<PropertyValue>> &upper) const = 0;
-
-  virtual bool IndexReady(EdgeTypeId edge_type, PropertyId property) const = 0;
-
-  /// Whether the entry is in the catalogue at all, ready or not, which is the question a drop
-  /// asks: an index that is registered but not yet committed is still an index a drop evicts.
-  virtual bool IndexExists(EdgeTypeId edge_type, PropertyId property) const = 0;
-
-  virtual auto ListIndices(uint64_t start_timestamp) const -> std::vector<std::pair<EdgeTypeId, PropertyId>> = 0;
-
-  virtual auto GetAbortProcessor() const -> EdgeTypePropertyIndexAbortProcessor = 0;
-
-  virtual void AbortEntries(EdgeTypePropertyIndexAbortableInfo const &info, uint64_t start_timestamp) = 0;
 };
 
 }  // namespace memgraph::storage
