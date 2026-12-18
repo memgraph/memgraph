@@ -462,19 +462,22 @@ class DumpTest : public ::testing::Test {
   auto DropConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
     return db->ReadOnlyAccess();
   }
+
+  // Dumps the whole database and returns the rows the dump wrote.
+  auto DumpToResults() {
+    ResultStreamFaker stream(db->storage());
+    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
+    {
+      auto acc = db->Access(memgraph::storage::WRITE);
+      memgraph::query::DbAccessor dba(acc.get());
+      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
+    }
+    return stream.GetResults();
+  }
 };
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TEST_F(DumpTest, EmptyGraph) {
-  ResultStreamFaker stream(db->storage());
-  memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-  {
-    auto acc = db->Access(memgraph::storage::WRITE);
-    memgraph::query::DbAccessor dba(acc.get());
-    memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-  }
-  ASSERT_EQ(stream.GetResults().size(), 0);
-}
+TEST_F(DumpTest, EmptyGraph) { ASSERT_EQ(DumpToResults().size(), 0); }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TEST_F(DumpTest, SingleVertex) {
@@ -485,14 +488,7 @@ TEST_F(DumpTest, SingleVertex) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -509,14 +505,7 @@ TEST_F(DumpTest, VertexWithSingleLabel) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1` {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -533,14 +522,7 @@ TEST_F(DumpTest, VertexWithMultipleLabels) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -558,14 +540,7 @@ TEST_F(DumpTest, VertexWithSingleProperty) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `prop`: 42});",
                   kDropInternalIndex,
@@ -584,14 +559,7 @@ TEST_F(DumpTest, MultipleVertices) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -635,14 +603,7 @@ void test_PropertyValue(auto *test) {
   }
 
   {
-    ResultStreamFaker stream(test->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = test->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, test->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(test->DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `p1`: [{`prop 1`: 13, "
                   "`prop``2```: true}, Null, -1.2, DATE(\"1994-12-07\"), "
@@ -679,14 +640,7 @@ TEST_F(DumpTest, SingleEdge) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -711,14 +665,7 @@ TEST_F(DumpTest, MultipleEdges) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -746,14 +693,7 @@ TEST_F(DumpTest, EdgeWithProperties) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -788,14 +728,7 @@ TEST_F(DumpTest, IndicesKeys) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop`);",
                   "CREATE INDEX ON :`Label 2`(`prop ```);",
                   kCreateInternalIndex,
@@ -825,14 +758,7 @@ TEST_F(DumpTest, CompositeIndicesKeys) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop_a`, `prop_b`, `prop_c`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0, `p`: 1});",
@@ -862,14 +788,7 @@ TEST_F(DumpTest, CompositeNestedIndicesKeys) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop_a`.`prop_b`, `prop_a`.`prop_c`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0, `p`: 1});",
@@ -909,14 +828,7 @@ TEST_F(DumpTest, EdgeIndicesKeys) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE EDGE INDEX ON :`EdgeType`;",
                   "CREATE EDGE INDEX ON :`EdgeType`(`prop`);",
                   "CREATE GLOBAL EDGE INDEX ON :(`prop`);",
@@ -947,14 +859,7 @@ TEST_F(DumpTest, VertexPropertyIndex) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE GLOBAL INDEX ON :(`prop`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `prop`: 42});",
@@ -988,14 +893,7 @@ TEST_F(DumpTest, PointIndices) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE POINT INDEX ON :`Label1`(`prop`);",
                   "CREATE POINT INDEX ON :`Label 2`(`prop ```);",
                   kCreateInternalIndex,
@@ -1075,15 +973,8 @@ TEST_F(DumpTest, VectorIndices) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR INDEX `test_index1` ON :`Label1`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `test_index2` ON :`Label 2`(`prop ```) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `wildcard_idx` ON (`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
@@ -1151,15 +1042,8 @@ TEST_F(DumpTest, VectorEdgeIndices) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR EDGE INDEX `test_index1` ON :`EdgeType`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR EDGE INDEX `wildcard_edge` ON (`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR EDGE INDEX `or_edge` ON :`EdgeType`|`Other`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
@@ -1247,14 +1131,7 @@ TEST_F(DumpTest, FloatSpelling) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Finite` {__mg_id__: 0, `double`: 2.0, `exponent`: 1e20, "
                   "`large`: 3e38, `numeric_list`: [1, 1e20, 2.0], "
@@ -1333,15 +1210,8 @@ TEST_F(DumpTest, VectorIndexFloatSpelling) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR INDEX `f32_index` ON :`Vec32`(`v`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `f16_index` ON :`Vec16`(`v`) WITH CONFIG { "dimension": 1, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f16" };)",
         kCreateInternalIndex,
@@ -1374,14 +1244,7 @@ TEST_F(DumpTest, ExistenceConstraints) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE CONSTRAINT ON (u:`L``abel 1`) ASSERT EXISTS (u.`prop`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`L``abel 1` {__mg_id__: 0, `prop`: 1});",
@@ -1416,14 +1279,7 @@ TEST_F(DumpTest, UniqueConstraints) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE CONSTRAINT ON (u:`Label`) ASSERT u.`prop`, u.`prop2` "
                   "IS UNIQUE;",
                   kCreateInternalIndex,
@@ -1488,14 +1344,7 @@ TEST_F(DumpTest, CheckStateVertexWithMultipleProperties) {
   );
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    const auto &results = stream.GetResults();
+    const auto results = DumpToResults();
     ASSERT_GE(results.size(), 1);
     for (const auto &item : results) {
       ASSERT_EQ(item.size(), 1);
@@ -1679,14 +1528,7 @@ TEST_F(DumpTest, CheckStateSimpleGraph) {
 #endif
   );
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    const auto &results = stream.GetResults();
+    const auto results = DumpToResults();
     // Indices and constraints are 4 queries and there must be at least one more
     // query for the data.
     ASSERT_GE(results.size(), 5);
@@ -2208,14 +2050,7 @@ TEST_F(DumpTest, DumpDescriptions) {
   }
 
   {
-    ResultStreamFaker stream(db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "SET DESCRIPTION ON LABEL :`Person` \"A person node\";",
                   "SET DESCRIPTION ON EDGE TYPE :`KNOWS` \"Knows relationship\";",
                   "SET DESCRIPTION ON LABEL PROPERTY :`Person`(`age`) \"Age of the person\";",
@@ -2257,14 +2092,7 @@ TEST_F(DumpTest, DumpTypeConstraints) {
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  ResultStreamFaker stream(db->storage());
-  memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-  {
-    auto acc = db->Access(memgraph::storage::WRITE);
-    memgraph::query::DbAccessor dba(acc.get());
-    memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
-  }
-  VerifyQueries(stream.GetResults(),
+  VerifyQueries(DumpToResults(),
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT EXISTS (u.`name`);",
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT u.`name` IS UNIQUE;",
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT u.`name` IS TYPED INTEGER;",
