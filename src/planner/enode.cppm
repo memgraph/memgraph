@@ -245,6 +245,16 @@ struct ENodeRef {
   ENode<Symbol> const *ptr_;
 };
 
+/// The hashcons's hasher: an e-node's cached hash, already mixed by
+/// hash_combine at every step, so the table is told not to mix it again on
+/// every probe.
+template <typename Symbol>
+struct ENodeRefHash {
+  using is_avalanching = std::true_type;
+
+  auto operator()(ENodeRef<Symbol> const &node_ref) const -> std::size_t { return node_ref.hash(); }
+};
+
 // Boost hash support via ADL (Argument Dependent Lookup)
 // Boost expects a free function named hash_value in the same namespace
 template <typename Symbol>

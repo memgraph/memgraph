@@ -28,7 +28,7 @@ module;
 
 #endif
 
-#include <deque>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -36,9 +36,9 @@ module;
 #include <span>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
-#include <boost/container/flat_set.hpp>
 #include <boost/container/small_vector.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
@@ -55,7 +55,6 @@ export import :enode;
 export import :eclass;
 
 // Internal dependencies (not exported to consumers)
-import memgraph.planner.core.constants;
 import memgraph.planner.core.union_find;
 
 export namespace memgraph::planner::core {
@@ -189,10 +188,10 @@ struct EGraphBase {
   /// refresh want both cases, so one entry point keeps a change site from
   /// feeding only one of them.
   void mark_changed(EClassId id) {
-    touched_.insert(id);
-    // Nothing reads the set unless some symbol recomputes facts, and this runs
+    touched_.push_back(id);
+    // Nothing reads the list unless some symbol recomputes facts, and this runs
     // on every e-class created and every merge.
-    if (tracks_analysis_) analysis_dirty_.insert(id);
+    if (tracks_analysis_) analysis_dirty_.push_back(id);
   }
 
  public:
@@ -207,16 +206,23 @@ struct EGraphBase {
 
  protected:
   mutable UnionFind union_find_;
-  boost::unordered_flat_set<EClassId> rebuild_worklist_;
-  // Raw (pre-canonicalization) ids of e-classes changed since clear_touched();
-  // see touched_eclasses_into() for the read contract.
-  boost::unordered_flat_set<EClassId> touched_;
+  // E-classes whose parents rebuild must repair, as raw ids, repeats
+  // included: merges append, and rebuild canonicalises and dedupes each round
+  // at once.
+  std::vector<EClassId> rebuild_worklist_;
+  // Raw (pre-canonicalization) ids of e-classes changed since clear_touched(),
+  // repeats included; see touched_eclasses_into() for the read contract.
+  // Vectors here and below, as each is only appended to, read whole and
+  // cleared: a flat set's clear() costs its capacity, which construction
+  // grows to the size of the graph, and every refresh and pass would pay it.
+  std::vector<EClassId> touched_;
   // Ids absorbed by a merge since clear_retired(); see retired_eclasses().
   std::vector<EClassId> retired_;
   // Changes awaiting an analysis refresh. Separate from the touched set because
   // a driver may hold that one across passes or clear it each pass, which would
-  // leave the refresh's result depending on the driver in use.
-  boost::unordered_flat_set<EClassId> analysis_dirty_;
+  // leave the refresh's result depending on the driver in use. Repeats are
+  // allowed; the refresh canonicalises and dedupes before walking.
+  std::vector<EClassId> analysis_dirty_;
   bool tracks_analysis_ = true;
   size_t num_dead_nodes_ = 0;
   // Indexed by e-node id: ParentList::kDead once rebuild finds the e-node
@@ -241,14 +247,14 @@ struct MergeResult {
   bool did_merge;      // true if merge was performed (false if already equivalent)
 };
 
-/// Internal type for hashcons storage
+/// Internal type for hashcons storage: the e-node holding a canonical form.
+/// Its e-class is not stored. An e-node's id is the id of the e-class it was
+/// created in, and merges only ever join its e-class to others, so the
+/// union-find finds its current e-class from its own id; storing the e-class
+/// would need updating on every merge, for every e-node of the merged class.
 struct ENodeInfo {
-  // Returns info with canonical e-class ID
-  auto UpdatedInfo(UnionFind &uf) const -> ENodeInfo {
-    return {.current_eclassid = canonical_eclass(uf, current_eclassid), .enode_id = enode_id};
-  }
+  [[nodiscard]] auto eclass(UnionFind &uf) const -> EClassId { return canonical_eclass(uf, enode_id); }
 
-  EClassId current_eclassid;
   ENodeId enode_id;
 };
 
@@ -259,10 +265,18 @@ struct BaseProcessingContext {
   ENodeContext enode_context;
   UnionFindContext union_find_context;
   std::vector<strong::underlying_type_t<EClassId>> canonical_eclass_ids;
-  boost::container::flat_set<EClassId> canonicalized_chunk;
+  /// One round of rebuild's worklist, canonicalised and deduped.
+  std::vector<EClassId> rebuild_batch;
 
   /// Deferred duplicate removals for repair_hashcons_eclass.
   std::vector<ENodeId> pending_duplicate_removals;
+
+  /// The parents process_parents repairs, copied out of the class first.
+  std::vector<ENodeId> parents_snapshot;
+
+  /// A byte per e-class id, zero between uses: the refresh marks each class it
+  /// has queued, and clears its marks before returning.
+  std::vector<std::uint8_t> class_marks;
 
   /// The analysis refresh's worklist, kept here so a pass reuses the storage a
   /// previous one grew instead of building the buffer again each time.
@@ -279,50 +293,116 @@ struct BaseProcessingContext {
  * Contains reusable buffers and state
  */
 template <typename Symbol>
-struct ProcessingContext : BaseProcessingContext {
-  ProcessingContext() { canonicalized_chunk.reserve(REBUILD_BATCH_SIZE); }
+struct ProcessingContext : BaseProcessingContext {};
 
-  auto rebuild_canonicalized_chunk_container() -> boost::container::flat_set<EClassId> & {
-    canonicalized_chunk.clear();
-    return canonicalized_chunk;
+/**
+ * A vector whose elements never move. Elements live in segments that double
+ * in size, the first holding 2^FirstSegmentBits: a reference stays valid as the
+ * vector grows, the way std::deque keeps one, while an index costs a few bit
+ * operations instead of the division and block-map read std::deque pays for
+ * its small fixed blocks, and neighbouring ids share a segment.
+ */
+template <typename T, std::size_t FirstSegmentBits = 4>
+class StableVector {
+  static constexpr std::size_t kFirst = std::size_t{1} << FirstSegmentBits;
+
+ public:
+  StableVector() = default;
+  StableVector(StableVector const &) = delete;
+  auto operator=(StableVector const &) -> StableVector & = delete;
+
+  StableVector(StableVector &&other) noexcept
+      : segments_(std::exchange(other.segments_, {})), size_(std::exchange(other.size_, 0)) {}
+
+  auto operator=(StableVector &&other) noexcept -> StableVector & {
+    if (this != &other) {
+      release();
+      segments_ = std::exchange(other.segments_, {});
+      size_ = std::exchange(other.size_, 0);
+    }
+    return *this;
   }
 
-  /// Parents grouped by canonical form. Open addressing with the id lists held
-  /// inline: almost every group has one or two e-nodes, and a node-based map
-  /// with a vector per entry allocates twice for each.
-  using ParentGroups =
-      boost::unordered_flat_map<ENode<Symbol>, boost::container::small_vector<ENodeId, 2>, std::hash<ENode<Symbol>>>;
+  ~StableVector() { release(); }
 
-  auto rebuild_enode_to_parents_container() -> ParentGroups & {
-    enode_to_parents.clear();
-    return enode_to_parents;
+  [[nodiscard]] inline auto operator[](std::size_t index) -> T & { return *slot(index); }
+
+  [[nodiscard]] inline auto operator[](std::size_t index) const -> T const & { return *slot(index); }
+
+  [[nodiscard]] inline auto size() const -> std::size_t { return size_; }
+
+  template <typename... Args>
+  auto emplace_back(Args &&...args) -> T & {
+    if (size_ == capacity()) {
+      segments_.push_back(std::allocator<T>{}.allocate(kFirst << segments_.size()));
+    }
+    auto *element = std::construct_at(slot(size_), std::forward<Args>(args)...);
+    ++size_;
+    return *element;
+  }
+
+  /// Allocates the segments `capacity` elements need, constructing nothing.
+  void reserve(std::size_t capacity) {
+    while (this->capacity() < capacity) {
+      segments_.push_back(std::allocator<T>{}.allocate(kFirst << segments_.size()));
+    }
+  }
+
+  /// Destroys every element and keeps the segments for reuse.
+  void clear() {
+    for (std::size_t index = 0; index < size_; ++index) std::destroy_at(slot(index));
+    size_ = 0;
   }
 
  private:
-  ParentGroups enode_to_parents;
+  /// Element `index` is at offset `index + kFirst - 2^k` of segment
+  /// `k - FirstSegmentBits`, where 2^k is the largest power of two not above
+  /// `index + kFirst`.
+  [[nodiscard]] inline auto slot(std::size_t index) const -> T * {
+    auto const shifted = index + kFirst;
+    auto const top = static_cast<std::size_t>(std::bit_width(shifted)) - 1;
+    return segments_[top - FirstSegmentBits] + (shifted - (std::size_t{1} << top));
+  }
+
+  [[nodiscard]] inline auto capacity() const -> std::size_t { return (kFirst << segments_.size()) - kFirst; }
+
+  void release() {
+    clear();
+    for (std::size_t segment = 0; segment < segments_.size(); ++segment) {
+      std::allocator<T>{}.deallocate(segments_[segment], kFirst << segment);
+    }
+    segments_.clear();
+  }
+
+  std::vector<T *> segments_;
+  std::size_t size_ = 0;
 };
 
 /**
  * E-classes by id. Ids are dense, handed out one per e-node by the union-find,
  * so a vector indexed by id finds a class without hashing. A slot is empty
- * once its class has been merged into another. Classes are held by pointer so
- * a reference to one stays valid while others are added.
+ * once its class has been merged into another. Classes are held in place, in
+ * storage that never moves, so a reference to one stays valid while others
+ * are added and reaching one costs no extra indirection.
  */
 template <typename Analysis>
 class ClassTable {
  public:
   auto find(EClassId id) const -> EClass<Analysis> * {
     auto const index = static_cast<std::size_t>(id.value_of());
-    return index < slots_.size() ? slots_[index].get() : nullptr;
+    if (index >= slots_.size()) return nullptr;
+    auto &slot = const_cast<std::optional<EClass<Analysis>> &>(slots_[index]);
+    return slot ? &*slot : nullptr;
   }
 
   [[nodiscard]] inline auto contains(EClassId id) const -> bool { return find(id) != nullptr; }
 
-  void emplace(EClassId id, std::unique_ptr<EClass<Analysis>> eclass) {
+  template <typename... Args>
+  void emplace(EClassId id, Args &&...args) {
     auto const index = static_cast<std::size_t>(id.value_of());
-    if (index >= slots_.size()) slots_.resize(index + 1);
+    while (slots_.size() <= index) slots_.emplace_back();
     assert(!slots_[index] && "e-class id already in use");
-    slots_[index] = std::move(eclass);
+    slots_[index].emplace(std::forward<Args>(args)...);
     ++size_;
   }
 
@@ -347,14 +427,14 @@ class ClassTable {
   /// The live classes in id order, as (id, class) pairs.
   auto entries() const {
     return std::views::iota(std::size_t{0}, slots_.size()) |
-           std::views::filter([this](std::size_t index) { return slots_[index] != nullptr; }) |
+           std::views::filter([this](std::size_t index) { return slots_[index].has_value(); }) |
            std::views::transform([this](std::size_t index) {
              return std::make_pair(EClassId{static_cast<uint32_t>(index)}, std::cref(*slots_[index]));
            });
   }
 
  private:
-  std::vector<std::unique_ptr<EClass<Analysis>>> slots_;
+  StableVector<std::optional<EClass<Analysis>>> slots_;
   std::size_t size_ = 0;
 };
 
@@ -484,6 +564,11 @@ struct EGraph : private detail::EGraphBase {
   template <AnalysisScope Scope = AnalysisScope::Changed, typename UpdateNode>
   auto refresh_analysis(BaseProcessingContext &ctx, UpdateNode &&update_node) -> std::size_t {
     auto &worklist = ctx.analysis_worklist_container();
+    // Appended one by one: an e-class holds a handful of e-nodes and parents,
+    // and vector's range insert is an out-of-line general path for that.
+    auto const queue = [&worklist](auto const &ids) {
+      for (auto const id : ids) worklist.push_back(id);
+    };
     if constexpr (Scope == AnalysisScope::Changed) {
       // Both the class's own e-nodes and the e-nodes reading it: a new class
       // holds facts only `update` can establish, and a merged class can make
@@ -493,28 +578,32 @@ struct EGraph : private detail::EGraphBase {
       // the root each merge produced, so a congruence cascade leaves an entry
       // per merge having collapsed them into far fewer surviving classes, and
       // queueing per entry pushes a class's e-nodes once for every merge that
-      // reached it. Sorted rather than hashed, reusing the scratch congruence
-      // dedupes through for the same reason: a hash table sized to the change
-      // set costs more than it saves where a class has many readers.
+      // reached it. Deduped by marking a byte per class id, which is linear in
+      // the change set where sorting it was not, and the change set after a
+      // cascade is the size of everything the cascade merged.
       auto &canonical_ids = ctx.canonical_eclass_ids;
+      auto &marks = ctx.class_marks;
+      if (marks.size() < union_find_.Size()) marks.resize(union_find_.Size());
       canonical_ids.clear();
-      canonical_ids.reserve(analysis_dirty_.size());
-      for (auto const id : analysis_dirty_) canonical_ids.push_back(find(id).value_of());
-      std::ranges::sort(canonical_ids);
-      auto const [duplicates_first, duplicates_last] = std::ranges::unique(canonical_ids);
-      canonical_ids.erase(duplicates_first, duplicates_last);
+      for (auto const id : analysis_dirty_) {
+        auto const canonical = find(id).value_of();
+        if (marks[canonical] != 0) continue;
+        marks[canonical] = 1;
+        canonical_ids.push_back(canonical);
+      }
+      for (auto const raw_id : canonical_ids) marks[raw_id] = 0;
 
       for (auto const raw_id : canonical_ids) {
         auto const *found = classes_.find(EClassId{raw_id});
         if (found == nullptr) continue;
         auto const &eclass = *found;
-        worklist.insert(worklist.end(), eclass.nodes().begin(), eclass.nodes().end());
-        worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
+        queue(eclass.nodes());
+        queue(eclass.parents());
       }
     } else {
       for (auto const id : canonical_eclass_ids()) {
         auto const &eclass = this->eclass(id);
-        worklist.insert(worklist.end(), eclass.nodes().begin(), eclass.nodes().end());
+        queue(eclass.nodes());
       }
     }
     // Either scope leaves nothing pending: the sweep covers every class the
@@ -548,8 +637,8 @@ struct EGraph : private detail::EGraphBase {
       ++changed_total;
       // Announced to arming only. The e-nodes reading this class are queued
       // right here, so re-dirtying it would buy a repeat walk finding nothing.
-      touched_.insert(canonical);
-      worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
+      touched_.push_back(canonical);
+      queue(eclass.parents());
     }
     return changed_total;
   }
@@ -683,11 +772,11 @@ struct EGraph : private detail::EGraphBase {
   /// Compacts the parent lists of every class that lost a parent this rebuild.
   void compact_disturbed_parents();
 
-  auto intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol>;
+  auto intern_enode(ENodeId id, ENode<Symbol> enode) -> ENodeRef<Symbol>;
 
   ClassTable<Analysis> classes_;
-  boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo> hashcons_;
-  std::deque<ENode<Symbol>> enode_storage_;
+  boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo, ENodeRefHash<Symbol>> hashcons_;
+  StableVector<ENode<Symbol>> enode_storage_;
   EClassSet canonical_eclasses_;
 };
 
@@ -702,22 +791,22 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, uint64_t disambiguator, An
 
   auto it = hashcons_.find(ENodeRef{canonical_node});
   if (it != hashcons_.end()) {
-    auto updated = it->second.UpdatedInfo(union_find_);
+    auto const existing_eclass = it->second.eclass(union_find_);
     // Seed-purity check (see SymbolMakeTraits): merge the kept analysis into the
     // discarded seed - no-op on agreement, throws if a trait broke the contract.
     // Catches a mismatch only when the kept class already holds the fact.
     // Fact-free analyses (e.g. NoAnalysis) supply a no-op merge.
-    seed.merge(eclass(updated.current_eclassid).analysis());
-    return {.eclass_id = updated.current_eclassid, .enode_id = updated.enode_id, .did_insert = false};
+    seed.merge(eclass(existing_eclass).analysis());
+    return {.eclass_id = existing_eclass, .enode_id = it->second.enode_id, .did_insert = false};
   }
 
   auto new_id = union_find_.MakeSet();
   auto new_eclass_id = EClassId{new_id};
   auto new_enode_id = ENodeId{new_id};
 
-  auto enode_ref = intern_enode(std::move(canonical_node));
-  hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
-  classes_.emplace(new_eclass_id, std::make_unique<EClass<Analysis>>(new_enode_id, std::move(seed)));
+  auto enode_ref = intern_enode(new_enode_id, std::move(canonical_node));
+  hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
+  classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
   canonical_eclasses_.add(new_eclass_id);
   mark_changed(new_eclass_id);
 
@@ -734,19 +823,19 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 
   auto it = hashcons_.find(ENodeRef{canonical_node});
   if (it != hashcons_.end()) {
-    auto updated = it->second.UpdatedInfo(union_find_);
+    auto const existing_eclass = it->second.eclass(union_find_);
     // Same seed-purity check as the leaf overload above.
-    seed.merge(eclass(updated.current_eclassid).analysis());
-    return {.eclass_id = updated.current_eclassid, .enode_id = updated.enode_id, .did_insert = false};
+    seed.merge(eclass(existing_eclass).analysis());
+    return {.eclass_id = existing_eclass, .enode_id = it->second.enode_id, .did_insert = false};
   }
 
   auto new_id = union_find_.MakeSet();
   auto new_eclass_id = EClassId{new_id};
   auto new_enode_id = ENodeId{new_id};
 
-  auto enode_ref = intern_enode(std::move(canonical_node));
-  hashcons_[enode_ref] = ENodeInfo{.current_eclassid = new_eclass_id, .enode_id = new_enode_id};
-  classes_.emplace(new_eclass_id, std::make_unique<EClass<Analysis>>(new_enode_id, std::move(seed)));
+  auto enode_ref = intern_enode(new_enode_id, std::move(canonical_node));
+  hashcons_[enode_ref] = ENodeInfo{.enode_id = new_enode_id};
+  classes_.emplace(new_eclass_id, new_enode_id, std::move(seed));
 
   // Update parent lists for children - ESSENTIAL for congruence closure
   for (EClassId child_id : enode_ref.value().children()) {
@@ -763,7 +852,10 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 }
 
 template <typename Symbol, typename Analysis>
-auto EGraph<Symbol, Analysis>::intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol> {
+auto EGraph<Symbol, Analysis>::intern_enode(ENodeId id, ENode<Symbol> enode) -> ENodeRef<Symbol> {
+  // get_enode indexes the storage by id, and every e-node takes the id its
+  // class was minted with, so ids and storage grow in step.
+  assert(id.value_of() == enode_storage_.size() && "e-node stored away from its id");
   dead_enodes_.push_back(0);
   return ENodeRef{enode_storage_.emplace_back(std::move(enode))};
 }
@@ -782,7 +874,7 @@ auto EGraph<Symbol, Analysis>::merge(EClassId a, EClassId b) -> MergeResult {
   auto other_id = EClassId{(merged_result == canonical_a) ? canonical_b : canonical_a};
 
   // defer hashcons and congruence processing
-  rebuild_worklist_.insert(merged_id);
+  rebuild_worklist_.push_back(merged_id);
   // Record the change for the per-pass touched-set. Cascade merges during
   // rebuild re-enter here, so this captures the full cascade.
   mark_changed(merged_id);
@@ -829,44 +921,35 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
   if (rebuild_worklist_.empty()) [[unlikely]]
     return;
 
-  auto &canonicalized_chunk = ctx.rebuild_canonicalized_chunk_container();
+  // Each round takes what is queued, canonicalises and dedupes it at once,
+  // and repairs those classes in ascending id order.
+  // Merges the round makes queue their roots for the next round. The batch
+  // and the worklist trade buffers, so neither allocates once grown.
+  auto &batch = ctx.rebuild_batch;
+  while (!rebuild_worklist_.empty()) {
+    batch.swap(rebuild_worklist_);
+    rebuild_worklist_.clear();
+    for (auto &id : batch) id = canonical_eclass(union_find_, id);
+    std::ranges::sort(batch);
+    auto const [first, last] = std::ranges::unique(batch);
+    batch.erase(first, last);
 
-  auto const chunk_processor = [&] {
-    for (EClassId eclass_id : canonicalized_chunk) {
+    for (auto const eclass_id : batch) {
       auto *found = classes_.find(eclass_id);
       if (found == nullptr) [[unlikely]] {
-        // This is possible if during process_parents we have merged
-        // eclass_id with another eclass. In that case the merged eclass will exist
-        // in the rebuild_worklist_ for the next iteration of todos
+        // Merged away earlier in this round; its root is queued for the next.
         continue;
       }
-      auto const &eclass = *found;
-      auto canonical_after_repair = repair_hashcons_eclass(eclass, eclass_id, ctx);
-
-      // Re-lookup the class since it might have been merged during repair
+      auto const canonical_after_repair = repair_hashcons_eclass(*found, eclass_id, ctx);
+      // Repair can merge this class into another.
       if (canonical_after_repair != eclass_id) {
         found = classes_.find(canonical_after_repair);
         assert(found != nullptr);
       }
       process_parents(*found, ctx);
     }
-  };
-
-  while (!rebuild_worklist_.empty()) {
-    auto todo = std::exchange(rebuild_worklist_, {});
-    for (EClassId eclass_id : todo) {
-      // canonical + deduplication
-      auto canonical = canonical_eclass(union_find_, eclass_id);
-      auto [_, inserted] = canonicalized_chunk.insert(canonical);
-
-      if (inserted && canonicalized_chunk.size() == REBUILD_BATCH_SIZE) [[unlikely]] {
-        chunk_processor();
-        canonicalized_chunk.clear();
-      }
-    }
-    // ensure we process remaining incomplete chunk
-    chunk_processor();
   }
+  batch.clear();
   compact_disturbed_parents();
 }
 
@@ -929,33 +1012,33 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_eclass(EClass<Analysis> const &ec
 template <typename Symbol, typename Analysis>
 auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId eclass_id) -> RepairResult {
   auto &enode = get_enode(enode_id);
-  auto old_it = hashcons_.find(ENodeRef{enode});
-  assert(old_it != hashcons_.end() && "canonical e-node must exist in hashcons");
   assert(canonical_eclass(union_find_, eclass_id) == eclass_id);
 
-  // Canonicalize the enode in place
-  auto const changed = enode.canonicalize_in_place(union_find_);
-  if (changed) {
-    // remove stale hashcons entry
-    hashcons_.erase(old_it);
+  // An e-node whose children are all canonical keeps its hashcons entry as it
+  // is: the entry names the e-node, not its e-class, so a merge of the e-node's
+  // own e-class changes nothing there. That is every e-node of a merged class
+  // whose children did not move, so this check is most of what repair costs.
+  auto const moved = std::ranges::any_of(
+      enode.children(), [this](EClassId child) { return canonical_eclass(union_find_, child) != child; });
+  if (!moved) return {};
 
-    // Check if canonical form already exists (duplicate detection)
-    auto existing_it = hashcons_.find(ENodeRef{enode});
-    if (existing_it != hashcons_.end()) {
-      // Duplicate! This enode canonicalizes to the same form as an existing one.
-      // The duplicate's e-class should be merged with the existing e-node's e-class.
-      auto existing_eclass = canonical_eclass(union_find_, existing_it->second.current_eclassid);
+  // The entry is keyed by the e-node itself, so it leaves before the children
+  // change under it.
+  auto const old_it = hashcons_.find(ENodeRef{enode});
+  assert(old_it != hashcons_.end() && "canonical e-node must exist in hashcons");
+  hashcons_.erase(old_it);
+  enode.canonicalize_in_place(union_find_);
 
-      auto merge_target = (existing_eclass != eclass_id) ? std::optional{existing_eclass} : std::nullopt;
-      return {.merge_target = merge_target, .duplicate_enode = enode_id};
-    }
-
-    hashcons_[ENodeRef{enode}] = ENodeInfo{.current_eclassid = eclass_id, .enode_id = enode_id};
-  } else {
-    // ensure updated eclass
-    old_it->second.current_eclassid = eclass_id;
+  // Enter the canonical form, or find the e-node that already holds it, in one
+  // probe.
+  auto const [existing_it, inserted] = hashcons_.try_emplace(ENodeRef{enode}, ENodeInfo{.enode_id = enode_id});
+  if (!inserted) {
+    // Duplicate: the e-node canonicalises to a form another e-node already
+    // holds, so the two e-classes merge and this e-node is dropped.
+    auto const existing_eclass = existing_it->second.eclass(union_find_);
+    auto merge_target = (existing_eclass != eclass_id) ? std::optional{existing_eclass} : std::nullopt;
+    return {.merge_target = merge_target, .duplicate_enode = enode_id};
   }
-
   return {};
 }
 
@@ -965,60 +1048,20 @@ void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> &eclass, Process
   // to the e-node it duplicates.
   compact_parents(eclass.parents_for_rebuild());
 
-  // A single parent forms a group of one, which the loop below resolves
-  // through the hashcons alone; take that path without building the groups.
-  if (eclass.parents().size() == 1) {
-    auto const parent_enode_id = *eclass.parents().begin();
+  // The hashcons groups congruent parents by itself: the first of a group
+  // re-enters it in canonical form, and each later one finds that entry, merges
+  // its class into the entry's and is dropped as a duplicate. Copied first,
+  // since a merge below can grow or move this class's own list.
+  auto &parents = ctx.parents_snapshot;
+  parents.assign(eclass.parents().begin(), eclass.parents().end());
+  for (auto const parent_enode_id : parents) {
     auto const current_eclass = canonical_eclass(union_find_, parent_enode_id);
-    auto result = repair_hashcons_enode(parent_enode_id, current_eclass);
+    auto const result = repair_hashcons_enode(parent_enode_id, current_eclass);
     if (result.duplicate_enode) {
       remove_duplicate_enode(get_enode(*result.duplicate_enode), *result.duplicate_enode, current_eclass);
     }
     if (result.merge_target) {
       merge(current_eclass, *result.merge_target);
-    }
-    return;
-  }
-
-  auto &canonical_to_parents = ctx.rebuild_enode_to_parents_container();
-
-  // Step 1: Group by canonical
-  for (auto const &parent_enode_id : eclass.parents()) {
-    canonical_to_parents[get_enode(parent_enode_id).canonicalize(union_find_)].push_back(parent_enode_id);
-  }
-
-  // Merge congruent parents using bulk operations for optimal performance
-  auto &canonical_eclass_ids = ctx.canonical_eclass_ids;
-  for (auto &[canonical_enode, enode_ids] : canonical_to_parents) {
-    // parents are non-canonical, use union find to get correct canonical class
-    // this must be done per group, previous grouping congruence merging can change what are the canonical classes
-    canonical_eclass_ids.clear();
-    canonical_eclass_ids.reserve(enode_ids.size());
-    for (auto enode_id : enode_ids) {
-      canonical_eclass_ids.push_back(canonical_eclass(union_find_, enode_id).value_of());
-    }
-    // deduplicate
-    std::ranges::sort(canonical_eclass_ids);
-    auto [first, last] = std::ranges::unique(canonical_eclass_ids);
-    canonical_eclass_ids.erase(first, last);
-    if (canonical_eclass_ids.size() > 1) {
-      merge_all(canonical_eclass_ids, ctx.union_find_context);
-      // hashcons update deferred to next rebuild iteration - duplicates will be
-      // detected and removed then via repair_hashcons_enode
-    } else if (canonical_eclass_ids.size() == 1) {
-      // All parent e-nodes in this group belong to the same e-class after canonicalization.
-      // We still need to check for congruence with e-nodes in OTHER e-classes via hashcons lookup.
-      // repair_hashcons_enode returns a merge target if it finds a duplicate in a different e-class.
-      auto current_eclass = EClassId{canonical_eclass_ids[0]};
-      for (auto enode_id : enode_ids) {
-        auto result = repair_hashcons_enode(enode_id, current_eclass);
-        if (result.duplicate_enode) {
-          remove_duplicate_enode(get_enode(*result.duplicate_enode), *result.duplicate_enode, current_eclass);
-        }
-        if (result.merge_target) {
-          current_eclass = merge(current_eclass, *result.merge_target).eclass_id;
-        }
-      }
     }
   }
 }
@@ -1045,7 +1088,7 @@ auto EGraph<Symbol, Analysis>::merge_all(std::span<const uint32_t> canonical_ids
   }
 
   auto merged_root = EClassId{union_find_.UnionSets(canonical_ids, uf_ctx)};
-  rebuild_worklist_.insert(merged_root);
+  rebuild_worklist_.push_back(merged_root);
   mark_changed(merged_root);
 
   auto *merged = classes_.find(merged_root);
