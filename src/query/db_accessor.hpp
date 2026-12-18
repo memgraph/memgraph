@@ -35,6 +35,7 @@
 namespace memgraph::versioning {
 class BranchContext;
 class VertexScan;
+class EdgeScan;
 }  // namespace memgraph::versioning
 #endif
 
@@ -428,16 +429,50 @@ class EdgesChunkedIterable {
 };
 
 class EdgesIterable final {
+#ifdef MG_ENTERPRISE
+  using EdgeSet =
+      std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>, utils::Allocator<EdgeAccessor>>;
+
+  // Opaque (db_accessor.cpp), as VerticesIterable's: keeps main's iterator shape and per-row cost.
+  class BranchIterator {
+   public:
+    static BranchIterator Begin(versioning::EdgeScan &scan);
+    static BranchIterator End(versioning::EdgeScan &scan);
+
+    BranchIterator(const BranchIterator &other);
+    BranchIterator &operator=(const BranchIterator &other);
+    BranchIterator(BranchIterator &&) noexcept;
+    BranchIterator &operator=(BranchIterator &&) noexcept;
+    ~BranchIterator();
+
+    EdgeAccessor operator*() const;
+    BranchIterator &operator++();
+    bool operator==(const BranchIterator &other) const;
+
+   private:
+    class Impl;
+    explicit BranchIterator(std::unique_ptr<Impl> impl);
+
+    std::unique_ptr<Impl> impl_;
+  };
+
+  std::variant<storage::EdgesIterable, EdgeSet *, std::shared_ptr<versioning::EdgeScan>> iterable_;
+#else
   std::variant<storage::EdgesIterable, std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
                                                           utils::Allocator<EdgeAccessor>> *>
       iterable_;
+#endif
 
  public:
   class Iterator final {
+#ifdef MG_ENTERPRISE
+    std::variant<storage::EdgesIterable::Iterator, EdgeSet::iterator, BranchIterator> it_;
+#else
     std::variant<storage::EdgesIterable::Iterator,
                  std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
                                     utils::Allocator<EdgeAccessor>>::iterator>
         it_;
+#endif
 
    public:
     explicit Iterator(storage::EdgesIterable::Iterator it) : it_(std::move(it)) {}
@@ -446,6 +481,39 @@ class EdgesIterable final {
                                          utils::Allocator<EdgeAccessor>>::iterator it)
         : it_(it) {}
 
+#ifdef MG_ENTERPRISE
+    explicit Iterator(BranchIterator it) : it_(std::move(it)) {}
+
+   private:
+    template <typename Self, typename F>
+    [[gnu::noinline]] static decltype(auto) DispatchBranchScan(Self &self, F &f) {
+      return f(*std::get_if<2>(&self.it_));
+    }
+
+    template <typename Self, typename F>
+    static decltype(auto) Dispatch(Self &self, F &&f) {
+      if (auto *it = std::get_if<0>(&self.it_)) [[likely]]
+        return f(*it);
+      if (auto *it = std::get_if<1>(&self.it_)) return f(*it);
+      return DispatchBranchScan(self, f);
+    }
+
+   public:
+    EdgeAccessor operator*() const {
+      return Dispatch(*this, [](auto &it) { return EdgeAccessor(*it); });
+    }
+
+    Iterator &operator++() {
+      Dispatch(*this, [](auto &it) { ++it; });
+      return *this;
+    }
+
+    bool operator==(const Iterator &other) const {
+      if (it_.index() != other.it_.index()) return false;
+      return Dispatch(
+          *this, [&](auto const &it) { return it == *std::get_if<std::remove_cvref_t<decltype(it)>>(&other.it_); });
+    }
+#else
     EdgeAccessor operator*() const {
       return std::visit([](auto &it_) { return EdgeAccessor(*it_); }, it_);
     }
@@ -456,9 +524,15 @@ class EdgesIterable final {
     }
 
     bool operator==(const Iterator &other) const { return it_ == other.it_; }
+#endif
 
     bool operator!=(const Iterator &other) const { return !(other == *this); }
   };
+
+#ifdef MG_ENTERPRISE
+  static_assert(sizeof(Iterator) == sizeof(std::variant<storage::EdgesIterable::Iterator, EdgeSet::iterator>),
+                "the branch alternative must not grow main's iterator");
+#endif
 
   explicit EdgesIterable(storage::EdgesIterable iterable) : iterable_(std::move(iterable)) {}
 
@@ -466,6 +540,34 @@ class EdgesIterable final {
                                             utils::Allocator<EdgeAccessor>> *edges)
       : iterable_(edges) {}
 
+#ifdef MG_ENTERPRISE
+  explicit EdgesIterable(std::shared_ptr<versioning::EdgeScan> scan) : iterable_(std::move(scan)) {}
+
+  // Edge index scans on a branch; `ctx` must outlive the iterable.
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type);
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                storage::PropertyId property, storage::PropertyValueRange const &range);
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                storage::PropertyValueRange const &range);
+
+  Iterator begin() {
+    return std::visit(utils::Overloaded{[](EdgeSet *set) { return Iterator(set->begin()); },
+                                        [](storage::EdgesIterable &iterable) { return Iterator(iterable.begin()); },
+                                        [](std::shared_ptr<versioning::EdgeScan> &scan) {
+                                          return Iterator(BranchIterator::Begin(*scan));
+                                        }},
+                      iterable_);
+  }
+
+  Iterator end() {
+    return std::visit(utils::Overloaded{[](EdgeSet *set) { return Iterator(set->end()); },
+                                        [](storage::EdgesIterable &iterable) { return Iterator(iterable.end()); },
+                                        [](std::shared_ptr<versioning::EdgeScan> &scan) {
+                                          return Iterator(BranchIterator::End(*scan));
+                                        }},
+                      iterable_);
+  }
+#else
   Iterator begin() {
     return std::visit(
         memgraph::utils::Overloaded{
@@ -487,6 +589,7 @@ class EdgesIterable final {
                                   utils::Allocator<EdgeAccessor>> *iterable_) { return Iterator(iterable_->end()); }},
         iterable_);
   }
+#endif
 };
 
 using PointIterable = query_iterable<storage::PointIterable>;
@@ -724,6 +827,10 @@ class DbAccessor final {
       -> PointIterable;
 
   EdgesIterable Edges(storage::View view, storage::EdgeTypeId edge_type) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, edge_type);
+#endif
     return EdgesIterable(accessor_->Edges(edge_type, view));
   }
 
@@ -737,10 +844,18 @@ class DbAccessor final {
 
   EdgesIterable Edges(storage::View view, storage::EdgeTypeId edge_type, storage::PropertyId property,
                       storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, edge_type, property, range);
+#endif
     return EdgesIterable(accessor_->Edges(edge_type, property, range, view));
   }
 
   EdgesIterable Edges(storage::View view, storage::PropertyId property, storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, property, range);
+#endif
     return EdgesIterable(accessor_->Edges(property, range, view));
   }
 

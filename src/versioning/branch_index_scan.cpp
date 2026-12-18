@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "storage/v2/edges_iterable.hpp"
 #include "storage/v2/key_bloom.hpp"
 #include "storage/v2/lazy_gid_filter.hpp"
 #include "storage/v2/vertex.hpp"
@@ -47,7 +48,10 @@ bool HasLabel(BranchContext &ctx, VertexAccessor const &vertex, storage::View vi
 }
 
 // A clear branched bit proves the branch never wrote the row; it is tested before any hook, filter or overlay lookup.
+// An edge's bit exists only with properties_on_edges, so edges have no such proof.
 inline bool NeverBranched(VertexAccessor const &raw) { return !raw.vertex_->branched(); }
+
+inline bool NeverBranched(storage::EdgeAccessor const &) { return false; }
 
 // Whether the branch may have deleted base vertex `gid`, changed its labels (when a label is part of the key) or
 // written a property of the key: the rows whose match or key it can have changed. A filter probe: false is exact, true
@@ -107,12 +111,13 @@ bool BranchKeyInRange(BranchKey const &key, std::span<storage::PropertyValueRang
 
 // The full-scan fallback's matches, in scan order. View::NEW re-checks each one as the scan steps onto it
 // (see IndexStream).
-class VectorStream final : public VertexStream {
+template <typename Row>
+class VectorStream final : public RowStream<Row> {
  public:
-  VectorStream(std::vector<VertexAccessor> rows, std::function<bool(VertexAccessor const &)> still_matches)
+  VectorStream(std::vector<Row> rows, std::function<bool(Row const &)> still_matches)
       : rows_(std::move(rows)), still_matches_(std::move(still_matches)) {}
 
-  bool Next(std::optional<VertexAccessor> &slot) override {
+  bool Next(std::optional<Row> &slot) override {
     while (still_matches_ && next_ < rows_.size() && !still_matches_(rows_[next_])) ++next_;
     if (next_ >= rows_.size()) return false;
     slot = rows_[next_++];
@@ -120,10 +125,26 @@ class VectorStream final : public VertexStream {
   }
 
  private:
-  std::vector<VertexAccessor> rows_;
-  std::function<bool(VertexAccessor const &)> still_matches_;
+  std::vector<Row> rows_;
+  std::function<bool(Row const &)> still_matches_;
   size_t next_{0};
 };
+
+// The fallback scans' tail: `keyed` rows in key order (ties keep their input order), re-checked by `key_of` under
+// View::NEW as the stream steps onto them.
+template <typename Row, typename Key, typename KeyOf>
+std::unique_ptr<RowStream<Row>> SortedStream(std::vector<std::pair<Key, Row>> keyed, storage::View view,
+                                             storage::IndexOrder order, KeyOf key_of) {
+  bool const asc = order == storage::IndexOrder::ASC;
+  std::ranges::stable_sort(keyed,
+                           [asc](auto const &a, auto const &b) { return asc ? a.first < b.first : b.first < a.first; });
+  std::vector<Row> rows;
+  rows.reserve(keyed.size());
+  for (auto &entry : keyed) rows.push_back(entry.second);
+  std::function<bool(Row const &)> still_matches;
+  if (view == storage::View::NEW) still_matches = [key_of](Row const &row) { return key_of(row).has_value(); };
+  return std::make_unique<VectorStream<Row>>(std::move(rows), std::move(still_matches));
+}
 
 // Full scan, O(V log V): the fallback when the index is not ready on main@fork or the branch storage. `key_of` owns
 // what it uses, as the scan keeps a copy. Matches come back in key order (the planner elides ORDER BY over an index);
@@ -135,15 +156,7 @@ ScanOut FallbackScan(BranchContext &ctx, storage::View view, KeyOf key_of,
   for (auto raw : ctx.BranchVertices(view)) {
     if (auto key = key_of(raw)) keyed.emplace_back(std::move(*key), raw);
   }
-  bool const asc = order == storage::IndexOrder::ASC;
-  std::ranges::stable_sort(keyed,
-                           [asc](auto const &a, auto const &b) { return asc ? a.first < b.first : b.first < a.first; });
-  std::vector<VertexAccessor> rows;
-  rows.reserve(keyed.size());
-  for (auto &entry : keyed) rows.push_back(entry.second);
-  std::function<bool(VertexAccessor const &)> still_matches;
-  if (view == storage::View::NEW) still_matches = [key_of](VertexAccessor const &v) { return key_of(v).has_value(); };
-  return std::make_shared<VertexScan>(std::make_unique<VectorStream>(std::move(rows), std::move(still_matches)));
+  return std::make_shared<VertexScan>(SortedStream<VertexAccessor>(std::move(keyed), view, order, std::move(key_of)));
 }
 
 // An index scan on a branch: the base side is main@fork's index (View::OLD), merged lazily with the branch side, the
@@ -157,26 +170,27 @@ ScanOut FallbackScan(BranchContext &ctx, storage::View view, KeyOf key_of,
 // side's rows and the branch-written base rows as it steps: a row the running statement deleted or moved out is
 // skipped, one moved in is not yielded. View::OLD checks nothing. Under READ_COMMITTED a commit moving a key mid-scan
 // can yield an object twice or not at all, as main's index does.
-class IndexStream final : public VertexStream {
+template <typename Row, typename Iterable>
+class IndexStream final : public RowStream<Row> {
  public:
   struct Spec {
     storage::View view;
     bool keyed;
     storage::IndexOrder order;
-    // The key of a vertex on the branch at `view` if it matches the scan, else none. Owns what it uses.
-    std::function<std::optional<BranchKey>(VertexAccessor const &)> branch_key;
-    // The key of a base vertex at the fork (not range-checked), none if it has no key there.
-    std::function<std::optional<BranchKey>(VertexAccessor const &)> base_key;
+    // The key of a row on the branch at `view` if it matches the scan, else none. Owns what it uses.
+    std::function<std::optional<BranchKey>(Row const &)> branch_key;
+    // The key of a base row at the fork (not range-checked), none if it has no key there.
+    std::function<std::optional<BranchKey>(Row const &)> base_key;
     // Whether the branch may have changed a base row's match or key.
-    std::function<bool(VertexAccessor const &)> may_have_changed;
+    std::function<bool(Row const &)> may_have_changed;
     // Whether a base row may have been written by the branch since the scan opened (View::NEW re-checks such rows).
-    std::function<bool(VertexAccessor const &)> written;
-    // Whether `gid` can name a base object; `base_identity` is the base object a branch side hit stands for.
+    std::function<bool(Row const &)> written;
+    // Whether `gid` can name a base object; `base_identity` is the base row a branch side hit stands for.
     std::function<bool(storage::Gid)> is_base_candidate;
-    std::function<VertexAccessor(VertexAccessor const &)> base_identity;
+    std::function<std::optional<Row>(Row const &)> base_identity;
 
     // Whether the base side keeps yielding `raw`: the branch neither deleted it nor moved its key.
-    bool BaseRowKept(VertexAccessor const &raw) const {
+    bool BaseRowKept(Row const &raw) const {
       if (!may_have_changed(raw)) return true;
       auto const branch = branch_key(raw);
       if (!branch) return false;
@@ -187,7 +201,7 @@ class IndexStream final : public VertexStream {
 
   // `branch_side` is empty when the caller knows the branch storage's index has no entry for the scan (its size counts
   // uncommitted and un-GC'd entries too), which saves building the scan.
-  IndexStream(Spec spec, storage::VerticesIterable base, std::optional<storage::VerticesIterable> branch_side)
+  IndexStream(Spec spec, Iterable base, std::optional<Iterable> branch_side)
       : spec_(std::move(spec)),
         base_(std::move(base)),
         branch_side_(std::move(branch_side)),
@@ -205,7 +219,7 @@ class IndexStream final : public VertexStream {
     }
   }
 
-  bool Next(std::optional<VertexAccessor> &slot) override {
+  bool Next(std::optional<Row> &slot) override {
     // Base rows go straight through while the branch side cannot interleave: it is exhausted, or (a keyless scan) not
     // due until the base is done. A row costs main's own iterator step plus the ownership check.
     while (BaseOnly()) {
@@ -213,7 +227,7 @@ class IndexStream final : public VertexStream {
         base_done_ = true;
         break;
       }
-      VertexAccessor const raw = *base_it_;
+      Row const raw = *base_it_;
       ++base_it_;
       if (!BaseRowOwned(raw)) continue;
       slot.emplace(raw);
@@ -243,34 +257,35 @@ class IndexStream final : public VertexStream {
 
  private:
   struct Head {
-    VertexAccessor item;
-    std::optional<VertexAccessor> base;  // set for a base side row
+    Row item;
+    std::optional<Row> base;  // set for a base side row
     std::optional<BranchKey> key;
   };
 
   bool BaseOnly() const { return !base_head_ && !branch_head_ && (branch_done_ || (!spec_.keyed && !base_done_)); }
 
-  [[gnu::always_inline]] bool BaseRowOwned(VertexAccessor const &raw) {
+  [[gnu::always_inline]] bool BaseRowOwned(Row const &raw) {
     if (spec_.view == storage::View::NEW) return !branch_owned_.contains(raw.Gid());
     return NeverBranched(raw) || spec_.BaseRowKept(raw);
   }
 
-  std::optional<Head> BranchHit(VertexAccessor const &raw) {
+  std::optional<Head> BranchHit(Row const &raw) {
     if (!spec_.is_base_candidate(raw.Gid())) {
       auto key = spec_.branch_key(raw);
       if (!key) return std::nullopt;
       return Head{raw, std::nullopt, std::move(key)};
     }
-    auto const base = spec_.base_identity(raw);
-    auto key = spec_.branch_key(base);
+    auto base = spec_.base_identity(raw);
+    if (!base) return std::nullopt;
+    auto key = spec_.branch_key(*base);
     if (!key) return std::nullopt;
-    if (auto const base_key = spec_.base_key(base); base_key && *base_key == *key) return std::nullopt;
-    return Head{base, std::nullopt, std::move(key)};
+    if (auto const base_key = spec_.base_key(*base); base_key && *base_key == *key) return std::nullopt;
+    return Head{std::move(*base), std::nullopt, std::move(key)};
   }
 
   void PullBase() {
     while (base_it_ != base_end_) {
-      VertexAccessor const raw = *base_it_;
+      Row const raw = *base_it_;
       ++base_it_;
       if (!BaseRowOwned(raw)) continue;
       base_head_.emplace(Head{raw, raw, std::nullopt});
@@ -289,7 +304,7 @@ class IndexStream final : public VertexStream {
       return;
     }
     while (*branch_it_ != *branch_end_) {
-      VertexAccessor const raw = **branch_it_;
+      Row const raw = **branch_it_;
       ++*branch_it_;
       if (auto hit = BranchHit(raw)) {
         branch_head_ = std::move(hit);
@@ -317,12 +332,12 @@ class IndexStream final : public VertexStream {
 
   Spec spec_;
   // Their iterators point into them, so they are never moved.
-  storage::VerticesIterable base_;
-  std::optional<storage::VerticesIterable> branch_side_;
-  storage::VerticesIterable::Iterator base_it_;
-  storage::VerticesIterable::Iterator base_end_;
-  std::optional<storage::VerticesIterable::Iterator> branch_it_;
-  std::optional<storage::VerticesIterable::Iterator> branch_end_;
+  Iterable base_;
+  std::optional<Iterable> branch_side_;
+  typename Iterable::Iterator base_it_;
+  typename Iterable::Iterator base_end_;
+  std::optional<typename Iterable::Iterator> branch_it_;
+  std::optional<typename Iterable::Iterator> branch_end_;
   std::optional<Head> base_head_;
   std::optional<Head> branch_head_;
   bool base_done_{false};
@@ -333,12 +348,15 @@ class IndexStream final : public VertexStream {
   std::unordered_set<storage::Gid> branch_owned_;
 };
 
+using VertexIndexStream = IndexStream<VertexAccessor, storage::VerticesIterable>;
+using EdgeIndexStream = IndexStream<storage::EdgeAccessor, storage::EdgesIterable>;
+
 // The vertex scan's hooks: `label_in_key` says whether a label's membership is part of the key, `key_properties` are
 // the root properties of the key's parts.
-IndexStream::Spec VertexStreamSpec(BranchContext &ctx, storage::View view, bool keyed, storage::IndexOrder order,
-                                   bool label_in_key, std::vector<storage::PropertyId> key_properties,
-                                   std::function<std::optional<BranchKey>(VertexAccessor const &)> branch_key,
-                                   std::function<std::optional<BranchKey>(VertexAccessor const &)> base_key) {
+VertexIndexStream::Spec VertexStreamSpec(BranchContext &ctx, storage::View view, bool keyed, storage::IndexOrder order,
+                                         bool label_in_key, std::vector<storage::PropertyId> key_properties,
+                                         std::function<std::optional<BranchKey>(VertexAccessor const &)> branch_key,
+                                         std::function<std::optional<BranchKey>(VertexAccessor const &)> base_key) {
   auto const *const filters = &ctx.core().change_filters();
   return {.view = view,
           .keyed = keyed,
@@ -351,27 +369,29 @@ IndexStream::Spec VertexStreamSpec(BranchContext &ctx, storage::View view, bool 
               },
           .written = [](VertexAccessor const &raw) { return raw.vertex_->branched(); },
           .is_base_candidate = [&ctx](storage::Gid gid) { return ctx.IsBaseVertexGid(gid); },
-          .base_identity = [&ctx](VertexAccessor const &raw) { return ctx.BaseIdentity(raw); }};
+          .base_identity = [&ctx](VertexAccessor const &raw) -> std::optional<VertexAccessor> {
+            return ctx.BaseIdentity(raw);
+          }};
 }
 
 // The base-row veto main@fork's index iterator applies in its own skip loop (see storage::VertexRowFilter): the
 // stream's ownership test, reached for a branched row only.
 class VertexScanFilter final : public storage::VertexRowFilter {
  public:
-  VertexScanFilter(storage::GidBloomProbe may_hide, IndexStream::Spec spec)
+  VertexScanFilter(storage::GidBloomProbe may_hide, VertexIndexStream::Spec spec)
       : VertexRowFilter(may_hide), spec_(std::move(spec)) {}
 
  protected:
   bool HidesSlow(VertexAccessor const &row) const override { return !spec_.BaseRowKept(row); }
 
  private:
-  IndexStream::Spec spec_;
+  VertexIndexStream::Spec spec_;
 };
 
-ScanOut StreamScan(IndexStream::Spec spec, storage::VerticesIterable base,
+ScanOut StreamScan(VertexIndexStream::Spec spec, storage::VerticesIterable base,
                    std::optional<storage::VerticesIterable> branch_side) {
   return std::make_shared<VertexScan>(
-      std::make_unique<IndexStream>(std::move(spec), std::move(base), std::move(branch_side)));
+      std::make_unique<VertexIndexStream>(std::move(spec), std::move(base), std::move(branch_side)));
 }
 
 // The branch storage scan, or none when the branch storage's index has no entry for it (`branch_entries`).
@@ -384,7 +404,8 @@ std::optional<storage::VerticesIterable> BranchStorageScanIfAny(uint64_t branch_
 
 // A View::OLD scan with no branch storage entry: main@fork's own index iterator with the branch's row veto inside its
 // skip loop is the whole scan. Empty if the index scan cannot take a filter (the caller then streams).
-std::optional<ScanOut> FilteredBaseScan(BranchContext &ctx, IndexStream::Spec spec, storage::VerticesIterable base) {
+std::optional<ScanOut> FilteredBaseScan(BranchContext &ctx, VertexIndexStream::Spec spec,
+                                        storage::VerticesIterable base) {
   auto const &filters = ctx.core().change_filters();
   auto const may_hide = spec.keyed ? filters.VertexChangeProbe() : filters.VertexDroppedProbe();
   auto filtered = storage::FilteredVerticesIterable::Make(
@@ -634,49 +655,125 @@ ScanOut LabelPropertyScan(BranchContext &ctx, storage::View view, storage::Label
   return StreamScan(make_spec(), base_scan(), BranchStorageScanIfAny(branch_entries, branch_scan));
 }
 
+// Full scan of the branch's edges, O(V + E log E): the fallback when the index is not usable on both engines. `key_of`
+// owns what it uses.
+template <typename KeyOf>
+std::shared_ptr<EdgeScan> FallbackEdgeScan(BranchContext &ctx, storage::View view, KeyOf key_of) {
+  std::vector<std::pair<storage::PropertyValue, storage::EdgeAccessor>> keyed;
+  for (auto vertex : ctx.BranchVertices(view)) {
+    auto edges = ctx.OutEdges(vertex, view);
+    if (!edges) continue;
+    for (auto const &edge : *edges) {
+      if (auto key = key_of(edge)) keyed.emplace_back(std::move(*key), edge);
+    }
+  }
+  return std::make_shared<EdgeScan>(
+      SortedStream<storage::EdgeAccessor>(std::move(keyed), view, storage::IndexOrder::ASC, std::move(key_of)));
+}
+
+// A base edge is deleted by its own overlay's deleted flag (deleting a vertex deletes its edges first), so having an
+// overlay decides.
+EdgeIndexStream::Spec EdgeStreamSpec(BranchContext &ctx, storage::View view, bool keyed,
+                                     std::function<std::optional<BranchKey>(storage::EdgeAccessor const &)> branch_key,
+                                     std::function<std::optional<BranchKey>(storage::EdgeAccessor const &)> base_key) {
+  auto const *const overlays = &ctx.core().edge_overlay_index();
+  auto const has_overlay = [overlays](storage::EdgeAccessor const &raw) {
+    return overlays->Find(raw.Gid()) != nullptr;
+  };
+  return {.view = view,
+          .keyed = keyed,
+          .order = storage::IndexOrder::ASC,
+          .branch_key = std::move(branch_key),
+          .base_key = std::move(base_key),
+          .may_have_changed = has_overlay,
+          .written = has_overlay,
+          .is_base_candidate = [&ctx](storage::Gid gid) { return ctx.IsBaseEdgeGid(gid); },
+          .base_identity = [&ctx](storage::EdgeAccessor const &raw) { return ctx.BaseEdgeOf(raw); }};
+}
+
+std::shared_ptr<EdgeScan> StreamEdgeScan(EdgeIndexStream::Spec spec, storage::EdgesIterable base,
+                                         storage::EdgesIterable branch_side) {
+  return std::make_shared<EdgeScan>(
+      std::make_unique<EdgeIndexStream>(std::move(spec), std::move(base), std::move(branch_side)));
+}
+
+// The branch storage's index holds branch-native edges and the overlays of base edges that gained a value.
+template <typename BaseScan, typename BranchStorageScan>
+std::shared_ptr<EdgeScan> BranchEdgePropertyScan(BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                                 std::optional<storage::EdgeTypeId> edge_type,
+                                                 storage::PropertyValueRange const &range, bool index_usable,
+                                                 BaseScan &&base_scan, BranchStorageScan &&branch_scan) {
+  auto const key_of = [ctx = &ctx, view, property, edge_type, range = NormalizeRange(range)](
+                          storage::EdgeAccessor const &e) -> std::optional<storage::PropertyValue> {
+    if (edge_type && e.EdgeType() != *edge_type) return std::nullopt;
+    auto value = ctx->GetProperty(e, property, view);
+    if (!value.has_value() || value->IsNull() || !BranchValueInRange(range, *value)) return std::nullopt;
+    return std::move(*value);
+  };
+  if (!index_usable) return FallbackEdgeScan(ctx, view, key_of);
+
+  auto branch_key = [key_of](storage::EdgeAccessor const &e) -> std::optional<BranchKey> {
+    auto value = key_of(e);
+    if (!value) return std::nullopt;
+    return BranchKey{std::move(*value)};
+  };
+  auto base_key = [property](storage::EdgeAccessor const &raw) -> std::optional<BranchKey> {
+    auto value = raw.GetProperty(property, storage::View::OLD);
+    if (!value.has_value() || value->IsNull()) return std::nullopt;
+    return BranchKey{std::move(*value)};
+  };
+  return StreamEdgeScan(
+      EdgeStreamSpec(ctx, view, true, std::move(branch_key), std::move(base_key)), base_scan(), branch_scan());
+}
+
+bool BranchEdgeOfType(BranchContext &ctx, storage::EdgeAccessor const &e, storage::View view,
+                      storage::EdgeTypeId edge_type) {
+  if (e.EdgeType() != edge_type) return false;
+  if (ctx.InBranchStorage(e)) return true;
+  return !ctx.IsBaseEdgeDeleted(e, view);
+}
+
+// The branch storage's edge-type index is filled by edge creation only, so it never holds an overlay.
+std::shared_ptr<EdgeScan> EdgeTypeScan(BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type) {
+  auto of_type = [ctx = &ctx, view, edge_type](storage::EdgeAccessor const &e) {
+    return BranchEdgeOfType(*ctx, e, view, edge_type);
+  };
+  if (!ctx.ForkEdgeTypeIndex(edge_type) || !ctx.EdgeTypeIndexReady(edge_type)) {
+    return FallbackEdgeScan(
+        ctx, view, [of_type](storage::EdgeAccessor const &e) -> std::optional<storage::PropertyValue> {
+          if (!of_type(e)) return std::nullopt;
+          return storage::PropertyValue{};
+        });
+  }
+  auto branch_key = [of_type](storage::EdgeAccessor const &e) -> std::optional<BranchKey> {
+    if (!of_type(e)) return std::nullopt;
+    return BranchKey{};
+  };
+  auto base_key = [](storage::EdgeAccessor const &) -> std::optional<BranchKey> { return BranchKey{}; };
+  return StreamEdgeScan(EdgeStreamSpec(ctx, view, false, std::move(branch_key), std::move(base_key)),
+                        ctx.historical().Edges(edge_type, storage::View::OLD),
+                        ctx.Edges(edge_type, view));
+}
+
 }  // namespace
 
 storage::VertexAccessor VertexScan::Iterator::operator*() const {
-  return std::visit(utils::Overloaded{[](Streamed const &streamed) { return *streamed.scan->current_; },
-                                      [](auto const &it) -> storage::VertexAccessor { return *it; }},
-                    it_);
+  return std::visit([](auto const &it) -> storage::VertexAccessor { return *it; }, it_);
 }
 
 VertexScan::Iterator &VertexScan::Iterator::operator++() {
-  std::visit(
-      utils::Overloaded{[](Streamed &streamed) { streamed.done = !streamed.scan->Advance(); }, [](auto &it) { ++it; }},
-      it_);
+  std::visit([](auto &it) { ++it; }, it_);
   return *this;
 }
 
 bool VertexScan::Iterator::operator==(Iterator const &other) const { return it_ == other.it_; }
 
 VertexScan::Iterator VertexScan::begin() {
-  return std::visit(utils::Overloaded{[](Union &scan) { return Iterator::Of(scan.begin()); },
-                                      [](Filtered &scan) { return Iterator::Of(scan.begin()); },
-                                      [this](std::unique_ptr<VertexStream> &) {
-                                        if (!started_) {
-                                          started_ = true;
-                                          Advance();
-                                        }
-                                        return Iterator::Of(Iterator::Streamed{this, !current_});
-                                      }},
-                    source_);
+  return std::visit([](auto &scan) { return Iterator::Of(scan.begin()); }, source_);
 }
 
 VertexScan::Iterator VertexScan::end() {
-  return std::visit(utils::Overloaded{[](Union &scan) { return Iterator::Of(scan.end()); },
-                                      [](Filtered &scan) { return Iterator::Of(scan.end()); },
-                                      [this](std::unique_ptr<VertexStream> &) {
-                                        return Iterator::Of(Iterator::Streamed{this, true});
-                                      }},
-                    source_);
-}
-
-bool VertexScan::Advance() {
-  if (std::get<std::unique_ptr<VertexStream>>(source_)->Next(current_)) return true;
-  current_.reset();
-  return false;
+  return std::visit([](auto &scan) { return Iterator::Of(scan.end()); }, source_);
 }
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view) {
@@ -731,6 +828,38 @@ VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, stor
       range,
       [&] { return ctx.historical().Vertices(property, range, storage::View::OLD); },
       [&] { return ctx.Vertices(property, range, view); });
+}
+
+std::shared_ptr<EdgeScan> ScanBranchEdges(BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type) {
+  return EdgeTypeScan(ctx, view, edge_type);
+}
+
+std::shared_ptr<EdgeScan> ScanBranchEdges(BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                          storage::PropertyId property, storage::PropertyValueRange const &range) {
+  auto &historical = ctx.historical();
+  return BranchEdgePropertyScan(
+      ctx,
+      view,
+      property,
+      edge_type,
+      range,
+      ctx.ForkEdgeTypePropertyIndex(edge_type, property) && ctx.EdgeTypePropertyIndexReady(edge_type, property),
+      [&] { return historical.Edges(edge_type, property, range, storage::View::OLD); },
+      [&] { return ctx.Edges(edge_type, property, range, view); });
+}
+
+std::shared_ptr<EdgeScan> ScanBranchEdges(BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                          storage::PropertyValueRange const &range) {
+  auto &historical = ctx.historical();
+  return BranchEdgePropertyScan(
+      ctx,
+      view,
+      property,
+      std::nullopt,
+      range,
+      ctx.ForkEdgePropertyIndex(property) && ctx.EdgePropertyIndexReady(property),
+      [&] { return historical.Edges(property, range, storage::View::OLD); },
+      [&] { return ctx.Edges(property, range, view); });
 }
 
 }  // namespace memgraph::versioning

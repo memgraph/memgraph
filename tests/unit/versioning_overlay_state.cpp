@@ -281,7 +281,8 @@ TEST_F(OverlayStateIndexedTest, OverlayWritesAreIndexedAndAnAbortRestoresTheInde
   ASSERT_TRUE(Write(*writer, true, ms::PropertyValue{2}));
   EXPECT_EQ(Entries(), (Hits{2, 2, 2, 2}));
   writer->Abort();  // the edge delta's out vertex is dereferenced by the index abort processing
-  // As stock: the vertex indexes drop the aborted entry at abort, the edge indexes leave it to GC.
+  // The vertex indexes drop the aborted entry at abort; an unclaimed overlay edge is not in its source vertex's
+  // out_edges, so its edge-property index entries are left to GC (stock removes them at abort).
   EXPECT_EQ(Entries(), (Hits{1, 1, 2, 2}));
   EXPECT_EQ(Scan(2), (Hits{0, 0, 0, 0})) << "an aborted write is not visible through the index";
   EXPECT_EQ(Scan(1), (Hits{1, 1, 1, 1}));

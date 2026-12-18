@@ -256,10 +256,10 @@ VerticesIterable Wrap(versioning::VertexScanResult &&scan) {
 VerticesIterable::BranchIterator::BranchIterator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 VerticesIterable::BranchIterator::BranchIterator(const BranchIterator &other)
-    : impl_(std::make_unique<Impl>(*other.impl_)) {}
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : nullptr) {}
 
 VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator=(const BranchIterator &other) {
-  impl_ = std::make_unique<Impl>(*other.impl_);
+  impl_ = other.impl_ ? std::make_unique<Impl>(*other.impl_) : nullptr;
   return *this;
 }
 
@@ -319,6 +319,63 @@ VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, stor
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
                                             storage::PropertyId property, storage::PropertyValueRange const &range) {
   return Wrap(versioning::ScanBranchVertices(ctx, view, property, range));
+}
+
+class EdgesIterable::BranchIterator::Impl {
+ public:
+  explicit Impl(versioning::EdgeScan::Iterator it) : it_(std::move(it)) {}
+
+  versioning::EdgeScan::Iterator it_;
+};
+
+EdgesIterable::BranchIterator::BranchIterator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+EdgesIterable::BranchIterator::BranchIterator(const BranchIterator &other)
+    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : nullptr) {}
+
+EdgesIterable::BranchIterator &EdgesIterable::BranchIterator::operator=(const BranchIterator &other) {
+  impl_ = other.impl_ ? std::make_unique<Impl>(*other.impl_) : nullptr;
+  return *this;
+}
+
+EdgesIterable::BranchIterator::BranchIterator(BranchIterator &&) noexcept = default;
+
+EdgesIterable::BranchIterator &EdgesIterable::BranchIterator::operator=(BranchIterator &&) noexcept = default;
+
+EdgesIterable::BranchIterator::~BranchIterator() = default;
+
+EdgesIterable::BranchIterator EdgesIterable::BranchIterator::Begin(versioning::EdgeScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.begin()));
+}
+
+EdgesIterable::BranchIterator EdgesIterable::BranchIterator::End(versioning::EdgeScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.end()));
+}
+
+EdgeAccessor EdgesIterable::BranchIterator::operator*() const { return EdgeAccessor(*impl_->it_); }
+
+EdgesIterable::BranchIterator &EdgesIterable::BranchIterator::operator++() {
+  ++impl_->it_;
+  return *this;
+}
+
+bool EdgesIterable::BranchIterator::operator==(const BranchIterator &other) const {
+  return impl_->it_ == other.impl_->it_;
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                      storage::EdgeTypeId edge_type) {
+  return EdgesIterable(versioning::ScanBranchEdges(ctx, view, edge_type));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                      storage::PropertyId property, storage::PropertyValueRange const &range) {
+  return EdgesIterable(versioning::ScanBranchEdges(ctx, view, edge_type, property, range));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                      storage::PropertyValueRange const &range) {
+  return EdgesIterable(versioning::ScanBranchEdges(ctx, view, property, range));
 }
 
 #endif
