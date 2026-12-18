@@ -149,7 +149,7 @@ DEFINE_VALIDATED_string(kafka_additional_allowed_configs, "",
                             if (std::ranges::contains(kCodeExecutingConfigs, key) ||
                                 std::ranges::contains(kProcessDirectingConfigs, key) ||
                                 std::ranges::contains(kManagedConfigs, key)) {
-                              std::cerr << "Expected --" << flagname << " not to contain " << key << "." << std::endl;
+                              std::cerr << "Expected --" << flagname << " not to contain " << key << ".\n";
                               return false;
                             }
                           }
