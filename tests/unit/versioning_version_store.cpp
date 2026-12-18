@@ -93,7 +93,8 @@ class VersionStoreTest : public ::testing::Test {
         Ledger(),
         root_,
         next_branch_id,
-        restored);
+        restored,
+        /*plan_cache_capacity=*/10);
   }
 
   // Branches 5 and 6 sit past next_branch_id 2, so the ledger refuses every write while both exist (standing in for a

@@ -788,7 +788,7 @@ void ExpectOnlyTheBadBranchIsUnavailable(const RejectedLog &log) {
     EXPECT_EQ(UnavailableReason(db, "never"), std::nullopt);
     auto good = Checkout(db, "good");
     ASSERT_NE(good, nullptr);
-    EXPECT_TRUE(good->core()->Access(good, ms::READ)->FindVertex(good_native, ms::View::NEW).has_value());
+    EXPECT_TRUE(good->Access(ms::READ)->FindVertex(good_native, ms::View::NEW).has_value());
   }
   EXPECT_EQ(bad_files(), image) << "setting a branch aside changes none of its files";
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};

@@ -37,8 +37,9 @@ struct OpenedMain {
 // alone with its retention floor at the oldest fork and every branch is unavailable; so is one forked past what main
 // recovered. Throws if the ledger is unreadable. `create_main` runs once or twice; constructor-time only.
 // Unlicensed at startup means unavailable until a licensed restart, unlike a license lost at runtime (read-only).
+// `plan_cache_capacity` is each branch's plan cache size.
 OpenedMain OpenMainWithBranches(const storage::Config &config, BranchLedger ledger, bool licensed,
-                                const CreateMain &create_main);
+                                const CreateMain &create_main, size_t plan_cache_capacity);
 
 }  // namespace memgraph::versioning
 

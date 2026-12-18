@@ -319,7 +319,7 @@ inline std::vector<VertexDump> ReadVertices(memgraph::dbms::Database &db, mv::Br
 
 inline Captured Capture(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch, const Base &base) {
   Captured captured;
-  captured.vertices = ReadVertices(db, *branch->core()->Access(branch, ms::READ));
+  captured.vertices = ReadVertices(db, *branch->Access(ms::READ));
   captured.bookkeeping = Bookkeeping(db, branch, base);
   return captured;
 }
@@ -410,7 +410,7 @@ struct Env {
 
   template <typename Body>
   void Txn(Body &&body) {
-    auto ctx = branch->core()->Access(branch, ms::WRITE);
+    auto ctx = branch->Access(ms::WRITE);
     open = ctx.get();
     body(*ctx);
     open = nullptr;
