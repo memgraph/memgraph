@@ -34,6 +34,7 @@
 #ifdef MG_ENTERPRISE
 namespace memgraph::versioning {
 class BranchContext;
+class VertexScan;
 }  // namespace memgraph::versioning
 #endif
 
@@ -135,12 +136,10 @@ class VerticesIterable final {
 
   // A branch scan is opaque here (db_accessor.cpp): main's iterator keeps the shape and per-row cost it has without
   // branches, and a branch scan steps out of line.
-  class BranchScan;
-
   class BranchIterator {
    public:
-    static BranchIterator Begin(BranchScan &scan);
-    static BranchIterator End(BranchScan &scan);
+    static BranchIterator Begin(versioning::VertexScan &scan);
+    static BranchIterator End(versioning::VertexScan &scan);
 
     BranchIterator(const BranchIterator &other);
     BranchIterator &operator=(const BranchIterator &other);
@@ -159,9 +158,7 @@ class VerticesIterable final {
     std::unique_ptr<Impl> impl_;
   };
 
-  std::variant<storage::VerticesIterable, VertexSet *, std::shared_ptr<BranchScan>> iterable_;
-
-  explicit VerticesIterable(std::shared_ptr<BranchScan> scan) : iterable_(std::move(scan)) {}
+  std::variant<storage::VerticesIterable, VertexSet *, std::shared_ptr<versioning::VertexScan>> iterable_;
 #else
   std::variant<storage::VerticesIterable, std::unordered_set<VertexAccessor, std::hash<VertexAccessor>,
                                                              std::equal_to<void>, utils::Allocator<VertexAccessor>> *>
@@ -250,23 +247,41 @@ class VerticesIterable final {
       : iterable_(vertices) {}
 
 #ifdef MG_ENTERPRISE
+  explicit VerticesIterable(std::shared_ptr<versioning::VertexScan> scan) : iterable_(std::move(scan)) {}
+
   // main at the fork merged with the branch storage; `ctx` must outlive the iterable.
   static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view);
 
+  // Index scans on a branch: main@fork's index merged with the branch storage's, rows rechecked on branch state; a full
+  // scan when the index is not usable at the fork or on the branch storage.
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label,
+                                   std::span<storage::PropertyPath const> properties,
+                                   std::span<storage::PropertyValueRange const> property_ranges,
+                                   storage::IndexOrder order);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                   std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                   std::optional<utils::Bound<storage::PropertyValue>> const &upper);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                   storage::PropertyValueRange const &range);
+
   Iterator begin() {
-    return std::visit(
-        utils::Overloaded{[](VertexSet *set) { return Iterator(set->begin()); },
-                          [](storage::VerticesIterable &iterable) { return Iterator(iterable.begin()); },
-                          [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator::Begin(*scan)); }},
-        iterable_);
+    return std::visit(utils::Overloaded{[](VertexSet *set) { return Iterator(set->begin()); },
+                                        [](storage::VerticesIterable &iterable) { return Iterator(iterable.begin()); },
+                                        [](std::shared_ptr<versioning::VertexScan> &scan) {
+                                          return Iterator(BranchIterator::Begin(*scan));
+                                        }},
+                      iterable_);
   }
 
   Iterator end() {
-    return std::visit(
-        utils::Overloaded{[](VertexSet *set) { return Iterator(set->end()); },
-                          [](storage::VerticesIterable &iterable) { return Iterator(iterable.end()); },
-                          [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator::End(*scan)); }},
-        iterable_);
+    return std::visit(utils::Overloaded{[](VertexSet *set) { return Iterator(set->end()); },
+                                        [](storage::VerticesIterable &iterable) { return Iterator(iterable.end()); },
+                                        [](std::shared_ptr<versioning::VertexScan> &scan) {
+                                          return Iterator(BranchIterator::End(*scan));
+                                        }},
+                      iterable_);
   }
 #else
   Iterator begin() {
@@ -596,6 +611,10 @@ class DbAccessor final {
 #endif
 
   VerticesIterable Vertices(storage::View view, storage::LabelId label) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, label);
+#endif
     return VerticesIterable(accessor_->Vertices(label, view));
   }
 
@@ -603,10 +622,18 @@ class DbAccessor final {
                             std::span<storage::PropertyPath const> properties,
                             std::span<storage::PropertyValueRange const> property_ranges,
                             storage::IndexOrder order = storage::IndexOrder::ASC) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, label, properties, property_ranges, order);
+#endif
     return VerticesIterable(accessor_->Vertices(label, properties, property_ranges, view, order));
   }
 
   VerticesIterable Vertices(storage::View view, storage::PropertyId property) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property);
+#endif
     return VerticesIterable(accessor_->Vertices(property, view));
   }
 
@@ -617,11 +644,19 @@ class DbAccessor final {
   VerticesIterable Vertices(storage::View view, storage::PropertyId property,
                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property, lower, upper);
+#endif
     return VerticesIterable(accessor_->Vertices(property, lower, upper, view));
   }
 
   VerticesIterable Vertices(storage::View view, storage::PropertyId property,
                             storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property, range);
+#endif
     return VerticesIterable(accessor_->Vertices(property, range, view));
   }
 

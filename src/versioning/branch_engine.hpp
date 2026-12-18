@@ -34,6 +34,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/key_bloom.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/result.hpp"
 #include "storage/v2/schema_info_types.hpp"
@@ -46,6 +47,7 @@
 #include "versioning/branch_info.hpp"
 #include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
+#include "versioning/index_key_parts.hpp"
 #include "versioning/overlay_index.hpp"
 #include "versioning/version_store.hpp"
 
@@ -114,6 +116,13 @@ class BranchCore {
   // every base edge a transaction deletes, so it is summed signed and floored at zero.
   ObjectCounts ApproximateCounts() const;
 
+  // The parts of the label+property keys of the indexes the branch storage mirrors.
+  const IndexKeyParts &key_parts() const noexcept { return key_parts_; }
+
+  // False if no entry whose label+property key hashes to `key_hash` (storage::KeyHash) was ever inserted into the
+  // branch storage's indexes: a lookup of that key then has nothing to find there.
+  bool MayHaveBranchKey(uint64_t key_hash) const noexcept { return lookup_key_bloom_.MayContain(key_hash); }
+
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
@@ -126,10 +135,16 @@ class BranchCore {
   // reference.
   std::optional<memory::DbArenaScope> teardown_scope_;
   storage::InMemoryStorage *main_;  // Not owned.
+  // Set once by Build, before the core is shared.
+  IndexKeyParts key_parts_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
   ObjectCounts fork_counts_;
 
   BranchChangeFilters change_filters_;
+
+  // Fed by the branch storage's label+property indexes (SetKeyBloom, in the constructor); its 64 KiB are allocated on
+  // the first entry.
+  storage::KeyBloom lookup_key_bloom_{8192};
 
   // Own the overlays the branch storage's deltas and indexes point at. Declared after branch_storage_ and
   // teardown_scope_, so destroyed before the scope and after the branch storage, which ~BranchCore resets first.
@@ -416,6 +431,20 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // branch, nothing in the branch storage; a NEW scan must see deletes made mid-iteration), else BranchVertices.
   std::variant<storage::VerticesIterable, UnionVerticesIterable> ScanVertices(storage::View view);
 
+  // Whether main's index of this shape was committed by the fork and main still has it, so a scan of main at the fork
+  // can use it (historical()'s own readiness is main's current state). Label+property: the given order only.
+  bool ForkLabelIndex(storage::LabelId label) const;
+  bool ForkLabelPropertyIndex(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                              storage::IndexOrder order) const;
+  bool ForkVertexPropertyIndex(storage::PropertyId property) const;
+
+  // The branch storage's own index entries for a key, not main@fork's (the counts above add both): 0 means its index
+  // has nothing for a scan to merge. Counts uncommitted and un-GC'd entries too.
+  uint64_t BranchStorageVertexCount() const;
+  uint64_t BranchStorageVertexCount(storage::LabelId label) const;
+  uint64_t BranchStorageVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties) const;
+  uint64_t BranchStorageVertexCount(storage::PropertyId property) const;
+
   // The branch's edges of `vertex` as storage's In/OutEdges return them: `edge_types` and `destination` (compared by
   // gid) filter, `hops_limit` is charged per candidate edge before the filters, and branch-native edges on a base
   // vertex come first. `view` applies to branch-storage objects; a base vertex's edges are main@fork_ts's. A base edge
@@ -517,12 +546,15 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // (BaseVertexOverlay::claims) can be deleted: one is, at `view`, exactly when the replayed adjacency lacks it.
   OverlayExpansion ExpandOverlay(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
 
-  // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to a base vertex's
-  // or edge's overlay in one overlay::WriteProperties. Returns the overlay's old entries.
+  // Writes `writes` ((key, value) pairs, or a planning callable, see overlay::WriteProperties) to a base vertex's or
+  // edge's overlay. The vertex one first copies the base's other parts of any mirrored index key the write moves.
+  // Returns the overlay's old entries.
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &base,
+                                                       const storage::VertexAccessor &overlay, const Writes &writes);
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const EdgeOverlay &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::EdgeAccessor &base, const EdgeOverlay &overlay,
+                                                       const Writes &writes);
 
   // The merged value `key` had before a write: the overlay's old entry, else the base's.
   template <typename Object>
