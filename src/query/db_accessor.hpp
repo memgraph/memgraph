@@ -643,8 +643,12 @@ class DbAccessor final {
       : accessor_(accessor), branch_ctx_(accessor->GetTransaction()->branch_storage_ctx) {}
 
   versioning::BranchContext *branch_context() const { return branch_ctx_; }
+
+  bool OnBranch() const { return branch_ctx_ != nullptr; }
 #else
   explicit DbAccessor(storage::Storage::Accessor *accessor) : accessor_(accessor) {}
+
+  static constexpr bool OnBranch() { return false; }
 #endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
