@@ -413,6 +413,16 @@ uint64_t BranchContext::KeyedCount(bool edges, bool ready, Hist &&hist, Own &&ow
   return hist() + own();
 }
 
+uint64_t BranchContext::DeletedBaseVertexCount() {
+  uint64_t deleted = 0;
+  if (!core().change_filters().MayHaveAnyVertexDeleted()) return deleted;
+  overlays().ForEachOverlay([&](storage::Vertex *overlay) {
+    deleted += Deleted(overlay, storage::View::OLD);
+    return true;
+  });
+  return deleted;
+}
+
 uint64_t BranchContext::ApproximateVertexCount() const { return core().ApproximateCounts().vertices; }
 
 uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label) const {
