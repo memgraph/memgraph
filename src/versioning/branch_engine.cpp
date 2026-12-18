@@ -202,6 +202,9 @@ BranchContext::BranchContext(std::shared_ptr<Branch> branch, HistoricalAccessor 
       InMemoryAccessor(&core().branch_storage(), isolation, std::move(guard)),
       historical_(std::move(historical)) {
   DMG_ASSERT(historical_ != nullptr, "BranchContext: the historical accessor is null.");
+  transaction_.branch_ctx = this;
+  transaction_.branch_storage_ctx = this;
+  historical_->GetTransaction()->branch_ctx = this;
 }
 
 // ---- Overlays
