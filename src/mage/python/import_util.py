@@ -280,7 +280,7 @@ def create_edge(
         edge_properties[key] = convert_from_isoformat(value)
 
 
-@mgp.write_proc
+@mgp.write_proc(required_privileges=["READ_FILE"])
 def cypher(ctx: mgp.ProcCtx, path: str) -> mgp.Record():
     """
     Procedure to import the Cypher created by the export_util.json procedure.
@@ -307,7 +307,7 @@ def cypher(ctx: mgp.ProcCtx, path: str) -> mgp.Record():
     return mgp.Record()
 
 
-@mgp.write_proc
+@mgp.write_proc(required_privileges=["READ_FILE"])
 def json(ctx: mgp.ProcCtx, path: str) -> mgp.Record():
     """
     Procedure to import the JSON created by the export_util.json procedure.
@@ -461,7 +461,7 @@ def set_default_config(config: mgp.Map) -> mgp.Map:
     return config
 
 
-@mgp.write_proc
+@mgp.write_proc(required_privileges=["READ_FILE"])
 def graphml(  # noqa: C901
     ctx: mgp.ProcCtx,
     path: str = "",

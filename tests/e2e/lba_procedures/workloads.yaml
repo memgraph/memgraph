@@ -15,6 +15,15 @@ query_modules_setup_queries: &query_modules_setup_queries
   - "GRANT READ, SET PROPERTY {*} ON NODES CONTAINING LABELS * TO user;"
   - "GRANT READ, SET PROPERTY {*} ON EDGES OF TYPE * TO user;"
 
+procedure_privileges_setup_queries: &procedure_privileges_setup_queries
+  # Create a role before the first user so builtin role creation (admin/readwrite/readonly) is suppressed.
+  - "CREATE ROLE _dummy_role;"
+  - "CREATE USER admin IDENTIFIED BY 'test';"
+  - "GRANT ALL PRIVILEGES TO admin"
+  - "GRANT DATABASE * TO admin"
+  - "CREATE USER user IDENTIFIED BY 'test';"
+  - "GRANT DATABASE * TO user"
+
 show_privileges_setup_queries: &show_privileges_setup_queries
   # Create a role before the first user so builtin role creation (admin/readwrite/readonly) is suppressed.
   - "CREATE ROLE _dummy_role;"
@@ -109,6 +118,14 @@ create_delete_query_modules_in_memory_cluster: &create_delete_query_modules_in_m
       setup_queries: *query_modules_setup_queries
       validation_queries: []
 
+procedure_privileges_in_memory_cluster: &procedure_privileges_in_memory_cluster
+  cluster:
+    main:
+      args: *args
+      log_file: "lba-e2e.log"
+      setup_queries: *procedure_privileges_setup_queries
+      validation_queries: []
+
 update_permission_queries_in_memory_cluster: &update_permission_queries_in_memory_cluster
   cluster:
     main:
@@ -143,6 +160,12 @@ workloads:
     proc: "tests/e2e/lba_procedures/procedures/"
     args: ["lba_procedures/create_delete_query_modules.py"]
     <<: *create_delete_query_modules_in_memory_cluster
+
+  - name: "procedure-privileges"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "tests/e2e/lba_procedures/procedures/"
+    args: ["lba_procedures/procedure_privileges.py"]
+    <<: *procedure_privileges_in_memory_cluster
 
   - name: "show-privileges"
     binary: "tests/e2e/pytest_runner.sh"

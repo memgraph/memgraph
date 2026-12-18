@@ -260,8 +260,10 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
 
   bool PreVisit(CallProcedure &procedure) override {
     const auto maybe_proc = procedure::FindProcedure(procedure::gModuleRegistry, procedure.procedure_name_);
-    if (maybe_proc && maybe_proc->second->info.required_privilege) {
-      AddPrivilege(*maybe_proc->second->info.required_privilege);
+    if (maybe_proc) {
+      for (const auto privilege : maybe_proc->second->info.required_privileges) {
+        AddPrivilege(privilege);
+      }
     }
     return false;
   }

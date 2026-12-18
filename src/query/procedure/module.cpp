@@ -149,7 +149,10 @@ void RegisterMgLoad(ModuleRegistry *module_registry, BuiltinModule *module) {
                          mgp_list * /*args*/, mgp_graph * /*graph*/, mgp_result * /*result*/, mgp_memory * /*memory*/) {
     module_registry->UnloadAndLoadModulesFromDirectories();
   };
-  mgp_proc load_all("load_all", load_all_cb, utils::NewDeleteResource());
+  mgp_proc load_all("load_all",
+                    load_all_cb,
+                    utils::NewDeleteResource(),
+                    {.required_privileges = {AuthQuery::Privilege::MODULE_WRITE}});
   module->AddProcedure("load_all", std::move(load_all));
   auto load_cb = [module_registry](mgp_list *args, mgp_graph * /*graph*/, mgp_result *result, mgp_memory * /*memory*/) {
     MG_ASSERT(Call<size_t>(mgp_list_size, args) == 1U, "Should have been type checked already");
@@ -167,7 +170,8 @@ void RegisterMgLoad(ModuleRegistry *module_registry, BuiltinModule *module) {
       MG_ASSERT(mgp_result_set_error_msg(result, "Failed to (re)load the module.") == mgp_error::MGP_ERROR_NO_ERROR);
     }
   };
-  mgp_proc load("load", load_cb, utils::NewDeleteResource());
+  mgp_proc load(
+      "load", load_cb, utils::NewDeleteResource(), {.required_privileges = {AuthQuery::Privilege::MODULE_WRITE}});
   MG_ASSERT(mgp_proc_add_arg(&load, "module_name", Call<mgp_type *>(mgp_type_string)) == mgp_error::MGP_ERROR_NO_ERROR);
   module->AddProcedure("load", std::move(load));
 }
@@ -521,7 +525,7 @@ void RegisterMgGetModuleFiles(ModuleRegistry *module_registry, BuiltinModule *mo
       "get_module_files",
       get_module_files_cb,
       utils::NewDeleteResource(),
-      {.graph_access = GraphAccess::None, .required_privilege = AuthQuery::Privilege::MODULE_READ});
+      {.graph_access = GraphAccess::None, .required_privileges = {AuthQuery::Privilege::MODULE_READ}});
   MG_ASSERT(mgp_proc_add_result(&get_module_files, "path", Call<mgp_type *>(mgp_type_string)) ==
             mgp_error::MGP_ERROR_NO_ERROR);
   MG_ASSERT(mgp_proc_add_result(&get_module_files, "is_editable", Call<mgp_type *>(mgp_type_bool)) ==
@@ -585,7 +589,7 @@ void RegisterMgGetModuleFile(ModuleRegistry *module_registry, BuiltinModule *mod
   mgp_proc get_module_file("get_module_file",
                            std::move(get_module_file_cb),
                            utils::NewDeleteResource(),
-                           {.required_privilege = AuthQuery::Privilege::MODULE_READ});
+                           {.required_privileges = {AuthQuery::Privilege::MODULE_READ}});
   MG_ASSERT(mgp_proc_add_arg(&get_module_file, "path", Call<mgp_type *>(mgp_type_string)) ==
             mgp_error::MGP_ERROR_NO_ERROR);
   MG_ASSERT(mgp_proc_add_result(&get_module_file, "content", Call<mgp_type *>(mgp_type_string)) ==
@@ -668,7 +672,7 @@ void RegisterMgCreateModuleFile(ModuleRegistry *module_registry, BuiltinModule *
   mgp_proc create_module_file("create_module_file",
                               std::move(create_module_file_cb),
                               utils::NewDeleteResource(),
-                              {.required_privilege = AuthQuery::Privilege::MODULE_WRITE});
+                              {.required_privileges = {AuthQuery::Privilege::MODULE_WRITE}});
   MG_ASSERT(mgp_proc_add_arg(&create_module_file, "filename", Call<mgp_type *>(mgp_type_string)) ==
             mgp_error::MGP_ERROR_NO_ERROR);
   MG_ASSERT(mgp_proc_add_arg(&create_module_file, "content", Call<mgp_type *>(mgp_type_string)) ==
@@ -728,7 +732,7 @@ void RegisterMgUpdateModuleFile(ModuleRegistry *module_registry, BuiltinModule *
   mgp_proc update_module_file("update_module_file",
                               std::move(update_module_file_cb),
                               utils::NewDeleteResource(),
-                              {.required_privilege = AuthQuery::Privilege::MODULE_WRITE});
+                              {.required_privileges = {AuthQuery::Privilege::MODULE_WRITE}});
   MG_ASSERT(mgp_proc_add_arg(&update_module_file, "path", Call<mgp_type *>(mgp_type_string)) ==
             mgp_error::MGP_ERROR_NO_ERROR);
   MG_ASSERT(mgp_proc_add_arg(&update_module_file, "content", Call<mgp_type *>(mgp_type_string)) ==
@@ -789,7 +793,7 @@ void RegisterMgDeleteModuleFile(ModuleRegistry *module_registry, BuiltinModule *
   mgp_proc delete_module_file("delete_module_file",
                               std::move(delete_module_file_cb),
                               utils::NewDeleteResource(),
-                              {.required_privilege = AuthQuery::Privilege::MODULE_WRITE});
+                              {.required_privileges = {AuthQuery::Privilege::MODULE_WRITE}});
   MG_ASSERT(mgp_proc_add_arg(&delete_module_file, "path", Call<mgp_type *>(mgp_type_string)) ==
             mgp_error::MGP_ERROR_NO_ERROR);
   module->AddProcedure("delete_module_file", std::move(delete_module_file));

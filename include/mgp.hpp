@@ -1968,9 +1968,10 @@ enum class ProcedureType : uint8_t {
 /// @param returns - procedure return values
 /// @param module - the query module that the procedure is added to
 /// @param memory - access to memory
+/// @param required_privileges - privileges the caller must hold, named as in `GRANT READ_FILE TO user`
 inline void AddProcedure(mgp_proc_cb callback, std::string_view name, ProcedureType proc_type,
                          std::vector<Parameter> parameters, std::vector<Return> returns, mgp_module *module,
-                         mgp_memory *memory);
+                         mgp_memory *memory, std::vector<std::string_view> required_privileges = {});
 
 /// @brief Adds a batch procedure to the query module.
 /// @param callback - procedure callback
@@ -1982,9 +1983,11 @@ inline void AddProcedure(mgp_proc_cb callback, std::string_view name, ProcedureT
 /// @param returns - procedure return values
 /// @param module - the query module that the procedure is added to
 /// @param memory - access to memory
+/// @param required_privileges - privileges the caller must hold, named as in `GRANT READ_FILE TO user`
 inline void AddBatchProcedure(mgp_proc_cb callback, mgp_proc_initializer initializer, mgp_proc_cleanup cleanup,
                               std::string_view name, ProcedureType proc_type, std::vector<Parameter> parameters,
-                              std::vector<Return> returns, mgp_module *module, mgp_memory *memory);
+                              std::vector<Return> returns, mgp_module *module, mgp_memory *memory,
+                              std::vector<std::string_view> required_privileges = {});
 
 /// @brief Adds a function to the query module.
 /// @param callback - function callback
@@ -5386,6 +5389,12 @@ inline void AddParamsReturnsToProc(mgp_proc *proc, std::vector<Parameter> &param
     mgp::proc_add_result(proc, return_name, return_.GetMGPType());
   }
 }
+
+inline void AddRequiredPrivilegesToProc(mgp_proc *proc, const std::vector<std::string_view> &required_privileges) {
+  for (const auto privilege : required_privileges) {
+    mgp::proc_add_required_privilege(proc, std::string{privilege}.c_str());
+  }
+}
 }  // namespace detail
 
 inline bool CreateLabelIndex(mgp_graph *memgraph_graph, const std::string_view label) {
@@ -5643,19 +5652,22 @@ inline List ListAllUniqueConstraints(mgp_graph *memgraph_graph) {
 
 void AddProcedure(mgp_proc_cb callback, std::string_view name, ProcedureType proc_type,
                   std::vector<Parameter> parameters, std::vector<Return> returns, mgp_module *module,
-                  mgp_memory * /*memory*/) {
+                  mgp_memory * /*memory*/, std::vector<std::string_view> required_privileges) {
   auto *proc = (proc_type == ProcedureType::Read) ? mgp::module_add_read_procedure(module, name.data(), callback)
                                                   : mgp::module_add_write_procedure(module, name.data(), callback);
   detail::AddParamsReturnsToProc(proc, parameters, returns);
+  detail::AddRequiredPrivilegesToProc(proc, required_privileges);
 }
 
 void AddBatchProcedure(mgp_proc_cb callback, mgp_proc_initializer initializer, mgp_proc_cleanup cleanup,
                        std::string_view name, ProcedureType proc_type, std::vector<Parameter> parameters,
-                       std::vector<Return> returns, mgp_module *module, mgp_memory * /*memory*/) {
+                       std::vector<Return> returns, mgp_module *module, mgp_memory * /*memory*/,
+                       std::vector<std::string_view> required_privileges) {
   auto *proc = (proc_type == ProcedureType::Read)
                    ? mgp::module_add_batch_read_procedure(module, name.data(), callback, initializer, cleanup)
                    : mgp::module_add_batch_write_procedure(module, name.data(), callback, initializer, cleanup);
   detail::AddParamsReturnsToProc(proc, parameters, returns);
+  detail::AddRequiredPrivilegesToProc(proc, required_privileges);
 }
 
 void AddFunction(mgp_func_cb callback, std::string_view name, std::vector<Parameter> parameters, mgp_module *module,

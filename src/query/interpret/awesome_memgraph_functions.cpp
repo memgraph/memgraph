@@ -2330,7 +2330,7 @@ auto UserFunction(const mgp_func &func, const std::string &fully_qualified_name)
     auto function_argument_list = mgp_list(ctx.memory);
     procedure::ConstructArguments(std::span(args, args + nargs), func, function_argument_list, graph);
 
-    auto functx = mgp_func_context{ctx.db_accessor, ctx.view};
+    auto functx = mgp_func_context{ctx.db_accessor, ctx.view, ctx.user_or_role};
     auto maybe_res = mgp_func_result{};
     auto memory = mgp_memory{ctx.memory};
     {

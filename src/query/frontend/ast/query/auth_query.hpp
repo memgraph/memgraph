@@ -14,8 +14,13 @@
 #include "query/frontend/ast/query/expression.hpp"
 #include "query/frontend/ast/query/query.hpp"
 
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace memgraph::query {
@@ -328,5 +333,45 @@ const std::vector<AuthQuery::Privilege> kPrivilegesAll = {
     AuthQuery::Privilege::SERVER_SIDE_DESCRIPTIONS,
     AuthQuery::Privilege::RELOAD_TLS,
 };
+
+/// The data-instance privilege granted under `name`, as in `GRANT READ_FILE TO user`.
+inline std::optional<AuthQuery::Privilege> PrivilegeFromName(std::string_view name) {
+  static constexpr auto kPrivilegeNames = std::to_array<std::pair<std::string_view, AuthQuery::Privilege>>({
+      {"CREATE", AuthQuery::Privilege::CREATE},
+      {"DELETE", AuthQuery::Privilege::DELETE},
+      {"MATCH", AuthQuery::Privilege::MATCH},
+      {"MERGE", AuthQuery::Privilege::MERGE},
+      {"SET", AuthQuery::Privilege::SET},
+      {"REMOVE", AuthQuery::Privilege::REMOVE},
+      {"INDEX", AuthQuery::Privilege::INDEX},
+      {"STATS", AuthQuery::Privilege::STATS},
+      {"AUTH", AuthQuery::Privilege::AUTH},
+      {"CONSTRAINT", AuthQuery::Privilege::CONSTRAINT},
+      {"DUMP", AuthQuery::Privilege::DUMP},
+      {"REPLICATION", AuthQuery::Privilege::REPLICATION},
+      {"READ_FILE", AuthQuery::Privilege::READ_FILE},
+      {"DURABILITY", AuthQuery::Privilege::DURABILITY},
+      {"FREE_MEMORY", AuthQuery::Privilege::FREE_MEMORY},
+      {"TRIGGER", AuthQuery::Privilege::TRIGGER},
+      {"CONFIG", AuthQuery::Privilege::CONFIG},
+      {"STREAM", AuthQuery::Privilege::STREAM},
+      {"MODULE_READ", AuthQuery::Privilege::MODULE_READ},
+      {"MODULE_WRITE", AuthQuery::Privilege::MODULE_WRITE},
+      {"WEBSOCKET", AuthQuery::Privilege::WEBSOCKET},
+      {"TRANSACTION_MANAGEMENT", AuthQuery::Privilege::TRANSACTION_MANAGEMENT},
+      {"STORAGE_MODE", AuthQuery::Privilege::STORAGE_MODE},
+      {"MULTI_DATABASE_EDIT", AuthQuery::Privilege::MULTI_DATABASE_EDIT},
+      {"MULTI_DATABASE_USE", AuthQuery::Privilege::MULTI_DATABASE_USE},
+      {"IMPERSONATE_USER", AuthQuery::Privilege::IMPERSONATE_USER},
+      {"PROFILE_RESTRICTION", AuthQuery::Privilege::PROFILE_RESTRICTION},
+      {"PARALLEL_EXECUTION", AuthQuery::Privilege::PARALLEL_EXECUTION},
+      {"SERVER_SIDE_PARAMETERS", AuthQuery::Privilege::SERVER_SIDE_PARAMETERS},
+      {"SERVER_SIDE_DESCRIPTIONS", AuthQuery::Privilege::SERVER_SIDE_DESCRIPTIONS},
+      {"RELOAD_TLS", AuthQuery::Privilege::RELOAD_TLS},
+  });
+  const auto it = std::ranges::find(kPrivilegeNames, name, &std::pair<std::string_view, AuthQuery::Privilege>::first);
+  if (it == kPrivilegeNames.end()) return std::nullopt;
+  return it->second;
+}
 
 }  // namespace memgraph::query

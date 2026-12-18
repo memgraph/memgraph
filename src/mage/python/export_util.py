@@ -13,6 +13,8 @@ from gqlalchemy import Memgraph
 from mage.export_import_util.parameters import Parameter
 
 HEADER_FILENAME = "header.csv"
+# A path of the caller's choosing can name a query module, so writing to one needs what writing a module needs.
+FILE_PRIVILEGE = "MODULE_WRITE"
 
 
 @dataclass
@@ -254,6 +256,9 @@ def cypher_all(
         PermissionError: If you provided file path that you have no permissions to write at.
         OSError: If the file can't be opened or written to.
     """
+
+    if path:
+        ctx.check_privilege(FILE_PRIVILEGE)
 
     cypher = []
 
@@ -541,6 +546,8 @@ def json(ctx: mgp.ProcCtx, path: str = "", config: mgp.Map = {}) -> mgp.Record(p
         PermissionError: If you provided file path that you have no permissions to write at.
         OSError: If the file can't be opened or written to.
     """
+    if path:
+        ctx.check_privilege(FILE_PRIVILEGE)
     graph = get_graph(ctx, config.get("write_properties", True))
     if path:
         json_dump_to_file(graph, path)
@@ -581,6 +588,8 @@ def json_graph(
         PermissionError: If you provided file path that you have no permissions to write at.
         OSError: If the file can't be opened or written to.
     """
+    if path:
+        ctx.check_privilege(FILE_PRIVILEGE)
     graph = get_graph_from_list(nodes, relationships, config.get("write_properties", True))
     if path:
         json_dump_to_file(graph, path)
@@ -748,6 +757,7 @@ def write_file(path: str, delimiter: str, quoting_type: str, data: mgp.Any) -> N
 
 @mgp.read_proc
 def csv_graph(
+    ctx: mgp.ProcCtx,
     nodes_list: mgp.List[mgp.Vertex],
     relationships_list: mgp.List[mgp.Edge],
     path: str = "",
@@ -790,6 +800,8 @@ def csv_graph(
     if path == "":
         path = "exported_file.csv"
     delimiter, quoting_type, separate_header, stream = csv_process_config(config)
+    if not stream:
+        ctx.check_privilege(FILE_PRIVILEGE)
     (
         graph,
         node_properties,
@@ -867,6 +879,9 @@ def csv_query(
     # only config provided with stream set to false
     if not file_path and not stream:
         raise Exception("If you provided only stream value, it has to be set to True to get any results.")  # noqa: E501
+
+    if file_path:
+        context.check_privilege(FILE_PRIVILEGE)
 
     memgraph = Memgraph()
     results = list(memgraph.execute_and_fetch(query))
@@ -1152,6 +1167,9 @@ def graphml(
     config : Map
 
     """
+
+    if path:
+        ctx.check_privilege(FILE_PRIVILEGE)
 
     config = set_default_config(config)
     graph_config = {"graphML": True}

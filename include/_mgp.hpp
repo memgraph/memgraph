@@ -1085,7 +1085,15 @@ inline void proc_add_deprecated_result(mgp_proc *proc, const char *name, mgp_typ
   MgInvokeVoid(mgp_proc_add_deprecated_result, proc, name, type);
 }
 
+inline void proc_add_required_privilege(mgp_proc *proc, const char *privilege) {
+  MgInvokeVoid(mgp_proc_add_required_privilege, proc, privilege);
+}
+
 inline int must_abort(mgp_graph *graph) { return mgp_must_abort(graph); }
+
+inline bool has_privilege(mgp_graph *graph, const char *privilege) {
+  return MgInvoke<int>(mgp_has_privilege, graph, privilege);
+}
 
 // mgp_result
 
