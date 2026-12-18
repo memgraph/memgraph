@@ -76,6 +76,10 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // this predicate.
       "WHERE EXISTS { MATCH ({r})-[:E]->() } AND {r}.p > 1 AND {r}.p < 50",
       "WHERE size([({r})-[:E]->() | 1]) >= 0 AND {r}.p > 1 AND {r}.p < 50",
+      // Puts every lookup of the record behind a short circuit, so the rows the first term accepts
+      // read nothing of it. Nothing here says the record is touched, and reading it ahead would
+      // reach one the query never asked about.
+      "WHERE a.id >= 1 OR {r}.p > 1",
   };
   static constexpr std::string_view kMiddles[] = {
       "",
@@ -83,6 +87,10 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // Orders the rows, so what reaches the clause above was rebuilt from what the ordering kept
       // rather than handed up as the pass left it.
       "WITH {r}, {r}.p AS v ORDER BY v",
+      // Names a property twice in the sort key itself, which is what earns the ordering a pass of
+      // its own. The clause above then reads the same property from a record the ordering did not
+      // remember a slot for.
+      "WITH {r} ORDER BY {r}.p + {r}.p",
   };
   static constexpr std::string_view kWrites[] = {
       "",
@@ -102,6 +110,11 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       // thing at one view and another at the other.
       "SET {r}:Secret",
       "REMOVE {r}:Secret",
+      // Takes the record away entirely, so the clauses above read one that is gone and both plans
+      // have to say the same thing about it. Every write here follows the predicate, so the record
+      // is still there when a pass below that predicate reads it; a pass meeting a record already
+      // deleted needs the delete and the read in one clause, which is written out by hand.
+      "DETACH DELETE {r}",
   };
   static constexpr std::string_view kTails[] = {
       "RETURN {r}.p AS x",
