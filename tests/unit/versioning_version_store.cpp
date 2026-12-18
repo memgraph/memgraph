@@ -358,9 +358,9 @@ TEST_F(VersionStoreTest, ListIsInCreationOrder) {
 TEST_F(VersionStoreTest, FailedCoreBuildRegistersNothingAndReleasesPinAndDirectory) {
   auto store = MakeStore();
   std::optional<uint64_t> seen_ts;
-  auto res = store->CreateBranch("a", [&](const ForkPoint &fork, uint64_t fork_ts) {
+  auto res = store->CreateBranch("a", [&](const BranchInfo &info, uint64_t fork_ts) {
     seen_ts = fork_ts;
-    EXPECT_EQ(fork.durable_fork_ts, fork_ts);
+    EXPECT_EQ(info.fork.durable_fork_ts, fork_ts);
     EXPECT_EQ(live_, std::vector<uint64_t>{fork_ts}) << "the pin is held while the core is built";
     EXPECT_TRUE(std::filesystem::is_directory(BranchDir(2))) << "the directory exists while the core is built";
     return std::expected<std::unique_ptr<BranchCore>, std::string>{std::unexpected(std::string{"boom"})};
@@ -384,7 +384,7 @@ TEST_F(VersionStoreTest, ThrowingCoreFactoryPropagatesAndLeavesNoState) {
   auto store = MakeStore();
   EXPECT_THROW(
       store->CreateBranch("a",
-                          [](const ForkPoint &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
+                          [](const BranchInfo &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
                             throw std::runtime_error("factory threw");
                           }),
       std::runtime_error);

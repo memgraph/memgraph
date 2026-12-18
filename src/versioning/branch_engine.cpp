@@ -158,20 +158,33 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
   return config;
 }
 
-std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
-                                                                                     const ForkPoint &fork,
-                                                                                     uint64_t fork_ts,
-                                                                                     uint64_t branch_id) {
+std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(
+    storage::InMemoryStorage &main, const ForkPoint &fork, uint64_t fork_ts, uint64_t branch_id,
+    std::optional<storage::LentHold> main_hold) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
   // CREATE ENUM (UNIQUE) out while the enum store is mirrored below.
-  auto hist_exp = main.HistoricalAccess(fork_ts);
-  if (!hist_exp.has_value()) {
-    return std::unexpected(
-        BuildError{.message = HistoricalOpenFailure(hist_exp.error(), fork_ts, "Cannot open the branch")});
+  std::unique_ptr<storage::Storage::Accessor> owned;
+  storage::Storage::Accessor::GuardBorrowedAccessor borrowed{nullptr, {}};
+  const storage::Storage::Accessor *historical = nullptr;
+  if (main_hold) {
+    auto hist_exp = main.HistoricalAccess(fork_ts, *main_hold);
+    if (!hist_exp.has_value()) {
+      return std::unexpected(
+          BuildError{.message = HistoricalOpenFailure(hist_exp.error(), fork_ts, "Cannot open the branch")});
+    }
+    borrowed = std::move(*hist_exp);
+    historical = borrowed.get();
+  } else {
+    auto hist_exp = main.HistoricalAccess(fork_ts);
+    if (!hist_exp.has_value()) {
+      return std::unexpected(
+          BuildError{.message = HistoricalOpenFailure(hist_exp.error(), fork_ts, "Cannot open the branch")});
+    }
+    owned = std::move(*hist_exp);
+    historical = owned.get();
   }
-  std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
   storage::Config config = BranchStorageConfig(main.config_);
   MG_ASSERT(main.config_.durability.snapshot_wal_mode ==

@@ -4337,11 +4337,17 @@ class VersioningQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}, .operates_on_graph_data = false}; }
+  // CREATE BRANCH forks main under a READ access of the statement's own, which the build borrows; the rest work on the
+  // version registry. None reads graph data, so a broken database still lists and drops its branches.
+  QueryTraits Traits() const override {
+    return {.access = action_ == Action::CREATE_BRANCH ? StorageAccessPolicy{FixedAccess{.access = HeldAccess::kRead}}
+                                                       : StorageAccessPolicy{NoAccess{}},
+            .operates_on_graph_data = false};
+  }
 
-  enum class Action : uint8_t { SHOW_BRANCH, SHOW_BRANCHES };
+  enum class Action : uint8_t { SHOW_BRANCH, SHOW_BRANCHES, CREATE_BRANCH, DROP_BRANCH };
 
-  memgraph::query::VersioningQuery::Action action_;
+  memgraph::query::VersioningQuery::Action action_{Action::SHOW_BRANCH};
   // An Expression (PrimitiveLiteral or ParameterLookup), never a resolved string: the AST is cached across executions
   // with different stripped-literal values. Null for SHOW BRANCH(ES) without a name.
   memgraph::query::Expression *name_{nullptr};

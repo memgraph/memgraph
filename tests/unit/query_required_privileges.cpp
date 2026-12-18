@@ -318,6 +318,18 @@ TEST_F(TestPrivilegeExtractor, ShowQueryCallableMappingsQuery) {
   EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(AuthQuery::Privilege::CONFIG));
 }
 
+TEST_F(TestPrivilegeExtractor, BranchQueriesNeedTheirBranchPrivilege) {
+  for (auto const &[action, privilege] :
+       {std::pair{VersioningQuery::Action::SHOW_BRANCH, AuthQuery::Privilege::BRANCH_USE},
+        std::pair{VersioningQuery::Action::SHOW_BRANCHES, AuthQuery::Privilege::BRANCH_USE},
+        std::pair{VersioningQuery::Action::CREATE_BRANCH, AuthQuery::Privilege::BRANCH_EDIT},
+        std::pair{VersioningQuery::Action::DROP_BRANCH, AuthQuery::Privilege::BRANCH_EDIT}}) {
+    auto *query = storage.Create<VersioningQuery>();
+    query->action_ = action;
+    EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(privilege));
+  }
+}
+
 // The coordinator auth-query gate permits exactly CREATE/DROP/SHOW ROLE, GRANT/REVOKE of the coordinator READ/WRITE
 // privileges on a role, and SHOW PRIVILEGES FOR a role; every other auth query (and any grant of a non-coordinator
 // privilege or against a USER) is rejected on a coordinator. This exercises the predicate the interpreter gate uses.

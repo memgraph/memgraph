@@ -207,6 +207,9 @@ class InMemoryStorage final : public Storage {
     explicit InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
                               std::function<Transaction()> build_transaction,
                               std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+    InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage, std::function<Transaction()> build_transaction,
+                     LentHold hold);
 #endif
 
     /// A borrower; see Storage::Accessor::BorrowHold.
@@ -941,6 +944,12 @@ class InMemoryStorage final : public Storage {
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
       uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 
+  // HistoricalAccess on a main_lock_ hold the caller already owns; it acquires nothing, so it cannot queue behind a
+  // waiting UNIQUE that the caller's own hold blocks. The hold goes back to `hold.guard` when the accessor is
+  // destroyed, and on failure, and must not be used until then.
+  std::expected<Storage::Accessor::GuardBorrowedAccessor, HistoricalAccessError> HistoricalAccess(uint64_t fork_ts,
+                                                                                                  LentHold hold);
+
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
@@ -1415,6 +1424,10 @@ class InMemoryStorage final : public Storage {
 
 #ifdef MG_ENTERPRISE
   uint64_t RegisterForkPinImpl(bool lower_retention_floor);
+
+  // A historical reader's reference on a pinned `fork_ts`; false if it is not pinned. Checked and taken in one critical
+  // section, so a concurrent DROP BRANCH cannot finish fork_ts in between.
+  bool TakeForkPinReference(uint64_t fork_ts);
 
   // Live fork pins (branches, historical readers) as a multiset: they may share a fork_ts. Each fork_ts stays
   // unfinished in the commit log while present. Guarded by version_fork_pin_lock_ (never with engine_lock_).

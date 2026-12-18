@@ -20,15 +20,13 @@
 
 namespace memgraph::versioning {
 
-std::expected<VersionStore *, std::string> RequireBranches(const GateState &gate, bool is_replica,
+std::expected<VersionStore *, std::string> RequireBranches(GateOperation op, const GateState &gate, bool is_replica,
                                                            VersionStore *version_store) {
-  if (const auto checked = CheckVersioningGate(GateOperation::kObserve, gate); !checked) {
+  if (const auto checked = CheckVersioningGate(op, gate); !checked) {
     return std::unexpected(std::string(GateErrorMessage(checked.error())));
   }
   if (is_replica) {
-    return std::unexpected(std::string{
-        "Graph Versioning branches are not supported with replication in v1: branch operations are refused on a "
-        "REPLICA. Run them on the MAIN instance."});
+    return std::unexpected(std::string{kBranchesRefusedOnReplica});
   }
   if (version_store == nullptr) {
     return std::unexpected(std::string{
@@ -69,7 +67,9 @@ BranchRow ForkedRow(const VersionStore::Listing &listing, const MainGc &gc, size
           .age_seconds = std::max<int64_t>(0, (now_us - created_at_us) / 1'000'000),
           .holds_back_main_gc = !listing.unavailable_reason && gc.oldest_pinned_fork_ts == listing.fork_ts,
           .main_unreleased_deltas = gc.unreleased_deltas,
-          .unreleased_deltas = static_cast<int64_t>(listing.unreleased_deltas)};
+          .unreleased_deltas = static_cast<int64_t>(listing.unreleased_deltas),
+          .status = listing.unavailable_reason ? "unavailable" : "available",
+          .status_reason = listing.unavailable_reason};
 }
 }  // namespace
 
