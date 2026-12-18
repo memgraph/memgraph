@@ -188,6 +188,11 @@ BENCHMARK_DEFINE_F(RealisticFixture, Saturate)(benchmark::State &state) {
     state.ResumeTiming();
     auto result = rewriter_->saturate_full(RewriteConfig::Default());
     benchmark::DoNotOptimize(result);
+    // A run stopped by a limit timed part of a saturation, not one.
+    if (!result.saturated()) {
+      state.SkipWithError("did not saturate within the default limits");
+      break;
+    }
   }
 }
 
@@ -196,48 +201,35 @@ BENCHMARK_REGISTER_F(RealisticFixture, Saturate)
     ->Args({kMedium})
     ->Args({kLarge})
     ->Args({kXLarge})
-    ->Args({kHuge})
     ->ArgNames({"size"})
     ->Unit(benchmark::kMicrosecond);
 
 // ============================================================================
-// VM Match+Apply (single-pattern rule on double-neg chains)
+// Match+Apply (single-pattern rule on double-neg chains)
 // ============================================================================
 //
-// Items processed = num_chains * (chain_depth - 1) - the actual number of
-// double-neg matches per chain. For depth=2 this equals num_chains; at higher
-// depths the metric stays comparable across the sweep.
+// One rewrite pass over a fresh graph per input (see TimeOnePass). Items
+// processed = num_chains * (chain_depth - 1), the double-neg matches the pass
+// finds on a fresh graph.
 
-class RewriteFixture : public MatcherFixtureBase {
- protected:
-  using benchmark::Fixture::SetUp;
-  TestVMExecutor vm_executor_{egraph_};
-  TestRewriteContext ctx_{typed_egraph_};
-  TestRewriteRule rule_ = RuleDoubleNeg();
-  int64_t num_chains_ = 0;
-  int64_t chain_depth_ = 0;
-
-  void SetUp(const benchmark::State &state) override {
-    num_chains_ = state.range(0);
-    chain_depth_ = state.range(1);
-    SetupGraphAndMatcher([this](TestEGraph &g) { BuildNegChains(g, num_chains_, chain_depth_); });
-    vm_executor_ = TestVMExecutor(egraph_);
-  }
-};
-
-BENCHMARK_DEFINE_F(RewriteFixture, Apply)(benchmark::State &state) {
-  for (auto _ : state) {
-    rule_.match(*matcher_, vm_executor_, ctx_.matcher_ctx());
-    auto rewrites = rule_.apply(ctx_.rule_ctx(), ctx_.matcher_ctx());
-    benchmark::DoNotOptimize(rewrites);
-  }
-  state.SetItemsProcessed(state.iterations() * num_chains_ * (chain_depth_ - 1));
+static void BM_MatchApplyDoubleNeg(benchmark::State &state) {
+  auto const num_chains = state.range(0);
+  auto const chain_depth = state.range(1);
+  auto const rules = TestRuleSet::Build(RuleDoubleNeg());
+  TimeOnePass(
+      state,
+      BatchFor(num_chains * (chain_depth + 1)),
+      [&](TestEGraph &g) { BuildNegChains(g, num_chains, chain_depth); },
+      rules);
+  state.SetItemsProcessed(state.iterations() * num_chains * (chain_depth - 1));
 }
 
-BENCHMARK_REGISTER_F(RewriteFixture, Apply)
+BENCHMARK(BM_MatchApplyDoubleNeg)
     ->Name("Rewrite/MatchApply/DoubleNeg")
     ->ArgsProduct({{kSmall, kMedium, kLarge}, {2, 4, 8}})
     ->Args({kXLarge, 2})
     ->Args({kHuge, 2})
     ->ArgNames({"chains", "depth"})
+    ->Iterations(30)
+    ->UseManualTime()
     ->Unit(benchmark::kMicrosecond);

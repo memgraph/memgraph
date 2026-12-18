@@ -15,6 +15,7 @@
 
 #include <memory>
 
+#include "bench_batched.hpp"
 #include "test_support/builders.hpp"
 #include "test_support/op_make_traits.hpp"
 #include "test_support/patterns.hpp"
