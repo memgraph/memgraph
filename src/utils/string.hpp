@@ -622,4 +622,17 @@ struct NoCopyStr {
   std::string_view sv;
 };
 
+// Rule for user-chosen object names (databases, branches): 1-63 bytes, no control characters, no leading or trailing
+// space.
+inline constexpr size_t kMaxObjectNameLength = 63;
+
+constexpr bool IsValidObjectName(std::string_view name) {
+  if (name.empty() || name.size() > kMaxObjectNameLength) return false;
+  if (name.front() == ' ' || name.back() == ' ') return false;
+  return std::ranges::none_of(name, [](char c) {
+    const auto u = static_cast<unsigned char>(c);
+    return u < 0x20 || u == 0x7F;
+  });
+}
+
 }  // namespace memgraph::utils

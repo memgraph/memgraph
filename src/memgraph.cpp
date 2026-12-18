@@ -706,6 +706,9 @@ int main(int argc, char **argv) {
                      .allow_parallel_schema_creation = FLAGS_storage_parallel_schema_recovery},
       .experimental_commit_lock_narrowing =
           memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::COMMIT_LOCK_NARROWING),
+#ifdef MG_ENTERPRISE
+      .experimental_versioning = memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::VERSIONING),
+#endif
       .transaction = {.isolation_level = memgraph::flags::ParseIsolationLevel()},
       .salient.items = {.properties_on_edges = FLAGS_storage_properties_on_edges,
                         .enable_edges_metadata =

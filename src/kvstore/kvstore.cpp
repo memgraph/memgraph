@@ -100,6 +100,15 @@ std::optional<std::string> KVStore::Get(std::string_view key) const noexcept {
   return value;
 }
 
+std::expected<std::optional<std::string>, std::string> KVStore::GetOrError(std::string_view key) const {
+  const OomBlocker oom_blocker;
+  std::string value;
+  auto s = pimpl_->db->Get(rocksdb::ReadOptions(), key, &value);
+  if (s.IsNotFound()) return std::optional<std::string>{};
+  if (!s.ok()) return std::unexpected(s.ToString());
+  return std::optional<std::string>{std::move(value)};
+}
+
 bool KVStore::Delete(std::string_view key) {
   const OomBlocker oom_blocker;
   auto s = pimpl_->db->Delete(rocksdb::WriteOptions(), key);
