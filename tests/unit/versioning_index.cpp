@@ -39,6 +39,7 @@
 #include "storage/v2/key_bloom.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/on_scope_exit.hpp"
+#include "utils/priority_thread_pool.hpp"
 #include "utils/settings.hpp"
 #include "versioning_fixture.hpp"
 
@@ -1947,3 +1948,173 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(NativeEdgeDeleteCase{false, false, false}, NativeEdgeDeleteCase{false, true, true},
                       NativeEdgeDeleteCase{true, false, false}, NativeEdgeDeleteCase{true, false, true},
                       NativeEdgeDeleteCase{true, true, false}, NativeEdgeDeleteCase{true, true, true}));
+
+namespace {
+std::string Outcome(InterpreterFaker &session, const std::string &query) {
+  try {
+    std::string out;
+    for (const auto &row : IntRows(session, query)) {
+      for (auto value : row) out += std::to_string(value) + ' ';
+      out += '|';
+    }
+    return out;
+  } catch (const std::exception &e) {
+    return std::string("error: ") + e.what();
+  }
+}
+
+constexpr auto kSeedV =
+    "CREATE (:A {i:1, v:3}), (:A {i:2, v:3}), (:A {i:3, v:3}), (:A {i:4, v:3}), (:B {i:5, v:2}), (:B {i:6, v:2})";
+// A base vertex with an overlay, and branch-native vertices in and out of the scan. Main orders the vertices it created
+// after the fork by allocation, which a branch-native vertex cannot share, so only the order-blind cases scan them.
+constexpr auto kPrepV = "MATCH (n {i:2}) SET n.t = 1; CREATE (:A {i:7, v:3}), (:B {i:8, v:2})";
+constexpr auto kTouchV = "MATCH (n {i:2}) SET n.t = 1";
+constexpr auto kSeedE =
+    "CREATE (a:N {i:1}), (b:N {i:2}), (a)-[:R {w:3, i:1}]->(b), (a)-[:R {w:3, i:2}]->(b), (b)-[:R {w:3, i:3}]->(a),"
+    " (b)-[:R {w:3, i:4}]->(b), (a)-[:R {w:2, i:5}]->(b), (b)-[:Q {w:5, i:6}]->(a)";
+constexpr auto kPrepE =
+    "MATCH ()-[e {i:2}]->() SET e.t = 1; MATCH (a:N {i:1}) CREATE (a)-[:R {w:3, i:7}]->(a), (a)-[:R {w:2, i:8}]->(a)";
+constexpr auto kTouchE = "MATCH ()-[e {i:2}]->() SET e.t = 1";
+// A scan yields what matched at its start and drops what stopped matching. Main yields an object the statement moves
+// in only if its index position (memory address, varies per run) is ahead of the scan; the branch never does.
+constexpr auto kStartMatches = "1 |2 |3 |4 |";
+
+struct ScanOracleCase {
+  const char *name;
+  const char *ddl;
+  const char *seed;
+  const char *prep;
+  const char *op;
+  const char *statement;
+  const char *check;
+  // What the branch scan yields where main's depends on the index position of what the statement moved into the scan.
+  const char *branch_rows = nullptr;
+};
+
+// MERGE scans at View::NEW while its own rows write, so writes reach objects the scan has not stepped onto yet.
+const std::vector<ScanOracleCase> kScanOracleCases = {
+    {"LabelDelete",
+     "CREATE INDEX ON :A",
+     kSeedV,
+     kPrepV,
+     "ScanAllByLabel",
+     "MATCH (z:A) WITH collect(z) AS zs MERGE (n:A) FOREACH (x IN zs | DETACH DELETE x) RETURN count(*)",
+     "MATCH (n) RETURN count(n)"},
+    {"LabelPropertyMoveOut",
+     "CREATE INDEX ON :A(v)",
+     kSeedV,
+     kPrepV,
+     "ScanAllByLabelProperties",
+     "MATCH (z:A) WITH collect(z) AS zs MERGE (n:A {v: 3}) FOREACH (x IN zs | SET x.v = 4) RETURN count(*)",
+     "MATCH (n:A {v: 4}) RETURN n.i ORDER BY n.i"},
+    {"LabelPropertyMoveIn",
+     "CREATE INDEX ON :A(v)",
+     kSeedV,
+     kTouchV,
+     "ScanAllByLabelProperties",
+     "MATCH (z:B) WITH collect(z) AS zs MERGE (n:A {v: 3}) FOREACH (x IN zs | SET x:A, x.v = 3) RETURN n.i ORDER BY "
+     "n.i",
+     "MATCH (n:A {v: 3}) RETURN n.i ORDER BY n.i",
+     kStartMatches},
+    {"PropertyMoveOut",
+     "CREATE GLOBAL INDEX ON :(v)",
+     kSeedV,
+     kPrepV,
+     "ScanAllByVertexProperty",
+     "MATCH (z) WITH collect(z) AS zs MERGE (n {v: 3}) FOREACH (x IN zs | SET x.v = 4) RETURN count(*)",
+     "MATCH (n {v: 4}) RETURN n.i ORDER BY n.i"},
+    {"FullScanDelete",
+     nullptr,
+     kSeedV,
+     kPrepV,
+     "ScanAll",
+     "MATCH (z:A) WITH collect(z) AS zs MERGE (n:A) FOREACH (x IN zs | DETACH DELETE x) RETURN count(*)",
+     "MATCH (n) RETURN count(n)"},
+    {"EdgeTypeDelete",
+     "CREATE EDGE INDEX ON :R",
+     kSeedE,
+     kPrepE,
+     "ScanAllByEdgeType",
+     "MATCH ()-[z:R]->() WITH collect(z) AS zs MERGE ()-[r:R]->() FOREACH (x IN zs | DELETE x) RETURN count(*)",
+     "MATCH ()-[e]->() RETURN count(e)"},
+    {"EdgeTypePropertyMoveOut",
+     "CREATE EDGE INDEX ON :R(w)",
+     kSeedE,
+     kPrepE,
+     "ScanAllByEdgeTypeProperty",
+     "MATCH ()-[z:R]->() WITH collect(z) AS zs MERGE ()-[r:R {w: 3}]->() FOREACH (x IN zs | SET x.w = 4)"
+     " RETURN count(*)",
+     "MATCH ()-[e {w: 4}]->() RETURN e.i ORDER BY e.i"},
+    {"EdgePropertyMoveOut",
+     "CREATE GLOBAL EDGE INDEX ON :(w)",
+     kSeedE,
+     kPrepE,
+     "ScanAllByEdgeProperty",
+     "MATCH ()-[z]->() WITH collect(z) AS zs MERGE ()-[r:R {w: 3}]->() FOREACH (x IN zs | SET x.w = 4)"
+     " RETURN count(*)",
+     "MATCH ()-[e {w: 4}]->() RETURN e.i ORDER BY e.i"},
+    {"EdgePropertyMoveIn",
+     "CREATE GLOBAL EDGE INDEX ON :(w)",
+     kSeedE,
+     kTouchE,
+     "ScanAllByEdgeProperty",
+     "MATCH ()-[z {w: 2}]->() WITH collect(z) AS zs MERGE ()-[r:R {w: 3}]->() FOREACH (x IN zs | SET x.w = 3)"
+     " RETURN r.i ORDER BY r.i",
+     "MATCH ()-[e {w: 3}]->() RETURN e.i ORDER BY e.i",
+     kStartMatches},
+    {"EdgeTypePropertyDeleteAhead",
+     "CREATE EDGE INDEX ON :R(w)",
+     kSeedE,
+     nullptr,
+     "ScanAllByEdgeTypeProperty",
+     "MATCH ()-[z:R {i: 4}]->() MERGE ()-[r:R {w: 3}]->() FOREACH (x IN [1] | DELETE z) RETURN count(r)",
+     "MATCH ()-[e]->() RETURN count(e)"},
+};
+
+class VersioningScanOracleTest : public VersioningIndexTest, public ::testing::WithParamInterface<ScanOracleCase> {};
+}  // namespace
+
+// A scan in flight sees its own statement's writes as main's does: objects deleted or moved out before the scan reaches
+// them are skipped, ones created after it started are not. Main is the oracle, except per kStartMatches.
+TEST_P(VersioningScanOracleTest, BranchScanMatchesMainUnderSameStatementWrites) {
+  const auto &c = GetParam();
+  if (c.ddl != nullptr) faker.Interpret(c.ddl);
+  faker.Interpret(c.seed);
+  Fork();
+  if (c.prep != nullptr) RunStatements(faker, c.prep);
+  ExpectPlanUses(faker, c.statement, c.op);
+  const auto branch_rows = Outcome(faker, c.statement);
+  const auto branch_state = Outcome(faker, c.check);
+
+  UseMain();
+  if (c.prep != nullptr) RunStatements(faker, c.prep);
+  const auto main_rows = Outcome(faker, c.statement);
+  EXPECT_THAT(main_rows, ::testing::Not(::testing::StartsWith("error: "))) << c.statement;
+  EXPECT_EQ(branch_rows, c.branch_rows != nullptr ? std::string{c.branch_rows} : main_rows);
+  EXPECT_EQ(branch_state, Outcome(faker, c.check));
+}
+
+INSTANTIATE_TEST_SUITE_P(Cases, VersioningScanOracleTest, ::testing::ValuesIn(kScanOracleCases),
+                         [](const ::testing::TestParamInfo<ScanOracleCase> &info) {
+                           return std::string{info.param.name};
+                         });
+
+// The chunked scans of USING PARALLEL EXECUTION open the branch storage alone, never the union a branch reads, so a
+// branch refuses them instead of answering from one half.
+TEST_F(VersioningIndexTest, ParallelExecutionOnABranchIsRefused) {
+  memgraph::utils::PriorityThreadPool pool{2, 1};
+  interpreter_context.worker_pool = &pool;
+  faker.Interpret("CREATE INDEX ON :A(v)");
+  faker.Interpret("UNWIND range(1, 50) AS i CREATE (:A {v: i})");
+  Fork();
+
+  auto const scan = std::string{"MATCH (n:A) WHERE n.v > 0 RETURN count(n)"};
+  UseMain();
+  EXPECT_NO_THROW(faker.Interpret("USING PARALLEL EXECUTION " + scan));
+  Use(faker, "b");
+  EXPECT_THAT(
+      memgraph::tests::versioning_fixture::ThrownMessage([&] { faker.Interpret("USING PARALLEL EXECUTION " + scan); }),
+      ::testing::HasSubstr("not supported on a branch in v1"));
+  EXPECT_NO_THROW(faker.Interpret(scan));
+  interpreter_context.worker_pool = nullptr;
+}
