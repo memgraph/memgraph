@@ -46,10 +46,10 @@ struct ENodeBase {
   friend bool operator==(ENodeBase const &lhs, ENodeBase const &rhs) = default;
 
   /// @return Number of child e-classes (0 for leaf nodes)
-  [[nodiscard]] auto arity() const -> std::size_t { return children_.size(); }
+  [[nodiscard]] inline auto arity() const -> std::size_t { return children_.size(); }
 
   /// @return true if this e-node has no children (variable/constant)
-  [[nodiscard]] auto is_leaf() const -> bool { return children_.empty(); }
+  [[nodiscard]] inline auto is_leaf() const -> bool { return children_.empty(); }
 
   /// Returns copy with children updated to canonical e-class IDs via union-find
   /// @param uf Union-find structure (will be modified for path compression)
@@ -66,9 +66,9 @@ struct ENodeBase {
   /// @note Hash needs to be recomputed after calling this if it returns true
   auto canonicalize_in_place(UnionFind &uf) -> bool;
 
-  auto children() const -> utils::small_vector<EClassId> const & { return children_; }
+  inline auto children() const -> utils::small_vector<EClassId> const & { return children_; }
 
-  auto disambiguator() const -> uint64_t { return disambiguator_; }
+  inline auto disambiguator() const -> uint64_t { return disambiguator_; }
 
   [[nodiscard]] auto compute_hash() const -> std::size_t;
 
@@ -80,6 +80,81 @@ struct ENodeBase {
   /// SmallVector avoids heap allocation for ≤2 children.
   utils::small_vector<EClassId> children_{};
 };
+
+inline auto ENodeBase::canonicalize(UnionFind &uf) const -> ENodeBase {
+  bool needs_canonicalization = false;
+  for (auto child : children_) {
+    if (EClassId{uf.Find(child.value_of())} != child) {
+      needs_canonicalization = true;
+      break;
+    }
+  }
+
+  if (!needs_canonicalization) {
+    return *this;
+  }
+
+  auto canonical_children = utils::small_vector<EClassId>{};
+  canonical_children.reserve(children_.size());
+
+  for (auto const child : children_) {
+    // NOTE: UnionFind is mutable, so we are using the path halving optimization here
+    canonical_children.emplace_back(EClassId{uf.Find(child.value_of())});
+  }
+  return ENodeBase{disambiguator_, std::move(canonical_children)};
+}
+
+inline auto ENodeBase::canonicalize_in_place(UnionFind &uf) -> bool {
+  if (children_.empty()) {
+    // Leaf nodes are always canonical (disambiguator doesn't change)
+    return false;
+  }
+
+  bool changed = false;
+  for (auto &child : children_) {
+    auto canonical_child = EClassId{uf.Find(child.value_of())};
+    if (canonical_child != child) {
+      child = canonical_child;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+inline auto ENodeBase::canonicalize(UnionFind &uf, ENodeContext &ctx) const -> ENodeBase {
+  if (children_.empty()) {
+    return *this;
+  }
+
+  // Single pass: gather canonical children and check if canonicalization is needed
+  auto &canonical_children = ctx.canonical_children_buffer;
+  canonical_children.clear();
+  canonical_children.reserve(children_.size());
+
+  bool needs_canonicalization = false;
+  for (auto child : children_) {
+    auto canonical_child = EClassId{uf.Find(child.value_of())};
+    canonical_children.emplace_back(canonical_child);
+    if (canonical_child != child) {
+      needs_canonicalization = true;
+    }
+  }
+
+  if (!needs_canonicalization) {
+    return *this;
+  }
+
+  return ENodeBase{disambiguator_, utils::small_vector<EClassId>(canonical_children.begin(), canonical_children.end())};
+}
+
+inline auto ENodeBase::compute_hash() const -> std::size_t {
+  auto seed = std::size_t{};
+  boost::hash_combine(seed, disambiguator_);
+  for (auto const &child : children_) {
+    boost::hash_combine(seed, child);
+  }
+  return seed;
+}
 
 }  // namespace detail
 
@@ -129,9 +204,9 @@ struct ENode : private detail::ENodeBase {
 
   /// @return Pre-computed hash value (computed once at construction)
   /// @note Hash uses non-canonical children; canonicalize first for hash-consing
-  [[nodiscard]] auto hash() const -> std::size_t { return hash_value_; }
+  [[nodiscard]] inline auto hash() const -> std::size_t { return hash_value_; }
 
-  auto symbol() const -> Symbol const & { return symbol_; }
+  inline auto symbol() const -> Symbol const & { return symbol_; }
 
  private:
   ENode(Symbol sym, ENodeBase base) : ENodeBase(std::move(base)), symbol_(sym) {}
@@ -156,7 +231,7 @@ struct ENodeRef {
   // Constructor needs to be public for hashcons to create ENodeRef instances
   explicit ENodeRef(ENode<Symbol> const &enode) : ptr_(&enode) {}
 
-  auto value() const -> const ENode<Symbol> & { return *ptr_; }
+  inline auto value() const -> const ENode<Symbol> & { return *ptr_; }
 
   friend bool operator==(const ENodeRef &lhs, const ENodeRef &rhs) { return *lhs.ptr_ == *rhs.ptr_; }
 
@@ -164,7 +239,7 @@ struct ENodeRef {
 
   friend bool operator==(const ENode<Symbol> &lhs, const ENodeRef &rhs) { return lhs == *rhs.ptr_; }
 
-  [[nodiscard]] auto hash() const -> std::size_t { return ptr_->hash(); }
+  [[nodiscard]] inline auto hash() const -> std::size_t { return ptr_->hash(); }
 
  private:
   ENode<Symbol> const *ptr_;
@@ -182,7 +257,9 @@ std::size_t hash_value(const ENodeRef<Symbol> &node_ref) {
 // std::hash specializations in global namespace
 export template <typename Symbol>
 struct std::hash<memgraph::planner::core::ENode<Symbol>> {
-  std::size_t operator()(memgraph::planner::core::ENode<Symbol> const &node) const noexcept { return node.hash(); }
+  inline std::size_t operator()(memgraph::planner::core::ENode<Symbol> const &node) const noexcept {
+    return node.hash();
+  }
 };
 
 export template <typename Symbol>

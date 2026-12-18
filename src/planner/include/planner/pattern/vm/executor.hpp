@@ -469,8 +469,8 @@ auto VMExecutor<Symbol, Analysis, DevMode>::exec_iter_parents(Instruction instr)
     return false;
   }
 
-  state_.start_parent_iter(instr.dst, parents);
-  state_.enode_regs[instr.dst] = *parents.begin();
+  state_.start_parent_iter(instr.dst, parents.ids());
+  state_.enode_regs[instr.dst] = parents.ids().front();
   return true;
 }
 

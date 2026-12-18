@@ -273,13 +273,20 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   //     [pc=9]  BindSlot ?x         → bind ?x=a
   //     [pc=10] LoadChild 1         → extract ?y's e-class
   //     [pc=11] BindSlot ?y         → bind ?y=b
-  //     [pc=12] IterParents ?y      → parents of b (count=2: H(b), F(a,b))
+  //   Parents are visited in creation order, so F(a,b) comes first in both
+  //   parent walks.
+  //
+  //     [pc=12] IterParents ?y      → parents of b (count=2: F(a,b), H(b))
   //     [pc=13] Jump @15            → skip NextParent first time
-  //     [pc=15] CheckSymbol H       → pass (first parent is H(b))
+  //     [pc=15] CheckSymbol H       → FAIL (F(a,b) is not H) - backtrack
+  //     [pc=14] NextParent          → second parent of b (remaining=1)
+  //     [pc=15] CheckSymbol H       → pass (H(b))
   //     [pc=16] CheckArity 1        → pass
-  //     [pc=17] IterParents ?x      → parents of a (count=2: G(a,c), F(a,b))
+  //     [pc=17] IterParents ?x      → parents of a (count=2: F(a,b), G(a,c))
   //     [pc=18] Jump @20            → skip NextParent first time
-  //     [pc=20] CheckSymbol G       → pass (first parent is G(a,c))
+  //     [pc=20] CheckSymbol G       → FAIL (F(a,b) is not G) - backtrack
+  //     [pc=19] NextParent          → second parent of a (remaining=1)
+  //     [pc=20] CheckSymbol G       → pass (G(a,c))
   //     [pc=21] CheckArity 2        → pass
   //     [pc=22] LoadChild 0         → G's first child
   //     [pc=23] CheckEClassEq       → verify child == ?x's e-class → pass
@@ -287,8 +294,6 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   //     [pc=25] BindSlot ?z         → bind ?z=c
   //     [pc=26] Yield               → emit match {?x=a, ?y=b, ?z=c}
   //     [pc=27] Jump @19            → continue G parent loop
-  //     [pc=19] NextParent          → second parent of a (remaining=1)
-  //     [pc=20] CheckSymbol G       → FAIL (F(a,b) is not G) - backtrack
   //     [pc=19] NextParent          → exhausted (remaining=0) → backtrack to @5
   //     [pc=5]  NextENode           → exhausted (remaining=0) → backtrack to @2
   //     [pc=2]  NextSymbolEClass    → exhausted (remaining=0) → jump to @28
@@ -400,10 +405,17 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
 
   // --- Join P2: parent traversal from ?y(=b) for H (H first in join order) ---
   expect_instr(12, "IterParents");
-  expect_event(EventType::IterStart, 12, "count=2");  // b has 2 parents: H(b), F(a,b)
+  expect_event(EventType::IterStart, 12, "count=2");  // b has 2 parents: F(a,b), H(b)
   expect_instr(13, "Jump");
 
-  // First parent of b: H(b) - passes H check
+  // First parent of b: F(a,b) - fails H symbol check
+  expect_instr(15, "CheckSymbol");  // H ✗ (it's F)
+  expect_event(EventType::CheckFail, 15, "symbol mismatch");
+  expect_event(EventType::Backtrack, 15, "target=14");
+
+  // Second parent of b: H(b) - passes H check
+  expect_instr(14, "NextParent");
+  expect_event(EventType::IterAdvance, 14, "remaining=1");
   expect_instr(15, "CheckSymbol");  // H ✓
   expect_event(EventType::CheckPass, 15, "symbol match");
   expect_instr(16, "CheckArity");  // arity 1 ✓
@@ -411,10 +423,17 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
 
   // --- Join P3: parent traversal from ?x(=a) for G ---
   expect_instr(17, "IterParents");
-  expect_event(EventType::IterStart, 17, "count=2");  // a has 2 parents: G(a,c), F(a,b)
+  expect_event(EventType::IterStart, 17, "count=2");  // a has 2 parents: F(a,b), G(a,c)
   expect_instr(18, "Jump");
 
-  // First parent of a: G(a,c) - passes G check
+  // First parent of a: F(a,b) - fails G symbol check
+  expect_instr(20, "CheckSymbol");  // G ✗ (it's F)
+  expect_event(EventType::CheckFail, 20, "symbol mismatch");
+  expect_event(EventType::Backtrack, 20, "target=19");
+
+  // Second parent of a: G(a,c) - passes G check
+  expect_instr(19, "NextParent");
+  expect_event(EventType::IterAdvance, 19, "remaining=1");
   expect_instr(20, "CheckSymbol");  // G ✓
   expect_event(EventType::CheckPass, 20, "symbol match");
   expect_instr(21, "CheckArity");  // arity 2 ✓
@@ -433,13 +452,6 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   // --- Continue: backtrack through G parent loop ---
   expect_instr(27, "Jump");  // → @19 (G's NextParent)
 
-  // Second parent of a: F(a,b) - fails G symbol check
-  expect_instr(19, "NextParent");  // G's NextParent
-  expect_event(EventType::IterAdvance, 19, "remaining=1");
-  expect_instr(20, "CheckSymbol");  // G ✗ (it's F)
-  expect_event(EventType::CheckFail, 20, "symbol mismatch");
-  expect_event(EventType::Backtrack, 20, "target=19");
-
   // Exhaust G parents → backtrack to @5 (skipping H's parent walk)
   expect_instr(19, "NextParent");
   expect_event(EventType::IterAdvance, 19, "remaining=0");
@@ -457,16 +469,16 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
 
   // --- Halt ---
   expect_instr(28, "Halt");
-  expect_event(EventType::Halt, 28, "total=30");
+  expect_event(EventType::Halt, 28, "total=32");
 
   // Verify we consumed the entire trace
   EXPECT_EQ(i, ev.size()) << "Unexpected extra events after index " << i << "\n" << trace_dump();
 
   // Stats cross-check
-  EXPECT_EQ(stats().instructions_executed, 30u);
+  EXPECT_EQ(stats().instructions_executed, 32u);
   EXPECT_EQ(stats().yields, 1u);
   EXPECT_EQ(stats().iter_parent_calls, 2u);
-  EXPECT_EQ(stats().symbol_check_misses, 1u);  // F(a,b) fails G check; H found H(b) first
+  EXPECT_EQ(stats().symbol_check_misses, 2u);  // F(a,b) fails the H and the G check
 }
 
 TEST_F(PatternVM_Trace, FullFeatureExercise_WithMergeAndDedup) {
