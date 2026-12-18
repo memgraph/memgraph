@@ -1101,6 +1101,13 @@ ENGINE_TEST(LightEdge, BaseEdgeReadsMergeTheEdgeOverlayOverTheBaseEdge)
 ENGINE_TEST(, OldSnapshotsReadTheEdgeOverlayBeforeAWrite)
 ENGINE_TEST(LightEdge, OldSnapshotsReadTheEdgeOverlayBeforeAWrite)
 
+TEST_F(VersioningBranchEngineTest, TheTransactionPointsItsAccessorsAtItself) {
+  Fork();
+  auto &ctx = Begin(ms::READ);
+  EXPECT_EQ(ctx.GetTransaction()->branch_ctx, &ctx);
+  EXPECT_EQ(ctx.historical().GetTransaction()->branch_ctx, &ctx);
+}
+
 TEST_F(VersioningBranchEngineTest, BranchVerticesListAnOwnUncommittedBaseDeleteAtOldOnly) {
   auto const a = CreateMainVertex({}, {});
   auto const b = CreateMainVertex({}, {});

@@ -22,12 +22,15 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "memory/db_arena_fwd.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/expanded_edges.hpp"
+#include "storage/v2/hops_limit.hpp"
 #include "storage/v2/id_types.hpp"
+#include "storage/v2/indices/ordered_property_paths.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/result.hpp"
@@ -37,9 +40,9 @@
 #include "storage/v2/view.hpp"
 #include "utils/logging.hpp"
 #include "utils/resource_lock.hpp"
-#include "versioning/base_edge_filter.hpp"
 #include "versioning/branch_change_filter.hpp"
 #include "versioning/branch_info.hpp"
+#include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
 #include "versioning/overlay_index.hpp"
 #include "versioning/version_store.hpp"
@@ -138,8 +141,8 @@ class CoreLifetime {
 // One transaction on a branch: the branch storage's accessor, which owns the transaction and the branch storage's
 // access guard, plus main's historical accessor. Reads are the base state (main at fork_ts, historical(), View::OLD)
 // with the branch's overlays merged over it; none hands out an overlay as the object. A returned edge's endpoints are
-// raw, though: a native edge on a base vertex names its overlay, so callers resolve an endpoint by gid. Holds main's
-// READ storage guard until it is destroyed. Made by Branch::Access.
+// raw, though: a native edge on a base vertex names its overlay, which BaseIdentity maps to the base vertex. Holds
+// main's READ storage guard until it is destroyed. Made by Branch::Access.
 //
 // Ownership: the VersionStore owns a Branch while it is registered; a session holds it the way it holds its database
 // (CurrentDB::branch_, released at its next query once dropped); this context holds it too (CoreLifetime), so the core
@@ -192,6 +195,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
                                                       storage::View view);
   storage::Result<uint64_t> GetPropertySize(const storage::VertexAccessor &vertex, storage::PropertyId key,
                                             storage::View view);
+  // Storage's ReadPropertyValues as the branch sees the record: one slot per ordered path, each decided like
+  // GetProperty (single-property paths only, as in storage).
+  storage::Result<void> ReadPropertyValues(const storage::VertexAccessor &vertex,
+                                           const storage::OrderedPropertyPaths &ordered_properties,
+                                           std::span<storage::PropertyValue> out, storage::View view);
 
   // A base edge deleted on the branch is DELETED_OBJECT.
   storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> Properties(const storage::EdgeAccessor &edge,
@@ -200,6 +208,9 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
                                                       storage::View view);
   storage::Result<uint64_t> GetPropertySize(const storage::EdgeAccessor &edge, storage::PropertyId key,
                                             storage::View view);
+  storage::Result<void> ReadPropertyValues(const storage::EdgeAccessor &edge,
+                                           const storage::OrderedPropertyPaths &ordered_properties,
+                                           std::span<storage::PropertyValue> out, storage::View view);
 
   // Skips the overlay probe unless the vertex is branched and the filter says the branch may have deleted it.
   bool IsBaseVertexDeleted(const storage::VertexAccessor &base_vertex, storage::View view);
@@ -283,6 +294,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // vertex: an edge id names no endpoints and main has no fork-time index by edge id.
   std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::Gid from_gid, storage::View view);
 
+  // `vertex` as the query layer holds it: the base vertex when `vertex` is the branch-storage overlay of one (e.g. the
+  // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
+  storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
+
   // Base-state vertex (View::OLD). Null for a native gid, or a candidate main lacks at fork_ts.
   std::optional<storage::VertexAccessor> FindBaseVertex(storage::Gid gid);
 
@@ -347,9 +362,31 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
 
   UnionVerticesIterable BranchVertices(storage::View view);
 
-  // All the branch's edges of `vertex`, unfiltered. DELETED_OBJECT when the vertex is deleted at `view`.
+  // The branch's edges of `vertex` as storage's In/OutEdges return them: `edge_types` and `destination` (compared by
+  // gid) filter, `hops_limit` is charged per candidate edge before the filters, and branch-native edges on a base
+  // vertex come first. `view` applies to branch-storage objects; a base vertex's edges are main@fork_ts's. A base edge
+  // the branch deleted costs no hop and is not in `expanded_count`, which is storage's own unless the branch adds or
+  // deletes edges of `vertex` in `direction`; then it counts the candidates charged. DELETED_OBJECT when the vertex is
+  // deleted at `view`.
+  storage::Result<storage::EdgesVertexAccessorResult> Expand(const storage::VertexAccessor &vertex,
+                                                             storage::EdgeDirection direction, storage::View view,
+                                                             const std::vector<storage::EdgeTypeId> &edge_types = {},
+                                                             const storage::VertexAccessor *destination = nullptr,
+                                                             storage::HopsLimit *hops_limit = nullptr);
+
+  // The number of `vertex`'s edges, as Expand's edges would count: the merged expansion only for a branched base
+  // vertex, else the storage's degree.
+  storage::Result<size_t> Degree(const storage::VertexAccessor &vertex, storage::EdgeDirection direction,
+                                 storage::View view);
+
+  // All the branch's edges of `vertex`, unfiltered: Expand's edges.
   storage::Result<storage::ExpandedEdges> OutEdges(const storage::VertexAccessor &vertex, storage::View view);
   storage::Result<storage::ExpandedEdges> InEdges(const storage::VertexAccessor &vertex, storage::View view);
+
+  // Deleted on the branch at NEW. An edge is never deleted when main keeps no edge properties, as main answers
+  // (storage::EdgeAccessor::IsDeleted).
+  bool IsDeleted(const storage::VertexAccessor &vertex);
+  bool IsDeleted(const storage::EdgeAccessor &edge);
 
   // Recovery only: the branch storage's creation at a recorded gid.
   using storage::InMemoryStorage::InMemoryAccessor::CreateVertexEx;
@@ -407,7 +444,7 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
 
   // The edge's overlay with its endpoints' overlays, each created on first touch, for a property write or a delete.
   // Every delete goes through here before ClaimBaseEdge, so only a claimed edge (BaseVertexOverlay::claims) can be
-  // deleted, and a vertex with null claims has none (BaseEdgeFilter relies on it). @throw OutOfMemoryException with the
+  // deleted, and a vertex with null claims has none (ExpandOverlay relies on it). @throw OutOfMemoryException with the
   // overlays already published (a retry finds them).
   EdgeOverlay GetOrCreateOverlay(const storage::EdgeAccessor &base_edge);
 
@@ -421,9 +458,15 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // with VERTEX_HAS_EDGES, as stock checks the write before it looks at the edges.
   bool CanWriteBaseVertex(storage::Gid gid);
 
-  // `overlay`'s own edges as `view` sees them, less the claimed base edges (ClaimBaseEdge) that sit in its adjacency
-  // next to the native ones. Every read of an overlay's adjacency goes through here.
-  storage::ExpandedEdges NativeEdges(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
+  struct OverlayExpansion {
+    // Its own edges, less the claimed base edges (ClaimBaseEdge) that sit in its adjacency next to them.
+    std::vector<storage::EdgeAccessor> natives;
+    DeletedBaseEdges deleted;
+  };
+
+  // The non-null `overlay`'s adjacency in `direction`; every read of it goes through here. Only claimed edges
+  // (BaseVertexOverlay::claims) can be deleted: one is, at `view`, exactly when its overlay edge is.
+  OverlayExpansion ExpandOverlay(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
 
   // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to a base vertex's
   // or edge's overlay in one overlay::WriteProperties. Returns the overlay's old entries.
@@ -477,18 +520,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
   // so without a lookup).
   storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
-
-  storage::Result<storage::ExpandedEdges> VertexEdges(const storage::VertexAccessor &vertex,
-                                                      storage::EdgeDirection direction, storage::View view);
-
-  // Base edges of `base` (a historical() accessor, View::OLD) minus those the branch deleted, plus the native ones on
-  // its overlay. DELETED_OBJECT when the branch deleted the vertex at `view`.
-  storage::Result<storage::ExpandedEdges> ResolveEdges(const storage::VertexAccessor &base,
-                                                       storage::EdgeDirection direction, storage::View view);
-
-  // Whether a base edge of the vertex whose overlay is `overlay` (null: none) is deleted at `view`. A fresh filter
-  // each call, never kept across statements.
-  BaseEdgeFilter MakeBaseEdgeFilter(storage::Vertex *overlay, storage::View view) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.

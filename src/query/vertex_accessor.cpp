@@ -15,6 +15,12 @@
 #include <utility>
 
 #include "query/edge_accessor.hpp"
+#ifdef MG_ENTERPRISE
+#include <cstdint>
+#include <map>
+
+#include "versioning/branch_engine.hpp"
+#endif
 
 namespace memgraph::query {
 
@@ -31,11 +37,57 @@ auto AsQueryResult(storage::EdgesVertexAccessorResult &&result) -> ExpandedEdges
 
 }  // namespace
 
+#ifdef MG_ENTERPRISE
+storage::Result<storage::VertexKey> VertexAccessor::BranchLabels(storage::View view) const {
+  return branch_ctx()->Labels(impl_, view);
+}
+
+storage::Result<bool> VertexAccessor::BranchHasLabel(storage::View view, storage::LabelId label) const {
+  return branch_ctx()->HasLabel(impl_, label, view);
+}
+
+storage::Result<bool> VertexAccessor::BranchHasAnyLabel(storage::View view) const {
+  return branch_ctx()->HasAnyLabel(impl_, view);
+}
+
+storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> VertexAccessor::BranchProperties(
+    storage::View view) const {
+  return branch_ctx()->Properties(impl_, view);
+}
+
+storage::Result<storage::PropertyValue> VertexAccessor::BranchGetProperty(storage::View view,
+                                                                          storage::PropertyId key) const {
+  return branch_ctx()->GetProperty(impl_, key, view);
+}
+
+storage::Result<uint64_t> VertexAccessor::BranchGetPropertySize(storage::PropertyId key, storage::View view) const {
+  return branch_ctx()->GetPropertySize(impl_, key, view);
+}
+
+storage::Result<void> VertexAccessor::BranchReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                                               std::span<storage::PropertyValue> out,
+                                                               storage::View view) const {
+  return branch_ctx()->ReadPropertyValues(impl_, ordered_properties, out, view);
+}
+
+bool VertexAccessor::BranchIsDeleted() const { return branch_ctx()->IsDeleted(impl_); }
+
+storage::Result<size_t> VertexAccessor::BranchDegree(storage::EdgeDirection direction, storage::View view) const {
+  return branch_ctx()->Degree(impl_, direction, view);
+}
+
+#endif
 storage::Result<ExpandedEdgesResult> VertexAccessor::InEdges(storage::View view) const { return InEdges(view, {}); }
 
 storage::Result<ExpandedEdgesResult> VertexAccessor::InEdges(storage::View view,
                                                              const std::vector<storage::EdgeTypeId> &edge_types,
                                                              storage::HopsLimit *hops_limit) const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx() != nullptr) [[unlikely]]
+    return branch_ctx()
+        ->Expand(impl_, storage::EdgeDirection::IN, view, edge_types, nullptr, hops_limit)
+        .transform(AsQueryResult);
+#endif
   return impl_.InEdges(view, edge_types, nullptr, hops_limit).transform(AsQueryResult);
 }
 
@@ -43,12 +95,24 @@ storage::Result<ExpandedEdgesResult> VertexAccessor::InEdges(storage::View view,
                                                              const std::vector<storage::EdgeTypeId> &edge_types,
                                                              const VertexAccessor &dest,
                                                              storage::HopsLimit *hops_limit) const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx() != nullptr) [[unlikely]]
+    return branch_ctx()
+        ->Expand(impl_, storage::EdgeDirection::IN, view, edge_types, &dest.impl_, hops_limit)
+        .transform(AsQueryResult);
+#endif
   return impl_.InEdges(view, edge_types, &dest.impl_, hops_limit).transform(AsQueryResult);
 }
 
 storage::Result<ExpandedEdgesResult> VertexAccessor::OutEdges(storage::View view,
                                                               const std::vector<storage::EdgeTypeId> &edge_types,
                                                               storage::HopsLimit *hops_limit) const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx() != nullptr) [[unlikely]]
+    return branch_ctx()
+        ->Expand(impl_, storage::EdgeDirection::OUT, view, edge_types, nullptr, hops_limit)
+        .transform(AsQueryResult);
+#endif
   return impl_.OutEdges(view, edge_types, nullptr, hops_limit).transform(AsQueryResult);
 }
 
@@ -56,6 +120,12 @@ storage::Result<ExpandedEdgesResult> VertexAccessor::OutEdges(storage::View view
                                                               const std::vector<storage::EdgeTypeId> &edge_types,
                                                               const VertexAccessor &dest,
                                                               storage::HopsLimit *hops_limit) const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx() != nullptr) [[unlikely]]
+    return branch_ctx()
+        ->Expand(impl_, storage::EdgeDirection::OUT, view, edge_types, &dest.impl_, hops_limit)
+        .transform(AsQueryResult);
+#endif
   return impl_.OutEdges(view, edge_types, &dest.impl_, hops_limit).transform(AsQueryResult);
 }
 
