@@ -118,8 +118,8 @@ startup_config_dict = {
         "",
         "",
         "Comma separated list of librdkafka configuration properties that Kafka streams are allowed to set in "
-        "CONFIGS and CREDENTIALS in addition to the built-in list. Properties that run a command or load a library, "
-        "and properties that Memgraph sets itself, cannot be allowed.",
+        "CONFIGS and CREDENTIALS in addition to the built-in list. Properties that make Memgraph act on something "
+        "other than the broker connection, and properties that Memgraph sets itself, cannot be allowed.",
     ),
     "kafka_bootstrap_servers": (
         "",

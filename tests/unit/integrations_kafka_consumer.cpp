@@ -391,8 +391,11 @@ TEST_F(ConsumerTest, ForbiddenCustomConfigs) {
       "enable.auto.commit",
       "enable.partition.eof",
       "group.id",
+      "internal.termination.signal",
       "metadata.broker.list",
+      "offset.store.path",
       "plugin.library.paths",
+      "sasl.jaas.config",
       "sasl.kerberos.keytab",
       "sasl.kerberos.kinit.cmd",
       "sasl.kerberos.min.time.before.relogin",
@@ -432,6 +435,16 @@ TEST_F(ConsumerTest, CustomConfigsOutsideOfAllowList) {
   EXPECT_THROW(Consumer(info, kDummyConsumerFunction), CustomConfigNotAllowed);
 
   FLAGS_kafka_additional_allowed_configs = "ssl.ca.location, ssl.key.location";
+  EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
+}
+
+// A stream already names the broker it connects to, so how carefully that connection is verified is its own
+// business and takes no operator involvement.
+TEST_F(ConsumerTest, TlsVerificationConfigsNeedNoOperator) {
+  auto info = CreateDefaultConsumerInfo();
+  info.public_configs.emplace("enable.ssl.certificate.verification", "false");
+  info.public_configs.emplace("ssl.endpoint.identification.algorithm", "none");
+
   EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
 }
 
