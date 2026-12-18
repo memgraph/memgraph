@@ -282,7 +282,6 @@ EXPECTED_JSON_METRICS = {
         "VersioningBranchesCreated",
         "VersioningBranchesDropped",
         "VersioningActiveBranches",
-        "VersioningActiveSessions",
     },
 }
 

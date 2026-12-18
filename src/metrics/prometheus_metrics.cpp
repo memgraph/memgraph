@@ -743,11 +743,6 @@ PrometheusMetrics::PrometheusMetrics()
                                              .Help("Current number of live and unavailable branches of loaded "
                                                    "databases")
                                              .Register(registry_)},
-      versioning_active_sessions_family_{
-          prometheus::BuildGauge()
-              .Name("memgraph_versioning_active_sessions")
-              .Help("Current number of branch attachments (parked sessions and in-flight USING BRANCH queries)")
-              .Register(registry_)},
 #endif
       // HighAvailability counters
       successful_failovers_family_{prometheus::BuildCounter()
@@ -1121,7 +1116,6 @@ PrometheusMetrics::PrometheusMetrics()
   global.versioning_branches_created = &versioning_branches_created_family_.Add(no_labels);
   global.versioning_branches_dropped = &versioning_branches_dropped_family_.Add(no_labels);
   global.versioning_active_branches = &versioning_active_branches_family_.Add(no_labels);
-  global.versioning_active_sessions = &versioning_active_sessions_family_.Add(no_labels);
 #endif
   // No-db fallback counters: same family as per-db, but with no database label.
   // Incremented only when a query fires outside any database context.
@@ -2743,10 +2737,6 @@ std::vector<MetricInfo> PrometheusMetrics::GetGlobalMetricsInfo() const {
                  .type = "Versioning",
                  .metric_type = "Gauge",
                  .value = static_cast<int64_t>(global.versioning_active_branches->Value())});
-  out.push_back({.name = "VersioningActiveSessions",
-                 .type = "Versioning",
-                 .metric_type = "Gauge",
-                 .value = static_cast<int64_t>(global.versioning_active_sessions->Value())});
 #endif
 
   // Session
