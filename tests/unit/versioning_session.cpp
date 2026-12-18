@@ -105,6 +105,7 @@ TEST_F(VersioningGatedTest, ReApplyingSameDatabaseAccessPreservesTheBranch) {
 // and never reach main. Both commit paths run: the plain commit and the periodic commit's batches.
 TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   faker.Interpret("CREATE (:Person:Employee {id: 1})");
+  faker.Interpret("CREATE (:S)-[:E {w: 1}]->(:A)");
   Fork();
   auto &current_db = faker.interpreter.current_db_;
 
@@ -113,6 +114,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   faker.Interpret("BEGIN");
   faker.Interpret("MATCH (n:M1) SET n.v = 2");
   faker.Interpret("MATCH (n:Person {id: 1}) REMOVE n:Employee");
+  faker.Interpret("MATCH (:S)-[e:E]->(:A) SET e.w = 99");
   faker.Interpret("COMMIT");
 
   auto const check_branch = [&] {
@@ -121,6 +123,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
     auto labels = faker.Interpret("MATCH (n:Person {id: 1}) RETURN labels(n)");
     ASSERT_EQ(labels.GetResults().size(), 1U);
     EXPECT_EQ(SortedNames(labels.GetResults()[0][0]), (std::vector<std::string>{"Person"}));
+    EXPECT_EQ(IntRows(faker, "MATCH (:S)-[e:E]->(:A) RETURN e.w"), (Rows{{99}}));
   };
 
   check_branch();
@@ -134,6 +137,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   EXPECT_EQ(IntRows(faker, "MATCH (n:M1) RETURN count(n)"), (Rows{{0}}));
   EXPECT_EQ(IntRows(faker, "MATCH (n:M2) RETURN count(n)"), (Rows{{0}}));
   EXPECT_EQ(IntRows(faker, "MATCH (n:Person:Employee) RETURN count(n)"), (Rows{{1}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (:S)-[e:E]->(:A) RETURN e.w"), (Rows{{1}}));
 }
 
 // A branch dropped under the session never falls back to main: every query, with or without a transaction, fails until
