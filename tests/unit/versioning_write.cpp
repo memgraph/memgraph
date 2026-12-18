@@ -9,8 +9,8 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Branch vertex writes and deletes through Cypher: isolation from main and siblings, read-your-writes, rollback and
-// conflicts between sessions on one branch.
+// Branch vertex and edge writes and deletes through Cypher: isolation from main and siblings, read-your-writes,
+// rollback and conflicts between sessions on one branch.
 
 #include <cstdint>
 #include <exception>
@@ -33,6 +33,7 @@
 using memgraph::tests::versioning_fixture::IntRows;
 using memgraph::tests::versioning_fixture::Rows;
 using memgraph::tests::versioning_fixture::SortedNames;
+using memgraph::tests::versioning_fixture::ThrownMessage;
 
 namespace {
 
@@ -66,6 +67,16 @@ class VersioningWriteTest : public VersioningGatedTest {
   }
 };
 
+// Main has properties_on_edges off (light edges).
+class VersioningWriteNoEdgePropertiesTest : public VersioningWriteTest {
+ protected:
+  // Before any data exists, so every edge main holds is a bare gid.
+  void SetUp() override {
+    VersioningWriteTest::SetUp();
+    db->storage()->config_.salient.items.properties_on_edges = false;
+  }
+};
+
 }  // namespace
 
 // Property and label writes stay on the branch and leave the vertex's other state to the base; the same statement's
@@ -85,6 +96,30 @@ TEST_F(VersioningWriteTest, BranchPropertyAndLabelWritesStayOnTheBranch) {
 
   UseMain();
   EXPECT_EQ(IntRows(faker, "MATCH (n {id: 1}) RETURN n.age, toInteger('VIP' IN labels(n))"), (Rows{{40, 0}}));
+}
+
+// Every edge property write on a base edge lands in the branch only: a sibling branch and main read the base value.
+TEST_F(VersioningWriteTest, BranchEdgePropertyWritesStayOnTheBranch) {
+  faker.Interpret(
+      "CREATE (s:S)-[:R0 {w: 1, x: 7}]->(:A), (s)-[:R1 {w: 1, x: 7}]->(:A), (s)-[:R2 {w: 1, x: 7, z: 3}]->(:A), "
+      "(s)-[:R3 {w: 1, x: 7}]->(:A)");
+  CreateBranch("b2");
+  Fork("b1");
+  constexpr auto kRead =
+      "MATCH ()-[r]->() RETURN coalesce(r.w, -1), coalesce(r.x, -1), coalesce(r.y, -1), coalesce(r.z, -1) "
+      "ORDER BY type(r)";
+  auto const base = Rows{{1, 7, -1, -1}, {1, 7, -1, -1}, {1, 7, -1, 3}, {1, 7, -1, -1}};
+
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R0]->() SET r.w = 2 RETURN r.w"), (Rows{{2}})) << "RETURN reads the write";
+  faker.Interpret("MATCH ()-[r:R1]->() REMOVE r.w");
+  faker.Interpret("MATCH ()-[r:R2]->() SET r = {x: 1}");
+  faker.Interpret("MATCH ()-[r:R3]->() SET r.w = null");
+  faker.Interpret("MATCH ()-[r:R3]->() SET r += {y: 5}");
+  EXPECT_EQ(IntRows(faker, kRead), (Rows{{2, 7, -1, -1}, {-1, 7, -1, -1}, {-1, 1, -1, -1}, {-1, 7, 5, -1}}));
+  Use("b2");
+  EXPECT_EQ(IntRows(faker, kRead), base) << "b2 must not see b1's edge writes";
+  UseMain();
+  EXPECT_EQ(IntRows(faker, kRead), base);
 }
 
 TEST_F(VersioningWriteTest, BranchWholeMapPropertyWriteOnBaseVertex) {
@@ -213,6 +248,160 @@ TEST_F(VersioningWriteTest, BranchReadOfEdgeDeletedWithItsEndpointInSameQueryRai
     EXPECT_THAT(e.what(), ::testing::HasSubstr("deleted object"));
   }
   EXPECT_EQ(IntRows(faker, "MATCH (:A)-[e:R]->(:B) RETURN e.p"), (Rows{{1}}));
+}
+
+// Writing an edge deleted earlier in the same query is main's silent no-op, so the edge stays deleted; a read of it
+// afterwards raises main's error and aborts the statement, so the edge stays.
+TEST_F(VersioningWriteTest, BranchWriteOfAnEdgeDeletedInTheSameQueryBehavesLikeMain) {
+  struct Case {
+    const char *write;
+    const char *outcome;
+    int64_t edges_left;
+  };
+
+  constexpr const char *kNoError = "<no exception>";
+  constexpr const char *kDeletedRead = "Trying to get a property from a deleted object.";
+  constexpr Case cases[] = {{"SET e.w = 2", kNoError, 0},
+                            {"REMOVE e.w", kNoError, 0},
+                            {"SET e = {w: 2}", kNoError, 0},
+                            {"SET e += {w: 2}", kNoError, 0},
+                            {"SET e.w = 2 RETURN e.w", kDeletedRead, 1}};
+
+  int index = 0;
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.write);
+    UseMain();
+    faker.Interpret("MATCH (n) DETACH DELETE n");
+    faker.Interpret("CREATE (:S)-[:E {w: 1}]->(:A)");
+    Fork("b" + std::to_string(index++));
+    auto const query = std::string{"MATCH (:S)-[e:E]->(:A) DELETE e "} + c.write;
+    constexpr auto kEdges = "MATCH ()-[e:E]->() RETURN count(e)";
+
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), c.outcome);
+    EXPECT_EQ(IntRows(faker, kEdges), (Rows{{c.edges_left}}));
+    UseMain();
+    EXPECT_EQ(IntRows(faker, kEdges), (Rows{{1}})) << "main keeps its edge";
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), c.outcome) << "main";
+    EXPECT_EQ(IntRows(faker, kEdges), (Rows{{c.edges_left}})) << "main";
+  }
+}
+
+// The procedure-facing InitProperties on a base edge, which Cypher never reaches.
+TEST_F(VersioningWriteTest, ProcedureFacingInitPropertiesOnABaseEdge) {
+  faker.Interpret("CREATE (:A)-[:R]->(:B)");
+  auto const edge_gid = IntRows(faker, "MATCH ()-[e:R]->() RETURN id(e)")[0][0];
+  Fork();
+
+  auto const w = db->storage()->NameToProperty("w");
+  {
+    auto txn = OpenWriteTxn();
+    auto &ctx = *txn;
+    mq::DbAccessor dba{&ctx};
+    auto edge = *dba.FindEdge(ms::Gid::FromInt(edge_gid), ms::View::NEW);
+    std::map<ms::PropertyId, ms::PropertyValue> init{{w, ms::PropertyValue{5}}};
+    ASSERT_TRUE(edge.InitProperties(init).value());
+    EXPECT_EQ(*edge.GetProperty(ms::View::NEW, w), ms::PropertyValue{5});
+    ASSERT_TRUE(ctx.PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  constexpr auto kRead = "MATCH ()-[e]->() RETURN coalesce(e.w, -1)";
+  EXPECT_EQ(IntRows(faker, kRead), (Rows{{5}}));
+  UseMain();
+  EXPECT_EQ(IntRows(faker, kRead), (Rows{{-1}}));
+}
+
+// With main keeping no edge properties a branch refuses every write of them on its own edges, as main does, and the
+// refused CREATE leaves no edge.
+TEST_F(VersioningWriteNoEdgePropertiesTest, BranchEdgePropertyWritesAreRefused) {
+  faker.Interpret("CREATE (:S)-[:E]->(:A)");
+  Fork();
+  faker.Interpret("MATCH (a:A) CREATE (a)-[:E2]->(:B)");
+
+  // Each write on the branch's own edge E2 raises main's message for the same write on main's edge E.
+  for (const char *write : {"SET e.w = 1", "SET e += {w: 1}", "SET e = {}"}) {
+    SCOPED_TRACE(write);
+    auto const on_branch = ThrownMessage([&] { faker.Interpret(std::string{"MATCH ()-[e:E2]->() "} + write); });
+    UseMain();
+    auto const on_main = ThrownMessage([&] { faker.Interpret(std::string{"MATCH ()-[e:E]->() "} + write); });
+    Use("b");
+    EXPECT_NE(on_main, "<no exception>");
+    EXPECT_EQ(on_branch, on_main);
+  }
+  auto const create = std::string{"MATCH (a:A) CREATE (a)-[:E3 {w: 1}]->(:B)"};
+  auto const on_branch = ThrownMessage([&] { faker.Interpret(create); });
+  UseMain();
+  auto const on_main = ThrownMessage([&] { faker.Interpret(create); });
+  Use("b");
+  EXPECT_NE(on_main, "<no exception>");
+  EXPECT_EQ(on_branch, on_main);
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[e]->() RETURN count(e)"), (Rows{{2}})) << "the failed CREATE left no edge";
+}
+
+// The WITH makes the DELETE take effect before the CREATE.
+TEST_F(VersioningWriteTest, BranchCreateEdgeOnVertexDeletedEarlierInTheStatementFailsLikeMain) {
+  faker.Interpret("CREATE (:K {id: 1}), (:K {id: 2})");
+  Fork();
+  faker.Interpret("CREATE (:K {id: 3})");
+
+  constexpr auto kRefusal = "Trying to create an edge on a deleted node.";
+  for (const char *deleted : {"DELETE b", "DETACH DELETE b"}) {
+    for (int const id : {2, 3}) {  // a base vertex, then a branch-native one
+      auto const query =
+          "MATCH (a:K {id: 1}), (b:K {id: " + std::to_string(id) + "}) " + deleted + " WITH a, b CREATE (a)-[:N]->(b)";
+      SCOPED_TRACE(query);
+      EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }), ::testing::HasSubstr(kRefusal));
+      EXPECT_EQ(IntRows(faker, "MATCH (n:K) RETURN n.id ORDER BY n.id"), (Rows{{1}, {2}, {3}}));
+      EXPECT_EQ(IntRows(faker, "MATCH ()-[e]->() RETURN count(e)"), (Rows{{0}}));
+    }
+  }
+  UseMain();
+  EXPECT_THAT(ThrownMessage([&] {
+                faker.Interpret("MATCH (a:K {id: 1}), (b:K {id: 2}) DELETE b WITH a, b CREATE (a)-[:N]->(b)");
+              }),
+              ::testing::HasSubstr(kRefusal))
+      << "main refuses the same way";
+}
+
+// The first query binds the target in an earlier MATCH (s-t cursor); the second leaves it unbound (single-source).
+// Both must see the overlaid vertex as one identity, so the 2-hop arm wins over the 3-hop one.
+TEST_F(VersioningWriteTest, BranchShortestPathsAcrossOverlaidVertexHaveConsistentIdentity) {
+  faker.Interpret(
+      "CREATE (s:Chain {id: 1}), (m:Chain {id: 2}), (x:Chain {id: 5}), (y:Chain {id: 6}), (t:Chain {id: 4}), "
+      "(s)-[:R]->(m), (s)-[:R]->(x), (x)-[:R]->(y), (y)-[:R]->(t)");
+  Fork();
+
+  faker.Interpret("MATCH (n:Chain {id: 2}) SET n.tag = 'cowd'");
+  faker.Interpret("MATCH (m:Chain {id: 2}), (t:Chain {id: 4}) CREATE (m)-[:R]->(t)");
+
+  for (const char *query :
+       {"MATCH (a:Chain {id: 1}), (d:Chain {id: 4}) MATCH p = (a)-[*bfs..10]->(d) RETURN [x IN nodes(p) | x.id]",
+        "MATCH p = (a:Chain {id: 1})-[*bfs..10]->(d:Chain {id: 4}) RETURN [x IN nodes(p) | x.id]"}) {
+    auto stream = faker.Interpret(query);
+    ASSERT_EQ(stream.GetResults().size(), 1U) << query;
+    std::vector<int64_t> ids;
+    for (const auto &v : stream.GetResults()[0][0].ValueList()) ids.push_back(v.ValueInt());
+    EXPECT_EQ(ids, (std::vector<int64_t>{1, 2, 4})) << query;
+  }
+}
+
+// An explicit transaction's edge writes roll back to the pre-transaction values, including an explicit null.
+TEST_F(VersioningWriteTest, BranchEdgePropertyWritesRollBack) {
+  faker.Interpret("CREATE (s:S)-[:R {w: 1, x: 2}]->(:A), (s)-[:Q {w: 1, x: 2}]->(:A)");
+  Fork();
+  faker.Interpret("MATCH ()-[r:R]->() SET r.w = null");
+  constexpr auto kRead =
+      "MATCH ()-[r]->() RETURN coalesce(r.w, -1), coalesce(r.x, -1), coalesce(r.y, -1) ORDER BY type(r)";
+  auto const before = IntRows(faker, kRead);
+  ASSERT_EQ(before, (Rows{{1, 2, -1}, {-1, 2, -1}}));
+
+  for (const char *write : {"SET r.w = 5", "SET r.w = 5, r.y = 6", "SET r += {w: 5, x: 6}", "SET r = {w: 5, y: 7}"}) {
+    SCOPED_TRACE(write);
+    faker.Interpret("BEGIN");
+    faker.Interpret(std::string{"MATCH ()-[r]->() "} + write);
+    faker.Interpret("ROLLBACK");
+    EXPECT_EQ(IntRows(faker, kRead), before);
+  }
+  UseMain();
+  EXPECT_EQ(IntRows(faker, kRead), (Rows{{1, 2, -1}, {1, 2, -1}}));
 }
 
 // The single-object paths procedures use: a refused RemoveVertex, DetachRemoveVertex, and a second delete reading as
@@ -399,25 +588,34 @@ std::string OverlappingWriteOutcome(InterpreterFaker &a, InterpreterFaker &b, co
 }
 }  // namespace
 
+// Overlapping writes on the same base vertex or edge conflict as on main; the losing transactions leave nothing behind.
 TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
-  faker.Interpret("CREATE (:K {id:1, v:10}), (:K {id:2, v:20}), (:A)-[:R]->(:B)");
+  faker.Interpret("CREATE (:K {id:1, v:10}), (:K {id:2, v:20}), (:A)-[:R {w:1, x:2}]->(:B)");
   CreateBranch("b");
 
   struct Case {
     const char *name;
+    // Committed on the branch first so the edge already has an overlay; empty: the race creates it.
+    const char *overlay_write;
     const char *a_write;
     const char *b_write;
   };
 
   static constexpr Case cases[] = {
-      {"VertexSetThenDelete", "MATCH (n:K {id:2}) SET n.v = 21", "MATCH (n:K {id:2}) DELETE n"},
-      {"EdgeDeleteThenEndpointDetachDelete", "MATCH ()-[r:R]->() DELETE r", "MATCH (n:A) DETACH DELETE n"},
+      {"VertexSetThenDelete", "", "MATCH (n:K {id:2}) SET n.v = 21", "MATCH (n:K {id:2}) DELETE n"},
+      {"EdgeFirstTouch", "", "MATCH ()-[r:R]->() SET r.w = 10", "MATCH ()-[r:R]->() SET r.x = 20"},
+      {"EdgeOverlaid",
+       "MATCH ()-[r:R]->() SET r.y = 0",
+       "MATCH ()-[r:R]->() SET r.w = 10",
+       "MATCH ()-[r:R]->() SET r.x = 20"},
+      {"EdgeDeleteThenEndpointDetachDelete", "", "MATCH ()-[r:R]->() DELETE r", "MATCH (n:A) DETACH DELETE n"},
   };
 
   for (const auto &c : cases) {
     SCOPED_TRACE(c.name);
     Use(faker, "b");
     Use(faker2, "b");
+    if (*c.overlay_write != '\0') faker.Interpret(c.overlay_write);
     const auto branch_outcome = OverlappingWriteOutcome(faker, faker2, c.a_write, c.b_write);
 
     UseMain(faker);
@@ -430,7 +628,10 @@ TEST_F(VersioningMultiSessionTest, OverlappingWritesConflictLikeMain) {
 
   Use(faker, "b");
   EXPECT_EQ(IntRows(faker, kReadAll), (Rows{{1, 10}, {2, 20}})) << "every transaction was rolled back";
+  EXPECT_EQ(IntRows(faker, "MATCH (:A)-[r:R]->(:B) RETURN r.w, r.x"), (Rows{{1, 2}}));
   Use(faker2, "b");
   EXPECT_NO_THROW(faker2.Interpret("MATCH (n:K {id:2}) SET n.v = 22")) << "a retried write succeeds";
+  EXPECT_NO_THROW(faker2.Interpret("MATCH ()-[r:R]->() SET r.x = 21"));
   EXPECT_EQ(IntRows(faker, "MATCH (n:K {id:2}) RETURN n.v"), (Rows{{22}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN r.w, r.x"), (Rows{{1, 21}}));
 }
