@@ -14149,8 +14149,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       }
     }
 
-    auto *inmem_active_indices =
-        static_cast<LabelPropertyIndex::ActiveIndices *>(transaction->active_indices_->label_properties_.get());
+    auto *inmem_active_indices = transaction->active_indices_->label_properties_.get();
 
     auto const write_label_property_indices = [&](auto const &label_property) {
       snapshot.WriteUint(label_property.size());
