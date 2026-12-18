@@ -4,6 +4,7 @@ endfunction()
 
 copy_execution_query_modules_e2e_python_files(common.py)
 copy_execution_query_modules_e2e_python_files(conftest.py)
+copy_execution_query_modules_e2e_python_files(verify_authorization.py)
 copy_execution_query_modules_e2e_python_files(verify_behaviour.py)
 
 add_subdirectory(procedures)

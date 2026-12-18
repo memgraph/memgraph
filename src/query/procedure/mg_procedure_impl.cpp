@@ -5953,16 +5953,24 @@ mgp_error mgp_execute_query(mgp_graph *graph, mgp_memory *memory, const char *qu
         auto query_string = std::string(query);
         auto &instance = memgraph::query::InterpreterContextHolder::GetInstance();
 
-        auto *result = NewRawMgpObject<mgp_execution_result>(memory->impl, graph);
+        auto result = NewMgpObject<mgp_execution_result>(memory, graph);
         result->pImpl->interpreter->SetUser(graph->ctx->user_or_role ? graph->ctx->user_or_role->clone() : nullptr);
 
         instance.interpreters.WithLock(
-            [result](auto &interpreters) { interpreters.insert(result->pImpl->interpreter.get()); });
+            [&result](auto &interpreters) { interpreters.insert(result->pImpl->interpreter.get()); });
         auto query_params_func =
             [&](memgraph::storage::Storage const *) -> memgraph::storage::ExternalPropertyValue::map_t {
           return CreateQueryParams(params);
         };
         auto prepare_query_result = result->pImpl->interpreter->Prepare(query_string, query_params_func, {});
+        const auto &user_or_role = result->pImpl->interpreter->user_or_role_;
+        // Not the session-long policy: it authorizes the empty user a stream runs its queries as.
+        if (!user_or_role ||
+            !user_or_role->IsAuthorized(
+                prepare_query_result.privileges, prepare_query_result.db, &memgraph::query::up_to_date_policy)) {
+          throw memgraph::query::QueryRuntimeException(
+              "The user running the procedure is not authorized to execute the query!");
+        }
 
         memgraph::utils::pmr::vector<memgraph::utils::pmr::string> headers(memory->impl);
         for (const auto &header : prepare_query_result.headers) {
@@ -5970,7 +5978,7 @@ mgp_error mgp_execute_query(mgp_graph *graph, mgp_memory *memory, const char *qu
         }
         result->pImpl->headers = std::make_unique<mgp_execution_headers>(std::move(headers));
 
-        return result;
+        return result.release();
       },
       result);
 }
