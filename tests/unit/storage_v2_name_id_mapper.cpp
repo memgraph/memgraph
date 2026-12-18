@@ -254,14 +254,6 @@ TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
   EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
 }
 
-// One name-id space serves labels, properties and edge types, so a label lookup answers for a name only ever
-// interned as a property. A read only relies on the nullopt direction, so this costs it nothing. Segregating
-// the mapping by kind would give each its own ids and make the lookup below miss: this case is here to fail
-// when that lands, so the contract on `NameToLabelIfExists` is rewritten rather than left behind.
-TEST(NameIdMapper, LabelLookupAnswersForAPropertyName) {
-  memgraph::storage::InMemoryStorage storage;
-  const auto property = storage.NameToProperty("only_ever_a_property");
-  EXPECT_EQ(storage.NameToLabelIfExists("only_ever_a_property")->AsUint(), property.AsUint());
 // The mapper section names an id once, which only works while one id names one thing. These pin that the
 // writer refuses an id reaching it under a second kind rather than writing one of the two names.
 TEST(UsedIds, DeduplicatesAnIdSeenTwiceAsOneKind) {
@@ -292,17 +284,22 @@ TEST(UsedIdsDeathTest, RefusesAnIdUsedAsTwoKinds) {
 }
 
 // One name-id space serves labels, properties and edge types, so a name interned as any of them answers a
-// lookup for all of them. Only the nullopt direction carries a guarantee, and that is the one a read needs,
-// so this costs a reader nothing today.
+// lookup for all of them, in either direction. Only the nullopt direction carries a guarantee, and that is
+// the one a read relies on, so this costs a reader nothing.
 //
-// It is recorded because the migration path is where it bites. A snapshot written before the kinds were
+// It is recorded because the migration path is where it bites. A snapshot written before the kinds are
 // numbered apart carries a section that does not say which kind a name was used as, and interning each name
-// into all three mappers would recover the data correctly while quietly restoring exactly the behaviour
-// below. This case fails when the numbering is separated, which is where that has to be decided.
-TEST(NameIdMapper, PropertyLookupAnswersForALabelName) {
+// into all three mappers recovers the data correctly while restoring exactly this. The case fails once the
+// numbering is separated, which is where that has to be decided rather than inherited.
+TEST(NameIdMapper, OneNameIdSpaceAnswersAcrossKinds) {
   memgraph::storage::InMemoryStorage storage;
-  const auto label = storage.NameToLabel("only_ever_a_label");
 
+  const auto property = storage.NameToProperty("only_ever_a_property");
+  const auto as_label = storage.NameToLabelIfExists("only_ever_a_property");
+  ASSERT_TRUE(as_label.has_value());
+  EXPECT_EQ(as_label->AsUint(), property.AsUint());
+
+  const auto label = storage.NameToLabel("only_ever_a_label");
   const auto as_property = storage.NameToPropertyIfExists("only_ever_a_label");
   ASSERT_TRUE(as_property.has_value());
   EXPECT_EQ(as_property->AsUint(), label.AsUint());
