@@ -123,6 +123,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   faker.Interpret("CREATE (:Person:Employee {id: 1})");
   faker.Interpret("CREATE (:User {id: 1})-[:E]->(:User {id: 2, age: 40, keep: 7})");
   faker.Interpret("CREATE (:RP {id: 1, p: 7, q: 8})");
+  faker.Interpret("CREATE (:S)-[:E {w: 1}]->(:A)");
   Fork();
   auto &current_db = faker.interpreter.current_db_;
 
@@ -132,6 +133,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   faker.Interpret("MATCH (n:M1) SET n.v = 2");
   faker.Interpret("MATCH (n:Person {id: 1}) REMOVE n:Employee");
   faker.Interpret("MATCH (v:User {id: 2}) SET v.age = 99");
+  faker.Interpret("MATCH (:S)-[e:E]->(:A) SET e.w = 99");
   faker.Interpret("MATCH (n:RP) REMOVE n.p");
   faker.Interpret("MATCH (n:RP) SET n.q = null");
   faker.Interpret("COMMIT");
@@ -147,6 +149,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
     ASSERT_EQ(removed.GetResults().size(), 1U);
     EXPECT_EQ(SortedNames(removed.GetResults()[0][0]), (std::vector<std::string>{"id"}));
     EXPECT_EQ(removed.GetResults()[0][1].ValueInt(), 1);
+    EXPECT_EQ(IntRows(faker, "MATCH (:S)-[e:E]->(:A) RETURN e.w"), (Rows{{99}}));
   };
 
   check_branch();
@@ -162,6 +165,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   EXPECT_EQ(IntRows(faker, "MATCH (n:Person:Employee) RETURN count(n)"), (Rows{{1}}));
   EXPECT_EQ(IntRows(faker, "MATCH (v:User {id: 2}) RETURN v.age"), (Rows{{40}}));
   EXPECT_EQ(IntRows(faker, "MATCH (n:RP) RETURN n.p, n.q"), (Rows{{7, 8}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (:S)-[e:E]->(:A) RETURN e.w"), (Rows{{1}}));
 }
 
 // A parked branch keeps its hold and comes back when the transaction ends, releasing what was attached meanwhile; a
