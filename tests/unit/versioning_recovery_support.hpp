@@ -310,21 +310,11 @@ inline std::shared_ptr<mv::Branch> Checkout(memgraph::dbms::Database &db, std::s
   return *branch;
 }
 
-// Builds and attaches `name`'s core from its recorded fork with its WAL replayed, so a later Checkout finds it.
-// A failed replay leaves the branch with no core.
-inline std::expected<void, std::string> Recover(memgraph::dbms::Database &db, std::string_view name,
-                                                int64_t floor_shift = 0) {
-  auto branch = db.version_store()->Checkout(name);
-  if (!branch) return std::unexpected(branch.error());
-  auto core = BuildCore(db, **branch, floor_shift);
-  if (!core) return std::unexpected(core.error());
-  (*branch)->AttachCore(std::move(*core));
-  auto replayed = mv::ReplayBranchWal(*branch, BranchWalDir((*branch)->info().id));
-  if (!replayed) {
-    (*branch)->AttachCore(nullptr);
-    return std::unexpected(replayed.error());
-  }
-  return {};
+// Why Database startup set `name` aside, nullopt when it recovered.
+inline std::optional<std::string> UnavailableReason(memgraph::dbms::Database &db, std::string_view name) {
+  const auto listing = db.version_store()->Get(name);
+  EXPECT_TRUE(listing.has_value());
+  return listing ? listing->unavailable_reason : std::nullopt;
 }
 
 struct Env {
@@ -414,9 +404,7 @@ inline RoundTrip RunRoundTrip(const std::function<void(Env &)> &workload, Option
   }
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true, options)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto recovered = Recover(db, "b");
-  EXPECT_TRUE(recovered.has_value()) << recovered.error();
-  if (!recovered) return out;
+  EXPECT_EQ(UnavailableReason(db, "b"), std::nullopt);
   bool built = false;
   auto ctx = Checkout(db, "b", &built);
   EXPECT_NE(ctx, nullptr);
