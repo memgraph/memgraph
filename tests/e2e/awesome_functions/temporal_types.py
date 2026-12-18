@@ -63,5 +63,43 @@ def test_datetime_with_partial_numeric_values_and_timezone(memgraph):
     assert str(dt.tzinfo) == "Europe/Brussels"
 
 
+@pytest.mark.parametrize(
+    "date, duration, added, subtracted",
+    [
+        ("1969-12-31", "PT12H", "1969-12-31", "1969-12-31"),
+        ("1970-01-01", "PT12H", "1970-01-01", "1970-01-01"),
+        ("1970-01-02", "PT12H", "1970-01-02", "1970-01-02"),
+        ("1969-12-31", "PT-12H", "1969-12-31", "1969-12-31"),
+        ("1970-01-01", "PT-12H", "1970-01-01", "1970-01-01"),
+        ("1969-12-31", "PT36H", "1970-01-01", "1969-12-30"),
+        ("1970-01-01", "PT36H", "1970-01-02", "1969-12-31"),
+        ("1969-12-31", "PT-36H", "1969-12-30", "1970-01-01"),
+        ("1970-01-01", "PT-36H", "1969-12-31", "1970-01-02"),
+        ("2024-02-29", "PT36H", "2024-03-01", "2024-02-28"),
+    ],
+)
+def test_date_arithmetic_discards_sub_day_duration(
+    memgraph,
+    date,
+    duration,
+    added,
+    subtracted,
+):
+    result = next(
+        memgraph.execute_and_fetch(
+            "WITH date($date) AS d, duration($duration) AS delta "
+            "RETURN toString(d + delta) AS added, "
+            "toString(delta + d) AS reversed, "
+            "toString(d - delta) AS subtracted",
+            {"date": date, "duration": duration},
+        )
+    )
+    assert result == {
+        "added": added,
+        "reversed": added,
+        "subtracted": subtracted,
+    }
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-rA"]))
