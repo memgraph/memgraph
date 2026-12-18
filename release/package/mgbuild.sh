@@ -167,6 +167,7 @@ print_help () {
   echo -e "  --memory-per-compile-job-mb int  Memory budgeted per compile step when deriving parallelism (maps to -DMG_MEMORY_PER_COMPILE_JOB_MB)."
   echo -e "  --memory-per-link-job-mb int  Memory budgeted per link step when deriving parallelism (maps to -DMG_MEMORY_PER_LINK_JOB_MB)."
   echo -e "  --split-debug                 Extract debug info into sidecar .debug files (requires --build-type RelWithDebInfo or Debug)"
+  echo -e "  --lto                         Optimize across translation units (requires --build-type Release or RelWithDebInfo); for packaged builds, and several times slower to build"
   echo -e "  --mage MODE                   MAGE query modules: off (default), on (build alongside memgraph), only (just MAGE; trims the conan graph). Mirrors build.sh's --mage. Combine with global --cugraph for GPU modules."
   echo -e "  --cuda                        CUDA flavour of the mage package: ships the GPU python requirements (maps to -DMG_MAGE_CUDA=ON; implied by --cugraph)."
   echo -e "  --no-python                   Build memgraph without the embedded Python interpreter (maps to -DMG_PYTHON_SUPPORT=OFF; the package then has no libpython/python3/pip dependencies)."
@@ -724,6 +725,7 @@ build_memgraph () {
   local memory_per_compile_job_mb=0
   local memory_per_link_job_mb=0
   local split_debug=false
+  local lto=false
   local mage_mode="off"
   local mage_cuda=false
   local python_build_version=""
@@ -811,6 +813,10 @@ build_memgraph () {
       ;;
       --split-debug)
         split_debug=true
+        shift 1
+      ;;
+      --lto)
+        lto=true
         shift 1
       ;;
       --mage)
@@ -967,7 +973,7 @@ build_memgraph () {
   CMD_START="cd $MGBUILD_ROOT_DIR"
 
   # Hash compiler binary content rather than its mtime. Container image rebuilds
-  # (or any tar/copy that resets /opt/toolchain-v8/bin/clang++ mtime) would
+  # (or any tar/copy that resets the toolchain's clang++ mtime) would
   # otherwise invalidate every ccache entry. Content hashing of the 191 KB
   # clang frontend driver is sub-millisecond, so the overhead is negligible.
   #
@@ -1103,6 +1109,16 @@ build_memgraph () {
       exit 1
     fi
     additional_options="$additional_options -DMG_SPLIT_DEBUG=ON"
+  fi
+
+  # Optimize across translation units. Only the two configs that get packaged;
+  # a Debug build with LTO is slow to produce and not what anyone ships.
+  if [[ "$lto" = true ]]; then
+    if [[ "$build_type" != "Release" && "$build_type" != "RelWithDebInfo" ]]; then
+      echo "Error: --lto requires --build-type Release or RelWithDebInfo (got '$build_type')" >&2
+      exit 1
+    fi
+    additional_options="$additional_options -DMG_ENABLE_LTO=ON"
   fi
 
   # MAGE's query-module python deps (torch/PyG/DGL) ship only as cp312 wheels,

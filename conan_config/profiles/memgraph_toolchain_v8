@@ -5,6 +5,12 @@ include(memgraph_linux_base)
 
 [settings]
 compiler.version=22
+# What this toolchain's sysroot targets: the oldest glibc and kernel a binary
+# built with it will run on. Declared rather than read from the install so the
+# package id does not change with whatever happens to be on the machine; the
+# toolchain ships the same values in floors.env and build.sh checks they agree.
+os.glibc=2.31
+os.kernel=5.4
 
 [conf]
 tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(os.getcwd(), 'environment', 'toolchain', 'v8', 'toolchain.cmake') }}"]
