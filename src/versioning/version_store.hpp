@@ -1,0 +1,164 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <shared_mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "versioning/branch_info.hpp"
+#include "versioning/branch_ledger.hpp"
+
+namespace memgraph::versioning {
+
+enum class DropResult : uint8_t { kDropped, kNotFound };
+
+// A registered branch and the resources it owns: fork pin and directory. Shared by the VersionStore and every holder
+// (Checkout); the last owner destroys it, releasing the pin and, if the branch was dropped, removing its directory.
+class Branch {
+ public:
+  // `fork_ts` is the runtime MVCC pin, released through `release_pin` on destruction.
+  Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::function<void(uint64_t)> release_pin,
+         std::filesystem::path directory);
+
+  Branch(const Branch &) = delete;
+  Branch &operator=(const Branch &) = delete;
+  Branch(Branch &&) = delete;
+  Branch &operator=(Branch &&) = delete;
+  ~Branch();
+
+  const std::string &name() const { return name_; }
+
+  const BranchInfo &info() const { return info_; }
+
+  // The runtime MVCC pin registered in this process; drives visibility and GC. Equals info().fork.durable_fork_ts only
+  // for a branch created in this process.
+  uint64_t fork_ts() const { return fork_ts_; }
+
+  // Why startup recovery could not restore the branch's files; runtime only, never persisted. Such a branch keeps its
+  // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
+  const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
+
+ private:
+  friend class VersionStore;
+
+  // Startup only, before the branch is shared.
+  void SetUnavailable(std::string reason) { unavailable_reason_ = std::move(reason); }
+
+  std::string name_;
+  BranchInfo info_;
+  std::optional<std::string> unavailable_reason_;
+  std::filesystem::path directory_;
+  std::function<void(uint64_t)> release_pin_;
+  uint64_t fork_ts_;
+  // Set by DropBranch under the store's exclusive lock; read only by the destructor, after the last owner let go.
+  bool dropped_{false};
+};
+
+// Per-Database registry of branches, persisted to a BranchLedger. Fork pins and the retention floor are injected
+// callbacks (bound to InMemoryStorage by Database) so tests need no storage engine.
+// Validates structure only: callers MUST run ValidateBranchName and gate/privilege checks first.
+class VersionStore {
+ public:
+  struct Listing {
+    std::string name;
+    BranchInfo info;
+    uint64_t fork_ts;
+    std::optional<std::string> unavailable_reason;
+  };
+
+  // A branch loaded from the ledger with the runtime pin the caller registered for it on the rebuilt history.
+  struct RestoredBranch {
+    LedgerBranch branch;
+    uint64_t runtime_pin;
+  };
+
+  // The callbacks must stay bound to the owning storage for the store's lifetime. `set_retention_floor`
+  // (kNoRetentionFloor when no branch exists) runs under the store's mutex, so no callback may call back in.
+  // `restored` are installed without a ledger write and the store owns each `runtime_pin`. `next_branch_id` is >= 2.
+  VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
+               std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
+               std::filesystem::path branches_root, uint64_t next_branch_id, std::span<const RestoredBranch> restored);
+
+  VersionStore(const VersionStore &) = delete;
+  VersionStore &operator=(const VersionStore &) = delete;
+  VersionStore(VersionStore &&) = delete;
+  VersionStore &operator=(VersionStore &&) = delete;
+  // Withdraws this store's branches from the process-wide active gauge. Branches handed out by Checkout must not
+  // outlive the storage their pin release calls into.
+  ~VersionStore();
+
+  // Startup only, after construction. Sets the branch `id` aside: it stays registered (pin, retention, ledger entry)
+  // but cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`: no-op.
+  void MarkUnavailable(uint64_t id, std::string reason);
+
+  // Creates `name` forked from main. `name` must be new. Moves any directory found under the new id to
+  // `<branches>/.old/` and makes one holding an empty `wal/`. On success holds the fork pin; on failure (including a
+  // directory or ledger write failure) returns a user-facing message and changes no state (no pin held).
+  std::expected<BranchInfo, std::string> CreateBranch(std::string name);
+
+  // Drops `name` at once, whoever holds it. Holders keep working on the dropped branch; the pin and directory go with
+  // the last holder. A ledger write failure drops nothing; a crash before directory removal leaves it behind, its id
+  // never reused.
+  std::expected<DropResult, std::string> DropBranch(std::string_view name);
+
+  std::optional<Listing> Get(std::string_view name) const;
+
+  // Ordered by ascending branch id (creation order).
+  std::vector<Listing> List() const;
+
+  bool Exists(std::string_view name) const;
+
+  // True iff no branches exist (`main` is not counted). Gates storage-global destructive ops.
+  bool Empty() const;
+
+  // Hands out `name`; any number of holders. A holder must let go before the store is destroyed. Refuses unknown and
+  // unavailable branches.
+  std::expected<std::shared_ptr<Branch>, std::string> Checkout(std::string_view name);
+
+ private:
+  using BranchMap = std::map<std::string, std::shared_ptr<Branch>, std::less<>>;
+
+  // Internal helpers: call with mutex_ held.
+  // Writes the registry as the maps now hold it. Any failure, including a throw, is returned as an error so the caller
+  // can revert its map change.
+  std::expected<void, std::string> PersistLedger_();
+  LedgerContents CreateSnapshot_() const;
+  void PublishRetentionFloor_() const;
+  static Listing Describe_(const std::string &name, const Branch &branch);
+
+  std::function<ForkPoint()> acquire_pin_;
+  std::function<void(uint64_t)> release_pin_;
+  std::function<void(uint64_t)> set_retention_floor_;
+  BranchLedger ledger_;
+  // One directory per branch id.
+  std::filesystem::path branches_root_;
+
+  // The only lock; held across the ledger write and the callbacks, never across Branch destruction. Shared for
+  // checkout/reads, exclusive for anything that changes the registry.
+  mutable std::shared_mutex mutex_;
+  BranchMap branches_;
+  uint64_t next_branch_id_{2};
+};
+
+}  // namespace memgraph::versioning
