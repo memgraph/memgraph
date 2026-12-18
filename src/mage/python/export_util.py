@@ -17,6 +17,12 @@ HEADER_FILENAME = "header.csv"
 FILE_PRIVILEGE = "MODULE_WRITE"
 
 
+def check_file_privilege(ctx: mgp.ProcCtx, path: str) -> None:
+    """Refuses a caller without FILE_PRIVILEGE when the procedure is to write to `path`."""
+    if path:
+        ctx.check_privilege(FILE_PRIVILEGE)
+
+
 @dataclass
 class Node:
     id: int
@@ -257,8 +263,7 @@ def cypher_all(
         OSError: If the file can't be opened or written to.
     """
 
-    if path:
-        ctx.check_privilege(FILE_PRIVILEGE)
+    check_file_privilege(ctx, path)
 
     cypher = []
 
@@ -546,8 +551,7 @@ def json(ctx: mgp.ProcCtx, path: str = "", config: mgp.Map = {}) -> mgp.Record(p
         PermissionError: If you provided file path that you have no permissions to write at.
         OSError: If the file can't be opened or written to.
     """
-    if path:
-        ctx.check_privilege(FILE_PRIVILEGE)
+    check_file_privilege(ctx, path)
     graph = get_graph(ctx, config.get("write_properties", True))
     if path:
         json_dump_to_file(graph, path)
@@ -588,8 +592,7 @@ def json_graph(
         PermissionError: If you provided file path that you have no permissions to write at.
         OSError: If the file can't be opened or written to.
     """
-    if path:
-        ctx.check_privilege(FILE_PRIVILEGE)
+    check_file_privilege(ctx, path)
     graph = get_graph_from_list(nodes, relationships, config.get("write_properties", True))
     if path:
         json_dump_to_file(graph, path)
@@ -880,8 +883,7 @@ def csv_query(
     if not file_path and not stream:
         raise Exception("If you provided only stream value, it has to be set to True to get any results.")  # noqa: E501
 
-    if file_path:
-        context.check_privilege(FILE_PRIVILEGE)
+    check_file_privilege(context, file_path)
 
     memgraph = Memgraph()
     results = list(memgraph.execute_and_fetch(query))
@@ -1168,8 +1170,7 @@ def graphml(
 
     """
 
-    if path:
-        ctx.check_privilege(FILE_PRIVILEGE)
+    check_file_privilege(ctx, path)
 
     config = set_default_config(config)
     graph_config = {"graphML": True}

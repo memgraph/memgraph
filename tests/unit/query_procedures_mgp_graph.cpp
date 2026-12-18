@@ -795,7 +795,7 @@ TEST_F(MgpGraphTest, GetStartTimestamp) {
   EXPECT_EQ(start_ts, start_ts_again);
 }
 
-TYPED_TEST(MgpGraphTest, HasPrivilege) {
+TEST_F(MgpGraphTest, HasPrivilege) {
   mgp_graph graph = this->CreateGraph();
   // Nobody was carried to the call, so nothing is held.
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "READ_FILE"), 0);
@@ -809,7 +809,7 @@ TYPED_TEST(MgpGraphTest, HasPrivilege) {
 }
 
 // A function is handed no execution context, so its caller travels with the graph itself.
-TYPED_TEST(MgpGraphTest, HasPrivilegeWithoutExecutionContext) {
+TEST_F(MgpGraphTest, HasPrivilegeWithoutExecutionContext) {
   const ReadFileUser user;
   auto graph = mgp_graph::NonWritableGraph(
       this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION), memgraph::storage::View::OLD);

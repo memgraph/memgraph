@@ -1115,7 +1115,7 @@ struct UnprivilegedUser : memgraph::query::QueryUserOrRole {
 }  // namespace
 
 // Nothing here calls CheckAuthorized, so what a procedure declares has to hold at the call itself.
-TYPED_TEST(InterpreterTest, DeclaredProcedurePrivilegeIsCheckedWhenTheProcedureIsCalled) {
+TEST_F(InterpreterTest, DeclaredProcedurePrivilegeIsCheckedWhenTheProcedureIsCalled) {
   this->default_interpreter.interpreter.SetUser(std::make_shared<UnprivilegedUser>());
   EXPECT_NO_THROW(this->Interpret("CALL mg.procedures() YIELD name"));
   EXPECT_THROW(this->Interpret("CALL mg.get_module_files() YIELD path"), memgraph::query::QueryRuntimeException);
