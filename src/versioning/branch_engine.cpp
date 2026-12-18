@@ -16,13 +16,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -848,6 +851,110 @@ storage::Result<bool> BranchContext::DeleteBaseVertex(storage::Gid gid, bool det
 storage::VertexAccessor BranchContext::VertexForWrite(const storage::VertexAccessor &vertex) {
   if (InBranchStorage(vertex)) return vertex;
   return GetOrCreateOverlay(vertex);
+}
+
+// ---- Stock accessor entry point
+
+storage::Result<std::optional<std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>>>
+BranchContext::DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::vector<storage::EdgeAccessor *> edges,
+                            bool detach) {
+  using ReturnType = std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>;
+  constexpr auto kView = storage::View::NEW;
+
+  // Nothing deleted reads as stock's no-op, which the single-object wrappers (DetachDeleteVertex) expect.
+  auto none_if_empty = [](ReturnType deleted) {
+    if (deleted.first.empty() && deleted.second.empty()) return std::optional<ReturnType>{};
+    return std::make_optional<ReturnType>(std::move(deleted));
+  };
+
+  if (std::ranges::all_of(nodes, [&](auto const *node) { return InBranchStorage(*node); }) &&
+      std::ranges::all_of(edges, [&](auto const *edge) { return InBranchStorage(*edge); })) {
+    auto stock = InMemoryAccessor::DetachDelete(std::move(nodes), std::move(edges), detach);
+    if (stock && *stock) return none_if_empty(std::move(**stock));
+    return stock;
+  }
+
+  for (auto const *node : nodes) {
+    if (!InBranchStorage(*node) && !CanWriteBaseVertex(node->Gid())) {
+      return std::unexpected{storage::Error::SERIALIZATION_ERROR};
+    }
+  }
+  std::erase_if(nodes, [&](const storage::VertexAccessor *node) {
+    return !InBranchStorage(*node) && IsBaseVertexDeleted(*node, kView);
+  });
+
+  // Dedups the explicit edges and seeds seen_edges, so a deleted vertex does not take them again below.
+  std::unordered_set<storage::Gid> seen_edges;
+  std::erase_if(edges, [&](const storage::EdgeAccessor *edge) { return !seen_edges.insert(edge->Gid()).second; });
+
+  // The edges each base vertex loses with it, listed before any write: a plain DELETE fails like stock's while a
+  // visible edge is left, and an edge between two deleted vertices is taken by the first one. A base vertex's
+  // branch-created edges go to the stock delete with the other branch-storage objects.
+  struct BaseNode {
+    storage::VertexAccessor *node;
+    std::vector<storage::EdgeAccessor> base_edges;
+  };
+
+  std::vector<BaseNode> base_nodes;
+  std::vector<storage::EdgeAccessor> stock_edges;
+  std::vector<storage::VertexAccessor *> stock_nodes;
+  for (auto *edge : edges) {
+    if (InBranchStorage(*edge)) stock_edges.push_back(*edge);
+  }
+  for (auto *node : nodes) {
+    if (InBranchStorage(*node)) {
+      stock_nodes.push_back(node);
+      continue;
+    }
+    auto out = OutEdges(*node, kView);
+    auto in = InEdges(*node, kView);
+    // A delete committed since the check above (read committed) leaves nothing to do, as stock's skip of a deleted
+    // vertex.
+    if ((!out && out.error() == storage::Error::DELETED_OBJECT) ||
+        (!in && in.error() == storage::Error::DELETED_OBJECT)) {
+      continue;
+    }
+    if (!out) return std::unexpected{out.error()};
+    if (!in) return std::unexpected{in.error()};
+    auto &base_node = base_nodes.emplace_back(node);
+    for (auto const *incident : {&*out, &*in}) {
+      for (auto const &edge : *incident) {
+        if (!seen_edges.insert(edge.Gid()).second) continue;
+        if (!detach) return std::unexpected{storage::Error::VERTEX_HAS_EDGES};
+        (InBranchStorage(edge) ? stock_edges : base_node.base_edges).push_back(edge);
+      }
+    }
+  }
+
+  ReturnType deleted;
+  for (auto *edge : edges) {
+    if (InBranchStorage(*edge)) continue;
+    auto removed = DeleteBaseEdge(*edge);
+    if (!removed) return std::unexpected{removed.error()};
+    if (*removed) deleted.second.push_back(*edge);
+  }
+
+  if (!stock_nodes.empty() || !stock_edges.empty()) {
+    std::vector<storage::EdgeAccessor *> stock_edge_ptrs;
+    stock_edge_ptrs.reserve(stock_edges.size());
+    for (auto &edge : stock_edges) stock_edge_ptrs.push_back(&edge);
+    auto removed = InMemoryAccessor::DetachDelete(std::move(stock_nodes), std::move(stock_edge_ptrs), detach);
+    if (!removed) return std::unexpected{removed.error()};
+    if (*removed) {
+      std::ranges::move((*removed)->first, std::back_inserter(deleted.first));
+      std::ranges::move((*removed)->second, std::back_inserter(deleted.second));
+    }
+  }
+
+  for (auto &[node, base_edges] : base_nodes) {
+    auto removed = DeleteBaseVertex(node->Gid(), detach);
+    if (!removed) return std::unexpected{removed.error()};
+    if (!*removed) continue;
+    deleted.first.push_back(*node);
+    std::ranges::move(base_edges, std::back_inserter(deleted.second));
+  }
+
+  return none_if_empty(std::move(deleted));
 }
 
 // ---- Adjacency
