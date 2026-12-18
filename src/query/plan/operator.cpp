@@ -6044,13 +6044,14 @@ std::unique_ptr<LogicalOperator> PrefetchProperties::Clone(AstStorage *storage) 
 
 std::string PrefetchProperties::ToString(const DbAccessor *dba) const {
   return fmt::format("PrefetchProperties {{{}}}",
-                     utils::IterableToString(per_record_, ", ", [&](const auto &of_one_record) {
-                       return utils::IterableToString(of_one_record.properties(), ", ", [&](const auto &prefetched) {
-                         return fmt::format("{}.{} -> {}",
-                                            of_one_record.input_symbol().name(),
-                                            dba->PropertyToName(prefetched.property_id),
-                                            prefetched.output_symbol.name());
-                       });
+                     utils::IterableToString(per_record_, ", ", [&dba](const auto &of_one_record) {
+                       return utils::IterableToString(of_one_record.properties(), ", ",
+                                                      [&dba, &of_one_record](const auto &prefetched) {
+                                                        return fmt::format(
+                                                            "{}.{} -> {}", of_one_record.input_symbol().name(),
+                                                            dba->PropertyToName(prefetched.property_id),
+                                                            prefetched.output_symbol.name());
+                                                      });
                      }));
 }
 
@@ -6095,6 +6096,120 @@ auto PrefetchProperties::PrefetchPropertiesCursor::AnyPropertyReadable(Propertie
 }
 #endif
 
+void PrefetchProperties::PrefetchPropertiesCursor::WriteNulls(FrameWriter &frame_writer, ExecutionContext &context,
+                                                            PropertiesOfOneRecord const &of_one_record) {
+  // Every property of one record answers Null together, whether because the symbol holds no record
+  // or because the caller may read none of them.
+  for (auto const &prefetched : of_one_record.properties()) {
+    frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
+  }
+}
+
+bool PrefetchProperties::PrefetchPropertiesCursor::RecordToRead(TypedValue const &input_value,
+                                                                ExecutionContext &context,
+                                                                FrameWriter &frame_writer,
+                                                                PropertiesOfOneRecord const &of_one_record) {
+  auto const reads_a_vertex = input_value.type() == TypedValue::Type::Vertex;
+  auto const reads_a_record = reads_a_vertex || input_value.type() == TypedValue::Type::Edge;
+
+  if (!reads_a_record && !input_value.IsNull()) {
+    // Only a symbol typed as a node or a relationship is read here, so holding neither means the
+    // type and the value disagree. A lookup refuses such a value rather than answering, so reading
+    // a set of them refuses too, in the same words: whether the set is read in one pass must not
+    // decide whether the query is valid.
+    throw QueryRuntimeException(
+        "Only nodes, edges, maps, temporal types and graphs have properties to be looked up.");
+  }
+
+  if (!reads_a_record) {
+    // Null, from an OPTIONAL MATCH that found nothing. Only this record: a row where one symbol
+    // is Null says nothing about the others.
+    WriteNulls(frame_writer, context, of_one_record);
+    return false;
+  }
+
+#ifdef MG_ENTERPRISE
+  // A lookup answers Null for a property the caller may not read without ever reaching the record,
+  // so a record whose properties are all denied must not read one either: doing so would report a
+  // deleted or missing record for a read the query was never allowed to make.
+  if (!AnyPropertyReadable(of_one_record, input_value, context.auth_checker)) {
+    WriteNulls(frame_writer, context, of_one_record);
+    return false;
+  }
+#endif
+  return true;
+}
+
+void PrefetchProperties::PrefetchPropertiesCursor::FillPrefetchedRow(ExecutionContext &context,
+                                                                     FrameWriter &frame_writer,
+                                                                     PropertiesOfOneRecord const &of_one_record,
+                                                                     TypedValue const &input_value,
+                                                                     std::span<storage::PropertyValue> slots) {
+  auto *name_id_mapper = context.db_accessor->GetStorageAccessor()->GetNameIdMapper();
+  auto const reads_a_vertex = input_value.type() == TypedValue::Type::Vertex;
+
+  // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
+  // leave it the same reference. A slot is read where that lookup's value would have been, and a
+  // row may hold it to the end of the query, so reading coordinates here holds every row's at once
+  // where a reference holds none.
+  //
+  // One answer governs both the read and what the slots are then written as. A slot read as a
+  // reference has to be written as one, and no slot can be asked which read produced it, so the
+  // two cannot be decided separately.
+  auto const of_the_record = [&input_value, reads_a_vertex](auto &&with) {
+    return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
+  };
+
+  auto const value_context =
+      PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
+
+  auto const fill_the_row =
+      [this, &context, &frame_writer, &of_one_record, &of_the_record, &slots,
+       &value_context]<storage::EmbeddingRead kEmbeddings>() {
+    auto const read_at = [&of_one_record, &of_the_record, &slots](storage::View view) {
+      return of_the_record([&of_one_record, &slots, view](auto const &record) {
+        return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
+      });
+    };
+
+    auto read = read_at(self_.view_);
+    if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
+      // A record this command created is absent at the older view, and the lookups this stands in
+      // for answer such a record by reading it again at the newer one. Answering the same way
+      // keeps the pass from refusing a query that would otherwise return a row. A reference is
+      // still made at the view the lookup would have made it at, below.
+      read = read_at(storage::View::NEW);
+    }
+    if (!read) ThrowPropertyReadError(read.error());
+
+    for (std::size_t slot = 0; slot != slots.size(); ++slot) {
+      auto const &prefetched = of_one_record.property_at_slot(slot);
+      auto &value = slots[slot];
+#ifdef MG_ENTERPRISE
+      // Decided above, before the record was read.
+      if (!value.IsNull() && !allowed_by_slot_[slot]) {
+        value = storage::PropertyValue{};
+      }
+#endif
+      if (value.IsNull()) {
+        frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
+      } else {
+        frame_writer.Write(prefetched.output_symbol, of_the_record([&prefetched, &value, &value_context](
+                                                           auto const &record) {
+                             return PropertyAsValue<kEmbeddings>(
+                                 std::move(value), record, prefetched.property_id, value_context);
+                           }));
+      }
+    }
+  };
+
+  if (context.evaluation_context.compact_property_values) {
+    fill_the_row.operator()<storage::EmbeddingRead::Reference>();
+  } else {
+    fill_the_row.operator()<storage::EmbeddingRead::Value>();
+  }
+}
+
 bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionContext &context) {
   OOMExceptionEnabler const oom_exception;
   SCOPED_PROFILE_OP_BY_REF(self_);
@@ -6105,108 +6220,14 @@ bool PrefetchProperties::PrefetchPropertiesCursor::Pull(Frame &frame, ExecutionC
 
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
-  auto *name_id_mapper = context.db_accessor->GetStorageAccessor()->GetNameIdMapper();
-
-  // Every property of one record answers Null together, whether because the symbol holds no record
-  // or because the caller may read none of them.
-  auto answer_with_null = [&](PropertiesOfOneRecord const &of_one_record) {
-    for (auto const &prefetched : of_one_record.properties()) {
-      frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
-    }
-  };
-
   auto values_begin = std::size_t{0};
   for (auto const &of_one_record : self_.per_record_) {
     auto const slots = std::span{values_}.subspan(values_begin, of_one_record.properties().size());
     values_begin += of_one_record.properties().size();
 
     auto const &input_value = frame[of_one_record.input_symbol()];
-    auto const reads_a_vertex = input_value.type() == TypedValue::Type::Vertex;
-    auto const reads_a_record = reads_a_vertex || input_value.type() == TypedValue::Type::Edge;
-
-    if (!reads_a_record && !input_value.IsNull()) {
-      // Only a symbol typed as a node or a relationship is read here, so holding neither means the
-      // type and the value disagree. A lookup refuses such a value rather than answering, so reading
-      // a set of them refuses too, in the same words: whether the set is read in one pass must not
-      // decide whether the query is valid.
-      throw QueryRuntimeException(
-          "Only nodes, edges, maps, temporal types and graphs have properties to be looked up.");
-    }
-
-    if (!reads_a_record) {
-      // Null, from an OPTIONAL MATCH that found nothing. Only this record: a row where one symbol
-      // is Null says nothing about the others.
-      answer_with_null(of_one_record);
-      continue;
-    }
-
-#ifdef MG_ENTERPRISE
-    // A lookup answers Null for a property the caller may not read without ever reaching the record,
-    // so a record whose properties are all denied must not read one either: doing so would report a
-    // deleted or missing record for a read the query was never allowed to make.
-    if (!AnyPropertyReadable(of_one_record, input_value, context.auth_checker)) {
-      answer_with_null(of_one_record);
-      continue;
-    }
-#endif
-
-    // A lookup leaves an embedding a reference wherever the context asks for one, so a pass has to
-    // leave it the same reference. A slot is read where that lookup's value would have been, and a
-    // row may hold it to the end of the query, so reading coordinates here holds every row's at once
-    // where a reference holds none.
-    //
-    // One answer governs both the read and what the slots are then written as. A slot read as a
-    // reference has to be written as one, and no slot can be asked which read produced it, so the
-    // two cannot be decided separately.
-    auto const of_the_record = [&](auto &&with) {
-      return reads_a_vertex ? with(input_value.ValueVertex()) : with(input_value.ValueEdge());
-    };
-
-    auto const value_context =
-        PropertyValueContext{.view = self_.view_, .names = name_id_mapper, .memory = context.evaluation_context.memory};
-
-    auto const fill_the_row = [&]<storage::EmbeddingRead kEmbeddings>() {
-      auto const read_at = [&](storage::View view) {
-        return of_the_record([&](auto const &record) {
-          return record.impl_.template ReadPropertyValues<kEmbeddings>(of_one_record.ordered(), slots, view);
-        });
-      };
-
-      auto read = read_at(self_.view_);
-      if (read == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
-        // A record this command created is absent at the older view, and the lookups this stands in
-        // for answer such a record by reading it again at the newer one. Answering the same way
-        // keeps the pass from refusing a query that would otherwise return a row. A reference is
-        // still made at the view the lookup would have made it at, below.
-        read = read_at(storage::View::NEW);
-      }
-      if (!read) ThrowPropertyReadError(read.error());
-
-      for (std::size_t slot = 0; slot != slots.size(); ++slot) {
-        auto const &prefetched = of_one_record.property_at_slot(slot);
-        auto &value = slots[slot];
-#ifdef MG_ENTERPRISE
-        // Decided above, before the record was read.
-        if (!value.IsNull() && !allowed_by_slot_[slot]) {
-          value = storage::PropertyValue{};
-        }
-#endif
-        if (value.IsNull()) {
-          frame_writer.Write(prefetched.output_symbol, TypedValue(context.evaluation_context.memory));
-        } else {
-          frame_writer.Write(prefetched.output_symbol, of_the_record([&](auto const &record) {
-                               return PropertyAsValue<kEmbeddings>(
-                                   std::move(value), record, prefetched.property_id, value_context);
-                             }));
-        }
-      }
-    };
-
-    if (context.evaluation_context.compact_property_values) {
-      fill_the_row.operator()<storage::EmbeddingRead::Reference>();
-    } else {
-      fill_the_row.operator()<storage::EmbeddingRead::Value>();
-    }
+    if (!RecordToRead(input_value, context, frame_writer, of_one_record)) continue;
+    FillPrefetchedRow(context, frame_writer, of_one_record, input_value, slots);
   }
   return true;
 }
@@ -6863,6 +6884,42 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 }
 #endif
 
+/// Throws the error `ClearProperties` failed with, counting a write-write conflict first when
+/// the failure is a serialization error.
+[[noreturn]] void ThrowClearPropertiesError(storage::Error error, ExecutionContext *context) {
+  switch (error) {
+    case storage::Error::DELETED_OBJECT:
+      throw QueryRuntimeException("Trying to set properties on a deleted graph element.");
+    case storage::Error::SERIALIZATION_ERROR:
+      if (context->metric_handles) context->metric_handles->write_write_conflicts.Increment();
+      throw TransactionSerializationException();
+    case storage::Error::PROPERTIES_DISABLED:
+      throw QueryRuntimeException("Can't set property because properties on edges are disabled.");
+    case storage::Error::VERTEX_HAS_EDGES:
+    case storage::Error::NONEXISTENT_OBJECT:
+      throw QueryRuntimeException("Unexpected error when setting properties.");
+  }
+}
+
+/// Reads `record`'s properties at the newest view, or throws the error the read failed with.
+template <typename TRecordAccessor>
+auto PropertiesOfRecordOrThrow(TRecordAccessor const &record) {
+  auto maybe_props = record.Properties(storage::View::NEW);
+  if (!maybe_props) {
+    switch (maybe_props.error()) {
+      case storage::Error::DELETED_OBJECT:
+        throw QueryRuntimeException("Trying to get properties from a deleted object.");
+      case storage::Error::NONEXISTENT_OBJECT:
+        throw query::QueryRuntimeException("Trying to get properties from an object that doesn't exist.");
+      case storage::Error::SERIALIZATION_ERROR:
+      case storage::Error::VERTEX_HAS_EDGES:
+      case storage::Error::PROPERTIES_DISABLED:
+        throw QueryRuntimeException("Unexpected error when getting properties.");
+    }
+  }
+  return *maybe_props;
+}
+
 /// Helper function that sets the given values on either a Vertex or an Edge.
 ///
 /// @tparam TRecordAccessor Either RecordAccessor<Vertex> or
@@ -6877,42 +6934,12 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
       context->trigger_context_collector->ShouldRegisterObjectPropertyChange<TRecordAccessor>();
   if (op == SetProperties::Op::REPLACE) {
     auto maybe_value = record->ClearProperties();
-    if (!maybe_value) {
-      switch (maybe_value.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to set properties on a deleted graph element.");
-        case storage::Error::SERIALIZATION_ERROR:
-          if (context->metric_handles) context->metric_handles->write_write_conflicts.Increment();
-          throw TransactionSerializationException();
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException("Can't set property because properties on edges are disabled.");
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw QueryRuntimeException("Unexpected error when setting properties.");
-      }
-    }
+    if (!maybe_value) ThrowClearPropertiesError(maybe_value.error(), context);
 
     if (should_register_change) {
       old_values.emplace(std::move(*maybe_value));
     }
   }
-
-  auto get_props = [](const auto &record) {
-    auto maybe_props = record.Properties(storage::View::NEW);
-    if (!maybe_props) {
-      switch (maybe_props.error()) {
-        case storage::Error::DELETED_OBJECT:
-          throw QueryRuntimeException("Trying to get properties from a deleted object.");
-        case storage::Error::NONEXISTENT_OBJECT:
-          throw query::QueryRuntimeException("Trying to get properties from an object that doesn't exist.");
-        case storage::Error::SERIALIZATION_ERROR:
-        case storage::Error::VERTEX_HAS_EDGES:
-        case storage::Error::PROPERTIES_DISABLED:
-          throw QueryRuntimeException("Unexpected error when getting properties.");
-      }
-    }
-    return *maybe_props;
-  };
 
   auto register_set_property = [&](auto &&returned_old_value, auto key, auto &&new_value) {
     auto old_value = [&]() -> storage::PropertyValue {
@@ -6958,7 +6985,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
 
   switch (rhs.type()) {
     case TypedValue::Type::Edge: {
-      PropertiesMap new_properties = get_props(rhs.ValueEdge());
+      PropertiesMap new_properties = PropertiesOfRecordOrThrow(rhs.ValueEdge());
 #ifdef MG_ENTERPRISE
       if (context->auth_checker) {
         auto const &edge_type = rhs.ValueEdge().EdgeType();
@@ -6972,7 +6999,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
       break;
     }
     case TypedValue::Type::Vertex: {
-      PropertiesMap new_properties = get_props(rhs.ValueVertex());
+      PropertiesMap new_properties = PropertiesOfRecordOrThrow(rhs.ValueVertex());
 #ifdef MG_ENTERPRISE
       if (auto const labels = PropertyPermissionLabels(context->auth_checker, rhs.ValueVertex(), storage::View::NEW)) {
         mask_denied_properties(new_properties, [&](storage::PropertyId prop_id) {
@@ -7225,6 +7252,66 @@ std::unique_ptr<LogicalOperator> RemoveProperty::Clone(AstStorage *storage) cons
   return object;
 }
 
+namespace {
+
+/// Throws the error `RemoveProperty` failed with, counting a write-write conflict first when the
+/// failure is a serialization error.
+[[noreturn]] void ThrowRemovePropertyError(storage::Error error, ExecutionContext &context) {
+  switch (error) {
+    case storage::Error::DELETED_OBJECT:
+      throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
+    case storage::Error::SERIALIZATION_ERROR:
+      context.metric_handles->write_write_conflicts.Increment();
+      throw TransactionSerializationException();
+    case storage::Error::PROPERTIES_DISABLED:
+      throw QueryRuntimeException(
+          "Can't remove property because properties on edges are "
+          "disabled.");
+    case storage::Error::VERTEX_HAS_EDGES:
+    case storage::Error::NONEXISTENT_OBJECT:
+      throw QueryRuntimeException("Unexpected error when removing property.");
+  }
+}
+
+#ifdef MG_ENTERPRISE
+/// Throws when fine-grained checks are active and the caller may not set properties on `lhs`'s
+/// vertex, or may not write `property_id` on its labels.
+void EnsureVertexPropertyRemovable(TypedValue const &lhs, storage::PropertyId property_id,
+                                   ExecutionContext &context) {
+  if (FineGrainedChecksActive(context)) {
+    if (!context.auth_checker->Has(
+            lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
+        [[unlikely]] {
+      throw QueryRuntimeException(
+          "Removing node property failed: missing SET PROPERTY or UPDATE permission on labels.");
+    }
+    auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
+    if (labels && !context.auth_checker->HasPropertyPermission(
+                      *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+      throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
+    }
+  }
+}
+
+/// Throws when fine-grained checks are active and the caller may not set properties on `lhs`'s
+/// edge, or may not write `property_id` on its edge type.
+void EnsureEdgePropertyRemovable(TypedValue const &lhs, storage::PropertyId property_id, ExecutionContext &context) {
+  if (FineGrainedChecksActive(context)) {
+    if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
+        [[unlikely]] {
+      throw QueryRuntimeException(
+          "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
+    }
+    if (!context.auth_checker->HasPropertyPermission(
+            lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
+      throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
+    }
+  }
+}
+#endif
+
+}  // namespace
+
 RemoveProperty::RemovePropertyCursor::RemovePropertyCursor(const RemoveProperty &self, utils::MemoryResource *mem,
                                                            metrics::DatabaseMetricHandles &metric_handles)
     : self_(self), input_cursor_(self.input_->MakeCursor(mem, metric_handles)) {}
@@ -7246,25 +7333,9 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
 
-  auto throw_remove_error = [&context](storage::Error error) {
-    switch (error) {
-      case storage::Error::DELETED_OBJECT:
-        throw QueryRuntimeException("Trying to remove a property on a deleted graph element.");
-      case storage::Error::SERIALIZATION_ERROR:
-        context.metric_handles->write_write_conflicts.Increment();
-        throw TransactionSerializationException();
-      case storage::Error::PROPERTIES_DISABLED:
-        throw QueryRuntimeException(
-            "Can't remove property because properties on edges are "
-            "disabled.");
-      case storage::Error::VERTEX_HAS_EDGES:
-      case storage::Error::NONEXISTENT_OBJECT:
-        throw QueryRuntimeException("Unexpected error when removing property.");
-    }
-  };
-  auto remove_prop = [&context, &throw_remove_error](auto *record, storage::PropertyId property) {
+  auto remove_prop = [&context](auto *record, storage::PropertyId property) {
     auto maybe_old_value = record->RemoveProperty(property);
-    if (!maybe_old_value) throw_remove_error(maybe_old_value.error());
+    if (!maybe_old_value) ThrowRemovePropertyError(maybe_old_value.error(), context);
 
     if (context.trigger_context_collector) {
       context.trigger_context_collector->RegisterRemovedObjectProperty(
@@ -7277,36 +7348,14 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
   switch (lhs.type()) {
     case TypedValue::Type::Vertex:
 #ifdef MG_ENTERPRISE
-      if (FineGrainedChecksActive(context)) {
-        if (!context.auth_checker->Has(
-                lhs.ValueVertex(), storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
-            [[unlikely]] {
-          throw QueryRuntimeException(
-              "Removing node property failed: missing SET PROPERTY or UPDATE permission on labels.");
-        }
-        auto const labels = PropertyPermissionLabels(context.auth_checker, lhs.ValueVertex(), storage::View::NEW);
-        if (labels && !context.auth_checker->HasPropertyPermission(
-                          *labels, property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
-          throw QueryRuntimeException("Removing node property failed: missing SET PROPERTY permission on property.");
-        }
-      }
+      EnsureVertexPropertyRemovable(lhs, property_id, context);
 #endif
       remove_prop(&lhs.ValueVertex(), property_id);
 
       break;
     case TypedValue::Type::Edge:
 #ifdef MG_ENTERPRISE
-      if (FineGrainedChecksActive(context)) {
-        if (!context.auth_checker->Has(lhs.ValueEdge(), memgraph::query::AuthQuery::FineGrainedPrivilege::SET_PROPERTY))
-            [[unlikely]] {
-          throw QueryRuntimeException(
-              "Removing edge property failed: missing SET PROPERTY or UPDATE permission on edge type.");
-        }
-        if (!context.auth_checker->HasPropertyPermission(
-                lhs.ValueEdge().EdgeType(), property_id, AuthQuery::PropertyPermissionType::WRITE)) [[unlikely]] {
-          throw QueryRuntimeException("Removing edge property failed: missing SET PROPERTY permission on property.");
-        }
-      }
+      EnsureEdgePropertyRemovable(lhs, property_id, context);
 #endif
       remove_prop(&lhs.ValueEdge(), property_id);
       break;
@@ -8213,8 +8262,9 @@ class AggregateCursor : public Cursor {
   ///
   /// Answers whether the value still has to reach the aggregation itself. A COUNT never needs it
   /// to, its result being read from the counts, so a COUNT may ignore the answer.
-  static bool TakeRowIn(CompactAggregationValue *agg_value, size_t pos, bool distinct, TypedValue const &value) {
-    if (value.IsNull()) return false;
+  static bool TakeRowIn(CompactAggregationValue *agg_value, size_t pos, bool distinct,
+                        TypedValue const &value, bool skip_nulls = true) {
+    if (skip_nulls && value.IsNull()) return false;
     if (distinct && !agg_value->unique_values_[pos].insert(value).second) return false;
     agg_value->counts_[pos] += 1;
     return true;
@@ -8248,7 +8298,9 @@ class AggregateCursor : public Cursor {
       }
 
       TypedValue input_value = input_expr_ptr->Accept(*evaluator);
-      if (!TakeRowIn(agg_value, pos, agg_elem.distinct, input_value)) continue;
+      bool skip_nulls = (agg_elem.op == Aggregation::Op::COLLECT_LIST ||
+                         agg_elem.op == Aggregation::Op::COLLECT_MAP);
+      if (!TakeRowIn(agg_value, pos, agg_elem.distinct, input_value, skip_nulls)) continue;
 
       const auto &agg_op = agg_elem.op;
       if (agg_value->counts_[pos] == 1) {
