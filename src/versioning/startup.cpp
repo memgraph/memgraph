@@ -157,7 +157,7 @@ std::vector<VersionStore::RestoredBranch> RecoverMainAndBranches(const storage::
 }  // namespace
 
 OpenedMain OpenMainWithBranches(const storage::Config &config, BranchLedger ledger, bool licensed,
-                                const CreateMain &create_main) {
+                                const CreateMain &create_main, size_t plan_cache_capacity) {
   const auto read = ledger.Read();
   if (!read) {
     throw utils::BasicException(
@@ -183,7 +183,8 @@ OpenedMain OpenMainWithBranches(const storage::Config &config, BranchLedger ledg
                                                         std::move(ledger),
                                                         config.durability.storage_directory / kBranchesDirectory,
                                                         read->next_branch_id,
-                                                        restored);
+                                                        restored,
+                                                        plan_cache_capacity);
   // Main's id counters must pass the branches' gids before main's first write.
   RecoverBranches(*opened.version_store, main);
   return opened;

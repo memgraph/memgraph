@@ -96,7 +96,7 @@ struct Fixture {
 
   // Gives every vertex an overlay, committed.
   void Warm() {
-    auto ctx = branch->core()->Access(branch, ms::WRITE);
+    auto ctx = branch->Access(ms::WRITE);
     for (auto const gid : gids) {
       auto v = ctx->ResolveVertex(gid, ms::View::NEW);
       MG_ASSERT(v && ctx->SetProperty(*v, property, ms::PropertyValue{1}).has_value());
@@ -120,7 +120,7 @@ struct Fixture {
 void BM_SetProperty(benchmark::State &state) {
   Fixture fixture{state.range(0)};
   if (state.range(1) != 0) fixture.Warm();
-  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
+  auto ctx = fixture.branch->Access(ms::WRITE);
   size_t i = 0;
   for (auto _ : state) {
     auto v = ctx->ResolveVertex(fixture.gids[i++], ms::View::NEW);
@@ -132,7 +132,7 @@ void BM_SetProperty(benchmark::State &state) {
 void BM_VertexForWrite(benchmark::State &state) {
   Fixture fixture{state.range(0)};
   if (state.range(1) != 0) fixture.Warm();
-  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
+  auto ctx = fixture.branch->Access(ms::WRITE);
   size_t i = 0;
   for (auto _ : state) {
     auto v = ctx->VertexForWrite(fixture.gids[i++]);
@@ -143,7 +143,7 @@ void BM_VertexForWrite(benchmark::State &state) {
 void BM_CreateEdge(benchmark::State &state) {
   Fixture fixture{state.range(0)};
   if (state.range(1) != 0) fixture.Warm();
-  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
+  auto ctx = fixture.branch->Access(ms::WRITE);
   size_t i = 0;
   for (auto _ : state) {
     auto from = ctx->VertexForWrite(fixture.gids[i]);
