@@ -51,6 +51,8 @@ static_assert(sizeof(BaseEdgeOverlay) == 48, "the 48 B jemalloc class");
 // at these Edges).
 class EdgeOverlayIndex : private GidTable<BaseEdgeOverlay> {
  public:
+  using GidTable<BaseEdgeOverlay>::Floor;
+
   // `gid_floor`: every overlay's gid is below it (the fork's edge gid floor).
   explicit EdgeOverlayIndex(uint64_t gid_floor) : GidTable(gid_floor) {}
 

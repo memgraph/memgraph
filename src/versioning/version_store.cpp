@@ -25,6 +25,7 @@
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/retention_floor.hpp"
 #include "utils/logging.hpp"
+#include "versioning/branch_engine.hpp"
 
 namespace memgraph::versioning {
 
@@ -87,7 +88,20 @@ Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::functio
       release_pin_{std::move(release_pin)},
       fork_ts_{fork_ts} {}
 
+std::unique_ptr<BranchCore> Branch::AttachCore(std::unique_ptr<BranchCore> core) {
+  core_.swap(core);
+  return core;
+}
+
 Branch::~Branch() {
+  // Separate blocks: a throwing core teardown must not skip the pin release.
+  try {
+    core_.reset();
+  } catch (const std::exception &e) {
+    spdlog::error("Graph Versioning: tearing down the core of branch '{}' failed: {}", name_, e.what());
+  } catch (...) {
+    spdlog::error("Graph Versioning: tearing down the core of branch '{}' failed", name_);
+  }
   try {
     release_pin_(fork_ts_);
   } catch (const std::exception &e) {
@@ -171,9 +185,16 @@ void VersionStore::MarkUnavailable(uint64_t id, std::string reason) {
   if (it != branches_.end()) it->second->SetUnavailable(std::move(reason));
 }
 
-std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string name) {
-  // Declared before the lock so a failed create's ~Branch (which releases the pin) runs after unlock.
-  std::shared_ptr<Branch> branch;
+void VersionStore::SetCore(uint64_t id, std::unique_ptr<BranchCore> core) {
+  // Declared before the lock so a replaced core is torn down after unlock.
+  std::unique_ptr<BranchCore> replaced;
+  const std::unique_lock guard{mutex_};
+  const auto it = std::ranges::find(branches_, id, [](const auto &entry) { return entry.second->info().id; });
+  if (it == branches_.end()) return;
+  replaced = it->second->AttachCore(std::move(core));
+}
+
+std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string name, CoreFactory build_core) {
   const std::unique_lock guard{mutex_};
   if (branches_.contains(name)) return std::unexpected(fmt::format("Branch '{}' already exists.", name));
 
@@ -189,6 +210,15 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   BranchInfo info{.id = next_branch_id_};
   // Set while the pin is held but no Branch owns it yet.
   std::optional<uint64_t> unowned_pin;
+  std::shared_ptr<Branch> branch;
+  // Destroys the branch (its core, then its pin) before removing the directory it created.
+  const auto discard_branch = [&] {
+    branch.reset();
+    if (unowned_pin) release_pin_(*unowned_pin);
+    remove_created_directory();
+    PublishRetentionFloor_();
+  };
+  std::optional<std::string> build_error;
   try {
     const auto fork = acquire_pin_();
     unowned_pin = fork.durable_fork_ts;
@@ -198,25 +228,32 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
             .count());
     branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory);
     unowned_pin.reset();
-    branches_.try_emplace(name, branch);
+    if (build_core) {
+      if (auto built = build_core(info.fork, branch->fork_ts_)) {
+        branch->AttachCore(std::move(*built));
+      } else {
+        build_error = std::move(built.error());
+      }
+    }
+    if (!build_error) branches_.try_emplace(name, branch);
   } catch (...) {
     // A throw here must not replace the one in flight.
     try {
-      branch.reset();
-      if (unowned_pin) release_pin_(*unowned_pin);
-      remove_created_directory();
-      PublishRetentionFloor_();
+      discard_branch();
     } catch (...) {
       spdlog::error("Graph Versioning: cleaning up the failed create of branch '{}' failed", name);
     }
     throw;
   }
+  if (build_error) {
+    discard_branch();
+    return std::unexpected(std::move(*build_error));
+  }
   ++next_branch_id_;
   if (auto written = PersistLedger_(); !written) {
     branches_.erase(branches_.find(name));
     --next_branch_id_;
-    remove_created_directory();
-    PublishRetentionFloor_();
+    discard_branch();
     return std::unexpected(std::move(written.error()));
   }
 

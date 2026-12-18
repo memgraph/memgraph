@@ -61,13 +61,10 @@ std::unique_ptr<ms::InMemoryStorage> MakeStorage(bool floors) {
                                                                 nullptr,
                                                                 nullptr,
                                                                 nullptr,
+                                                                nullptr,
                                                                 memgraph::storage::durability::HistoryFloor{},
                                                                 ms::RetainedGidFloors{.vertex = kFloor, .edge = kFloor})
                         : std::make_unique<ms::InMemoryStorage>(config);
-  if (floors) {
-    storage->vertex_id_ = kFloor;
-    storage->edge_id_ = kFloor;
-  }
   return storage;
 }
 

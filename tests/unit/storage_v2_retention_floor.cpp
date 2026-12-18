@@ -61,6 +61,7 @@ struct Db {
               nullptr,
               nullptr,
               nullptr,
+              nullptr,
               history} {}
 
   ms::InMemoryStorage *storage() { return &store; }

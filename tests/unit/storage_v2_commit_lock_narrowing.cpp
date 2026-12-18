@@ -1286,6 +1286,7 @@ TEST_F(LockFreeReadSnapshotRecovery, BranchForkPinInsideCommitWindow_FloorCovers
       nullptr,
       nullptr,
       nullptr,
+      nullptr,
       memgraph::storage::durability::HistoryFloor{.floor = floor, .recover_only_to_floor = true});
   auto acc = store->Access(memgraph::storage::READ);
   EXPECT_EQ(ReadProp(*acc, gid), 2);
