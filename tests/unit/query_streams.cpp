@@ -16,6 +16,7 @@
 #include <string>
 #include <utility>
 
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 #include "dbms/constants.hpp"
@@ -38,6 +39,8 @@
 using Streams = memgraph::query::stream::Streams;
 using StreamInfo = memgraph::query::stream::KafkaStream::StreamInfo;
 using StreamStatus = memgraph::query::stream::StreamStatus<memgraph::query::stream::KafkaStream>;
+
+DECLARE_string(kafka_additional_allowed_configs);
 
 namespace {
 // How far past its timeout Check may be seen to return. The consumer notices the deadline between
@@ -387,12 +390,12 @@ TEST_F(StreamsTestFixture, CheckWithTimeout) {
 TEST_F(StreamsTestFixture, CheckInvalidConfig) {
   auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
-  static constexpr auto kInvalidConfigName = "doesnt.exist";
-  static constexpr auto kConfigValue = "myprecious";
-  stream_info.configs.emplace(kInvalidConfigName, kConfigValue);
+  static constexpr auto kConfigName = "session.timeout.ms";
+  static constexpr auto kInvalidConfigValue = "myprecious";
+  stream_info.configs.emplace(kConfigName, kInvalidConfigValue);
   const auto checker = [](const std::string_view message) {
-    EXPECT_TRUE(message.find(kInvalidConfigName) != std::string::npos) << message;
-    EXPECT_TRUE(message.find(kConfigValue) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kConfigName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kInvalidConfigValue) != std::string::npos) << message;
   };
   EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
                             stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
@@ -403,18 +406,70 @@ TEST_F(StreamsTestFixture, CheckInvalidConfig) {
 TEST_F(StreamsTestFixture, CheckInvalidCredentials) {
   auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
-  static constexpr auto kInvalidCredentialName = "doesnt.exist";
-  static constexpr auto kCredentialValue = "myprecious";
-  stream_info.credentials.emplace(kInvalidCredentialName, kCredentialValue);
+  static constexpr auto kCredentialName = "session.timeout.ms";
+  static constexpr auto kInvalidCredentialValue = "myprecious";
+  stream_info.credentials.emplace(kCredentialName, kInvalidCredentialValue);
   const auto checker = [](const std::string_view message) {
-    EXPECT_TRUE(message.find(kInvalidCredentialName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kCredentialName) != std::string::npos) << message;
     EXPECT_TRUE(message.find(memgraph::integrations::kReducted) != std::string::npos) << message;
-    EXPECT_TRUE(message.find(kCredentialValue) == std::string::npos) << message;
+    EXPECT_TRUE(message.find(kInvalidCredentialValue) == std::string::npos) << message;
   };
   EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
                             stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
                         memgraph::integrations::kafka::SettingCustomConfigFailed,
                         checker);
+}
+
+TEST_F(StreamsTestFixture, CheckDisallowedConfig) {
+  const auto stream_name = GetDefaultStreamName();
+  static constexpr auto kDisallowedConfigName = "sasl.kerberos.kinit.cmd";
+  static constexpr auto kConfigValue = "myprecious";
+  const auto checker = [](const std::string_view message) {
+    EXPECT_TRUE(message.find(kDisallowedConfigName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kConfigValue) == std::string::npos) << message;
+  };
+
+  auto stream_info = CreateDefaultStreamInfo();
+  stream_info.configs.emplace(kDisallowedConfigName, kConfigValue);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::CustomConfigNotAllowed,
+                        checker);
+
+  stream_info = CreateDefaultStreamInfo();
+  stream_info.credentials.emplace(kDisallowedConfigName, kConfigValue);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::CustomConfigNotAllowed,
+                        checker);
+
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
+}
+
+TEST_F(StreamsTestFixture, RestoreStreamWithDisallowedConfig) {
+  static constexpr auto kConfigName = "ssl.ca.location";
+  auto check_data = CreateDefaultStreamCheckData();
+  check_data.info.configs.emplace(kConfigName, "/path/to/ca.pem");
+
+  const auto restore = [this] {
+    ResetStreamsObject();
+    proxyStreams_->streams_->RestoreStreams(db_, &interpreter_context_);
+  };
+
+  {
+    gflags::FlagSaver flag_saver;
+    FLAGS_kafka_additional_allowed_configs = kConfigName;
+    proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+        check_data.name, check_data.info, check_data.owner, db_, &interpreter_context_);
+  }
+
+  EXPECT_NO_THROW(restore());
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
+
+  gflags::FlagSaver flag_saver;
+  FLAGS_kafka_additional_allowed_configs = kConfigName;
+  restore();
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 }
 
 #if USE_JEMALLOC
