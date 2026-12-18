@@ -20,11 +20,13 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <semaphore>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1107,3 +1109,66 @@ TEST_F(LockFreeReadSnapshotRecovery, NoTransactionBeginsInsideADdlCommitWindow_O
 
   PublishAndEnd(*store, index_commit);
 }
+
+#ifdef MG_ENTERPRISE
+// A narrowing committer holds commit_mutex_ from mint to publish, so a fork registered while a commit is minted but
+// unpublished waits for the publish and lands above it.
+TEST_F(LockFreeReadSnapshotRecovery, ForkPinWaitsForAMintedCommitToPublish_ON) {
+  auto store = MakeWalStorageManualGc(storage_directory);
+  const auto gid = CreateVertexWithProp(*store, 1);
+  const auto watermark = store->LastCommittedMvccTimestamp();
+
+  std::binary_semaphore minted{0};
+  std::binary_semaphore resume{0};
+  bool parked = false;
+  std::thread committer{[&] {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto vertex = acc->FindVertex(gid, View::OLD);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_TRUE(vertex->SetProperty(store->NameToProperty("p"), PropertyValue(2)).has_value());
+    // in_progress_cb runs during the WAL write: commit ts minted, engine_lock_ released, commit_mutex_ held.
+    const auto park = [&] {
+      if (std::exchange(parked, true)) return;
+      minted.release();
+      AcquireOrFail(resume);
+    };
+    ASSERT_TRUE(
+        acc->PrepareForCommitPhase(memgraph::storage::CommitArgs::make_replica_write(watermark + 1, false, park))
+            .has_value());
+  }};
+
+  AcquireOrFail(minted);
+  auto fork = std::async(std::launch::async, [&] { return store->RegisterForkPin(); });
+  EXPECT_EQ(fork.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+      << "RegisterForkPin returned while a minted commit was still unpublished";
+  EXPECT_EQ(store->LastCommittedMvccTimestamp(), watermark);
+  resume.release();
+  committer.join();
+
+  const auto commit_ts = store->LastCommittedMvccTimestamp();
+  ASSERT_GT(commit_ts, watermark) << "the parked commit did not publish";
+  const auto fork_ts = fork.get();
+  EXPECT_GT(fork_ts, commit_ts) << "the fork point is not above the commit it waited for";
+  store->ReleaseForkPin(fork_ts);
+}
+
+// GC must not unlink a commit made after a live pin (narrowing ON).
+TEST_F(LockFreeReadSnapshotRecovery, ForkPinBlocksGcIdleShortcut_ON) {
+  auto store = MakeWalStorageManualGc(storage_directory);
+  const auto victim = CreateVertexWithProp(*store, 1);
+  const auto fork_ts = store->RegisterForkPin();
+  {
+    auto acc = store->Access(memgraph::storage::WRITE);
+    auto vertex = acc->FindVertex(victim, View::OLD);
+    ASSERT_TRUE(acc->DeleteVertex(&*vertex).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  RunGc(*store);
+  RunGc(*store);
+  EXPECT_EQ(store->VertexStoreSize(), 1U) << "a vertex the fork still sees was reclaimed";
+  store->ReleaseForkPin(fork_ts);
+  RunGc(*store);
+  RunGc(*store);
+  EXPECT_EQ(store->VertexStoreSize(), 0U);
+}
+#endif  // MG_ENTERPRISE

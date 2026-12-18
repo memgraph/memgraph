@@ -1955,3 +1955,145 @@ TEST(StorageV2Gc, FreeMemoryReleasesNameMapperIdBlocks) {
 
   EXPECT_LE(store->name_id_mapper_->IdBlockCount(), 2);
 }
+
+#ifdef MG_ENTERPRISE
+namespace {
+void RunGc(memgraph::storage::Storage &storage, int rounds = 4) {
+  for (int i = 0; i < rounds; ++i) storage.FreeMemory({}, false);
+}
+}  // namespace
+
+// A fork pin consumes its own timestamp (no reader or later transaction shares it); a commit above it is retained until
+// the release.
+TEST_F(StorageV2GcMetricsTest, ForkPin_ConsumesItsOwnTimestamp) {
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
+
+  auto writer = storage->Access(memgraph::storage::WRITE);
+  (void)writer->CreateVertex();
+  const uint64_t fork_ts = mem_storage->RegisterForkPin();
+  auto reader = storage->Access(memgraph::storage::READ);
+  EXPECT_LT(fork_ts, reader->GetTransaction()->start_timestamp);
+
+  ASSERT_TRUE(writer->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_LT(fork_ts, storage->Access(memgraph::storage::READ)->GetTransaction()->start_timestamp);
+
+  reader.reset();
+  writer.reset();
+  RunGc(*storage);
+  EXPECT_LT(0, handles().unreleased_delta_objects.Value()) << "a commit above the live pin was freed";
+  mem_storage->ReleaseForkPin(fork_ts);
+  RunGc(*storage);
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+}
+
+// A live fork id is unfinished, so OldestActive cannot pass it: aborted deltas marked after it wait for the release,
+// which finishes the id so a later commit fast-discards.
+TEST_F(StorageV2GcMetricsTest, ForkPin_HoldsGarbageUntilReleaseFinishesItsId) {
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
+  const uint64_t fork_ts = mem_storage->RegisterForkPin();
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    (void)acc->CreateVertex();
+    acc->Abort();
+  }
+  RunGc(*storage);
+  EXPECT_LT(0, handles().unreleased_delta_objects.Value()) << "aborted deltas marked after the live fork id were freed";
+
+  mem_storage->ReleaseForkPin(fork_ts);
+  RunGc(*storage);
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  (void)acc->CreateVertex();
+  ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value()) << "the released fork id still holds OldestActive back";
+}
+
+// The GC floor is the oldest live pin: releasing a newer pin, or one of two older pins, must not move it past the
+// other.
+TEST_F(StorageV2GcMetricsTest, ForkPin_GcFloorIsOldestLivePin) {
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
+
+  const auto commit_label = [&](memgraph::storage::Gid gid, const std::string &name) {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto v = acc->FindVertex(gid, memgraph::storage::View::OLD);
+    ASSERT_TRUE(v.has_value());
+    ASSERT_TRUE(v->AddLabel(acc->NameToLabel(name)).has_value());
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  };
+
+  memgraph::storage::Gid v_gid;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    auto v = acc->CreateVertex();
+    v_gid = v.Gid();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+
+  const uint64_t ts_a = mem_storage->RegisterForkPin();
+  const uint64_t ts_b = mem_storage->RegisterForkPin();
+  ASSERT_LT(ts_a, ts_b) << "each fork consumes its own timestamp";
+
+  commit_label(v_gid, "Mid");
+  const uint64_t ts_newer = mem_storage->RegisterForkPin();
+  ASSERT_LT(ts_a, ts_newer);
+
+  for (int i = 0; i < 5; ++i) commit_label(v_gid, "L" + std::to_string(i));
+  ASSERT_EQ(6, handles().unreleased_delta_objects.Value());
+
+  mem_storage->ReleaseForkPin(ts_newer);
+  RunGc(*storage);
+  EXPECT_EQ(6, handles().unreleased_delta_objects.Value())
+      << "releasing the newer pin must not let GC advance past the still-live older pins";
+
+  mem_storage->ReleaseForkPin(ts_a);
+  RunGc(*storage);
+  EXPECT_EQ(6, handles().unreleased_delta_objects.Value()) << "the remaining older pin must keep the deltas alive";
+
+  mem_storage->ReleaseForkPin(ts_b);
+  RunGc(*storage);
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+}
+
+// Under concurrent pin churn, writer and GC, the older long-lived pin retains every later delta.
+TEST_F(StorageV2GcMetricsTest, ForkPin_ConcurrentPinChurnWriterAndGc) {
+  auto *mem_storage = static_cast<memgraph::storage::InMemoryStorage *>(storage.get());
+  const auto p = storage->NameToProperty("p");
+  memgraph::storage::Gid v_gid;
+  {
+    auto acc = storage->Access(memgraph::storage::WRITE);
+    v_gid = acc->CreateVertex().Gid();
+    ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  const uint64_t floor_ts = mem_storage->RegisterForkPin();
+
+  constexpr int kCommits = 200;
+  std::atomic<bool> done{false};
+  std::jthread writer{[&] {
+    for (int i = 0; i < kCommits; ++i) {
+      auto acc = storage->Access(memgraph::storage::WRITE);
+      auto v = acc->FindVertex(v_gid, memgraph::storage::View::OLD);
+      EXPECT_TRUE(v->SetProperty(p, memgraph::storage::PropertyValue(i)).has_value());
+      EXPECT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    done.store(true);
+  }};
+  std::jthread gc{[&] {
+    while (!done.load()) RunGc(*storage, 1);
+  }};
+  while (!done.load()) {
+    const uint64_t pin = mem_storage->RegisterForkPin();
+    EXPECT_GT(pin, floor_ts);
+    mem_storage->ReleaseForkPin(pin);
+  }
+  writer.join();
+  gc.join();
+
+  RunGc(*storage, 1);
+  EXPECT_EQ(kCommits, handles().unreleased_delta_objects.Value());
+
+  mem_storage->ReleaseForkPin(floor_ts);
+  RunGc(*storage);
+  EXPECT_EQ(0, handles().unreleased_delta_objects.Value());
+}
+#endif  // MG_ENTERPRISE
