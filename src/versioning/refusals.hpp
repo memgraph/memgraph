@@ -19,6 +19,8 @@ namespace memgraph::versioning {
 // discarded) or on registries the Database keeps for main.
 inline constexpr std::string_view kSchemaOnBranch =
     "Schema and storage-global operations are not allowed on a branch. Run USE BRANCH main first.";
+inline constexpr std::string_view kSchemaOnUsingBranch =
+    "Schema and storage-global operations are not allowed on a branch. Run the query on main: USING BRANCH main.";
 inline constexpr std::string_view kSchemaInfoOnBranch =
     "SHOW SCHEMA INFO on a branch is not in v1: schema info is tracked per storage engine, so main's does not include "
     "the branch's changes. Run USE BRANCH main first.";
