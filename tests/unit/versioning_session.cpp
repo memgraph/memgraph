@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,7 @@ using memgraph::tests::versioning_fixture::ExplainText;
 using memgraph::tests::versioning_fixture::IntRows;
 using memgraph::tests::versioning_fixture::PlanHasOperator;
 using memgraph::tests::versioning_fixture::Rows;
+using memgraph::tests::versioning_fixture::SortedNames;
 using memgraph::tests::versioning_fixture::ThrownMessage;
 
 // Every way out of a branch releases it: the session switches database, resets its database, ends, or has its
@@ -99,9 +101,10 @@ TEST_F(VersioningGatedTest, ReApplyingSameDatabaseAccessPreservesTheBranch) {
   EXPECT_NE(current_db.branch(), nullptr);
 }
 
-// Branch-native writes live in the branch's shared core, so they survive the session detaching and attaching again,
+// Branch writes live in the branch's shared core, so they survive the session detaching and attaching again,
 // and never reach main. Both commit paths run: the plain commit and the periodic commit's batches.
 TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
+  faker.Interpret("CREATE (:Person:Employee {id: 1})");
   Fork();
   auto &current_db = faker.interpreter.current_db_;
 
@@ -109,11 +112,15 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   faker.Interpret("USING PERIODIC COMMIT 1 UNWIND [1, 2] AS i CREATE (:M2 {v: i})");
   faker.Interpret("BEGIN");
   faker.Interpret("MATCH (n:M1) SET n.v = 2");
+  faker.Interpret("MATCH (n:Person {id: 1}) REMOVE n:Employee");
   faker.Interpret("COMMIT");
 
   auto const check_branch = [&] {
     EXPECT_EQ(IntRows(faker, "MATCH (n:M1) RETURN n.v"), (Rows{{2}})) << "the create and the later SET must be visible";
     EXPECT_EQ(IntRows(faker, "MATCH (n:M2) RETURN n.v ORDER BY n.v"), (Rows{{1}, {2}}));
+    auto labels = faker.Interpret("MATCH (n:Person {id: 1}) RETURN labels(n)");
+    ASSERT_EQ(labels.GetResults().size(), 1U);
+    EXPECT_EQ(SortedNames(labels.GetResults()[0][0]), (std::vector<std::string>{"Person"}));
   };
 
   check_branch();
@@ -126,6 +133,7 @@ TEST_F(VersioningGatedTest, BranchStateSurvivesDetachReattach) {
   current_db.SetBranch(nullptr);
   EXPECT_EQ(IntRows(faker, "MATCH (n:M1) RETURN count(n)"), (Rows{{0}}));
   EXPECT_EQ(IntRows(faker, "MATCH (n:M2) RETURN count(n)"), (Rows{{0}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (n:Person:Employee) RETURN count(n)"), (Rows{{1}}));
 }
 
 // A branch dropped under the session never falls back to main: every query, with or without a transaction, fails until
