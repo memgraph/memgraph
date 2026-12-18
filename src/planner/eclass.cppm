@@ -69,6 +69,9 @@ class ParentList {
   static constexpr std::uint8_t kDead = 1;
   /// Scratch bit `compact` sets and clears again before returning.
   static constexpr std::uint8_t kKept = 2;
+  /// Set on an e-class's id while rebuild's compaction has it queued; the
+  /// e-graph owns this bit, which compact() leaves alone.
+  static constexpr std::uint8_t kQueued = 4;
 
   /// Drops repeated entries and dead e-nodes, keeping first-seen order.
   /// `marks` holds a byte per e-node id. Linear in the list's length: a class
