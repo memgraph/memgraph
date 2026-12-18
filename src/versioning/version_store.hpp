@@ -75,6 +75,9 @@ class Branch {
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
 
+  // The branch storage's unreleased deltas; 0 without a core.
+  uint64_t UnreleasedDeltas() const;
+
   // The branch's directory; its WAL is in BranchWalDirectory(directory()).
   const std::filesystem::path &directory() const { return directory_; }
 
@@ -112,6 +115,8 @@ class VersionStore {
     BranchInfo info;
     uint64_t fork_ts;
     std::optional<std::string> unavailable_reason;
+    // See Branch::UnreleasedDeltas.
+    uint64_t unreleased_deltas;
   };
 
   // A branch loaded from the ledger with the pin registered for it on the rebuilt history (nullopt: none).
@@ -162,6 +167,9 @@ class VersionStore {
 
   // Ordered by ascending branch id (creation order).
   std::vector<Listing> List() const;
+
+  // The oldest fork pin held on main's history; nullopt if none. An unavailable branch holds none.
+  std::optional<uint64_t> OldestPinnedForkTs() const;
 
   bool Exists(std::string_view name) const;
 

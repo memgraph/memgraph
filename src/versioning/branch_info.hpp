@@ -24,6 +24,9 @@ namespace memgraph::versioning {
 // A database keeps its branches under <storage dir>/kBranchesDirectory/<branch id>/.
 inline constexpr std::string_view kBranchesDirectory = "branches";
 
+// The implicit branch every database has; never stored.
+inline constexpr std::string_view kMainBranchName = "main";
+
 // Where a branch directory keeps its stock WAL.
 inline std::filesystem::path BranchWalDirectory(const std::filesystem::path &branch_directory) {
   return branch_directory / storage::durability::kWalDirectory;

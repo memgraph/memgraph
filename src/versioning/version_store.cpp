@@ -139,6 +139,8 @@ Branch::~Branch() {
   }
 }
 
+uint64_t Branch::UnreleasedDeltas() const { return core_ ? core_->UnreleasedDeltas() : 0; }
+
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                            std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
                            std::filesystem::path branches_root, uint64_t next_branch_id,
@@ -308,7 +310,8 @@ VersionStore::Listing VersionStore::Describe_(const std::string &name, const Bra
   return {.name = name,
           .info = branch.info(),
           .fork_ts = branch.unavailable_reason() ? branch.info().fork.durable_fork_ts : branch.fork_ts(),
-          .unavailable_reason = branch.unavailable_reason()};
+          .unavailable_reason = branch.unavailable_reason(),
+          .unreleased_deltas = branch.UnreleasedDeltas()};
 }
 
 std::optional<VersionStore::Listing> VersionStore::Get(std::string_view name) const {
@@ -327,6 +330,17 @@ std::vector<VersionStore::Listing> VersionStore::List() const {
   }
   std::ranges::sort(result, std::less{}, [](const auto &l) { return l.info.id; });
   return result;
+}
+
+std::optional<uint64_t> VersionStore::OldestPinnedForkTs() const {
+  std::optional<uint64_t> oldest;
+  const std::shared_lock guard{mutex_};
+  for (const auto &[name, branch] : branches_) {
+    if (branch->unavailable_reason()) continue;
+    const auto fork_ts = branch->fork_ts();
+    oldest = oldest ? std::min(*oldest, fork_ts) : fork_ts;
+  }
+  return oldest;
 }
 
 bool VersionStore::Exists(std::string_view name) const {
