@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -132,12 +133,14 @@ TEST_F(VersioningInterpreterTest, UseBranchGateOrder) {
   const auto refused_with = [&](const char *query) { return ThrownMessage([&] { faker.Interpret(query); }); };
 
   EXPECT_EQ(refused_with("USE BRANCH b"), GateMessage(GateError::kDisabled));
+  EXPECT_EQ(refused_with("USING BRANCH b RETURN 1"), GateMessage(GateError::kDisabled));
   SetVersioningFlag(true);
   ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
       memgraph::replication::ReplicationServerConfig{.repl_server =
                                                          memgraph::io::network::Endpoint("127.0.0.1", 30246)},
       /*maybe_main_uuid=*/std::nullopt));
-  for (const auto *query : {"USE BRANCH b", "USE BRANCH main"}) {
+  for (const auto *query :
+       {"USE BRANCH b", "USE BRANCH main", "USING BRANCH b MATCH (n) RETURN n", "USING BRANCH main RETURN 1"}) {
     EXPECT_EQ(refused_with(query),
               "Graph Versioning branches are not supported with replication in v1: branch operations are refused on a "
               "REPLICA. Run them on the MAIN instance.")
@@ -187,6 +190,35 @@ TEST_F(VersioningGatedTest, UseBranchNeedsBranchUseExceptForMain) {
   }
 }
 
+// USING BRANCH is refused before the target is looked up or attached, so a user without BRANCH_USE cannot probe which
+// branches exist; main needs database access only.
+TEST_F(VersioningGatedTest, UsingBranchChecksBranchUseBeforeAttaching) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.Interpret("CREATE BRANCH bad");
+  auto *store = db->version_store();
+  store->MarkUnavailable(store->Get("bad")->info.id, "the write-ahead log directory is missing");
+
+  faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
+  for (const auto *target : {"nope", "b", "bad", "main"}) {
+    EXPECT_THAT(RefusalOf(faker, fmt::format("USING BRANCH {} RETURN 1", target)),
+                ::testing::StartsWith("You are not authorized to execute this query on database \"memgraph\"!"))
+        << target;
+  }
+
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  faker.interpreter.SetUser(user);
+  using Privilege = memgraph::query::AuthQuery::Privilege;
+  for (const auto &[target, privileges] :
+       std::vector<std::pair<std::string, std::vector<Privilege>>>{{"b", {Privilege::BRANCH_USE}}, {"main", {}}}) {
+    user->asked_->clear();
+    EXPECT_EQ(RefusalOf(faker, fmt::format("USING BRANCH {} RETURN 1", target)), "") << target;
+    EXPECT_THAT(*user->asked_,
+                ::testing::AllOf(::testing::Not(::testing::IsEmpty()),
+                                 ::testing::Each(::testing::Pair("memgraph", privileges))))
+        << target;
+  }
+}
+
 // A branch dropped under the session never falls back to main: every query fails, it is counted nowhere on main, and
 // USE BRANCH to main or another branch gets it out.
 TEST_F(VersioningGatedTest, SessionOnDroppedBranchFailsEveryQueryUntilItSwitches) {
@@ -198,7 +230,8 @@ TEST_F(VersioningGatedTest, SessionOnDroppedBranchFailsEveryQueryUntilItSwitches
     faker.Interpret("USE BRANCH b");
     DropUnderSessions(db->version_store(), "b");
 
-    for (const auto *query : {"MATCH (n:A) RETURN n.x", "SHOW BRANCH", "CREATE (:B)"}) {
+    for (const auto *query :
+         {"MATCH (n:A) RETURN n.x", "SHOW BRANCH", "CREATE (:B)", "USING BRANCH main MATCH (n) RETURN n"}) {
       EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), kDeadBranch) << query;
     }
     EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b") << "the session is not silently moved to main";

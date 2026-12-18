@@ -426,6 +426,9 @@ struct CurrentDB {
   // was there: a session whose branch was dropped is never on it, even when the name was reused.
   bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
 
+  // USING BRANCH: like UseBranch, but the old branch stays parked for CleanupDBTransaction to restore.
+  bool UseBranchForTransaction(versioning::VersionStore &version_store, std::string const &target);
+
   // Parks the session's branch so another can be attached; Restore puts it back (releasing what was attached
   // meanwhile), Discard drops it. USE BRANCH keeps the old branch on failure; USING BRANCH is per-transaction.
   void ParkSessionBranch();
@@ -479,6 +482,9 @@ struct CurrentDB {
     std::shared_ptr<versioning::Branch> branch;
     std::unique_ptr<query::PlanCacheLRU> plan_cache;
   };
+
+  // Parks the current branch and attaches `target`; restores the old one if that throws. False when already there.
+  bool AttachParked(versioning::VersionStore &version_store, std::string const &target);
 
   // Releases the hold on the branch. No-op when none is held.
   void ClearBranch();
