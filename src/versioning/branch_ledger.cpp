@@ -11,6 +11,8 @@
 
 #include "versioning/branch_ledger.hpp"
 
+#include <algorithm>
+#include <functional>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -119,13 +121,14 @@ std::expected<void, std::string> BranchLedger::Write(const LedgerContents &conte
   return {};
 }
 
-std::expected<std::optional<LedgerContents>, std::string> BranchLedger::Read() const {
+std::expected<LedgerContents, std::string> BranchLedger::Read() const {
   const auto value = store_.GetOrError(key_);
-  if (!value) return std::unexpected(fmt::format("Branch ledger '{}' cannot be read: {}.", key_, value.error()));
-  if (!value->has_value()) return std::optional<LedgerContents>{};
+  if (!value) return std::unexpected(fmt::format("Branch ledger '{}' cannot be read: {}", key_, value.error()));
+  if (!value->has_value()) return LedgerContents{};
   auto parsed = Deserialize(**value);
-  if (!parsed) return std::unexpected(fmt::format("Branch ledger '{}' is unreadable: {}.", key_, parsed.error()));
-  return std::optional<LedgerContents>{std::move(*parsed)};
+  if (!parsed) return std::unexpected(fmt::format("Branch ledger '{}' is unreadable: {}", key_, parsed.error()));
+  std::ranges::stable_sort(parsed->branches, std::less{}, [](const auto &b) { return b.info.fork.durable_fork_ts; });
+  return std::move(*parsed);
 }
 
 }  // namespace memgraph::versioning

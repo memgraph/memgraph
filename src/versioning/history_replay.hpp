@@ -22,7 +22,7 @@
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/inmemory/storagefwd.hpp"
 
-namespace memgraph::dbms {
+namespace memgraph::versioning {
 
 // Replays `tail` into the freshly recovered `storage` as MVCC txns committed without a WAL append, registering a fork
 // pin per `fork_ts` right before the first txn with durable ts >= it (after all if none), then bumps the clock past the
@@ -36,6 +36,6 @@ std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InM
                                                                     const storage::durability::RecoveryTail &tail,
                                                                     std::span<const uint64_t> fork_ts);
 
-}  // namespace memgraph::dbms
+}  // namespace memgraph::versioning
 
 #endif
