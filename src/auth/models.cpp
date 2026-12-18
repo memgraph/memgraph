@@ -213,6 +213,8 @@ std::string PermissionToString(Permission permission) {
       return "COORDINATOR_READ";
     case Permission::COORDINATOR_WRITE:
       return "COORDINATOR_WRITE";
+    case Permission::BRANCH_USE:
+      return "BRANCH_USE";
   }
 }
 

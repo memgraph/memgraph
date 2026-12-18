@@ -5538,6 +5538,23 @@ TEST_P(CypherMainVisitorTest, RevokePrivilege) {
                SemanticException);
 }
 
+// BRANCH, BRANCHES and BRANCH_USE are keywords of the branch statements and privileges, yet stay usable as names of
+// variables, labels, properties and aliases.
+TEST_P(CypherMainVisitorTest, BranchWordsStayUsableAsIdentifiers) {
+  auto &ast_generator = *GetParam();
+  for (const auto *word : {"branch", "branches", "branch_use"}) {
+    const auto query = fmt::format(
+        "MATCH ({0}:{0})-[:{0}]->(m {{{0}: 1}}) WITH {0}, m.{0} AS {0}_alias UNWIND [1] AS x RETURN {0}.{0} AS {0}",
+        word);
+    auto *parsed = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query));
+    ASSERT_NE(parsed, nullptr) << query;
+    const auto *ret = dynamic_cast<Return *>(parsed->single_query_->clauses_.back());
+    ASSERT_NE(ret, nullptr) << query;
+    ASSERT_EQ(ret->body_.named_expressions.size(), 1U) << query;
+    EXPECT_EQ(ret->body_.named_expressions[0]->name_, word);
+  }
+}
+
 TEST_P(CypherMainVisitorTest, GrantRevokeCoordinatorPrivilege) {
   auto &ast_generator = *GetParam();
 
@@ -10312,6 +10329,60 @@ TEST_P(CypherMainVisitorTest, SuspendResumeDatabaseInvalidSyntax) {
   // Missing database name
   TestInvalidQuery("SUSPEND DATABASE", ast_generator);
   TestInvalidQuery("RESUME DATABASE", ast_generator);
+}
+
+namespace {
+// A quoted name is a StringLiteral: a ParameterLookup under a cached AST, else a PrimitiveLiteral.
+std::string QuotedBranchName(Base &ast_generator, Expression *expr) {
+  return std::string{ast_generator.GetLiteral(expr, ast_generator.context_.is_query_cached).ValueString()};
+}
+
+// A bare name is a symbolicName: always a PrimitiveLiteral.
+std::string BareBranchName(Base &ast_generator, Expression *expr) {
+  return std::string{ast_generator.GetLiteral(expr, /*use_parameter_lookup=*/false).ValueString()};
+}
+}  // namespace
+
+TEST_P(CypherMainVisitorTest, ShowBranchStatements) {
+  auto &ast_generator = *GetParam();
+  const auto parse = [&](const char *text) {
+    auto *query = dynamic_cast<VersioningQuery *>(ast_generator.ParseQuery(text));
+    EXPECT_NE(query, nullptr) << text;
+    return query;
+  };
+
+  auto *no_name = parse("SHOW BRANCH");
+  EXPECT_EQ(no_name->name_, nullptr);
+  auto *quoted = parse("SHOW BRANCH 'feature'");
+  EXPECT_EQ(QuotedBranchName(ast_generator, quoted->name_), "feature");
+  auto *keyword = parse("SHOW BRANCH branches");  // A keyword is a valid bare name.
+  EXPECT_EQ(BareBranchName(ast_generator, keyword->name_), "branches");
+
+  EXPECT_FALSE(parse("SHOW BRANCHES")->for_database_.has_value());
+  EXPECT_EQ(parse("SHOW BRANCHES FOR DATABASE testdb")->for_database_, "testdb");
+}
+
+TEST_P(CypherMainVisitorTest, GrantBranchPrivileges) {
+  auto &ast_generator = *GetParam();
+  check_auth_query(&ast_generator,
+                   "GRANT BRANCH_USE TO user",
+                   AuthQuery::Action::GRANT_PRIVILEGE,
+                   "",
+                   {},
+                   "user",
+                   {},
+                   {AuthQuery::Privilege::BRANCH_USE},
+                   {},
+                   {});
+}
+
+TEST_P(CypherMainVisitorTest, VersioningQueryInvalidSyntax) {
+  auto &ast_generator = *GetParam();
+
+  TestInvalidQuery("SHOW BRANCHES 'feature'", ast_generator);
+  TestInvalidQuery("SHOW BRANCHES FOR 'testdb'", ast_generator);
+  TestInvalidQuery("SHOW BRANCH 1", ast_generator);
+  TestInvalidQuery("SHOW BRANCH 'a' 'b'", ast_generator);
 }
 
 TEST_P(CypherMainVisitorTest, UseHintWithCompositeIndices) {
