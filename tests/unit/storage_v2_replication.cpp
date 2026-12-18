@@ -53,6 +53,10 @@
 #include "tests/unit/storage_test_utils.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/on_scope_exit.hpp"
+#ifdef MG_ENTERPRISE
+#include "query/exceptions.hpp"
+#include "versioning/version_store.hpp"
+#endif
 
 using testing::IsEmpty;
 using testing::UnorderedElementsAre;
@@ -2814,3 +2818,57 @@ TEST_F(ReplicationTestLightEdge, RecoveryProcess) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
+
+#ifdef MG_ENTERPRISE
+TEST_F(ReplicationTest, ReplicaRoleIsRefusedWhileBranchesExist) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  MinMemgraph instance(conf);
+  auto const config = ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])};
+
+  auto *store = instance.db.version_store();
+  ASSERT_NE(store, nullptr);
+  ASSERT_TRUE(store->CreateBranch("kept").has_value());
+
+  // A COLD database with a branch blocks the role as well.
+  ASSERT_TRUE(instance.dbms.New("cold_db").has_value());
+  ASSERT_TRUE(instance.dbms.Get("cold_db")->version_store()->CreateBranch("cold_kept").has_value());
+  ASSERT_TRUE(instance.dbms.Suspend("cold_db").has_value());
+
+  // User demotion throws, the coordinator's fails; neither drops anything.
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config),
+               memgraph::query::QueryRuntimeException);
+  EXPECT_FALSE(instance.repl_handler.SetReplicationRoleReplica(config, std::nullopt));
+  EXPECT_FALSE(instance.repl_handler.IsReplica());
+  EXPECT_TRUE(store->Exists("kept"));
+
+  ASSERT_EQ(store->DropBranch("kept"), memgraph::versioning::DropResult::kDropped);
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config), memgraph::query::QueryRuntimeException)
+      << "the COLD database's branch was ignored";
+
+  ASSERT_TRUE(instance.dbms.Resume("cold_db").has_value());
+  ASSERT_EQ(instance.dbms.Get("cold_db")->version_store()->DropBranch("cold_kept"),
+            memgraph::versioning::DropResult::kDropped);
+  EXPECT_TRUE(instance.repl_handler.TrySetReplicationRoleReplica(config));
+  EXPECT_TRUE(instance.repl_handler.IsReplica());
+}
+
+TEST_F(ReplicationTest, StartingAsReplicaWithBranchesFails) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  conf.durability.recover_on_startup = true;
+  conf.durability.restore_replication_state_on_startup = true;
+  {
+    MinMemgraph main(conf);
+    // Persist the REPLICA role directly: the demotion itself refuses while a branch exists.
+    ASSERT_TRUE(main.repl_state.Lock()->SetReplicationRoleReplica(
+        ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])}, std::nullopt));
+  }
+  {
+    MinMemgraph restarted(conf);  // no branch: starts as a REPLICA
+    ASSERT_TRUE(restarted.repl_state.ReadLock()->IsReplica());
+    ASSERT_TRUE(restarted.db.version_store()->CreateBranch("recorded").has_value());
+  }
+  EXPECT_DEATH(MinMemgraph{conf}, "Starting as REPLICA with branches present");
+}
+#endif

@@ -21,6 +21,12 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/replication/enums.hpp"
 #include "utils/synchronized.hpp"
+#ifdef MG_ENTERPRISE
+#include "query/exceptions.hpp"
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+#endif
 
 #include <spdlog/spdlog.h>
 
@@ -36,6 +42,17 @@ namespace rv = r::views;
 
 namespace {
 #ifdef MG_ENTERPRISE
+// Graph Versioning branches are not supported with replication in v1, and a replica never holds one: the replica role
+// is refused while any database (HOT or COLD) has branches. Empty when none.
+std::string BranchesBlockReplicaRole(dbms::DbmsHandler &dbms_handler) {
+  auto const holders = dbms_handler.DatabasesWithBranches();
+  if (holders.empty()) return {};
+  return fmt::format(
+      "Cannot set the replication role to REPLICA while branches exist: Graph Versioning branches are not supported "
+      "with replication in v1. Drop the branches first with DROP BRANCH, then retry. Databases with branches: {}.",
+      fmt::join(holders, ", "));
+}
+
 void RecoverReplication(utils::Synchronized<ReplicationState, utils::RWSpinLock> &repl_state, system::System &system,
                         dbms::DbmsHandler &dbms_handler, auth::SynchedAuth &auth, parameters::Parameters &parameters) {
   /*
@@ -44,6 +61,10 @@ void RecoverReplication(utils::Synchronized<ReplicationState, utils::RWSpinLock>
 
   // Startup replication state (if recovered at startup)
   auto replica = [&dbms_handler, &repl_state, &auth, &system, &parameters](RoleReplicaData &data) {
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler); !blocked.empty()) {
+      spdlog::critical("Starting as REPLICA with branches present. {}", blocked);
+      return false;
+    }
     return StartRpcServer(dbms_handler, repl_state, data, auth, system, parameters);
   };
 
@@ -266,6 +287,13 @@ bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig
 
     auto locked_repl_state = repl_state_.TryLock();
 
+#ifdef MG_ENTERPRISE
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler_); !blocked.empty()) {
+      spdlog::error("{}", blocked);
+      return false;
+    }
+#endif
+
     dbms_handler_.ForEach([](dbms::DatabaseAccess db_acc) {
       // Pause TTL
       db_acc->ttl().Suspend();
@@ -280,6 +308,11 @@ bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig
 bool ReplicationHandler::TrySetReplicationRoleReplica(const ReplicationServerConfig &config) {
   try {
     auto locked_repl_state = repl_state_.TryLock();
+#ifdef MG_ENTERPRISE
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler_); !blocked.empty()) {
+      throw query::QueryRuntimeException("{}", blocked);
+    }
+#endif
     return SetReplicationRoleReplica_<false>(locked_repl_state, config);
   } catch (const utils::TryLockException & /* unused */) {
     return false;
