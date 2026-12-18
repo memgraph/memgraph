@@ -1461,25 +1461,28 @@ TYPED_TEST(IndexTest, CompositeIndexExclusiveBoundsAdmitTheSameRowsInBothOrders)
       ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
     }
 
-    auto acc = this->storage->Access(memgraph::storage::READ);
-    auto const ids = [&](std::array<PropertyValueRange, 2> const &ranges) {
-      return this->GetIds(acc->Vertices(this->label1, ab, ranges, View::OLD, order));
-    };
-    auto const above = [](int64_t v) {
-      return pvr::Range(memgraph::utils::MakeBoundExclusive(PropertyValue(v)), std::nullopt);
-    };
-    auto const at_least = [](int64_t v) {
-      return pvr::Range(memgraph::utils::MakeBoundInclusive(PropertyValue(v)), std::nullopt);
-    };
+    // The accessor has to be gone before TearDown frees the storage it reads through.
+    {
+      auto acc = this->storage->Access(memgraph::storage::READ);
+      auto const ids = [&](std::array<PropertyValueRange, 2> const &ranges) {
+        return this->GetIds(acc->Vertices(this->label1, ab, ranges, View::OLD, order));
+      };
+      auto const above = [](int64_t v) {
+        return pvr::Range(memgraph::utils::MakeBoundExclusive(PropertyValue(v)), std::nullopt);
+      };
+      auto const at_least = [](int64_t v) {
+        return pvr::Range(memgraph::utils::MakeBoundInclusive(PropertyValue(v)), std::nullopt);
+      };
 
-    // a >= 5 AND b > 3: the seek key is (5, 3) and ends at slot b. Vertices 4 and 5 hold a == 5 and a b the
-    // bound admits, so a key ending at slot a would lose them.
-    EXPECT_THAT(ids({at_least(5), above(3)}), UnorderedElementsAre(4, 5, 8));
-    // a > 5: the key ends at slot a, so the whole run of a == 5 goes.
-    EXPECT_THAT(ids({above(5), pvr::IsNotNull()}), UnorderedElementsAre(6, 7, 8, 9));
-    EXPECT_THAT(ids({above(5), above(3)}), UnorderedElementsAre(8));
-    EXPECT_THAT(ids({at_least(5), at_least(3)}), UnorderedElementsAre(3, 4, 5, 7, 8, 9));
-    EXPECT_THAT(ids({above(4), pvr::Equal(PropertyValue(3))}), UnorderedElementsAre(3, 7, 9));
+      // a >= 5 AND b > 3: the seek key is (5, 3) and ends at slot b. Vertices 4 and 5 hold a == 5 and a b the
+      // bound admits, so a key ending at slot a would lose them.
+      EXPECT_THAT(ids({at_least(5), above(3)}), UnorderedElementsAre(4, 5, 8));
+      // a > 5: the key ends at slot a, so the whole run of a == 5 goes.
+      EXPECT_THAT(ids({above(5), pvr::IsNotNull()}), UnorderedElementsAre(6, 7, 8, 9));
+      EXPECT_THAT(ids({above(5), above(3)}), UnorderedElementsAre(8));
+      EXPECT_THAT(ids({at_least(5), at_least(3)}), UnorderedElementsAre(3, 4, 5, 7, 8, 9));
+      EXPECT_THAT(ids({above(4), pvr::Equal(PropertyValue(3))}), UnorderedElementsAre(3, 7, 9));
+    }
     this->TearDown();
   }
 }
