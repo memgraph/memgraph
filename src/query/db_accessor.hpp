@@ -56,6 +56,9 @@ enum class text_search_mode;
 
 #include <cstdint>
 #include <functional>
+#ifdef MG_ENTERPRISE
+#include <memory>
+#endif
 #include <optional>
 #include <ranges>
 #include <span>
@@ -126,16 +129,55 @@ class SubgraphVertexAccessor final {
 namespace memgraph::query {
 
 class VerticesIterable final {
+#ifdef MG_ENTERPRISE
+  using VertexSet = std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
+                                       utils::Allocator<VertexAccessor>>;
+
+  // A branch scan is opaque here (db_accessor.cpp): main's iterator keeps the shape and per-row cost it has without
+  // branches, and a branch scan steps out of line.
+  class BranchScan;
+
+  class BranchIterator {
+   public:
+    static BranchIterator Begin(BranchScan &scan);
+    static BranchIterator End(BranchScan &scan);
+
+    BranchIterator(const BranchIterator &other);
+    BranchIterator &operator=(const BranchIterator &other);
+    BranchIterator(BranchIterator &&) noexcept;
+    BranchIterator &operator=(BranchIterator &&) noexcept;
+    ~BranchIterator();
+
+    VertexAccessor operator*() const;
+    BranchIterator &operator++();
+    bool operator==(const BranchIterator &other) const;
+
+   private:
+    class Impl;
+    explicit BranchIterator(std::unique_ptr<Impl> impl);
+
+    std::unique_ptr<Impl> impl_;
+  };
+
+  std::variant<storage::VerticesIterable, VertexSet *, std::shared_ptr<BranchScan>> iterable_;
+
+  explicit VerticesIterable(std::shared_ptr<BranchScan> scan) : iterable_(std::move(scan)) {}
+#else
   std::variant<storage::VerticesIterable, std::unordered_set<VertexAccessor, std::hash<VertexAccessor>,
                                                              std::equal_to<void>, utils::Allocator<VertexAccessor>> *>
       iterable_;
+#endif
 
  public:
   class Iterator final {
+#ifdef MG_ENTERPRISE
+    std::variant<storage::VerticesIterable::Iterator, VertexSet::iterator, BranchIterator> it_;
+#else
     std::variant<storage::VerticesIterable::Iterator,
                  std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
                                     utils::Allocator<VertexAccessor>>::iterator>
         it_;
+#endif
 
    public:
     explicit Iterator(storage::VerticesIterable::Iterator it) : it_(std::move(it)) {}
@@ -144,6 +186,43 @@ class VerticesIterable final {
                                          utils::Allocator<VertexAccessor>>::iterator it)
         : it_(it) {}
 
+#ifdef MG_ENTERPRISE
+    explicit Iterator(BranchIterator it) : it_(std::move(it)) {}
+#endif
+
+#ifdef MG_ENTERPRISE
+   private:
+    template <typename Self, typename F>
+    [[gnu::noinline]] static decltype(auto) DispatchBranchScan(Self &self, F &f) {
+      return f(*std::get_if<2>(&self.it_));
+    }
+
+    // Main's alternatives are dispatched inline, so a main scan pays no per-row visit over the branch alternative; a
+    // branch scan steps out of line.
+    template <typename Self, typename F>
+    static decltype(auto) Dispatch(Self &self, F &&f) {
+      if (auto *it = std::get_if<0>(&self.it_)) [[likely]]
+        return f(*it);
+      if (auto *it = std::get_if<1>(&self.it_)) return f(*it);
+      return DispatchBranchScan(self, f);
+    }
+
+   public:
+    VertexAccessor operator*() const {
+      return Dispatch(*this, [](auto &it) { return VertexAccessor(*it); });
+    }
+
+    Iterator &operator++() {
+      Dispatch(*this, [](auto &it) { ++it; });
+      return *this;
+    }
+
+    bool operator==(const Iterator &other) const {
+      if (it_.index() != other.it_.index()) return false;
+      return Dispatch(
+          *this, [&](auto const &it) { return it == *std::get_if<std::remove_cvref_t<decltype(it)>>(&other.it_); });
+    }
+#else
     VertexAccessor operator*() const {
       return std::visit([](auto &it_) { return VertexAccessor(*it_); }, it_);
     }
@@ -154,9 +233,15 @@ class VerticesIterable final {
     }
 
     bool operator==(const Iterator &other) const { return it_ == other.it_; }
+#endif
 
     bool operator!=(const Iterator &other) const { return !(other == *this); }
   };
+
+#ifdef MG_ENTERPRISE
+  static_assert(sizeof(Iterator) == sizeof(std::variant<storage::VerticesIterable::Iterator, VertexSet::iterator>),
+                "the branch alternative must not grow main's iterator");
+#endif
 
   explicit VerticesIterable(storage::VerticesIterable iterable) : iterable_(std::move(iterable)) {}
 
@@ -164,6 +249,26 @@ class VerticesIterable final {
                                                utils::Allocator<VertexAccessor>> *vertices)
       : iterable_(vertices) {}
 
+#ifdef MG_ENTERPRISE
+  // main at the fork merged with the branch storage; `ctx` must outlive the iterable.
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view);
+
+  Iterator begin() {
+    return std::visit(
+        utils::Overloaded{[](VertexSet *set) { return Iterator(set->begin()); },
+                          [](storage::VerticesIterable &iterable) { return Iterator(iterable.begin()); },
+                          [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator::Begin(*scan)); }},
+        iterable_);
+  }
+
+  Iterator end() {
+    return std::visit(
+        utils::Overloaded{[](VertexSet *set) { return Iterator(set->end()); },
+                          [](storage::VerticesIterable &iterable) { return Iterator(iterable.end()); },
+                          [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator::End(*scan)); }},
+        iterable_);
+  }
+#else
   Iterator begin() {
     return std::visit(
         memgraph::utils::Overloaded{[](storage::VerticesIterable &iterable_) { return Iterator(iterable_.begin()); },
@@ -186,6 +291,7 @@ class VerticesIterable final {
                                   utils::Allocator<VertexAccessor>> *iterable_) { return Iterator(iterable_->end()); }},
         iterable_);
   }
+#endif
 };
 
 template <typename storage_iterator>
@@ -405,6 +511,12 @@ class DbAccessor final {
   // its logs and never matches the name auth grants are keyed on.
   std::string BranchDatabaseName() const;
   NameView BranchDatabaseNameView() const;
+
+  // Branch reads (db_accessor.cpp), reached only when branch_ctx_ != nullptr: main at the fork merged with the branch
+  // storage.
+  std::optional<VertexAccessor> BranchFindVertex(storage::Gid gid, storage::View view);
+  std::optional<EdgeAccessor> BranchFindEdge(storage::Gid gid, storage::View view);
+  std::optional<EdgeAccessor> BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view);
 #endif
 
  public:
@@ -428,18 +540,30 @@ class DbAccessor final {
   auto type() const { return accessor_->type(); }
 
   std::optional<VertexAccessor> FindVertex(storage::Gid gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return BranchFindVertex(gid, view);
+#endif
     auto maybe_vertex = accessor_->FindVertex(gid, view);
     if (maybe_vertex) return VertexAccessor(*maybe_vertex);
     return std::nullopt;
   }
 
   std::optional<EdgeAccessor> FindEdge(storage::Gid gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return BranchFindEdge(gid, view);
+#endif
     auto maybe_edge = accessor_->FindEdge(gid, view);
     if (maybe_edge) return EdgeAccessor(*maybe_edge);
     return std::nullopt;
   }
 
   std::optional<EdgeAccessor> FindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return BranchFindEdge(edge_gid, from_vertex_gid, view);
+#endif
     auto maybe_edge = accessor_->FindEdge(edge_gid, from_vertex_gid, view);
     if (maybe_edge) return EdgeAccessor(*maybe_edge);
     return std::nullopt;
@@ -461,7 +585,15 @@ class DbAccessor final {
 
   bool TransactionHasSerializationError() const { return accessor_->TransactionHasSerializationError(); }
 
+#ifdef MG_ENTERPRISE
+  VerticesIterable Vertices(storage::View view) {
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view);
+    return VerticesIterable(accessor_->Vertices(view));
+  }
+#else
   VerticesIterable Vertices(storage::View view) { return VerticesIterable(accessor_->Vertices(view)); }
+#endif
 
   VerticesIterable Vertices(storage::View view, storage::LabelId label) {
     return VerticesIterable(accessor_->Vertices(label, view));

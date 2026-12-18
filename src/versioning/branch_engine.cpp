@@ -166,9 +166,20 @@ BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
                        std::unique_ptr<storage::InMemoryStorage> branch_storage)
     : main_(main),
       branch_storage_(std::move(branch_storage)),
+      fork_counts_(fork.counts),
       change_filters_(fork.counts.vertices),
       overlay_index_(fork.vertex_gid_floor),
       edge_overlay_index_(fork.edge_gid_floor) {}
+
+ObjectCounts BranchCore::ApproximateCounts() const {
+  const auto native = branch_storage_->GetApproximateCounts();
+  // The branch storage's edge count is stock's: a base edge's delete decrements it although the branch storage never
+  // counted the edge, so the raw value wraps below zero. Main's edge count drops when an edge is deleted, not when the
+  // delete commits, so a delete open at the fork can also leave the sum below zero.
+  const int64_t edges = static_cast<int64_t>(fork_counts_.edges) + static_cast<int64_t>(native.edges);
+  return {.vertices = fork_counts_.vertices + native.vertices,
+          .edges = static_cast<uint64_t>(std::max<int64_t>(edges, 0))};
+}
 
 // Reset first: the branch storage's deltas and indexes point at overlays owned by the overlay indexes.
 BranchCore::~BranchCore() {
@@ -306,6 +317,165 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   auto edge = FindBaseEdge(edge_gid, from_gid);
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
+}
+
+std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edge_gid, storage::View view) {
+  if (!IsBaseEdgeGid(edge_gid)) return FindCreatedEdge(edge_gid, view);
+  auto edge = historical().FindEdge(edge_gid, storage::View::OLD);
+  if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
+  return edge;
+}
+
+template <typename Hist, typename Own>
+uint64_t BranchContext::KeyedCount(bool edges, bool ready, Hist &&hist, Own &&own) const {
+  if (!ready) {
+    const auto counts = core().ApproximateCounts();
+    return edges ? counts.edges : counts.vertices;
+  }
+  return hist() + own();
+}
+
+uint64_t BranchContext::ApproximateVertexCount() const { return core().ApproximateCounts().vertices; }
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label) const {
+  return KeyedCount(
+      false,
+      historical_->LabelIndexReady(label) && LabelIndexReady(label),
+      [&] { return historical_->ApproximateVertexCount(label); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(label); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties) const {
+  return KeyedCount(
+      false,
+      historical_->LabelPropertyIndexReady(label, properties) && LabelPropertyIndexReady(label, properties),
+      [&] { return historical_->ApproximateVertexCount(label, properties); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(label, properties); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValue const> values) const {
+  const bool historical_ready = historical_->LabelPropertyIndexReady(label, properties);
+  // All values null asks for the average group size, which does not add up: main's at the fork stands for the branch's.
+  if (historical_ready && std::ranges::all_of(values, [](auto const &value) { return value.IsNull(); })) {
+    return historical_->ApproximateVertexCount(label, properties, values);
+  }
+  return KeyedCount(
+      false,
+      historical_ready && LabelPropertyIndexReady(label, properties),
+      [&] { return historical_->ApproximateVertexCount(label, properties, values); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(label, properties, values); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) const {
+  return KeyedCount(
+      false,
+      historical_->LabelPropertyIndexReady(label, properties) && LabelPropertyIndexReady(label, properties),
+      [&] { return historical_->ApproximateVertexCount(label, properties, bounds); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(label, properties, bounds); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property) const {
+  return KeyedCount(
+      false,
+      historical_->VertexPropertyIndexReady(property) && VertexPropertyIndexReady(property),
+      [&] { return historical_->ApproximateVertexCount(property); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(property); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property,
+                                               storage::PropertyValue const &value) const {
+  return KeyedCount(
+      false,
+      historical_->VertexPropertyIndexReady(property) && VertexPropertyIndexReady(property),
+      [&] { return historical_->ApproximateVertexCount(property, value); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(property, value); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property,
+                                               std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                               std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      false,
+      historical_->VertexPropertyIndexReady(property) && VertexPropertyIndexReady(property),
+      [&] { return historical_->ApproximateVertexCount(property, lower, upper); },
+      [&] { return InMemoryAccessor::ApproximateVertexCount(property, lower, upper); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount() const { return core().ApproximateCounts().edges; }
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type) const {
+  return KeyedCount(
+      true,
+      historical_->EdgeTypeIndexReady(edge_type) && EdgeTypeIndexReady(edge_type),
+      [&] { return historical_->ApproximateEdgeCount(edge_type); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(edge_type); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property) const {
+  return KeyedCount(
+      true,
+      historical_->EdgeTypePropertyIndexReady(edge_type, property) && EdgeTypePropertyIndexReady(edge_type, property),
+      [&] { return historical_->ApproximateEdgeCount(edge_type, property); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(edge_type, property); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                             storage::PropertyValue const &value) const {
+  return KeyedCount(
+      true,
+      historical_->EdgeTypePropertyIndexReady(edge_type, property) && EdgeTypePropertyIndexReady(edge_type, property),
+      [&] { return historical_->ApproximateEdgeCount(edge_type, property, value); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(edge_type, property, value); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      true,
+      historical_->EdgeTypePropertyIndexReady(edge_type, property) && EdgeTypePropertyIndexReady(edge_type, property),
+      [&] { return historical_->ApproximateEdgeCount(edge_type, property, lower, upper); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(edge_type, property, lower, upper); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property) const {
+  return KeyedCount(
+      true,
+      historical_->EdgePropertyIndexReady(property) && EdgePropertyIndexReady(property),
+      [&] { return historical_->ApproximateEdgeCount(property); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(property); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property, storage::PropertyValue const &value) const {
+  return KeyedCount(
+      true,
+      historical_->EdgePropertyIndexReady(property) && EdgePropertyIndexReady(property),
+      [&] { return historical_->ApproximateEdgeCount(property, value); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(property, value); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      true,
+      historical_->EdgePropertyIndexReady(property) && EdgePropertyIndexReady(property),
+      [&] { return historical_->ApproximateEdgeCount(property, lower, upper); },
+      [&] { return InMemoryAccessor::ApproximateEdgeCount(property, lower, upper); });
+}
+
+std::optional<storage::LabelIndexStats> BranchContext::GetIndexStats(const storage::LabelId &label) const {
+  return historical_->GetIndexStats(label);
+}
+
+std::optional<storage::LabelPropertyIndexStats> BranchContext::GetIndexStats(
+    const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const {
+  return historical_->GetIndexStats(label, properties);
 }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
@@ -976,6 +1146,16 @@ BranchContext::OverlayExpansion BranchContext::ExpandOverlay(storage::Vertex *ov
 
 BranchContext::UnionVerticesIterable BranchContext::BranchVertices(storage::View view) {
   return {historical_->Vertices(storage::View::OLD), InMemoryAccessor::Vertices(view), this, view};
+}
+
+std::variant<storage::VerticesIterable, BranchContext::UnionVerticesIterable> BranchContext::ScanVertices(
+    storage::View view) {
+  // The branch storage's skiplist size counts uncommitted and un-GC'd vertices, so zero means none to merge.
+  if (view == storage::View::OLD && !core().change_filters().MayHaveAnyVertexDeleted() &&
+      InMemoryAccessor::ApproximateVertexCount() == 0) {
+    return historical_->Vertices(storage::View::OLD);
+  }
+  return BranchVertices(view);
 }
 
 BranchContext::UnionVerticesIterable::UnionVerticesIterable(storage::VerticesIterable hist_vertices,
