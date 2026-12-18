@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/name_lookup_cache.hpp"
 
@@ -260,4 +261,31 @@ TEST(NameIdMapper, LabelLookupAnswersForAPropertyName) {
   memgraph::storage::InMemoryStorage storage;
   const auto property = storage.NameToProperty("only_ever_a_property");
   EXPECT_EQ(storage.NameToLabelIfExists("only_ever_a_property")->AsUint(), property.AsUint());
+// The mapper section names an id once, which only works while one id names one thing. These pin that the
+// writer refuses an id reaching it under a second kind rather than writing one of the two names.
+TEST(UsedIds, DeduplicatesAnIdSeenTwiceAsOneKind) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(7));
+  used.Insert(memgraph::storage::LabelId::FromUint(7));
+
+  EXPECT_EQ(used.Size(), 1U);
+  EXPECT_EQ(used.Sorted(), (std::vector<uint64_t>{7}));
+}
+
+TEST(UsedIds, KeepsIdsOfEveryKindWhileTheNumberingSeparatesThem) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(3));
+  used.Insert(memgraph::storage::PropertyId::FromUint(1));
+  used.Insert(memgraph::storage::EdgeTypeId::FromUint(2));
+
+  EXPECT_EQ(used.Sorted(), (std::vector<uint64_t>{1, 2, 3}));
+}
+
+// Numbering the kinds separately would let two of them reach one id. A set of bare ids cannot tell that
+// apart from the same id twice, and would drop a name into a file read back much later.
+TEST(UsedIdsDeathTest, RefusesAnIdUsedAsTwoKinds) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(0));
+
+  EXPECT_DEATH(used.Insert(memgraph::storage::PropertyId::FromUint(0)), "used as two kinds");
 }

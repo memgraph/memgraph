@@ -35,6 +35,7 @@
 #include "storage/v2/durability/exceptions.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/serialization.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "storage/v2/durability/version.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/edge.hpp"
@@ -164,7 +165,7 @@ constexpr auto kEnd = std::numeric_limits<int64_t>::max();
 // Result of a partial snapshot creation
 struct SnapshotPartialRes {
   std::vector<BatchInfo> batch_info;      // Batch information in the current part
-  std::unordered_set<uint64_t> used_ids;  // Used ids in the current part
+  UsedIds used_ids;                       // Used ids in the current part
   uint64_t count{0};                      // Number of handled elements
   std::filesystem::path snapshot_path;    // File location
   size_t snapshot_size{0};                // Size of the file
@@ -304,8 +305,8 @@ void WriteSnapshotPart(std::filesystem::path const &part_path, size_t const writ
 // Running out of space, whether in a worker or while appending a part here, is recorded in
 // `out_of_space` rather than ending the loop, so every remaining part is still waited for and removed.
 bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_encoder, uint64_t &element_count,
-                    std::vector<BatchInfo> &batch_infos, std::unordered_set<uint64_t> &used_ids,
-                    auto &&snapshot_aborted, std::atomic<bool> &out_of_space) {
+                    std::vector<BatchInfo> &batch_infos, UsedIds &used_ids, auto &&snapshot_aborted,
+                    std::atomic<bool> &out_of_space) {
   bool all_ok = true;
   // NOTE: They have to be combined in order
   for (auto &[res, promise] : partial_results) {
@@ -325,7 +326,7 @@ bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_e
 
     if (res.snapshot_size > 0) {
       element_count += res.count;
-      used_ids.merge(std::move(res.used_ids));
+      used_ids.Merge(res.used_ids);
       // AppendFrom below flushes pending buffered bytes before copying, so the part lands here.
       const auto current_offset = snapshot_encoder.GetPosition();
       // Update batch positions
@@ -393,9 +394,8 @@ std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
     utils::SkipListDb<Edge> *edges, utils::SkipListDb<Vertex> *vertices, auto &&partial_edge_handler,
     auto &&partial_vertex_handler, const uint64_t items_per_batch, uint64_t &offset_edges, uint64_t &offset_vertices,
     SnapshotEncoder &snapshot_encoder, uint64_t &edges_count, uint64_t &vertices_count,
-    std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos,
-    std::unordered_set<uint64_t> &used_ids, uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted,
-    SnapshotProgress *progress = nullptr) {
+    std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos, UsedIds &used_ids,
+    uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted, SnapshotProgress *progress = nullptr) {
   SafeTaskQueue tasks;
   // Set by a worker whose part ran out of disk space; reported once every part has been cleaned up.
   std::atomic<bool> out_of_space{false};
@@ -13697,15 +13697,15 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   uint64_t vertices_count = 0;
 
   // Mapper data.
-  std::unordered_set<uint64_t> used_ids;
+  UsedIds used_ids;
   auto write_mapping = [&snapshot, &used_ids](auto mapping) {
-    used_ids.insert(mapping.AsUint());
+    used_ids.Insert(mapping);
     snapshot.WriteUint(mapping.AsUint());
   };
 
   // Specify destination for the mapper data (used in multi-threaded)
   auto write_mapping_to = [](auto &snapshot, auto &used_ids, auto mapping) {
-    used_ids.insert(mapping.AsUint());
+    used_ids.Insert(mapping);
     snapshot.WriteUint(mapping.AsUint());
   };
 
@@ -14038,7 +14038,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       const auto res = partial_edge_handler(0, kEnd, snapshot, [] { return false; });
       edges_count = res.count;
       edge_batch_infos = res.batch_info;
-      used_ids.insert(res.used_ids.begin(), res.used_ids.end());
+      used_ids.Merge(res.used_ids);
     }
     if (snapshot_aborted()) {
       return std::unexpected{SnapshotCreationError::kAborted};
@@ -14052,7 +14052,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       const auto res = partial_vertex_handler(0, kEnd, snapshot, [] { return false; });
       vertices_count = res.count;
       vertex_batch_infos = res.batch_info;
-      used_ids.insert(res.used_ids.begin(), res.used_ids.end());
+      used_ids.Merge(res.used_ids);
     }
     if (snapshot_aborted()) {
       return std::unexpected{SnapshotCreationError::kAborted};
@@ -14367,11 +14367,8 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   {
     offset_mapper = snapshot.GetPosition();
     snapshot.WriteMarker(Marker::SECTION_MAPPER);
-    snapshot.WriteUint(used_ids.size());
-    // Sort ids so they match expectations
-    std::vector<uint64_t> sorted_ids(used_ids.begin(), used_ids.end());
-    std::ranges::sort(sorted_ids);
-    for (auto item : sorted_ids) {
+    snapshot.WriteUint(used_ids.Size());
+    for (auto item : used_ids.Sorted()) {
       snapshot.WriteUint(item);
       snapshot.WriteString(storage->name_id_mapper_->IdToName(item));
     }
