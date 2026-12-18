@@ -159,6 +159,7 @@
 #include "versioning/branch_engine.hpp"
 #include "versioning/branch_info.hpp"
 #include "versioning/branch_listing.hpp"
+#include "versioning/branch_stats.hpp"
 #include "versioning/gate.hpp"
 #include "versioning/refusals.hpp"
 #include "versioning/version_store.hpp"
@@ -8133,6 +8134,31 @@ PreparedQuery PrepareVersionQuery(ParsedQuery parsed_query, bool in_explicit_tra
                        .priority = utils::Priority::HIGH};
 }
 
+#ifdef MG_ENTERPRISE
+using InfoHandler = std::function<std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult>()>;
+
+// The session's branch if `database` is the one it is on; nullptr on main or for another database.
+std::shared_ptr<versioning::Branch> BranchOnDatabase(const CurrentDB &current_db, const dbms::Database *database) {
+  if (current_db.branch() == nullptr || !current_db.db_acc_ || current_db.db_acc_->get() != database) return nullptr;
+  return current_db.branch();
+}
+
+InfoHandler WithBranchNames(InfoHandler main_names, std::shared_ptr<versioning::Branch> branch,
+                            const storage::Storage *main, bool labels) {
+  return [main_names = std::move(main_names), branch = std::move(branch), main, labels] {
+    auto [rows, result] = main_names();
+    std::vector<std::string> names;
+    names.reserve(rows.size());
+    for (auto const &row : rows) names.emplace_back(row[0].ValueString());
+    names = labels ? versioning::BranchLabelNames(*branch, *main, std::move(names))
+                   : versioning::BranchEdgeTypeNames(*branch, *main, std::move(names));
+    rows.clear();
+    for (auto &name : names) rows.push_back({TypedValue(std::move(name))});
+    return std::pair{std::move(rows), result};
+  };
+}
+
+#endif
 PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explicit_transaction, CurrentDB &current_db,
                                        InterpreterContext * /*interpreter_context*/) {
   if (in_explicit_transaction) {
@@ -8479,6 +8505,17 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
       break;
     }
   }
+#ifdef MG_ENTERPRISE
+  if (auto branch = BranchOnDatabase(current_db, database); branch != nullptr) [[unlikely]] {
+    if (info_query->info_type_ == DatabaseInfoQuery::InfoType::NODE_LABELS ||
+        info_query->info_type_ == DatabaseInfoQuery::InfoType::EDGE_TYPES) {
+      handler = WithBranchNames(std::move(handler),
+                                std::move(branch),
+                                database->storage(),
+                                info_query->info_type_ == DatabaseInfoQuery::InfoType::NODE_LABELS);
+    }
+  }
+#endif
 
   return PreparedQuery{
       .header = std::move(header),
@@ -8501,6 +8538,28 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
       .rw_type = RWType::NONE};
 }
 
+#ifdef MG_ENTERPRISE
+// The counts, average degree and unreleased deltas are the branch's; a `branch` row names the branch. Memory, disk and
+// isolation figures stay the database's.
+std::vector<std::vector<TypedValue>> BranchStorageInfoRows(std::vector<std::vector<TypedValue>> rows,
+                                                           const std::shared_ptr<versioning::Branch> &branch) {
+  auto const counts = versioning::BranchStorageInfo(branch, flags::run_time::GetStorageAccessTimeoutSec());
+  for (auto &row : rows) {
+    if (auto const &key = row[0].ValueString(); key == "vertex_count") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.vertices));
+    } else if (key == "edge_count") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.edges));
+    } else if (key == "unreleased_delta_objects") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.unreleased_deltas));
+    } else if (key == "average_degree") {
+      row[1] = TypedValue(counts.average_degree);
+    }
+  }
+  rows.push_back({TypedValue("branch"), TypedValue(std::string{branch->name()})});
+  return rows;
+}
+
+#endif
 PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_transaction, CurrentDB &current_db,
                                      std::optional<storage::IsolationLevel> interpreter_isolation_level,
                                      std::optional<storage::IsolationLevel> next_transaction_isolation_level,
@@ -8588,6 +8647,9 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       auto database = resolve_database();
 
       if (database) {
+#ifdef MG_ENTERPRISE
+        auto branch = BranchOnDatabase(current_db, database->get());
+#endif
         handler = [db_acc = std::move(
                        *database)] mutable -> std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult> {
           auto *db = db_acc.get();
@@ -8625,6 +8687,14 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
           };
           return std::pair{results, QueryHandlerResult::NOTHING};
         };
+#ifdef MG_ENTERPRISE
+        if (branch != nullptr) [[unlikely]] {
+          handler = [main_info = std::move(handler), branch = std::move(branch)] {
+            auto [rows, result] = main_info();
+            return std::pair{BranchStorageInfoRows(std::move(rows), branch), result};
+          };
+        }
+#endif
       } else {
         handler = [interpreter_isolation_level, next_transaction_isolation_level] {
           metrics::Metrics().global.show_storage_info->Increment();

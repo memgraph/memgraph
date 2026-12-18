@@ -635,6 +635,10 @@ class DbAccessor final {
   std::optional<VertexAccessor> BranchFindVertex(storage::Gid gid, storage::View view);
   std::optional<EdgeAccessor> BranchFindEdge(storage::Gid gid, storage::View view);
   std::optional<EdgeAccessor> BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view);
+
+  // On a branch, schema listings are main's (the branch storage has no TTL or descriptions): MVCC index kinds as of the
+  // fork; text, point and vector indexes, TTL and descriptions as main has them now. A branch has no constraints.
+  storage::Storage::Accessor &SchemaAccessor() const;
 #endif
 
  public:
@@ -1193,7 +1197,11 @@ class DbAccessor final {
     return accessor_->ApproximateEdgeCount(property, lower, upper);
   }
 
+#ifdef MG_ENTERPRISE
+  storage::IndicesInfo ListAllIndices() const { return SchemaAccessor().ListAllIndices(); }
+#else
   storage::IndicesInfo ListAllIndices() const { return accessor_->ListAllIndices(); }
+#endif
 
   storage::ConstraintsInfo ListAllConstraints() const { return accessor_->ListAllConstraints(); }
 
@@ -1481,7 +1489,11 @@ class DbAccessor final {
 
   std::optional<std::string> GetDatabaseDescription() const { return accessor_->GetDatabaseDescription(); }
 
+#ifdef MG_ENTERPRISE
+  std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return SchemaAccessor().GetAllDescriptions(); }
+#else
   std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return accessor_->GetAllDescriptions(); }
+#endif
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return accessor_; }
 
@@ -1495,7 +1507,7 @@ class DbAccessor final {
 
   void StopTtl() { accessor_->StopTtl(); }
 
-  storage::ttl::TtlInfo GetTtlConfig() const { return accessor_->GetTtlConfig(); }
+  storage::ttl::TtlInfo GetTtlConfig() const { return SchemaAccessor().GetTtlConfig(); }
 #endif
 };
 
