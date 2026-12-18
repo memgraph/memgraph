@@ -12,12 +12,22 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <type_traits>
 #include <vector>
 
 #include "query/expanded_edges.hpp"
 #include "storage/v2/vertex_accessor.hpp"
+#ifdef MG_ENTERPRISE
+#include "storage/v2/transaction.hpp"
+#endif
 
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+
+#endif
 namespace memgraph::query {
 
 class EdgeAccessor;
@@ -28,14 +38,94 @@ class VertexAccessor final {
 
   explicit VertexAccessor(storage::VertexAccessor impl) : impl_(impl) {}
 
+#ifdef MG_ENTERPRISE
+  // Non-null iff impl_'s transaction is a branch session's; a base vertex's impl_ is its main@fork_ts accessor.
+  versioning::BranchContext *branch_ctx() const { return impl_.transaction_->branch_ctx; }
+
+  // A read needs the branch engine only for a branched base vertex; any other vertex of a branch session (unbranched
+  // base, branch-storage native) reads as stock does.
+  bool BranchedRead() const { return branch_ctx() != nullptr && impl_.vertex_->branched(); }
+
+#endif
   bool IsVisible(storage::View view) const { return impl_.IsVisible(view); }
 
+  bool IsDeleted() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchIsDeleted();
+#endif
+    return impl_.vertex_->deleted();
+  }
+
+#ifdef MG_ENTERPRISE
+  auto Labels(storage::View view) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchLabels(view);
+    return impl_.Labels(view);
+  }
+#else
   auto Labels(storage::View view) const { return impl_.Labels(view); }
+#endif
 
   storage::Result<bool> AddLabel(storage::LabelId label) { return impl_.AddLabel(label); }
 
   storage::Result<bool> RemoveLabel(storage::LabelId label) { return impl_.RemoveLabel(label); }
 
+#ifdef MG_ENTERPRISE
+  storage::Result<bool> HasLabel(storage::View view, storage::LabelId label) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchHasLabel(view, label);
+    return impl_.HasLabel(label, view);
+  }
+
+  storage::Result<bool> HasAnyLabel(storage::View view) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchHasAnyLabel(view);
+    return impl_.HasAnyLabel(view);
+  }
+
+  auto Properties(storage::View view) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchProperties(view);
+    return impl_.Properties(view);
+  }
+
+  // A branch read decodes every value, so there is no compact form.
+  auto PropertiesCompact(storage::View view) const {
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchedRead() ? BranchProperties(view) : impl_.Properties(view);
+    return impl_.PropertiesCompact(view);
+  }
+
+  storage::Result<storage::PropertyValue> GetProperty(storage::View view, storage::PropertyId key) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchGetProperty(view, key);
+    return impl_.GetProperty(key, view);
+  }
+
+  storage::Result<storage::PropertyValue> GetPropertyCompact(storage::View view, storage::PropertyId key) const {
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchedRead() ? BranchGetProperty(view, key) : impl_.GetProperty(key, view);
+    return impl_.GetPropertyCompact(key, view);
+  }
+
+  storage::Result<uint64_t> GetPropertySize(storage::PropertyId key, storage::View view) const {
+    if (BranchedRead()) [[unlikely]]
+      return BranchGetPropertySize(key, view);
+    return impl_.GetPropertySize(key, view);
+  }
+
+  template <storage::EmbeddingRead kEmbeddings>
+  storage::Result<void> ReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                           std::span<storage::PropertyValue> out, storage::View view) const {
+    // On a branch every slot holds a value, never an index reference (as PropertiesCompact).
+    if (branch_ctx() != nullptr) [[unlikely]] {
+      return BranchedRead() ? BranchReadPropertyValues(ordered_properties, out, view)
+                            : impl_.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+    }
+    return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
+  }
+#else
   storage::Result<bool> HasLabel(storage::View view, storage::LabelId label) const {
     return impl_.HasLabel(label, view);
   }
@@ -57,6 +147,13 @@ class VertexAccessor final {
   storage::Result<uint64_t> GetPropertySize(storage::PropertyId key, storage::View view) const {
     return impl_.GetPropertySize(key, view);
   }
+
+  template <storage::EmbeddingRead kEmbeddings>
+  storage::Result<void> ReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                           std::span<storage::PropertyValue> out, storage::View view) const {
+    return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
+  }
+#endif
 
   storage::Result<storage::PropertyValue> SetProperty(storage::PropertyId key, const storage::PropertyValue &value) {
     return impl_.SetProperty(key, value);
@@ -103,9 +200,23 @@ class VertexAccessor final {
 
   storage::Result<ExpandedEdgesResult> OutEdges(storage::View view) const;
 
+#ifdef MG_ENTERPRISE
+  storage::Result<size_t> InDegree(storage::View view) const {
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchDegree(storage::EdgeDirection::IN, view);
+    return impl_.InDegree(view);
+  }
+
+  storage::Result<size_t> OutDegree(storage::View view) const {
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchDegree(storage::EdgeDirection::OUT, view);
+    return impl_.OutDegree(view);
+  }
+#else
   storage::Result<size_t> InDegree(storage::View view) const { return impl_.InDegree(view); }
 
   storage::Result<size_t> OutDegree(storage::View view) const { return impl_.OutDegree(view); }
+#endif
 
   int64_t CypherId() const { return impl_.Gid().AsInt(); }
 
@@ -117,10 +228,60 @@ class VertexAccessor final {
   }
 
   bool operator!=(const VertexAccessor &v) const noexcept { return !(*this == v); }
+#ifdef MG_ENTERPRISE
+
+ private:
+  // Out-of-line branch reads; reached only when branch_ctx() != nullptr.
+  storage::Result<storage::VertexKey> BranchLabels(storage::View view) const;
+  storage::Result<bool> BranchHasLabel(storage::View view, storage::LabelId label) const;
+  storage::Result<bool> BranchHasAnyLabel(storage::View view) const;
+  storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchProperties(storage::View view) const;
+  storage::Result<storage::PropertyValue> BranchGetProperty(storage::View view, storage::PropertyId key) const;
+  storage::Result<uint64_t> BranchGetPropertySize(storage::PropertyId key, storage::View view) const;
+  storage::Result<void> BranchReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                                 std::span<storage::PropertyValue> out, storage::View view) const;
+  storage::Result<size_t> BranchDegree(storage::EdgeDirection direction, storage::View view) const;
+
+  bool BranchIsDeleted() const;
+#endif
 };
 
 static_assert(std::is_trivially_copyable<VertexAccessor>::value,
               "VertexAccessor must be trivially copyable to be used in hash tables");
+
+#ifdef MG_ENTERPRISE
+// The branch context is reached through the transaction, so the accessors stay the storage accessors' size.
+static_assert(sizeof(VertexAccessor) == sizeof(storage::VertexAccessor));
+static_assert(sizeof(EdgeAccessor) == sizeof(storage::EdgeAccessor));
+static_assert(sizeof(ExpandedEdges) == sizeof(storage::ExpandedEdges));
+
+// One predictable test, on branch_storage_ctx rather than branch_ctx: only the branch storage's edges can have a
+// branch-storage overlay as an endpoint, so To()/From() on other branch edges stay on the storage path. Branch work is
+// one cold call.
+inline VertexAccessor EdgeAccessor::To() const {
+  if (impl_.transaction_->branch_storage_ctx != nullptr) [[unlikely]]
+    return BranchEndpoint(Endpoint::kTo);
+  return VertexAccessor(impl_.ToVertex());
+}
+
+inline VertexAccessor EdgeAccessor::From() const {
+  if (impl_.transaction_->branch_storage_ctx != nullptr) [[unlikely]]
+    return BranchEndpoint(Endpoint::kFrom);
+  return VertexAccessor(impl_.FromVertex());
+}
+
+inline VertexAccessor EdgeAccessor::DeletedEdgeToVertex() const {
+  if (impl_.transaction_->branch_storage_ctx != nullptr) [[unlikely]]
+    return BranchEndpoint(Endpoint::kDeletedTo);
+  return VertexAccessor(impl_.DeletedEdgeToVertex());
+}
+
+inline VertexAccessor EdgeAccessor::DeletedEdgeFromVertex() const {
+  if (impl_.transaction_->branch_storage_ctx != nullptr) [[unlikely]]
+    return BranchEndpoint(Endpoint::kDeletedFrom);
+  return VertexAccessor(impl_.DeletedEdgeFromVertex());
+}
+#endif
 
 }  // namespace memgraph::query
 

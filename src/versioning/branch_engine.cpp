@@ -12,6 +12,7 @@
 #include "versioning/branch_engine.hpp"
 
 #include <fmt/format.h>
+#include <boost/container/small_vector.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -262,6 +264,16 @@ storage::VertexAccessor BranchContext::BaseVertexAccessor(storage::Vertex *base_
   return storage::VertexAccessor{base_vertex, &main(), historical_->GetTransaction()};
 }
 
+storage::VertexAccessor BranchContext::BaseIdentity(const storage::VertexAccessor &vertex) {
+  if (!IsOverlay(vertex)) return vertex;
+  // Every branch-storage vertex below the gid floor is one of the overlay index's, which names its base vertex: pinned
+  // for the branch's life and visible at the fork, so there is no lookup and no visibility read.
+  auto *const base_vertex = static_cast<OverlayIndex::BaseVertexOverlay const *>(vertex.vertex_)->base_vertex;
+  DMG_ASSERT(base_vertex == overlays().Find(vertex.Gid()).base_vertex,
+             "an overlay's base vertex is pinned for the branch's life.");
+  return BaseVertexAccessor(base_vertex);
+}
+
 std::optional<storage::EdgeAccessor> BranchContext::FindBaseEdge(storage::Gid edge_gid, storage::Gid from_gid) {
   // `from_gid` can be caller-supplied (a procedure's edge lookup), so a native one is a miss.
   if (!IsBaseEdgeGid(edge_gid) || !IsBaseVertexGid(from_gid)) return std::nullopt;
@@ -407,10 +419,37 @@ storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::VertexAc
   return overlay::MergePropertySize(*own, vertex, key);
 }
 
+namespace {
+
+template <typename Record>
+storage::Result<void> ReadEachProperty(BranchContext &ctx, const Record &record,
+                                       const storage::OrderedPropertyPaths &ordered_properties,
+                                       std::span<storage::PropertyValue> out, storage::View view) {
+  MG_ASSERT(out.size() == ordered_properties.size(), "One value slot per property is required");
+  auto const paths = ordered_properties.paths();
+  for (std::size_t slot = 0; slot != paths.size(); ++slot) {
+    MG_ASSERT(paths[slot].size() == 1, "A branch reads a set of paths only for single-property paths");
+    auto value = ctx.GetProperty(record, paths[slot][0], view);
+    if (!value) return std::unexpected(value.error());
+    out[slot] = std::move(*value);
+  }
+  return {};
+}
+
+}  // namespace
+
+storage::Result<void> BranchContext::ReadPropertyValues(const storage::VertexAccessor &vertex,
+                                                        const storage::OrderedPropertyPaths &ordered_properties,
+                                                        std::span<storage::PropertyValue> out, storage::View view) {
+  return ReadEachProperty(*this, vertex, ordered_properties, out, view);
+}
+
 // ---- Edge reads
 
 storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchContext::Properties(
     const storage::EdgeAccessor &edge, storage::View view) {
+  // Ahead of the delete check: main answers so for a deleted edge too.
+  if (PropertyWritesDisabled(edge)) return std::map<storage::PropertyId, storage::PropertyValue>{};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.Properties(view);
   auto own = overlay::ReadProperties(&transaction_, *overlay, view);
@@ -420,6 +459,7 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchCon
 
 storage::Result<storage::PropertyValue> BranchContext::GetProperty(const storage::EdgeAccessor &edge,
                                                                    storage::PropertyId key, storage::View view) {
+  if (PropertyWritesDisabled(edge)) return storage::PropertyValue{};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.GetProperty(key, view);
   auto own = overlay::ReadProperty(&transaction_, *overlay, key, view);
@@ -429,11 +469,18 @@ storage::Result<storage::PropertyValue> BranchContext::GetProperty(const storage
 
 storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::EdgeAccessor &edge, storage::PropertyId key,
                                                          storage::View view) {
+  if (PropertyWritesDisabled(edge)) return uint64_t{0};
   auto *const overlay = OverlayForRead(edge);
   if (overlay == nullptr) return edge.GetPropertySize(key, view);
   auto own = overlay::ReadPropertySize(&transaction_, *overlay, key, view);
   if (!own) return std::unexpected{own.error()};
   return overlay::MergePropertySize(*own, edge, key);
+}
+
+storage::Result<void> BranchContext::ReadPropertyValues(const storage::EdgeAccessor &edge,
+                                                        const storage::OrderedPropertyPaths &ordered_properties,
+                                                        std::span<storage::PropertyValue> out, storage::View view) {
+  return ReadEachProperty(*this, edge, ordered_properties, out, view);
 }
 
 // ---- Vertex writes
@@ -726,8 +773,10 @@ storage::ExpandedEdges ExpandResolved(const storage::VertexAccessor &vertex, sto
 std::vector<storage::EdgeAccessor> BranchContext::VisibleBaseEdges(const storage::VertexAccessor &base_vertex,
                                                                    bool first_only) {
   std::vector<storage::EdgeAccessor> visible;
-  auto const deleted = MakeBaseEdgeFilter(overlays().Find(base_vertex.Gid()).overlay, storage::View::NEW);
+  auto *const overlay = overlays().Find(base_vertex.Gid()).overlay;
   for (auto const direction : {storage::EdgeDirection::OUT, storage::EdgeDirection::IN}) {
+    auto const deleted =
+        overlay == nullptr ? DeletedBaseEdges{} : ExpandOverlay(overlay, direction, storage::View::NEW).deleted;
     // The accessor is a resolved base vertex, so it is visible and not deleted at the fork.
     for (auto const &edge : ExpandResolved(base_vertex, direction, storage::View::OLD)) {
       // A self-loop is in both lists; it was taken as an out-edge.
@@ -782,73 +831,147 @@ storage::VertexAccessor BranchContext::VertexForWrite(const storage::VertexAcces
 
 // ---- Adjacency
 
-storage::Result<storage::ExpandedEdges> BranchContext::VertexEdges(const storage::VertexAccessor &vertex,
-                                                                   storage::EdgeDirection direction,
-                                                                   storage::View view) {
+namespace {
+
+storage::VertexAccessor FarEnd(const storage::EdgeAccessor &edge, storage::EdgeDirection direction) {
+  return direction == storage::EdgeDirection::IN ? edge.FromVertex() : edge.ToVertex();
+}
+
+}  // namespace
+
+storage::Result<storage::EdgesVertexAccessorResult> BranchContext::Expand(
+    const storage::VertexAccessor &vertex, storage::EdgeDirection direction, storage::View view,
+    const std::vector<storage::EdgeTypeId> &edge_types, const storage::VertexAccessor *destination,
+    storage::HopsLimit *hops_limit) {
   DMG_ASSERT(!IsOverlay(vertex), "an overlay reached a branch read");
-  if (InBranchStorage(vertex)) {
-    auto native = ExpandEdges(vertex, direction, view);
-    if (!native) return std::unexpected(native.error());
-    return std::move(native->edges);
+  auto const destination_gid = destination != nullptr ? destination->Gid() : storage::kInvalidGid;
+
+  // Storage's expansion with the caller's types and hops. `destination` is filtered here by gid, not by storage (which
+  // asserts it is of the same transaction); storage charges a hop before its destination test, so the count is the
+  // same.
+  auto const stock = [&](storage::View stock_view) -> storage::Result<storage::EdgesVertexAccessorResult> {
+    auto expanded = direction == storage::EdgeDirection::OUT
+                        ? vertex.OutEdges(stock_view, edge_types, nullptr, hops_limit)
+                        : vertex.InEdges(stock_view, edge_types, nullptr, hops_limit);
+    if (!expanded || destination == nullptr) return expanded;
+    std::vector<storage::EdgeAccessor> kept;
+    for (auto const &edge : expanded->edges) {
+      if (FarEnd(edge, direction).Gid() == destination_gid) kept.push_back(edge);
+    }
+    return storage::EdgesVertexAccessorResult{.edges = storage::ExpandedEdges{std::move(kept)},
+                                              .expanded_count = expanded->expanded_count};
+  };
+
+  if (InBranchStorage(vertex)) return stock(view);
+  DMG_ASSERT(vertex.transaction_ == historical_->GetTransaction(), "a base vertex is of the historical transaction");
+  // A base vertex without an overlay has no native edge, no deleted base edge and no delete of itself. An overlay
+  // created after this lookup belongs to a transaction this reader cannot see.
+  auto *const overlay = overlays().Find(vertex.Gid()).overlay;
+  if (overlay == nullptr) return stock(storage::View::OLD);
+
+  // No native edge hangs on a branch-deleted base vertex: its creation conflicts with the delete on the overlay.
+  if (Deleted(overlay, view)) return std::unexpected(storage::Error::DELETED_OBJECT);
+  auto const changes = ExpandOverlay(overlay, direction, view);
+  if (changes.natives.empty() && changes.deleted.empty()) return stock(storage::View::OLD);
+
+  // Candidates: the native edges, then the base's less the deleted ones (no hop).
+  bool const charges_hops = hops_limit != nullptr && hops_limit->IsUsed();
+  int64_t expanded_count = 0;
+  std::vector<storage::EdgeAccessor> edges;
+  auto const take = [&](const storage::EdgeAccessor &edge) {
+    if (charges_hops && hops_limit->IncrementHopsCount() == 0) return false;
+    ++expanded_count;
+    if (destination != nullptr && FarEnd(edge, direction).Gid() != destination_gid) return true;
+    if (!edge_types.empty() && !std::ranges::contains(edge_types, edge.EdgeType())) return true;
+    edges.push_back(edge);
+    return true;
+  };
+  bool open = std::ranges::all_of(changes.natives, take);
+  if (open) {
+    auto const base = ExpandResolved(vertex, direction, storage::View::OLD);
+    if (edge_types.empty() && destination == nullptr && !charges_hops) {
+      edges.reserve(changes.natives.size() + base.size());
+    }
+    for (auto const &edge : base) {
+      if (changes.deleted.Contains(edge.edge_)) continue;
+      if (!take(edge)) break;
+    }
   }
-  return ResolveEdges(vertex, direction, view);
+  return storage::EdgesVertexAccessorResult{.edges = storage::ExpandedEdges{std::move(edges)},
+                                            .expanded_count = expanded_count};
 }
 
 storage::Result<storage::ExpandedEdges> BranchContext::OutEdges(const storage::VertexAccessor &vertex,
                                                                 storage::View view) {
-  return VertexEdges(vertex, storage::EdgeDirection::OUT, view);
+  return Expand(vertex, storage::EdgeDirection::OUT, view).transform([](auto &&result) {
+    return std::move(result.edges);
+  });
 }
 
 storage::Result<storage::ExpandedEdges> BranchContext::InEdges(const storage::VertexAccessor &vertex,
                                                                storage::View view) {
-  return VertexEdges(vertex, storage::EdgeDirection::IN, view);
+  return Expand(vertex, storage::EdgeDirection::IN, view).transform([](auto &&result) {
+    return std::move(result.edges);
+  });
 }
 
-BaseEdgeFilter BranchContext::MakeBaseEdgeFilter(storage::Vertex *overlay, storage::View view) const {
-  // Deleting a base edge creates both endpoints' overlays and claims it into them first, so without the vertex's
-  // overlay, or with one that never claimed a base edge, there is no deleted edge at it.
-  auto *const base_overlay = static_cast<BaseVertexOverlay *>(overlay);
-  if (base_overlay == nullptr || base_overlay->claims.load(std::memory_order_acquire) == nullptr) return {};
-  return BaseEdgeFilter{edge_overlays(), &transaction_, view, main().config_.salient.items.properties_on_edges};
+bool BranchContext::IsDeleted(const storage::VertexAccessor &vertex) {
+  if (InBranchStorage(vertex)) return vertex.vertex_->deleted();
+  return IsBaseVertexDeleted(vertex, storage::View::NEW);
 }
 
-storage::ExpandedEdges BranchContext::NativeEdges(storage::Vertex *overlay, storage::EdgeDirection direction,
-                                                  storage::View view) {
+bool BranchContext::IsDeleted(const storage::EdgeAccessor &edge) {
+  if (PropertyWritesDisabled(edge)) return false;
+  if (InBranchStorage(edge)) return edge.IsDeleted();
+  return IsBaseEdgeDeleted(edge, storage::View::NEW);
+}
+
+BranchContext::OverlayExpansion BranchContext::ExpandOverlay(storage::Vertex *overlay, storage::EdgeDirection direction,
+                                                             storage::View view) {
   DMG_ASSERT(branch_storage().config_.salient.items.properties_on_edges &&
                  !branch_storage().config_.salient.items.storage_light_edge,
              "the branch storage's edge refs are pointers to heavy edges.");
-  auto edges = ExpandResolved(OverlayAccessor(overlay), direction, view);
-  // The expansion replays the overlay's deltas, so an entry a stock delete popped is back in it too: the claim's
-  // entries are told apart by their gid, which is a base one.
-  return edges.Filtered([&](const storage::EdgeAccessor &edge) { return !IsBaseEdgeGid(edge.Gid()); });
-}
-
-// The base expansion keeps its stored form (accessors built when read) unless native edges join it: those come first,
-// so the merge holds accessors.
-storage::Result<storage::ExpandedEdges> BranchContext::ResolveEdges(const storage::VertexAccessor &base,
-                                                                    storage::EdgeDirection direction,
-                                                                    storage::View view) {
-  DMG_ASSERT(base.transaction_ == historical_->GetTransaction(), "a base vertex is of the historical transaction");
-  // A base vertex without an overlay expands as the base does. An overlay created after this lookup belongs to a
-  // transaction this reader cannot see.
-  auto *const overlay = overlays().Find(base.Gid()).overlay;
-  if (overlay == nullptr) return ExpandResolved(base, direction, storage::View::OLD);
-
-  // No native edge hangs on a branch-deleted base vertex: its creation conflicts with the delete on the overlay.
-  if (Deleted(overlay, view)) return std::unexpected(storage::Error::DELETED_OBJECT);
-  auto natives = NativeEdges(overlay, direction, view);
-
-  auto base_edges = ExpandResolved(base, direction, storage::View::OLD);
-  auto const deleted = MakeBaseEdgeFilter(overlay, view);
-  if (!deleted.empty()) {
-    base_edges = base_edges.Filtered([&](const storage::EdgeAccessor &edge) { return !deleted.Contains(edge.edge_); });
+  auto const *const claims = static_cast<BaseVertexOverlay *>(overlay)->claims.load(std::memory_order_acquire);
+  OverlayExpansion result;
+  if (claims == nullptr) {
+    // A first claim racing this read publishes `claims` after the load but puts its delta-less entry in the adjacency,
+    // so drop base edges here too: the base expansion has them.
+    for (auto const &edge : ExpandResolved(OverlayAccessor(overlay), direction, view)) {
+      if (!IsBaseEdgeGid(edge.Gid())) result.natives.push_back(edge);
+    }
+    return result;
   }
-  if (natives.empty()) return base_edges;
 
-  std::vector<storage::EdgeAccessor> merged(natives.begin(), natives.end());
-  merged.reserve(merged.size() + base_edges.size());
-  merged.insert(merged.end(), base_edges.begin(), base_edges.end());
-  return storage::ExpandedEdges{std::move(merged)};
+  // Read, and the lock released, before the expansion, which takes it itself. A claim landing after the read is not
+  // asked about and reads as not deleted.
+  boost::container::small_vector<storage::Edge *, 8> claimed;
+  {
+    auto const guard = std::shared_lock{overlay->lock};
+    auto const &list = direction == storage::EdgeDirection::OUT ? claims->out : claims->in;
+    claimed.assign(list.begin(), list.end());
+  }
+  auto expanded = ExpandEdges(OverlayAccessor(overlay), direction, view);
+  boost::container::small_vector<storage::Edge *, 8> alive;
+  if (expanded) {
+    // The expansion replays the overlay's deltas, so an entry a stock delete popped is back in it too: the claim's
+    // entries are told apart by their gid, which is a base one.
+    for (auto const &edge : expanded->edges) {
+      if (!IsBaseEdgeGid(edge.Gid())) {
+        result.natives.push_back(edge);
+        continue;
+      }
+      alive.push_back(edge.edge_.ptr);
+    }
+    std::ranges::sort(alive);
+  }
+  for (auto *const candidate : claimed) {
+    // A failed expansion is a deleted overlay vertex, whose detach may have skipped an edge: ask each one.
+    bool const deleted =
+        expanded ? !std::ranges::binary_search(alive, candidate) : overlay::IsDeleted(&transaction_, candidate, view);
+    if (deleted) result.deleted.Add(EdgeOverlayIndex::BaseOf(candidate));
+  }
+  result.deleted.Seal();
+  return result;
 }
 
 BranchContext::UnionVerticesIterable BranchContext::BranchVertices(storage::View view) {
