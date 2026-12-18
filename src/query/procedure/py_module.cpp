@@ -560,6 +560,19 @@ PyObject *PyGraphMustAbort(PyGraph *self, PyObject *Py_UNUSED(ignored)) {
   return PyBool_FromLong(mgp_must_abort(self->graph));
 }
 
+namespace {
+PyObject *PyGraphHasPrivilege(PyGraph *self, PyObject *args) {
+  MG_ASSERT(PyGraphIsValidImpl(*self));
+  const char *privilege = nullptr;
+  if (!PyArg_ParseTuple(args, "s", &privilege)) return nullptr;
+  int has_privilege{0};
+  if (RaiseExceptionFromErrorCode(mgp_has_privilege(self->graph, privilege, &has_privilege))) {
+    return nullptr;
+  }
+  return PyBool_FromLong(has_privilege);
+}
+}  // namespace
+
 static PyMethodDef PyGraphMethods[] = {
     {"__reduce__", reinterpret_cast<PyCFunction>(DisallowPickleAndCopy), METH_NOARGS, "__reduce__ is not supported"},
     {"invalidate",
@@ -595,6 +608,10 @@ static PyMethodDef PyGraphMethods[] = {
      reinterpret_cast<PyCFunction>(PyGraphMustAbort),
      METH_NOARGS,
      "Check whether the running procedure should abort"},
+    {"has_privilege",
+     reinterpret_cast<PyCFunction>(PyGraphHasPrivilege),
+     METH_VARARGS,
+     "Check whether the user running the query holds a privilege."},
     {nullptr, {}, {}, {}},
 };
 
@@ -759,6 +776,18 @@ PyObject *PyQueryProcAddDeprecatedResult(PyQueryProc *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 
+namespace {
+PyObject *PyQueryProcAddRequiredPrivilege(PyQueryProc *self, PyObject *args) {
+  MG_ASSERT(self->callable);
+  const char *privilege = nullptr;
+  if (!PyArg_ParseTuple(args, "s", &privilege)) return nullptr;
+  if (RaiseExceptionFromErrorCode(mgp_proc_add_required_privilege(self->callable, privilege))) {
+    return nullptr;
+  }
+  Py_RETURN_NONE;
+}
+}  // namespace
+
 static PyMethodDef PyQueryProcMethods[] = {
     {"__reduce__", reinterpret_cast<PyCFunction>(DisallowPickleAndCopy), METH_NOARGS, "__reduce__ is not supported"},
     {"add_arg",
@@ -777,6 +806,10 @@ static PyMethodDef PyQueryProcMethods[] = {
      reinterpret_cast<PyCFunction>(PyQueryProcAddDeprecatedResult),
      METH_VARARGS,
      "Add a result field to a procedure and mark it as deprecated."},
+    {"add_required_privilege",
+     reinterpret_cast<PyCFunction>(PyQueryProcAddRequiredPrivilege),
+     METH_VARARGS,
+     "Require a privilege of whoever calls a procedure."},
     {nullptr, {}, {}, {}},
 };
 
@@ -1743,6 +1776,7 @@ PyObject *PyQueryModuleAddFunction(PyQueryModule *self, PyObject *cb) {
       name,
       [py_cb](mgp_list *args, mgp_func_context *func_ctx, mgp_func_result *result, mgp_memory *memory) {
         auto graph = mgp_graph::NonWritableGraph(*(func_ctx->impl), func_ctx->view);
+        graph.user_or_role = func_ctx->user_or_role;
         return CallPythonFunction(py_cb, args, &graph, result, memory);
       },
       memory);

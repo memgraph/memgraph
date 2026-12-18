@@ -43,6 +43,9 @@ constexpr const char *kSourcePrefixData = "data";
 constexpr const char *kSourcePrefixDatabase = "database";
 constexpr const char *kSourcePrefixGraph = "graph";
 
+// A file argument can name a query module, so writing to one needs what writing a module needs.
+constexpr const char *kFilePrivilege = "MODULE_WRITE";
+
 struct Options {
   // `file` is the sink path, used verbatim and unset for an empty path; `echoed_file` keeps the argument as given
   // for the `file` result column.
@@ -125,6 +128,12 @@ Options ParseOptions(const mgp::Value &file_arg, const mgp::Value &config_arg) {
 // `data` carries the payload only when there is no file and streaming was asked for; a file argument wins over
 // `stream` (measured). This also decides whether the writer needs to retain anything at all.
 bool Streaming(const Options &options) { return !options.file && options.stream; }
+
+void RequireFilePrivilege(mgp_graph *memgraph_graph, const Options &options) {
+  if (options.file && !mgp::has_privilege(memgraph_graph, kFilePrivilege)) {
+    throw mgp::ValueException(fmt::format("Writing to a file requires the {} privilege", kFilePrivilege));
+  }
+}
 
 // Non-owning view of one argument: `mgp::List(args)` and `ValueList()` would each deep-copy every node and
 // relationship in it, and the arguments outlive the call.
@@ -255,6 +264,7 @@ void JsonData(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp
 
   try {
     const auto options = ParseOptions(Argument(args, 2), Argument(args, 3));
+    RequireFilePrivilege(memgraph_graph, options);
     const mgp::Graph graph{memgraph_graph};
     JsonWriter writer(options.write, options.file, Streaming(options));
     AddNodes(writer, graph, OptionalList(Argument(args, 0), kArgumentNodes), options.write.format);
@@ -272,6 +282,7 @@ void JsonAll(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mgp_
 
   try {
     const auto options = ParseOptions(Argument(args, 0), Argument(args, 1));
+    RequireFilePrivilege(memgraph_graph, options);
     const mgp::Graph graph{memgraph_graph};
     JsonWriter writer(options.write, options.file, Streaming(options));
     for (const auto node : graph.Nodes()) {
@@ -295,6 +306,7 @@ void JsonGraph(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *result, mg
 
   try {
     const auto options = ParseOptions(Argument(args, 1), Argument(args, 2));
+    RequireFilePrivilege(memgraph_graph, options);
     const auto graph_arg = Argument(args, 0);
     if (!graph_arg.IsMap()) throw mgp::ValueException("Argument 'graph' must be a map");
     auto *graph_map = mgp::value_get_map(graph_arg.ptr());
