@@ -404,7 +404,7 @@ mgp_value_type FromTypedValueType(memgraph::query::TypedValue::Type type) {
 
 bool IsDeleted(const mgp_vertex *vertex) {
   if (vertex->IsVirtual()) return false;
-  return vertex->getImpl().impl_.vertex_->deleted();
+  return vertex->getImpl().IsDeleted();
 }
 
 bool IsDeleted(const mgp_edge *edge) {
