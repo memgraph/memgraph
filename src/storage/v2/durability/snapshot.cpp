@@ -389,13 +389,19 @@ auto Batch(auto &&acc, const uint64_t items_per_batch) {
   return batches;
 }
 
+// In analytical mode a snapshot keeps writers out until it ends, so its workers stay at normal priority there.
+bool IdleSnapshotWorkers(Storage const *storage, Transaction const *transaction) {
+  return storage->config_.durability.snapshot_idle_priority &&
+         transaction->storage_mode == StorageMode::IN_MEMORY_TRANSACTIONAL;
+}
+
 std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
     utils::SkipListDb<Edge> *edges, utils::SkipListDb<Vertex> *vertices, auto &&partial_edge_handler,
     auto &&partial_vertex_handler, const uint64_t items_per_batch, uint64_t &offset_edges, uint64_t &offset_vertices,
     SnapshotEncoder &snapshot_encoder, uint64_t &edges_count, uint64_t &vertices_count,
     std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos,
     std::unordered_set<uint64_t> &used_ids, uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted,
-    SnapshotProgress *progress = nullptr) {
+    bool idle_workers, SnapshotProgress *progress = nullptr) {
   SafeTaskQueue tasks;
   // Set by a worker whose part ran out of disk space; reported once every part has been cleaned up.
   std::atomic<bool> out_of_space{false};
@@ -460,6 +466,7 @@ std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
   for (int i = 0; i < n_workers; ++i) {
     workers.emplace_back([&, i] {
       utils::ThreadSetName("snapshot" + std::to_string(i));
+      if (idle_workers) utils::ThreadSetIdlePriority();
       while (true) {
         auto task = tasks.PopTask();
         if (!task) break;  // No more tasks; if aborted, run through all tasks to mark them as done
@@ -13545,8 +13552,9 @@ void WriteLightEdgesSection(Storage *storage, Transaction *transaction, utils::S
   std::vector<memory::DbAwareThread> workers;
   workers.reserve(n_workers);
   for (size_t i = 0; i < n_workers; ++i) {
-    workers.emplace_back([&tasks, i] {
+    workers.emplace_back([&tasks, i, idle_workers = IdleSnapshotWorkers(storage, transaction)] {
       utils::ThreadSetName("snap_light" + std::to_string(i));
+      if (idle_workers) utils::ThreadSetIdlePriority();
       while (true) {
         auto task = tasks.PopTask();
         if (!task) break;
@@ -14039,6 +14047,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
                                                     storage->config_.durability.snapshot_thread_count,
                                                     writeback_window,
                                                     snapshot_aborted,
+                                                    IdleSnapshotWorkers(storage, transaction),
                                                     progress);
         !workflow) {
       if (workflow.error() == SnapshotCreationError::kNoSpaceLeft) {

@@ -23,4 +23,8 @@ constexpr size_t GetMaxThreadNameSize() { return 16; }
 /// Beware, the name length limit is 16 characters!
 void ThreadSetName(const std::string &name);
 
+/// Moves the calling thread to SCHED_IDLE, so it runs only on a core no other thread wants. An unprivileged
+/// thread cannot move back out of SCHED_IDLE.
+void ThreadSetIdlePriority();
+
 };  // namespace memgraph::utils

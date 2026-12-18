@@ -703,7 +703,8 @@ int main(int argc, char **argv) {
                      .release_recovered_snapshot_page_cache = FLAGS_storage_release_recovered_snapshot_page_cache,
                      .release_sent_snapshot_page_cache = FLAGS_storage_release_sent_snapshot_page_cache,
                      .allow_parallel_snapshot_creation = FLAGS_storage_parallel_snapshot_creation,
-                     .allow_parallel_schema_creation = FLAGS_storage_parallel_schema_recovery},
+                     .allow_parallel_schema_creation = FLAGS_storage_parallel_schema_recovery,
+                     .snapshot_idle_priority = FLAGS_storage_snapshot_idle_priority},
       .experimental_commit_lock_narrowing =
           memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::COMMIT_LOCK_NARROWING),
       .transaction = {.isolation_level = memgraph::flags::ParseIsolationLevel()},
