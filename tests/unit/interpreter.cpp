@@ -4008,10 +4008,8 @@ TEST_F(InterpreterTest, DynamicLabelReads) {
   // A name after the one that settles the answer is still checked.
   EXPECT_EQ(error_of("MATCH (n) RETURN n:$(['Q', '']) AS t"), "A dynamic label must not be empty.");
   EXPECT_EQ(error_of("MATCH ()-[r]->() RETURN r:$('A') AS t"), "Only nodes have labels.");
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {  // disk storage has no enums
-    Interpret("CREATE ENUM Status VALUES { Good }");
-    EXPECT_EQ(error_of("MATCH (n) RETURN n:$(Status::Good) AS t"), not_a_name + "enum.");
-  }
+  Interpret("CREATE ENUM Status VALUES { Good }");
+  EXPECT_EQ(error_of("MATCH (n) RETURN n:$(Status::Good) AS t"), not_a_name + "enum.");
   EXPECT_EQ(rows("OPTIONAL MATCH (n:Nope) RETURN n:$(42) AS t"), (Rows{"null"}));
   // A name the leaf binds itself (a comprehension, reduce or quantifier variable) resolves while it is bound,
   // even next to a forward reference and inside CALL {}.
