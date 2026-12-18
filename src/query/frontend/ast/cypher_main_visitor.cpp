@@ -3356,23 +3356,6 @@ bool NamesALabelByPropertyLookup(const LabelTerm &term) {
 
 bool IsLeaf(const LabelTerm &term) { return term.As<LabelTerm::Label>() || term.As<LabelTerm::Dynamic>(); }
 
-/// The `variable.prop.sub` a property-lookup label was written as, rebuilt from the lookup chain the visitor
-/// made of it. Empty for any other expression, which no property-lookup leaf holds.
-std::string PropertyLookupText(const Expression *expression) {
-  std::vector<std::string> parts;
-  const auto *base = expression;
-  // `property_path_` holds the keys a lookup reads, and a lookup built from one key holds that one. Names
-  // come out innermost last, so the whole run is reversed once at the end.
-  while (const auto *lookup = utils::Downcast<const PropertyLookup>(base)) {
-    for (const auto &property : lookup->property_path_ | std::views::reverse) parts.push_back(property.name);
-    base = lookup->expression_;
-  }
-  const auto *identifier = utils::Downcast<const Identifier>(base);
-  if (identifier == nullptr) return {};
-  parts.push_back(identifier->name_);
-  return parts | std::views::reverse | std::views::join_with('.') | std::ranges::to<std::string>();
-}
-
 /// A label named by a property lookup (`m.k`) is written only, so only a conjunction can hold one: an
 /// alternative leaves no one set of labels to write.
 LabelTerm PropertyLookupOnlyConjoined(LabelTerm term) {
@@ -3381,7 +3364,7 @@ LabelTerm PropertyLookupOnlyConjoined(LabelTerm term) {
   if (NamesALabelByPropertyLookup(term) && !leaf_conjunction) {
     std::string written;
     term.AnyDynamic([&](const LabelTerm::Dynamic &leaf) {
-      if (leaf.IsPropertyLookup()) written = PropertyLookupText(leaf.expression);
+      if (leaf.IsPropertyLookup()) written = leaf.LookupText();
       return !written.empty();
     });
     throw SyntaxException(

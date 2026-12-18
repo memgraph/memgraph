@@ -328,6 +328,18 @@ class Storage {
 
   LabelId NameToLabel(const std::string_view name) const { return LabelId::FromUint(name_id_mapper_->NameToId(name)); }
 
+  /// The id for a name the storage has already interned, without interning it. Labels, properties and edge
+  /// types share one name-id space, so a name interned as any of them answers here. Only nullopt carries a
+  /// guarantee, and it is the one a read needs: nothing has ever taken an id for this name, so no vertex can
+  /// carry it as a label. A value is not a claim that a label of this name exists.
+  std::optional<LabelId> NameToLabelIfExists(std::string_view name) const {
+    const auto id = name_id_mapper_->NameToIdIfExists(name);
+    if (!id) {
+      return std::nullopt;
+    }
+    return LabelId::FromUint(*id);
+  }
+
   PropertyId NameToProperty(const std::string_view name) const {
     return PropertyId::FromUint(name_id_mapper_->NameToId(name));
   }
@@ -871,6 +883,10 @@ class Accessor {
   const std::string &EdgeTypeToName(EdgeTypeId edge_type) const { return storage_->EdgeTypeToName(edge_type); }
 
   LabelId NameToLabel(std::string_view name) { return storage_->NameToLabel(name); }
+
+  std::optional<LabelId> NameToLabelIfExists(std::string_view name) const {
+    return storage_->NameToLabelIfExists(name);
+  }
 
   PropertyId NameToProperty(std::string_view name) { return storage_->NameToProperty(name); }
 

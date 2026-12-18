@@ -35,6 +35,7 @@
 #include "storage/v2/durability/exceptions.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/serialization.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "storage/v2/durability/version.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/edge.hpp"
@@ -164,7 +165,7 @@ constexpr auto kEnd = std::numeric_limits<int64_t>::max();
 // Result of a partial snapshot creation
 struct SnapshotPartialRes {
   std::vector<BatchInfo> batch_info;      // Batch information in the current part
-  std::unordered_set<uint64_t> used_ids;  // Used ids in the current part
+  UsedIds used_ids;                       // Used ids in the current part
   uint64_t count{0};                      // Number of handled elements
   std::filesystem::path snapshot_path;    // File location
   size_t snapshot_size{0};                // Size of the file
@@ -304,8 +305,8 @@ void WriteSnapshotPart(std::filesystem::path const &part_path, size_t const writ
 // Running out of space, whether in a worker or while appending a part here, is recorded in
 // `out_of_space` rather than ending the loop, so every remaining part is still waited for and removed.
 bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_encoder, uint64_t &element_count,
-                    std::vector<BatchInfo> &batch_infos, std::unordered_set<uint64_t> &used_ids,
-                    auto &&snapshot_aborted, std::atomic<bool> &out_of_space) {
+                    std::vector<BatchInfo> &batch_infos, UsedIds &used_ids, auto &&snapshot_aborted,
+                    std::atomic<bool> &out_of_space) {
   bool all_ok = true;
   // NOTE: They have to be combined in order
   for (auto &[res, promise] : partial_results) {
@@ -325,7 +326,7 @@ bool WaitAndCombine(task_results_t &partial_results, SnapshotEncoder &snapshot_e
 
     if (res.snapshot_size > 0) {
       element_count += res.count;
-      used_ids.merge(std::move(res.used_ids));
+      used_ids.Merge(res.used_ids);
       // AppendFrom below flushes pending buffered bytes before copying, so the part lands here.
       const auto current_offset = snapshot_encoder.GetPosition();
       // Update batch positions
@@ -393,9 +394,8 @@ std::expected<void, SnapshotCreationError> MultiThreadedWorkflow(
     utils::SkipListDb<Edge> *edges, utils::SkipListDb<Vertex> *vertices, auto &&partial_edge_handler,
     auto &&partial_vertex_handler, const uint64_t items_per_batch, uint64_t &offset_edges, uint64_t &offset_vertices,
     SnapshotEncoder &snapshot_encoder, uint64_t &edges_count, uint64_t &vertices_count,
-    std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos,
-    std::unordered_set<uint64_t> &used_ids, uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted,
-    SnapshotProgress *progress = nullptr) {
+    std::vector<BatchInfo> &edge_batch_infos, std::vector<BatchInfo> &vertex_batch_infos, UsedIds &used_ids,
+    uint64_t thread_count, size_t writeback_window, auto &&snapshot_aborted, SnapshotProgress *progress = nullptr) {
   SafeTaskQueue tasks;
   // Set by a worker whose part ran out of disk space; reported once every part has been cleaned up.
   std::atomic<bool> out_of_space{false};
@@ -848,6 +848,7 @@ std::vector<BatchInfo> ReadBatchInfos(Decoder &snapshot) {
 
 // A snapshot numbers labels, properties and edge types with ids of its own, which need not be the ids this instance
 // gives the same names. Recovery reads the snapshot's mapper section into this and then translates every id it reads.
+// One translation per kind, so nothing here resolves an id without saying which kind the id is.
 class SnapshotIdMap {
  public:
   // Reads the snapshot's mapper section, which names every label, property and edge type the snapshot stores
@@ -869,39 +870,64 @@ class SnapshotIdMap {
       auto name = snapshot.ReadString();
       if (!name) throw RecoveryFailure("Failed to read name for name-id mapper!");
       auto my_id = name_id_mapper.NameToId(*name);
-      id_map.Emplace(*id, my_id);
+      // The section numbers all three kinds from one sequence and does not record which kind a name was used
+      // as, so every kind takes the entry. A section that separates them fills each translation from its own.
+      id_map.labels_.Emplace(*id, my_id, *name);
+      id_map.properties_.Emplace(*id, my_id, *name);
+      id_map.edge_types_.Emplace(*id, my_id, *name);
       SPDLOG_TRACE("Mapping \"{}\"from snapshot id {} to actual id {}.", *name, *id, my_id);
     }
     return id_map;
   }
 
-  LabelId GetLabel(uint64_t snapshot_id) const {
-    return LabelId::FromUint(Get(snapshot_id, "Couldn't find label id in snapshot_id_map!"));
-  }
+  LabelId GetLabel(uint64_t snapshot_id) const { return LabelId::FromUint(labels_.Id(snapshot_id)); }
 
-  PropertyId GetProperty(uint64_t snapshot_id) const {
-    return PropertyId::FromUint(Get(snapshot_id, "Couldn't find property id in snapshot_id_map!"));
-  }
+  PropertyId GetProperty(uint64_t snapshot_id) const { return PropertyId::FromUint(properties_.Id(snapshot_id)); }
 
-  EdgeTypeId GetEdgeType(uint64_t snapshot_id) const {
-    return EdgeTypeId::FromUint(Get(snapshot_id, "Couldn't find edge type id in snapshot_id_map!"));
-  }
+  EdgeTypeId GetEdgeType(uint64_t snapshot_id) const { return EdgeTypeId::FromUint(edge_types_.Id(snapshot_id)); }
 
-  // Resolves an id for the trace logging, which at some call sites runs before the typed getter for the same id. An
-  // id the mapper section never defined therefore surfaces here first, and has to raise the failure recovery catches
-  // rather than a lookup error it does not.
-  uint64_t At(uint64_t snapshot_id) const { return Get(snapshot_id, "Couldn't find id in snapshot_id_map!"); }
+  // The name the snapshot gave an id, for the trace logging. Reading it here rather than translating the id and
+  // asking the mapper keeps the kind attached, and the name is one the section already carried.
+  const std::string &LabelName(uint64_t snapshot_id) const { return labels_.Name(snapshot_id); }
+
+  const std::string &PropertyName(uint64_t snapshot_id) const { return properties_.Name(snapshot_id); }
+
+  const std::string &EdgeTypeName(uint64_t snapshot_id) const { return edge_types_.Name(snapshot_id); }
 
  private:
-  void Emplace(uint64_t snapshot_id, uint64_t id) { map_.emplace(snapshot_id, id); }
+  // One kind's translation. `kind_` names it in the failure a missing id raises, which recovery catches and a
+  // lookup error would not.
+  class Translation {
+   public:
+    explicit Translation(const char *kind) : kind_{kind} {}
 
-  uint64_t Get(uint64_t snapshot_id, const char *not_found) const {
-    auto it = map_.find(snapshot_id);
-    if (it == map_.end()) throw RecoveryFailure(not_found);
-    return it->second;
-  }
+    void Emplace(uint64_t snapshot_id, uint64_t id, std::string name) {
+      entries_.emplace(snapshot_id, Entry{.id = id, .name = std::move(name)});
+    }
 
-  std::unordered_map<uint64_t, uint64_t> map_;
+    uint64_t Id(uint64_t snapshot_id) const { return Find(snapshot_id).id; }
+
+    const std::string &Name(uint64_t snapshot_id) const { return Find(snapshot_id).name; }
+
+   private:
+    struct Entry {
+      uint64_t id;
+      std::string name;
+    };
+
+    const Entry &Find(uint64_t snapshot_id) const {
+      auto it = entries_.find(snapshot_id);
+      if (it == entries_.end()) throw RecoveryFailure("Couldn't find {} id in snapshot_id_map!", kind_);
+      return it->second;
+    }
+
+    const char *kind_;
+    std::unordered_map<uint64_t, Entry> entries_;
+  };
+
+  Translation labels_{"label"};
+  Translation properties_{"property"};
+  Translation edge_types_{"edge type"};
 };
 
 void LoadPartialEdges(const std::filesystem::path &path, utils::SkipListDb<Edge> &edges, const uint64_t from_offset,
@@ -1581,7 +1607,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
               auto value = snapshot.ReadExternalPropertyValue();
               if (!value) throw RecoveryFailure("Couldn't read edge property value!");
               SPDLOG_TRACE("Recovered property \"{}\" with value \"{}\" for edge {}.",
-                           name_id_mapper->IdToName(snapshot_id_map.At(*key)),
+                           snapshot_id_map.PropertyName(*key),
                            *value,
                            *gid);
               props.SetProperty(snapshot_id_map.GetProperty(*key), ToPropertyValue(*value, name_id_mapper));
@@ -1641,8 +1667,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
         for (uint64_t j = 0; j < *labels_size; ++j) {
           auto label = snapshot.ReadUint();
           if (!label) throw RecoveryFailure("Couldn't read vertex label!");
-          SPDLOG_TRACE(
-              "Recovered label \"{}\" for vertex {}.", name_id_mapper->IdToName(snapshot_id_map.At(*label)), *gid);
+          SPDLOG_TRACE("Recovered label \"{}\" for vertex {}.", snapshot_id_map.LabelName(*label), *gid);
           labels.emplace_back(snapshot_id_map.GetLabel(*label));
         }
       }
@@ -1659,7 +1684,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
           auto value = snapshot.ReadExternalPropertyValue();
           if (!value) throw RecoveryFailure("Couldn't read the vertex property value!");
           SPDLOG_TRACE("Recovered property \"{}\" with value \"{}\" for vertex {}.",
-                       name_id_mapper->IdToName(snapshot_id_map.At(*key)),
+                       snapshot_id_map.PropertyName(*key),
                        *value,
                        *gid);
           props.SetProperty(snapshot_id_map.GetProperty(*key), ToPropertyValue(*value, name_id_mapper));
@@ -1770,7 +1795,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
           }
           SPDLOG_TRACE("Recovered inbound edge {} with label \"{}\" from vertex {}.",
                        *edge_gid,
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
+                       snapshot_id_map.EdgeTypeName(*edge_type),
                        from_vertex->gid.AsUint());
           vertex.in_edges.emplace_back(snapshot_id_map.GetEdgeType(*edge_type), &*from_vertex, edge_ref);
         }
@@ -1812,7 +1837,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
           }
           SPDLOG_TRACE("Recovered outbound edge {} with label \"{}\" to vertex {}.",
                        *edge_gid,
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
+                       snapshot_id_map.EdgeTypeName(*edge_type),
                        to_vertex->gid.AsUint());
           vertex.out_edges.emplace_back(snapshot_id_map.GetEdgeType(*edge_type), &*to_vertex, edge_ref);
 
@@ -1851,7 +1876,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -1870,8 +1895,8 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -1902,8 +1927,8 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -1929,8 +1954,7 @@ RecoveredSnapshot LoadSnapshotVersion14(Decoder &snapshot, const std::filesystem
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -2109,7 +2133,7 @@ RecoveredSnapshot LoadSnapshotVersion15(Decoder &snapshot, const std::filesystem
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -2129,8 +2153,8 @@ RecoveredSnapshot LoadSnapshotVersion15(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -2161,8 +2185,8 @@ RecoveredSnapshot LoadSnapshotVersion15(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -2188,8 +2212,7 @@ RecoveredSnapshot LoadSnapshotVersion15(Decoder &snapshot, const std::filesystem
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -2368,7 +2391,7 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -2388,8 +2411,7 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -2408,8 +2430,8 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -2450,8 +2472,8 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -2482,8 +2504,8 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -2509,8 +2531,7 @@ RecoveredSnapshot LoadSnapshotVersion16(Decoder &snapshot, const std::filesystem
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -2689,7 +2710,7 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -2709,8 +2730,7 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -2729,8 +2749,8 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -2771,8 +2791,8 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -2795,8 +2815,7 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -2816,9 +2835,8 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -2849,8 +2867,8 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -2876,8 +2894,7 @@ RecoveredSnapshot LoadSnapshotVersion17(Decoder &snapshot, const std::filesystem
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -3097,7 +3114,7 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -3117,8 +3134,7 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -3137,8 +3153,8 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -3179,8 +3195,8 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -3203,8 +3219,7 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -3222,8 +3237,8 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -3243,9 +3258,8 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -3276,8 +3290,8 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -3303,8 +3317,7 @@ RecoveredSnapshot LoadSnapshotVersion18or19(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -3522,7 +3535,7 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -3542,8 +3555,7 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -3562,8 +3574,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -3604,8 +3616,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -3628,8 +3640,7 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -3647,8 +3658,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -3667,8 +3678,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -3688,9 +3699,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -3721,8 +3731,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -3748,8 +3758,7 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -3777,8 +3786,8 @@ RecoveredSnapshot LoadSnapshotVersion20or21(Decoder &snapshot, const std::filesy
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -4016,7 +4025,7 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -4036,8 +4045,7 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -4056,8 +4064,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), {snapshot_id_map.GetProperty(*property)}},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -4098,8 +4106,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -4122,8 +4130,7 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -4141,8 +4148,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -4161,8 +4168,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -4196,8 +4203,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
         if (!capacity) throw RecoveryFailure("Couldn't read vector index capacity!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -4228,9 +4235,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -4261,8 +4267,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -4288,8 +4294,7 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -4317,8 +4322,8 @@ RecoveredSnapshot LoadSnapshotVersion22or23(Decoder &snapshot, const std::filesy
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -4559,7 +4564,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -4579,8 +4584,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -4612,7 +4616,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -4669,8 +4673,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -4693,8 +4697,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -4712,8 +4715,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -4730,7 +4733,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -4749,8 +4752,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -4784,8 +4787,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
         if (!capacity) throw RecoveryFailure("Couldn't read vector index capacity!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -4816,9 +4819,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -4849,8 +4851,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -4876,8 +4878,7 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -4905,8 +4906,8 @@ RecoveredSnapshot LoadSnapshotVersion24(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -5167,7 +5168,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -5187,8 +5188,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -5206,7 +5206,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -5250,8 +5250,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -5274,8 +5274,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -5293,8 +5292,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -5311,7 +5310,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -5330,8 +5329,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -5365,8 +5364,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
         if (!capacity) throw RecoveryFailure("Couldn't read vector index capacity!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -5397,9 +5396,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -5430,8 +5428,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -5457,8 +5455,7 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -5486,8 +5483,8 @@ RecoveredSnapshot LoadSnapshotVersion25(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -5749,7 +5746,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -5769,8 +5766,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -5788,7 +5784,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -5832,8 +5828,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -5856,8 +5852,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -5875,8 +5870,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -5893,7 +5888,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -5912,8 +5907,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -5949,8 +5944,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -5981,9 +5976,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -6014,8 +6008,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -6041,8 +6035,7 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -6070,8 +6063,8 @@ RecoveredSnapshot LoadSnapshotVersion26(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -6332,7 +6325,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -6352,8 +6345,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -6371,7 +6363,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -6415,8 +6407,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -6439,8 +6431,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -6458,8 +6449,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -6476,7 +6467,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -6495,8 +6486,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -6534,8 +6525,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -6584,8 +6575,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
 
         indices_constraints.indices.vector_edge_indices.emplace_back(VectorEdgeIndexRecoveryInfo{
             .spec = VectorEdgeIndexSpec{
@@ -6617,9 +6608,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
             TextIndexSpec{
                 .index_name = index_name.value(), .label = snapshot_id_map.GetLabel(*label), .properties = {}},
             "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -6650,8 +6640,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -6677,8 +6667,7 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -6706,8 +6695,8 @@ RecoveredSnapshot LoadSnapshotVersion27or28(Decoder &snapshot, std::filesystem::
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -6969,7 +6958,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -6989,8 +6978,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -7008,7 +6996,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -7052,8 +7040,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -7076,8 +7064,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -7095,8 +7082,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -7113,7 +7100,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -7132,8 +7119,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -7171,8 +7158,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -7221,8 +7208,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
 
         indices_constraints.indices.vector_edge_indices.emplace_back(VectorEdgeIndexRecoveryInfo{
             .spec = VectorEdgeIndexSpec{
@@ -7263,9 +7250,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                                   .label = snapshot_id_map.GetLabel(*label),
                                                   .properties = std::move(properties)},
                                     "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -7296,8 +7282,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -7323,8 +7309,7 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -7352,8 +7337,8 @@ RecoveredSnapshot LoadSnapshotVersion29(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -7615,7 +7600,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -7635,8 +7620,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -7654,7 +7638,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -7698,8 +7682,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -7722,8 +7706,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -7741,8 +7724,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -7759,7 +7742,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -7778,8 +7761,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -7817,8 +7800,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -7867,8 +7850,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
 
         indices_constraints.indices.vector_edge_indices.emplace_back(VectorEdgeIndexRecoveryInfo{
             .spec = VectorEdgeIndexSpec{
@@ -7911,9 +7894,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                                   .label = snapshot_id_map.GetLabel(*label),
                                                   .properties = std::move(properties)},
                                     "The text index already exists!");
-        SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                     index_name.value(),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE(
+            "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of text indices are recovered.");
     }
@@ -7944,8 +7926,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -7971,8 +7953,7 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -8000,8 +7981,8 @@ RecoveredSnapshot LoadSnapshotVersion30(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -8326,7 +8307,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -8346,8 +8327,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -8365,7 +8345,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -8409,8 +8389,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -8433,8 +8413,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -8452,8 +8431,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -8470,7 +8449,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -8489,8 +8468,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -8530,8 +8509,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
 
         auto spec = VectorIndexSpec{.index_name = std::move(index_name.value()),
                                     .label_filter = VectorLabelFilter{.mode = VectorMatchMode::SINGLE,
@@ -8582,8 +8561,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         if (!scalar_kind) throw RecoveryFailure("Couldn't read vector index scalar kind!");
         SPDLOG_TRACE("Recovered metadata of vector index {} for :{}({})",
                      *index_name,
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
 
         indices_constraints.indices.vector_edge_indices.emplace_back(VectorEdgeIndexRecoveryInfo{
             .spec = VectorEdgeIndexSpec{
@@ -8628,9 +8607,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -8661,7 +8639,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -8693,8 +8671,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -8720,8 +8698,7 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -8749,8 +8726,8 @@ RecoveredSnapshot LoadSnapshotVersion31(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -9076,7 +9053,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -9096,8 +9073,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -9115,7 +9091,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -9159,8 +9135,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -9183,8 +9159,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -9202,8 +9177,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -9220,7 +9195,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -9239,8 +9214,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -9387,9 +9362,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -9420,7 +9394,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -9452,8 +9426,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -9479,8 +9453,7 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -9508,8 +9481,8 @@ RecoveredSnapshot LoadSnapshotVersion33(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -9935,7 +9908,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -9955,8 +9928,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -9974,7 +9946,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -10034,8 +10006,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -10058,8 +10030,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -10077,8 +10048,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -10095,7 +10066,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -10112,7 +10083,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     snapshot_id_map.GetProperty(*property),
                                     "The global vertex property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global vertex property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global vertex property indices are recovered.");
     }
@@ -10131,8 +10102,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -10319,9 +10290,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -10352,7 +10322,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -10384,8 +10354,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -10411,8 +10381,7 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -10440,8 +10409,8 @@ RecoveredSnapshot LoadCurrentVersionSnapshot(Decoder &snapshot, std::filesystem:
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -10771,7 +10740,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -10791,8 +10760,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -10810,7 +10778,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -10870,8 +10838,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -10894,8 +10862,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -10913,8 +10880,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -10931,7 +10898,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -10950,8 +10917,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -11138,9 +11105,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -11171,7 +11137,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -11203,8 +11169,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -11230,8 +11196,7 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -11259,8 +11224,8 @@ RecoveredSnapshot LoadSnapshotVersion36(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -11589,7 +11554,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -11609,8 +11574,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -11628,7 +11592,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -11688,8 +11652,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -11712,8 +11676,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -11731,8 +11694,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -11749,7 +11712,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -11768,8 +11731,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -11939,9 +11902,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -11972,7 +11934,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -12004,8 +11966,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -12031,8 +11993,7 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -12060,8 +12021,8 @@ RecoveredSnapshot LoadSnapshotVersion34(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -12390,7 +12351,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
         if (!label) throw RecoveryFailure("Couldn't read label of label index!");
         AddRecoveredIndexConstraint(
             &indices_constraints.indices.label, snapshot_id_map.GetLabel(*label), "The label index already exists!");
-        SPDLOG_TRACE("Recovered metadata of label index for :{}", name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -12410,8 +12371,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
         const auto label_id = snapshot_id_map.GetLabel(*label);
         indices_constraints.indices.label_stats.emplace_back(
             label_id, LabelIndexStats{.count = *count, .avg_degree = *avg_degree});
-        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of label index statistics for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of label indices are recovered.");
     }
@@ -12429,7 +12389,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), property_paths},
                                     "The label+property index already exists!");
         SPDLOG_TRACE("Recovered metadata of label+property index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
+                     snapshot_id_map.LabelName(*label),
                      fmt::format("{}",
                                  utils::JoinVector(property_paths | rv::transform([&](const PropertyPath &path) {
                                                      return path | rv::transform([&](const auto &property_id) {
@@ -12489,8 +12449,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                                    .avg_group_size = *avg_group_size,
                                                    .avg_degree = *avg_degree}));
         SPDLOG_TRACE("Recovered metadata of label+property index statistics for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of label+property indices are recovered.");
     }
@@ -12513,8 +12473,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.indices.edge,
                                     snapshot_id_map.GetEdgeType(*edge_type),
                                     "The edge-type index already exists!");
-        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)));
+        SPDLOG_TRACE("Recovered metadata of edge-type index for :{}", snapshot_id_map.EdgeTypeName(*edge_type));
       }
       spdlog::info("Metadata of edge-type indices are recovered.");
     }
@@ -12532,8 +12491,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetEdgeType(*edge_type), snapshot_id_map.GetProperty(*property)},
                                     "The edge-type + property index already exists!");
         SPDLOG_TRACE("Recovered metadata of edge-type index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*edge_type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.EdgeTypeName(*edge_type),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of edge-type + property indices are recovered.");
     }
@@ -12550,7 +12509,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     snapshot_id_map.GetProperty(*property),
                                     "The global edge property index already exists!");
         SPDLOG_TRACE("Recovered metadata of global edge property index for ({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of global edge property indices are recovered.");
     }
@@ -12569,8 +12528,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The point index already exists!");
         SPDLOG_TRACE("Recovered metadata of point index for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of point indices are recovered.");
     }
@@ -12757,9 +12716,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                                     .label = snapshot_id_map.GetLabel(*label),
                                                     .properties = std::move(properties)},
                                       "The text index already exists!");
-          SPDLOG_TRACE("Recovered metadata of text index {} for :{}",
-                       index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+          SPDLOG_TRACE(
+              "Recovered metadata of text index {} for :{}", index_name.value(), snapshot_id_map.LabelName(*label));
         }
         spdlog::info("Metadata of text indices are recovered.");
       }
@@ -12790,7 +12748,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                       "The text edge index already exists!");
           SPDLOG_TRACE("Recovered metadata of text edge index {} for :{}",
                        index_name.value(),
-                       name_id_mapper->IdToName(snapshot_id_map.At(*edge_type_id)));
+                       snapshot_id_map.EdgeTypeName(*edge_type_id));
         }
         spdlog::info("Metadata of text edge indices are recovered.");
       }
@@ -12822,8 +12780,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     {snapshot_id_map.GetLabel(*label), snapshot_id_map.GetProperty(*property)},
                                     "The existence constraint already exists!");
         SPDLOG_TRACE("Recovered metadata of existence constraint for :{}({})",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of existence constraints are recovered.");
     }
@@ -12849,8 +12807,7 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
         AddRecoveredIndexConstraint(&indices_constraints.constraints.unique,
                                     {snapshot_id_map.GetLabel(*label), properties},
                                     "The unique constraint already exists!");
-        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}",
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)));
+        SPDLOG_TRACE("Recovered metadata of unique constraints for :{}", snapshot_id_map.LabelName(*label));
       }
       spdlog::info("Metadata of unique constraints are recovered.");
     }
@@ -12878,8 +12835,8 @@ RecoveredSnapshot LoadSnapshotVersion35(Decoder &snapshot, std::filesystem::path
                                     "The type constraint already exists!");
         SPDLOG_TRACE("Recovered metadata for IS TYPED {} constraint for :{}({})",
                      TypeConstraintKindToString(static_cast<TypeConstraintKind>(*type)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*label)),
-                     name_id_mapper->IdToName(snapshot_id_map.At(*property)));
+                     snapshot_id_map.LabelName(*label),
+                     snapshot_id_map.PropertyName(*property));
       }
       spdlog::info("Metadata of type constraints are recovered.");
     }
@@ -13740,15 +13697,15 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   uint64_t vertices_count = 0;
 
   // Mapper data.
-  std::unordered_set<uint64_t> used_ids;
+  UsedIds used_ids;
   auto write_mapping = [&snapshot, &used_ids](auto mapping) {
-    used_ids.insert(mapping.AsUint());
+    used_ids.Insert(mapping);
     snapshot.WriteUint(mapping.AsUint());
   };
 
   // Specify destination for the mapper data (used in multi-threaded)
   auto write_mapping_to = [](auto &snapshot, auto &used_ids, auto mapping) {
-    used_ids.insert(mapping.AsUint());
+    used_ids.Insert(mapping);
     snapshot.WriteUint(mapping.AsUint());
   };
 
@@ -14081,7 +14038,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       const auto res = partial_edge_handler(0, kEnd, snapshot, [] { return false; });
       edges_count = res.count;
       edge_batch_infos = res.batch_info;
-      used_ids.insert(res.used_ids.begin(), res.used_ids.end());
+      used_ids.Merge(res.used_ids);
     }
     if (snapshot_aborted()) {
       return std::unexpected{SnapshotCreationError::kAborted};
@@ -14095,7 +14052,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       const auto res = partial_vertex_handler(0, kEnd, snapshot, [] { return false; });
       vertices_count = res.count;
       vertex_batch_infos = res.batch_info;
-      used_ids.insert(res.used_ids.begin(), res.used_ids.end());
+      used_ids.Merge(res.used_ids);
     }
     if (snapshot_aborted()) {
       return std::unexpected{SnapshotCreationError::kAborted};
@@ -14410,11 +14367,8 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
   {
     offset_mapper = snapshot.GetPosition();
     snapshot.WriteMarker(Marker::SECTION_MAPPER);
-    snapshot.WriteUint(used_ids.size());
-    // Sort ids so they match expectations
-    std::vector<uint64_t> sorted_ids(used_ids.begin(), used_ids.end());
-    std::ranges::sort(sorted_ids);
-    for (auto item : sorted_ids) {
+    snapshot.WriteUint(used_ids.Size());
+    for (auto item : used_ids.Sorted()) {
       snapshot.WriteUint(item);
       snapshot.WriteString(storage->name_id_mapper_->IdToName(item));
     }

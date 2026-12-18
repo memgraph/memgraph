@@ -328,3 +328,59 @@ Feature: Update clauses
         Then the result should be:
             | p | q |
             | 1 | 2 |
+
+    Scenario: SET a chain of dynamic labels
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (n {n: 'a'}) SET n:$('X'):$(['Y', 'Z']) RETURN n:X AND n:Y AND n:Z AS t, size(labels(n)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 4 |
+
+    Scenario: REMOVE a dynamic label
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (n {n: 'ab'}) REMOVE n:$('A') RETURN n:A AS a, n:B AS b
+            """
+        Then the result should be:
+            | a     | b    |
+            | false | true |
+
+    Scenario: SET a null label on a null node does nothing
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            OPTIONAL MATCH (n:Nope) WITH n, null AS k SET n:$(k) RETURN n IS NULL AS z
+            """
+        Then the result should be:
+            | z    |
+            | true |
+
+    Scenario: SET and REMOVE a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a'})-[:R]->(:B {l: 'X'})
+            """
+        When executing query:
+            """
+            MATCH (a:A) SET a:$([(a)-->(m) | m.l]) WITH a REMOVE a:$([(a)-->(m) | 'A']) RETURN labels(a) AS l
+            """
+        Then the result should be:
+            | l     |
+            | ['X'] |

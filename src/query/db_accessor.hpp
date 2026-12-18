@@ -678,6 +678,10 @@ class DbAccessor final {
 
   storage::LabelId NameToLabel(const std::string_view name) { return accessor_->NameToLabel(name); }
 
+  std::optional<storage::LabelId> NameToLabelIfExists(std::string_view name) const {
+    return accessor_->NameToLabelIfExists(name);
+  }
+
   storage::EdgeTypeId NameToEdgeType(const std::string_view name) { return accessor_->NameToEdgeType(name); }
 
   const std::string &PropertyToName(storage::PropertyId prop) const { return accessor_->PropertyToName(prop); }
