@@ -177,20 +177,27 @@ storage::Result<std::optional<uint64_t>> ReadPropertySize(const storage::Transac
   return uint64_t{store.PropertySize(key)};
 }
 
-// The base object's properties with the overlay's entries over them: values win, explicit nulls remove.
+// `base` (the base object's properties) with the overlay's entries over them: values win, explicit nulls remove.
+inline std::map<storage::PropertyId, storage::PropertyValue> MergePropertyMaps(
+    const std::map<storage::PropertyId, storage::PropertyValue> &overlay_properties,
+    std::map<storage::PropertyId, storage::PropertyValue> base) {
+  for (auto const &[pid, value] : overlay_properties) {
+    if (value.IsNull()) {
+      base.erase(pid);
+    } else {
+      base.insert_or_assign(pid, value);
+    }
+  }
+  return base;
+}
+
+// MergePropertyMaps over the base object's properties at the fork.
 template <typename BaseObject>
 storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> MergeProperties(
     const std::map<storage::PropertyId, storage::PropertyValue> &overlay_properties, const BaseObject &base) {
   auto merged = base.Properties(storage::View::OLD);
   if (!merged) return merged;
-  for (auto const &[pid, value] : overlay_properties) {
-    if (value.IsNull()) {
-      merged->erase(pid);
-    } else {
-      merged->insert_or_assign(pid, value);
-    }
-  }
-  return merged;
+  return MergePropertyMaps(overlay_properties, *std::move(merged));
 }
 
 // MergeProperties for one key: `own` is ReadProperty's result, and an overlay entry (a value, or an explicit null that
