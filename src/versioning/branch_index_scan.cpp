@@ -729,7 +729,8 @@ std::shared_ptr<EdgeScan> BranchEdgePropertyScan(BranchContext &ctx, storage::Vi
 bool BranchEdgeOfType(BranchContext &ctx, storage::EdgeAccessor const &e, storage::View view,
                       storage::EdgeTypeId edge_type) {
   if (e.EdgeType() != edge_type) return false;
-  if (ctx.InBranchStorage(e)) return true;
+  // The scan collects its branch-native edges up front; check again, as main's scan checks the edge it steps onto.
+  if (ctx.InBranchStorage(e)) return view != storage::View::NEW || e.IsVisible(view);
   return !ctx.IsBaseEdgeDeleted(e, view);
 }
 
