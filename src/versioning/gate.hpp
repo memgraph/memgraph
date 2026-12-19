@@ -20,6 +20,16 @@
 
 namespace memgraph::versioning {
 
+// Whether --experimental-enabled=versioning is on for databases built from `config`. Flag only: durability is refused
+// at startup (ValidateStartupConfig) and tenants inherit the instance config; storage mode is CheckVersioningGate's.
+inline bool Enabled([[maybe_unused]] const storage::Config &config) {
+#ifdef MG_ENTERPRISE
+  return config.experimental_versioning;
+#else
+  return false;
+#endif
+}
+
 enum class GateError : uint8_t { kDisabled, kNoLicense, kUnsupportedStorageMode };
 
 // kCreate and kObserve differ only by the license: only kCreate needs it.

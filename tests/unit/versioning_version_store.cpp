@@ -152,10 +152,10 @@ TEST_F(VersionStoreTest, CreateRecordsForkPointAndPersistsIt) {
   EXPECT_EQ(live_, std::vector<uint64_t>{100});
 
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
-  EXPECT_EQ((*read)->next_branch_id, 3);
-  ASSERT_EQ((*read)->branches.size(), 1);
-  const auto &persisted = (*read)->branches[0];
+  ASSERT_TRUE(read);
+  EXPECT_EQ(read->next_branch_id, 3);
+  ASSERT_EQ(read->branches.size(), 1);
+  const auto &persisted = read->branches[0];
   EXPECT_EQ(persisted.name, "a");
   EXPECT_EQ(persisted.info.id, 2);
   EXPECT_EQ(persisted.info.fork, a->fork);
@@ -240,8 +240,8 @@ TEST_F(VersionStoreTest, DropOfIdleBranchReleasesPinAndDirectoryImmediately) {
   EXPECT_FALSE(std::filesystem::exists(BranchDir(a->id)));
   EXPECT_FALSE(store->Exists("a"));
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
-  EXPECT_TRUE((*read)->branches.empty());
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(read->branches.empty());
 }
 
 TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDestroysIt) {
@@ -320,6 +320,31 @@ TEST_F(VersionStoreTest, CheckoutRefusesUnavailableBranchNamingReasonAndDrop) {
   EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped) << "an unavailable branch can still be dropped";
 }
 
+TEST_F(VersionStoreTest, UnavailableBranchHoldsNoPinAndDropDoesNotReleaseTwice) {
+  const std::vector<VersionStore::RestoredBranch> restored{
+      {.branch = {.name = "r", .info = {.id = 7, .fork = {.durable_fork_ts = 40}}},
+       .runtime_pin = Acquire(),
+       .unavailable = "files are corrupt."},
+      {.branch = {.name = "n", .info = {.id = 8, .fork = {.durable_fork_ts = 41}}},
+       .runtime_pin = std::nullopt,
+       .unavailable = "main cannot be recovered."}};
+  auto store = MakeStore(9, restored);
+  EXPECT_TRUE(live_.empty()) << "restored unavailable branches hold no pin";
+  EXPECT_EQ(store->Get("r")->fork_ts, 40) << "an unavailable branch reports its durable fork ts";
+
+  auto a = store->CreateBranch("a");
+  ASSERT_TRUE(a);
+  ASSERT_EQ(live_.size(), 1);
+  store->MarkUnavailable(a->id, "files are corrupt.");
+  EXPECT_TRUE(live_.empty());
+  EXPECT_EQ(store->Get("a")->fork_ts, store->Get("a")->info.fork.durable_fork_ts);
+
+  EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped);
+  EXPECT_EQ(store->DropBranch("r"), DropResult::kDropped);
+  EXPECT_EQ(store->DropBranch("n"), DropResult::kDropped);
+  EXPECT_TRUE(live_.empty());
+}
+
 TEST_F(VersionStoreTest, ListIsInCreationOrder) {
   auto store = MakeStore();
   ASSERT_TRUE(store->CreateBranch("b"));
@@ -348,7 +373,7 @@ TEST_F(VersionStoreTest, FailedCoreBuildRegistersNothingAndReleasesPinAndDirecto
   EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
   EXPECT_EQ(floors_.back(), kNoRetentionFloor);
   auto read = Ledger().Read();
-  EXPECT_TRUE(!read || !*read || (*read)->branches.empty()) << "nothing was persisted";
+  EXPECT_TRUE(!read || read->branches.empty()) << "nothing was persisted";
 
   auto retry = store->CreateBranch("a");
   ASSERT_TRUE(retry);
@@ -435,12 +460,12 @@ TEST_F(VersionStoreTest, RestartRestoresWhatTheLedgerHolds) {
   ASSERT_TRUE(live_.empty());
 
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
+  ASSERT_TRUE(read);
   const auto fresh_pin = Acquire();
   ASSERT_NE(fresh_pin, b->fork.durable_fork_ts);
   std::vector<VersionStore::RestoredBranch> restored;
-  restored.push_back({.branch = (*read)->branches[0], .runtime_pin = fresh_pin});
-  store = MakeStore((*read)->next_branch_id, restored);
+  restored.push_back({.branch = read->branches[0], .runtime_pin = fresh_pin});
+  store = MakeStore(read->next_branch_id, restored);
 
   const auto listed = store->List();
   ASSERT_EQ(listed.size(), 1);
