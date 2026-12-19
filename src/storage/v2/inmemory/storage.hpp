@@ -168,7 +168,8 @@ class InMemoryStorage final : public Storage {
                            metrics::DatabaseMetricHandles metric_handles = {},
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
-                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr);
+                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           durability::HistoryFloor history_floor = {});
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -875,6 +876,10 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
+  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` in the mint's engine_lock_ hold; a
+  // snapshot's retention pass reads it after its transaction starts.
+  uint64_t RegisterBranchForkPin();
+
   // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
@@ -976,6 +981,12 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t EdgeStoreSize() const { return edges_.size(); }
 
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
+
+#ifdef MG_ENTERPRISE
+  /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
+  /// and any call without the flag, returns an empty tail.
+  [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
+#endif
 
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
   // isolation reader freezes as its own boundary at BEGIN.
@@ -1143,6 +1154,10 @@ class InMemoryStorage final : public Storage {
   memory::ArenaAwareUniquePtr<durability::WalFile> wal_file_;
   uint64_t wal_unsynced_transactions_{0};
 
+#ifdef MG_ENTERPRISE
+  durability::RecoveryTail recovery_tail_;
+#endif
+
   utils::FileRetainer file_retainer_;
 
   // Global locker that is used for clients file locking
@@ -1292,6 +1307,8 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
+  uint64_t RegisterForkPinImpl(bool lower_retention_floor);
+
   // Live fork pins (branches, historical readers) as a multiset: they may share a fork_ts. Each fork_ts stays
   // unfinished in the commit log while present. Guarded by version_fork_pin_lock_ (never with engine_lock_).
   utils::SpinLock version_fork_pin_lock_;
