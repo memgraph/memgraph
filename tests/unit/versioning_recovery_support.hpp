@@ -9,9 +9,11 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// What the branch-recovery tests share: a durable database with a base graph and branches, and a dump of what a session
-// reads on a branch together with its bookkeeping.
+// What the branch-recovery tests share: a durable database with a base graph and branches, a dump of what a session
+// reads on a branch (and its bookkeeping), and WAL files as bytes. Each executable uses its own storage directory.
 #pragma once
+
+#include <errno.h>  // program_invocation_short_name
 
 #include <gtest/gtest.h>
 
@@ -22,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -36,12 +39,15 @@
 #include "kvstore/kvstore.hpp"
 #include "license/license.hpp"
 #include "memory/db_arena.hpp"
+#include "storage/v2/durability/serialization.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/view.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "tests/versioning_durable_files.hpp"
 #include "tests/versioning_ledger_kv.hpp"
+#include "utils/file.hpp"
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
 #include "versioning/branch_engine.hpp"
@@ -54,22 +60,37 @@ namespace memgraph::tests::versioning_recovery {
 
 namespace ms = memgraph::storage;
 namespace mv = memgraph::versioning;
+namespace dur = memgraph::storage::durability;
+namespace fs = std::filesystem;
 
 inline const std::filesystem::path kStorageDirectory{std::filesystem::temp_directory_path() /
-                                                     "versioning_branch_recovery"};
+                                                     program_invocation_short_name};
 inline const std::filesystem::path kKvDirectory{std::filesystem::temp_directory_path() /
-                                                "versioning_branch_recovery_kv"};
+                                                (std::string{program_invocation_short_name} + "_kv")};
 
 // One DBMS durability KVStore holds the branch ledgers.
 inline const memgraph::utils::UUID kDbUuid;
 
 inline memgraph::tests::LedgerKv ledger_kv{kKvDirectory};
 
+inline std::optional<std::string> ReadLedger() { return ledger_kv.Get()->Get(ledger_kv.Key(kStorageDirectory)); }
+
+inline void WriteLedger(const std::string &value) {
+  ASSERT_TRUE(ledger_kv.Get()->Put(ledger_kv.Key(kStorageDirectory), value));
+}
+
+// A fresh database directory with a fresh ledger; no Database may be alive.
+inline void ResetStorage() {
+  ledger_kv.Reset();
+  std::filesystem::remove_all(kStorageDirectory);
+}
+
 struct Options {
   bool properties_on_edges{true};
   bool auto_index{false};
-  bool edges_metadata{false};
-  bool main_enum{false};  // main holds an enum, which a branch build mirrors
+  bool light_edges{false};     // forces properties_on_edges
+  bool edges_metadata{false};  // needs properties_on_edges
+  bool main_enum{false};       // main holds an enum, which a branch build mirrors
 };
 
 inline ms::Config MakeConfig(bool recover_on_startup, Options options = {}) {
@@ -81,8 +102,9 @@ inline ms::Config MakeConfig(bool recover_on_startup, Options options = {}) {
                      .snapshot_interval = memgraph::utils::SchedulerInterval{std::chrono::hours(24)}},
       .experimental_versioning = true,
   };
-  config.salient.items.properties_on_edges = options.properties_on_edges;
-  config.salient.items.enable_edges_metadata = options.edges_metadata;
+  config.salient.items.properties_on_edges = options.properties_on_edges || options.light_edges;
+  config.salient.items.storage_light_edge = options.light_edges;
+  config.salient.items.enable_edges_metadata = options.edges_metadata && config.salient.items.properties_on_edges;
   config.salient.items.enable_label_index_auto_creation = options.auto_index;
   config.salient.items.enable_edge_type_index_auto_creation = options.auto_index;
   config.salient.uuid = kDbUuid;
@@ -101,19 +123,42 @@ inline void Commit(ms::Storage::Accessor &acc) {
   ASSERT_TRUE(acc.PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
+inline std::optional<ms::Gid> NewMainVertex(memgraph::dbms::Database &db) {
+  auto acc = db.Access(ms::WRITE);
+  const auto gid = acc->CreateVertex().Gid();
+  if (!acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value()) return std::nullopt;
+  return gid;
+}
+
+// Why each branch a start sets aside is unavailable, by name; a start that throws fails the test.
+inline std::map<std::string, std::string> UnavailableAfterAStart() {
+  std::map<std::string, std::string> unavailable;
+  try {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    for (const auto &listing : db.version_store()->List()) {
+      if (listing.unavailable_reason) unavailable.emplace(listing.name, *listing.unavailable_reason);
+    }
+  } catch (const std::exception &e) {
+    ADD_FAILURE() << "the start must not fail over a damaged branch: " << e.what();
+  }
+  return unavailable;
+}
+
 inline std::filesystem::path BranchWalDir(uint64_t id) {
   return kStorageDirectory / "branches" / std::to_string(id) / "wal";
 }
 
-inline std::vector<std::filesystem::path> WalFiles(uint64_t id) {
+inline std::vector<std::filesystem::path> WalFilesIn(const std::filesystem::path &dir) {
   std::vector<std::filesystem::path> files;
-  if (!std::filesystem::exists(BranchWalDir(id))) return files;
-  for (const auto &entry : std::filesystem::directory_iterator(BranchWalDir(id))) {
+  if (!std::filesystem::exists(dir)) return files;
+  for (const auto &entry : std::filesystem::directory_iterator(dir)) {
     if (entry.is_regular_file()) files.push_back(entry.path());
   }
   std::ranges::sort(files);
   return files;
 }
+
+inline std::vector<std::filesystem::path> WalFiles(uint64_t id) { return WalFilesIn(BranchWalDir(id)); }
 
 // v1(:L:M {p:1, q:5}) -e1[:T {w:1}]-> v2(:M);  v3(:L) -e2[:T {w:2}]-> v1;  v4 -e3[:T {w:3}]-> v4.
 struct Base {
@@ -151,6 +196,7 @@ inline Base CreateBase(memgraph::dbms::Database &db, bool properties_on_edges = 
 struct EdgeDump {
   uint64_t gid;
   std::string type;
+  uint64_t from;
   uint64_t to;
   std::map<std::string, std::string> props;
 };
@@ -160,6 +206,7 @@ struct VertexDump {
   std::set<std::string> labels;
   std::map<std::string, std::string> props;
   std::vector<EdgeDump> out;
+  std::vector<EdgeDump> in;
 };
 
 struct Captured {
@@ -192,6 +239,11 @@ struct Captured {
         for (const auto &[k, value] : e.props) out << k << "=" << value << ";";
         out << "}\n";
       }
+      for (const auto &e : v.in) {
+        out << "  in e" << e.gid << " " << e.type << " <- v" << e.from << " {";
+        for (const auto &[k, value] : e.props) out << k << "=" << value << ";";
+        out << "}\n";
+      }
     }
     out << bookkeeping;
     return out.str();
@@ -202,6 +254,7 @@ inline std::string Show(const ms::PropertyValue &value) {
   if (value.IsNull()) return "null";
   if (value.IsBool()) return value.ValueBool() ? "true" : "false";
   if (value.IsInt()) return std::to_string(value.ValueInt());
+  if (value.IsString()) return "\"" + std::string{std::string_view{value.ValueString()}} + "\"";
   return "?";
 }
 
@@ -212,8 +265,8 @@ inline std::map<std::string, std::string> Named(ms::Storage &st,
   return named;
 }
 
-// Base-delete counts, touched gates of every name the workloads use, and change filters of every base object. Replay
-// records only logged changes, so it must leave the same traces as the live run.
+// Touched gates of every name the workloads use, and change filters of every base object. Replay records only logged
+// changes, so it must leave the same traces as the live run.
 inline std::string Bookkeeping(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch,
                                const Base &base) {
   auto &st = *db.storage();
@@ -237,29 +290,36 @@ inline std::string Bookkeeping(memgraph::dbms::Database &db, const std::shared_p
   return out.str();
 }
 
-inline Captured Capture(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch, const Base &base) {
+inline std::vector<VertexDump> ReadVertices(memgraph::dbms::Database &db, mv::BranchContext &ctx) {
   auto &st = *db.storage();
-  Captured captured;
-  auto ctx_owner = branch->core()->Access(branch, ms::READ);
-  auto &ctx = *ctx_owner;
+  std::vector<VertexDump> vertices;
   for (auto v : ctx.BranchVertices(ms::View::NEW)) {
     VertexDump d;
     d.gid = v.Gid().AsUint();
     for (const auto label : *ctx.Labels(v, ms::View::NEW)) d.labels.insert(st.LabelToName(label));
     d.props = Named(st, *ctx.Properties(v, ms::View::NEW));
-    auto edges = ctx.OutEdges(v, ms::View::NEW);
-    EXPECT_TRUE(edges.has_value());
-    for (const auto &e : *edges) {
-      d.out.push_back({.gid = e.Gid().AsUint(),
-                       .type = st.EdgeTypeToName(e.EdgeType()),
-                       .to = e.ToVertex().Gid().AsUint(),
-                       .props = Named(st, *ctx.Properties(e, ms::View::NEW))});
-    }
-    std::ranges::sort(d.out, {}, &EdgeDump::gid);
-    captured.vertices.push_back(std::move(d));
+    const auto read_edges = [&](auto &&expanded, std::vector<EdgeDump> &into) {
+      EXPECT_TRUE(expanded.has_value());
+      for (const auto &e : *expanded) {
+        into.push_back({.gid = e.Gid().AsUint(),
+                        .type = st.EdgeTypeToName(e.EdgeType()),
+                        .from = e.FromVertex().Gid().AsUint(),
+                        .to = e.ToVertex().Gid().AsUint(),
+                        .props = Named(st, *ctx.Properties(e, ms::View::NEW))});
+      }
+      std::ranges::sort(into, {}, &EdgeDump::gid);
+    };
+    read_edges(ctx.OutEdges(v, ms::View::NEW), d.out);
+    read_edges(ctx.InEdges(v, ms::View::NEW), d.in);
+    vertices.push_back(std::move(d));
   }
-  ctx_owner.reset();
-  std::ranges::sort(captured.vertices, {}, &VertexDump::gid);
+  std::ranges::sort(vertices, {}, &VertexDump::gid);
+  return vertices;
+}
+
+inline Captured Capture(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch, const Base &base) {
+  Captured captured;
+  captured.vertices = ReadVertices(db, *branch->core()->Access(branch, ms::READ));
   captured.bookkeeping = Bookkeeping(db, branch, base);
   return captured;
 }
@@ -362,14 +422,10 @@ class RecoveryTest : public ::testing::Test {
  protected:
   void SetUp() override {
     memgraph::license::global_license_checker.EnableTesting();
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
   }
 
-  void TearDown() override {
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
-  }
+  void TearDown() override { ResetStorage(); }
 };
 
 struct RoundTrip {
@@ -414,6 +470,105 @@ inline RoundTrip RunRoundTrip(const std::function<void(Env &)> &workload, Option
   EXPECT_EQ(out.replayed.Render(), out.live.Render());
   EXPECT_EQ(DumpMain(db), main_before) << "branch writes must not reach main";
   return out;
+}
+
+inline std::string ReadFile(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+inline void WriteFile(const fs::path &path, std::string_view data) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+struct DeltaSpan {
+  uint64_t begin{0};
+  uint64_t end{0};
+  bool on_base{false};
+};
+
+struct TxnSpan {
+  uint64_t begin{0};
+  uint64_t end{0};
+  std::vector<DeltaSpan> deltas;
+};
+
+// The byte range of every transaction of a WAL holding whole transactions; `on_base` classifies each record.
+inline std::vector<TxnSpan> ReadWalSpans(
+    const fs::path &wal,
+    const std::function<bool(const dur::WalDeltaData &)> &on_base = [](const auto &) { return false; }) {
+  std::vector<TxnSpan> txns;
+  const auto header = dur::ReadWalHeader(wal);
+  dur::Decoder decoder;
+  const auto version = decoder.Initialize(wal, dur::kWalMagic);
+  if (!version || !decoder.SetPosition(header.offset_deltas)) {
+    ADD_FAILURE() << "cannot open " << wal;
+    return txns;
+  }
+  const uint64_t size = decoder.GetSize();
+  bool in_txn = false;
+  while (decoder.GetPosition() < size) {
+    const uint64_t begin = decoder.GetPosition();
+    static_cast<void>(dur::ReadWalDeltaHeader(&decoder));
+    const auto delta = dur::ReadWalDeltaData(&decoder, *version);
+    const uint64_t end = decoder.GetPosition();
+    if (!in_txn) {
+      txns.push_back({.begin = begin});
+      in_txn = true;
+    }
+    txns.back().deltas.push_back({.begin = begin, .end = end, .on_base = on_base(delta)});
+    if (dur::IsWalDeltaDataTransactionEnd(delta, *version)) {
+      txns.back().end = end;
+      in_txn = false;
+    }
+  }
+  EXPECT_FALSE(in_txn) << "the file ends inside a transaction";
+  return txns;
+}
+
+// The summary region of a never-finalized file (three zeros and their CRC), written by the encoder WalFile uses.
+inline std::string SummaryPlaceholder() {
+  const fs::path scratch{kStorageDirectory.string() + "_summary"};
+  {
+    dur::Encoder<memgraph::utils::OutputFile> encoder;
+    EXPECT_TRUE(encoder.Initialize(scratch));
+    encoder.ResetCrcAcc();
+    encoder.WriteUint(0);
+    encoder.WriteUint(0);
+    encoder.WriteUint(0);
+    encoder.WriteCrc();
+    encoder.Close();
+  }
+  auto bytes = ReadFile(scratch);
+  fs::remove(scratch);
+  return bytes;
+}
+
+// Renames a finalized WAL file to the name of the file being written, as a crash leaves it; returns the new path.
+inline fs::path MarkUnfinalized(const fs::path &wal) {
+  const auto name = wal.filename().string();
+  auto current = wal.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
+  fs::rename(wal, current);
+  return current;
+}
+
+// Leaves finalized `wal` as a crash would: its first `keep` bytes, no summary, renamed `_current` (into `crashed`).
+inline void CrashAt(const fs::path &wal, uint64_t keep, fs::path *crashed = nullptr) {
+  const auto header = dur::ReadWalHeader(wal);
+  constexpr uint64_t kSummaryBytes = 4 * (sizeof(dur::Marker) + sizeof(uint64_t));
+  const auto placeholder = SummaryPlaceholder();
+  ASSERT_EQ(placeholder.size(), kSummaryBytes);
+  ASSERT_GE(header.offset_deltas, kSummaryBytes);
+  auto bytes = ReadFile(wal);
+  bytes.replace(header.offset_deltas - kSummaryBytes, kSummaryBytes, placeholder);
+  bytes.resize(std::min<uint64_t>(keep, bytes.size()));
+  WriteFile(wal, bytes);
+  if (keep >= header.offset_deltas) {
+    ASSERT_FALSE(dur::ReadWalHeader(wal).summary.has_value()) << "the crash image must read as unfinalized";
+  }
+  const auto current = MarkUnfinalized(wal);
+  if (crashed != nullptr) *crashed = current;
 }
 
 }  // namespace memgraph::tests::versioning_recovery
