@@ -39,6 +39,7 @@
 #include "tests/versioning_ledger_kv.hpp"
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/branch_engine.hpp"
 #include "versioning/branch_ledger.hpp"
 #include "versioning/version_store.hpp"
 #include "versioning_core_from_fork.hpp"
@@ -422,6 +423,36 @@ TEST_F(VersioningDurabilityRestartTest, ACorruptWalAfterTheForkFailsAsOnMaster) 
 
 int64_t ValueOf(memgraph::dbms::Database &db, ms::Storage::Accessor &acc, ms::Gid v1) {
   return acc.FindVertex(v1, ms::View::OLD)->GetProperty(db.storage()->NameToProperty("p"), ms::View::OLD)->ValueInt();
+}
+
+TEST_F(VersioningDurabilityRestartTest, DroppingABranchDeletesItsDirectory) {
+  std::filesystem::path directory;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    CreateBase(db);
+    auto *store = db.version_store();
+    ASSERT_TRUE(store->CreateBranch("b").has_value());
+    {
+      auto branch = store->Checkout("b");
+      ASSERT_TRUE(branch.has_value());
+      auto const &info = (*branch)->info();
+      directory = kStorageDirectory / mv::kBranchesDirectory / std::to_string(info.id);
+      auto core = mv::BranchCore::Build(*Mem(db), info.fork, (*branch)->fork_ts(), info.id);
+      ASSERT_TRUE(core.has_value());
+      (*branch)->AttachCore(std::move(*core));
+      auto ctx = (*branch)->core()->Access(*branch, ms::WRITE);
+      ctx->CreateVertex();
+      ASSERT_TRUE(ctx->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    }
+    ASSERT_TRUE(std::filesystem::exists(directory / "wal"));
+    ASSERT_EQ(store->DropBranch("b"), mv::DropResult::kDropped);
+    EXPECT_FALSE(std::filesystem::exists(directory));
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_FALSE(db.version_store()->Exists("b"));
+  EXPECT_FALSE(std::filesystem::exists(directory));
 }
 
 TEST_F(VersioningDurabilityRestartTest, BranchesSurviveRestartAndNewBranchesContinueTheNumbering) {
