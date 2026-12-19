@@ -1567,6 +1567,43 @@ TEST_F(VersioningReadTest, BoltEncodingOfEdgeEndpointsAndPathsOnABranchReadsTheB
       /*commit=*/false);
 }
 
+// Index stats on a branch are main's at the fork; counts for a key with no index are the whole branch's.
+TEST_F(VersioningReadTest, IndexStatsAreMainsAtTheForkAndUnindexedKeyCountsAreTheWholeBranch) {
+  faker.Interpret("CREATE INDEX ON :L");
+  faker.Interpret("CREATE INDEX ON :L(i)");
+  faker.Interpret("UNWIND range(1, 10) AS i CREATE (:L {i: i})-[:R]->(:M)");
+  faker.Interpret("ANALYZE GRAPH");
+  auto const label = Main()->NameToLabel("L");
+  auto const props = std::array{ms::PropertyPath{Main()->NameToProperty("i")}};
+  std::optional<ms::LabelIndexStats> main_label_stats;
+  std::optional<ms::LabelPropertyIndexStats> main_prop_stats;
+  {
+    auto acc = Main()->Access(ms::READ);
+    main_label_stats = acc->GetIndexStats(label);
+    main_prop_stats = acc->GetIndexStats(label, props);
+  }
+  ASSERT_TRUE(main_label_stats.has_value());
+  ASSERT_TRUE(main_prop_stats.has_value());
+  Fork();
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const label_stats = dba.GetIndexStats(label);
+        ASSERT_TRUE(label_stats.has_value());
+        EXPECT_EQ(*label_stats, *main_label_stats);
+        auto const prop_stats = dba.GetIndexStats(label, props);
+        ASSERT_TRUE(prop_stats.has_value());
+        EXPECT_EQ(*prop_stats, *main_prop_stats);
+
+        EXPECT_GT(dba.VerticesCount(), 0);
+        EXPECT_EQ(dba.VerticesCount(Main()->NameToLabel("M")), dba.VerticesCount());
+        EXPECT_GT(dba.EdgesCount(), 0);
+        EXPECT_EQ(dba.EdgesCount(Main()->NameToEdgeType("R")), dba.EdgesCount());
+      },
+      /*commit=*/false);
+}
+
 // An edge main deleted after the fork is still on the branch, and resolves with its FROM vertex through the base-state
 // adjacency.
 TEST_F(VersioningReadTest, EdgeMainDeletedSinceTheForkIsFoundWithItsFromVertex) {

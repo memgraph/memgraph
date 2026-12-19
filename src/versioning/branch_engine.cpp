@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <concepts>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -33,6 +34,9 @@
 #include "memory/db_arena.hpp"
 #include "metrics/metric_handles.hpp"
 #include "storage/v2/exceptions.hpp"
+#include "storage/v2/indices/active_indices.hpp"
+#include "storage/v2/indices/vector_edge_index.hpp"
+#include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/mvcc.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/transaction.hpp"
@@ -82,6 +86,34 @@ std::string HistoricalOpenFailure(storage::InMemoryStorage::HistoricalAccessErro
       return fmt::format("{}: graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode.", what);
   }
   std::unreachable();
+}
+
+// Mirrors main's index definitions (not contents) so the planner picks index scans on the branch. The branch storage's
+// indexes hold the branch-native objects and the overlays of changed base objects.
+void MirrorMainIndexDefinitionsIntoBranchStorage(storage::InMemoryStorage &branch_storage,
+                                                 const storage::IndicesInfo &main_indices) {
+  // One accessor per index: CreateIndex downgrades READ_ONLY access to READ.
+  auto const mirror = [&branch_storage](auto &&create) {
+    auto acc = branch_storage.ReadOnlyAccess();
+    auto const created = create(*acc);
+    MG_ASSERT(created.has_value(),
+              "BranchCore::Build: mirroring one of main's indexes onto the empty branch storage failed.");
+    auto protector = branch_storage.make_database_protector();
+    MG_ASSERT(protector != nullptr, "BranchCore::Build: no database protector for the branch storage.");
+    auto const committed =
+        acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)).without_wal());
+    MG_ASSERT(committed.has_value(), "BranchCore::Build: index-definition mirror commit failed.");
+  };
+  for (const auto &label : main_indices.label) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateIndex(label); });
+  }
+  for (const auto &entry : main_indices.label_properties) {
+    mirror(
+        [&](storage::Storage::Accessor &acc) { return acc.CreateIndex(entry.label, entry.properties, entry.order); });
+  }
+  for (const auto &property : main_indices.vertex_property) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateGlobalVertexIndex(property); });
+  }
 }
 
 }  // namespace
@@ -161,9 +193,13 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
 
   // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards. Mirror
   // commits are rebuilt on every build, so they stay out of the branch WAL.
+  const auto main_indices = historical->ListAllIndices();
+  MirrorMainIndexDefinitionsIntoBranchStorage(*branch_storage, main_indices);
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
-  return std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
+  auto core = std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
+  core->key_parts_ = IndexKeyParts{main_indices.label_properties};
+  return core;
 }
 
 BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
@@ -329,9 +365,144 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   return edge;
 }
 
+template <typename Ready, typename Count>
+uint64_t BranchContext::KeyedCount(bool edges, Ready &&ready, Count &&count) const {
+  const InMemoryAccessor &own = *this;
+  if (!(ready(*historical_) && ready(own))) {
+    const auto counts = core().ApproximateCounts();
+    return edges ? counts.edges : counts.vertices;
+  }
+  return count(*historical_) + count(OwnCounts{own});
+}
+
 uint64_t BranchContext::ApproximateVertexCount() const { return core().ApproximateCounts().vertices; }
 
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.LabelIndexReady(label); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(label); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.LabelPropertyIndexReady(label, properties); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(label, properties); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValue const> values) const {
+  // All values null asks for the average group size, which does not add up: main's at the fork stands for the branch's.
+  if (historical_->LabelPropertyIndexReady(label, properties) &&
+      std::ranges::all_of(values, [](auto const &value) { return value.IsNull(); })) {
+    return historical_->ApproximateVertexCount(label, properties, values);
+  }
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.LabelPropertyIndexReady(label, properties); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(label, properties, values); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.LabelPropertyIndexReady(label, properties); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(label, properties, bounds); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.VertexPropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(property); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property,
+                                               storage::PropertyValue const &value) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.VertexPropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(property, value); });
+}
+
+uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property,
+                                               std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                               std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      false,
+      [&](auto const &acc) { return acc.VertexPropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateVertexCount(property, lower, upper); });
+}
+
 uint64_t BranchContext::ApproximateEdgeCount() const { return core().ApproximateCounts().edges; }
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgeTypeIndexReady(edge_type); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(edge_type); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgeTypePropertyIndexReady(edge_type, property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(edge_type, property); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                             storage::PropertyValue const &value) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgeTypePropertyIndexReady(edge_type, property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(edge_type, property, value); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgeTypePropertyIndexReady(edge_type, property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(edge_type, property, lower, upper); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgePropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(property); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property, storage::PropertyValue const &value) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgePropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(property, value); });
+}
+
+uint64_t BranchContext::ApproximateEdgeCount(storage::PropertyId property,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
+  return KeyedCount(
+      true,
+      [&](auto const &acc) { return acc.EdgePropertyIndexReady(property); },
+      [&](auto const &acc) { return acc.ApproximateEdgeCount(property, lower, upper); });
+}
+
+std::optional<storage::LabelIndexStats> BranchContext::GetIndexStats(const storage::LabelId &label) const {
+  return historical_->GetIndexStats(label);
+}
+
+std::optional<storage::LabelPropertyIndexStats> BranchContext::GetIndexStats(
+    const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const {
+  return historical_->GetIndexStats(label, properties);
+}
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
   if (IsBaseEdgeGid(edge_gid)) return std::nullopt;
@@ -502,6 +673,17 @@ storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::EdgeAcce
   return overlay::MergePropertySize(*own, edge, key);
 }
 
+std::vector<storage::PropertyId> BranchContext::VectorIndexedProperties(const storage::VertexAccessor &vertex,
+                                                                        std::span<storage::LabelId const> labels) {
+  if (!InBranchStorage(vertex)) return vertex.VectorIndexedProperties(labels);
+  return historical().GetTransaction()->active_indices_->vector_->IndexedProperties(labels);
+}
+
+std::vector<storage::PropertyId> BranchContext::VectorIndexedProperties(const storage::EdgeAccessor &edge) {
+  if (!InBranchStorage(edge)) return edge.VectorIndexedProperties();
+  return historical().GetTransaction()->active_indices_->vector_edge_->IndexedProperties(edge.EdgeType());
+}
+
 storage::Result<void> BranchContext::ReadPropertyValues(const storage::EdgeAccessor &edge,
                                                         const storage::OrderedPropertyPaths &ordered_properties,
                                                         std::span<storage::PropertyValue> out, storage::View view) {
@@ -521,6 +703,73 @@ void MarkBranched(MainObject *main_object) {
   if (main_object->branched()) return;
   auto guard = std::unique_lock{main_object->lock};
   main_object->SetBranched();
+}
+
+// The stock index insert reads the overlay's own labels and properties. An overlay has the base's labels but holds only
+// the properties the branch changed, so a write moving one part of a mirrored key first copies the base's other
+// properties as delta-free base state: no read changes, and abort, GC and the WAL never see it. A property the overlay
+// holds, or holds as an explicit null, is never overwritten.
+using WantedProperties = boost::container::small_vector<storage::PropertyId, 4>;
+
+void AddDistinct(WantedProperties &ids, storage::PropertyId id) {
+  if (!std::ranges::contains(ids, id)) ids.push_back(id);
+}
+
+// The other properties of the keys `property` belongs to. Removing one part of a key moves it only while the key keeps
+// another part, so a removal skips the keys of a single property.
+WantedProperties PropertiesAroundProperty(const IndexKeyParts &parts, storage::PropertyId property, bool removal) {
+  WantedProperties around;
+  parts.ForEachKeyOfProperty(property, [&](const IndexKeyParts::Key &key) {
+    if (removal && key.properties.size() == 1) return;
+    for (auto const other : key.properties) {
+      if (other != property) AddDistinct(around, other);
+    }
+  });
+  return around;
+}
+
+WantedProperties PropertiesAroundLabel(const IndexKeyParts &parts, storage::LabelId label) {
+  WantedProperties around;
+  parts.ForEachKeyOfLabel(label, [&](const IndexKeyParts::Key &key) {
+    for (auto const property : key.properties) AddDistinct(around, property);
+  });
+  return around;
+}
+
+// Copies onto `overlay` the base's value of each `wanted` property it does not hold. Only key parts of mirrored
+// label+property indexes are wanted (a nested-path index wants its whole root property), and the copy carries no delta:
+// it equals the base value. So the overlay's raw property store is not a record of branch changes; those come from the
+// deltas and change filters. Checks for a conflict first, as
+// the write it precedes would, so an overlay another transaction holds fails here and nothing is copied.
+std::optional<storage::Error> CopyKeyProperties(storage::Transaction *transaction,
+                                                const storage::VertexAccessor &base_vertex, storage::Vertex &overlay,
+                                                WantedProperties wanted) {
+  {
+    auto guard = std::shared_lock{overlay.lock};
+    wanted.erase(std::ranges::remove_if(
+                     wanted, [&](storage::PropertyId property) { return overlay.properties.HasProperty(property); })
+                     .begin(),
+                 wanted.end());
+  }
+  if (wanted.empty()) return std::nullopt;
+
+  boost::container::small_vector<std::pair<storage::PropertyId, storage::PropertyValue>, 4> properties;
+  for (auto const property : wanted) {
+    auto value = base_vertex.GetProperty(property, storage::View::OLD);
+    if (!value) return value.error();
+    if (!value->IsNull()) properties.emplace_back(property, std::move(*value));
+  }
+  if (properties.empty()) return std::nullopt;
+
+  auto guard = std::unique_lock{overlay.lock};
+  if (!storage::PrepareForWrite(transaction, &overlay)) return storage::Error::SERIALIZATION_ERROR;
+  utils::AtomicMemoryBlock([&] {
+    // Asked again under the lock: a writer may have decided the property since the check above.
+    for (auto const &[property, value] : properties) {
+      if (!overlay.properties.HasProperty(property)) overlay.properties.SetProperty(property, value);
+    }
+  });
+  return std::nullopt;
 }
 
 }  // namespace
@@ -594,6 +843,21 @@ storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, s
   auto overlay = GetOrCreateOverlay(vertex);
   core().change_filters().RecordLabelChange(vertex.Gid());
   core().change_filters().RecordLabelTouched(label);
+  if (!core().key_parts().empty()) {
+    // The stock insert of a new label reads the overlay's own properties: give it the keys' other parts first.
+    auto *const overlay_vertex = overlay.vertex_;
+    bool held;
+    {
+      auto guard = std::shared_lock{overlay_vertex->lock};
+      held = std::ranges::contains(overlay_vertex->labels, label);
+    }
+    if (!held) {
+      if (auto error = CopyKeyProperties(
+              &transaction_, vertex, *overlay_vertex, PropertiesAroundLabel(core().key_parts(), label))) {
+        return std::unexpected(*error);
+      }
+    }
+  }
   return overlay.AddLabel(label);
 }
 
@@ -607,13 +871,48 @@ storage::Result<bool> BranchContext::RemoveLabel(storage::VertexAccessor &vertex
 }
 
 template <typename Writes>
-storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor &overlay,
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor &base,
+                                                                    const storage::VertexAccessor &overlay,
                                                                     const Writes &writes) {
+  // Writes planned under the lock (InitPropertiesAt, ClearPropertiesAt) copy nothing: an Init writes only where no
+  // property is left and a Clear removes every one, so neither leaves a key with a base part to copy.
+  if constexpr (!std::invocable<const Writes &, PropertyMap>) {
+    if (!core().key_parts().empty()) {
+      WantedProperties around;
+      for (auto const &[key, value] : writes) {
+        auto parts = PropertiesAroundProperty(core().key_parts(), key, value.IsNull());
+        if (parts.empty()) continue;
+        if (value.IsNull()) {
+          // Removing a value nobody holds moves no key.
+          auto prior = overlay::ReadProperty(&transaction_, *overlay.vertex_, key, storage::View::NEW);
+          if (!prior) return std::unexpected(prior.error());
+          auto merged = OldValue(base, key, *std::move(prior));
+          if (!merged) return std::unexpected(merged.error());
+          if (merged->IsNull()) continue;
+        }
+        for (auto const other : parts) AddDistinct(around, other);
+      }
+      // A key this write sets is not copied: the write decides it.
+      around.erase(std::ranges::remove_if(around,
+                                          [&](storage::PropertyId property) {
+                                            return std::ranges::any_of(
+                                                writes, [&](auto const &write) { return write.first == property; });
+                                          })
+                       .begin(),
+                   around.end());
+      if (!around.empty()) {
+        if (auto error = CopyKeyProperties(&transaction_, base, *overlay.vertex_, std::move(around))) {
+          return std::unexpected(*error);
+        }
+      }
+    }
+  }
   return overlay::WriteProperties(&transaction_, branch_storage(), overlay.vertex_, writes);
 }
 
 template <typename Writes>
-storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const EdgeOverlay &overlay, const Writes &writes) {
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::EdgeAccessor & /*base*/,
+                                                                    const EdgeOverlay &overlay, const Writes &writes) {
   return overlay::WriteProperties(
       &transaction_, branch_storage(), overlay.edge, overlay.from, overlay.to, overlay.type, writes);
 }
@@ -635,7 +934,7 @@ storage::Result<storage::PropertyValue> BranchContext::SetPropertyAt(Object &obj
   auto const overlay = GetOrCreateOverlay(object);
   RecordPropertyWrites(object, std::array{key});
   std::array<std::pair<storage::PropertyId, const storage::PropertyValue &>, 1> const writes{{{key, value}}};
-  auto old = WriteProperties(overlay, writes);
+  auto old = WriteProperties(object, overlay, writes);
   if (!old) return std::unexpected(old.error());
   return OldValue(object, key, std::move(old->front()));
 }
@@ -653,7 +952,7 @@ storage::Result<bool> BranchContext::InitPropertiesAt(Object &object, PropertyMa
   if (!base) return std::unexpected(base.error());
   RecordPropertyWrites(object, std::views::keys(properties));
   bool initialised = false;
-  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+  auto written = WriteProperties(object, overlay, [&](const PropertyMap &own) {
     if (!overlay::MergePropertyMaps(own, *base).empty()) return PropertyMap{};
     initialised = true;
     return properties;
@@ -673,7 +972,7 @@ storage::Result<std::vector<PropertyChange>> BranchContext::UpdatePropertiesAt(O
   auto base = object.Properties(storage::View::OLD);
   if (!base) return std::unexpected(base.error());
   RecordPropertyWrites(object, std::views::keys(properties));
-  auto old = WriteProperties(overlay, properties);
+  auto old = WriteProperties(object, overlay, properties);
   if (!old) return std::unexpected(old.error());
   std::vector<PropertyChange> changes;
   changes.reserve(properties.size());
@@ -710,7 +1009,7 @@ storage::Result<PropertyMap> BranchContext::ClearPropertiesAt(Object &object) {
   // A key the overlay holds was recorded when it was written, so the base's keys are the ones left to record.
   RecordPropertyWrites(object, std::views::keys(*base));
   PropertyMap cleared;
-  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+  auto written = WriteProperties(object, overlay, [&](const PropertyMap &own) {
     cleared = overlay::MergePropertyMaps(own, *base);
     PropertyMap removals;
     for (auto const &entry : cleared) removals.emplace(entry.first, storage::PropertyValue{});
@@ -1103,6 +1402,42 @@ std::variant<storage::VerticesIterable, BranchContext::UnionVerticesIterable> Br
     return historical_->Vertices(storage::View::OLD);
   }
   return BranchVertices(view);
+}
+
+bool BranchContext::ForkLabelIndex(storage::LabelId label) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::contains(transaction->active_indices_->label_->ListIndices(transaction->start_timestamp), label);
+}
+
+bool BranchContext::ForkLabelPropertyIndex(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                           storage::IndexOrder order) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::any_of(transaction->active_indices_->label_properties_->ListIndices(transaction->start_timestamp),
+                             [&](const storage::LabelPropertyIndexEntry &entry) {
+                               return entry.label == label && entry.order == order &&
+                                      std::ranges::equal(entry.properties, properties);
+                             });
+}
+
+bool BranchContext::ForkVertexPropertyIndex(storage::PropertyId property) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::contains(
+      transaction->active_indices_->vertex_property_->ListIndices(transaction->start_timestamp), property);
+}
+
+uint64_t BranchContext::BranchStorageVertexCount() const { return InMemoryAccessor::ApproximateVertexCount(); }
+
+uint64_t BranchContext::BranchStorageVertexCount(storage::LabelId label) const {
+  return InMemoryAccessor::ApproximateVertexCount(label);
+}
+
+uint64_t BranchContext::BranchStorageVertexCount(storage::LabelId label,
+                                                 std::span<storage::PropertyPath const> properties) const {
+  return InMemoryAccessor::ApproximateVertexCount(label, properties);
+}
+
+uint64_t BranchContext::BranchStorageVertexCount(storage::PropertyId property) const {
+  return InMemoryAccessor::ApproximateVertexCount(property);
 }
 
 BranchContext::UnionVerticesIterable::UnionVerticesIterable(storage::VerticesIterable hist_vertices,

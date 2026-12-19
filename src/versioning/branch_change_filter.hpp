@@ -31,6 +31,18 @@ namespace memgraph::versioning {
 // write done yet; a branch that changed nothing holds none of them.
 class BranchChangeFilters {
  public:
+  // A read-only view of one of the per-vertex filters below; it re-reads the filter's words on every probe, so one
+  // taken before the filter's first insert sees later ones.
+  class VertexProbe {
+   public:
+    explicit VertexProbe(storage::LazyGidFilter const &filter) noexcept : filter_(&filter) {}
+
+    [[nodiscard]] bool MayContain(storage::Gid gid) const noexcept { return filter_->MayContain(gid); }
+
+   private:
+    storage::LazyGidFilter const *filter_;
+  };
+
   // 32 KiB per filter; power of two.
   static constexpr size_t kFilterWords = 4096;
   static_assert((kFilterWords & (kFilterWords - 1)) == 0, "kFilterWords must be a power of two");
@@ -45,7 +57,9 @@ class BranchChangeFilters {
       : property_(kFilterWords),
         label_(kFilterWords),
         property_field_(PropertyFieldWords(base_vertex_count)),
-        deleted_(kFilterWords) {}
+        deleted_(kFilterWords),
+        vertex_change_(kFilterWords),
+        vertex_dropped_(kFilterWords) {}
 
   BranchChangeFilters(const BranchChangeFilters &) = delete;
   BranchChangeFilters &operator=(const BranchChangeFilters &) = delete;
@@ -53,7 +67,11 @@ class BranchChangeFilters {
   BranchChangeFilters &operator=(BranchChangeFilters &&) = delete;
   ~BranchChangeFilters() = default;
 
-  void RecordLabelChange(storage::Gid gid) { label_.Insert(gid); }
+  void RecordLabelChange(storage::Gid gid) {
+    label_.Insert(gid);
+    vertex_change_.Insert(gid);
+    vertex_dropped_.Insert(gid);
+  }
 
   void RecordPropertyChange(storage::Gid gid) { property_.Insert(gid); }
 
@@ -71,6 +89,7 @@ class BranchChangeFilters {
   void RecordPropertyField(storage::Gid gid, storage::PropertyId pid) {
     property_field_.Insert(storage::Gid::FromUint(CombineGidProp(gid, pid)));
     pid_gate_[PidWord(pid)].fetch_or(PidBit(pid), std::memory_order_release);
+    vertex_change_.Insert(gid);
   }
 
   // False if no property field `pid` was ever recorded on this branch.
@@ -85,6 +104,8 @@ class BranchChangeFilters {
 
   void RecordVertexDeleted(storage::Gid gid) {
     deleted_.Insert(gid);
+    vertex_change_.Insert(gid);
+    vertex_dropped_.Insert(gid);
     any_vertex_deleted_.store(true, std::memory_order_release);
   }
 
@@ -95,6 +116,14 @@ class BranchChangeFilters {
   [[nodiscard]] bool MayHaveAnyVertexDeleted() const noexcept {
     return any_vertex_deleted_.load(std::memory_order_acquire);
   }
+
+  // Probes for an index scan. Dropped: false if the branch never deleted the base vertex nor changed its labels,
+  // the rows a label scan can lose (a property write does not feed it, so it stays sparse when a branch only rewrites
+  // properties). Change: false if the branch also never wrote any of its properties; one probe that stands in for the
+  // deleted, label and property-field filters. Both are insert-only, like them.
+  [[nodiscard]] VertexProbe VertexDroppedProbe() const noexcept { return VertexProbe(vertex_dropped_); }
+
+  [[nodiscard]] VertexProbe VertexChangeProbe() const noexcept { return VertexProbe(vertex_change_); }
 
   [[nodiscard]] bool MayHaveLabelChange(storage::Gid gid) const noexcept { return label_.MayContain(gid); }
 
@@ -131,6 +160,8 @@ class BranchChangeFilters {
   LazyGidFilter label_;
   LazyGidFilter property_field_;
   LazyGidFilter deleted_;
+  LazyGidFilter vertex_change_;
+  LazyGidFilter vertex_dropped_;
 };
 
 }  // namespace memgraph::versioning

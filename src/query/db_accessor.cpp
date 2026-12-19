@@ -25,6 +25,7 @@
 #include "storage/v2/storage_mode.hpp"
 #ifdef MG_ENTERPRISE
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
 #endif
 
 namespace memgraph::query {
@@ -223,29 +224,24 @@ std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid edge_gid, st
   return std::nullopt;
 }
 
-class VerticesIterable::BranchScan {
- public:
-  explicit BranchScan(versioning::BranchContext::UnionVerticesIterable scan) : scan_(std::move(scan)) {}
-
-  versioning::BranchContext::UnionVerticesIterable scan_;
-};
-
 class VerticesIterable::BranchIterator::Impl {
  public:
-  explicit Impl(versioning::BranchContext::UnionVerticesIterable::Iterator it) : it_(std::move(it)) {}
+  explicit Impl(versioning::VertexScan::Iterator it) : it_(std::move(it)) {}
 
-  versioning::BranchContext::UnionVerticesIterable::Iterator it_;
+  versioning::VertexScan::Iterator it_;
 };
 
-VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view) {
+namespace {
+VerticesIterable Wrap(versioning::VertexScanResult &&scan) {
   return std::visit(utils::Overloaded{[](storage::VerticesIterable &&main_stream) {
                                         return VerticesIterable(std::move(main_stream));
                                       },
-                                      [](versioning::BranchContext::UnionVerticesIterable &&union_scan) {
-                                        return VerticesIterable(std::make_shared<BranchScan>(std::move(union_scan)));
+                                      [](std::shared_ptr<versioning::VertexScan> &&branch_scan) {
+                                        return VerticesIterable(std::move(branch_scan));
                                       }},
-                    ctx.ScanVertices(view));
+                    std::move(scan));
 }
+}  // namespace
 
 VerticesIterable::BranchIterator::BranchIterator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
@@ -263,12 +259,12 @@ VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator=(Br
 
 VerticesIterable::BranchIterator::~BranchIterator() = default;
 
-VerticesIterable::BranchIterator VerticesIterable::BranchIterator::Begin(BranchScan &scan) {
-  return BranchIterator(std::make_unique<Impl>(scan.scan_.begin()));
+VerticesIterable::BranchIterator VerticesIterable::BranchIterator::Begin(versioning::VertexScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.begin()));
 }
 
-VerticesIterable::BranchIterator VerticesIterable::BranchIterator::End(BranchScan &scan) {
-  return BranchIterator(std::make_unique<Impl>(scan.scan_.end()));
+VerticesIterable::BranchIterator VerticesIterable::BranchIterator::End(versioning::VertexScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.end()));
 }
 
 VertexAccessor VerticesIterable::BranchIterator::operator*() const { return VertexAccessor(*impl_->it_); }
@@ -280,6 +276,39 @@ VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator++()
 
 bool VerticesIterable::BranchIterator::operator==(const BranchIterator &other) const {
   return impl_->it_ == other.impl_->it_;
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::LabelId label) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view, label));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label,
+                                            std::span<storage::PropertyPath const> properties,
+                                            std::span<storage::PropertyValueRange const> property_ranges,
+                                            storage::IndexOrder order) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view, label, properties, property_ranges, order));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view, property));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property,
+                                            std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                            std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view, property, lower, upper));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property, storage::PropertyValueRange const &range) {
+  return Wrap(versioning::ScanBranchVertices(ctx, view, property, range));
 }
 
 #endif

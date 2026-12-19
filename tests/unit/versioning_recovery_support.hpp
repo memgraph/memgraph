@@ -91,6 +91,7 @@ struct Options {
   bool light_edges{false};     // forces properties_on_edges
   bool edges_metadata{false};  // needs properties_on_edges
   bool main_enum{false};       // main holds an enum, which a branch build mirrors
+  bool key_indices{false};     // main has label+property indexes on (L, p) and (L, p, q) when the branch forks
 };
 
 inline ms::Config MakeConfig(bool recover_on_startup, Options options = {}) {

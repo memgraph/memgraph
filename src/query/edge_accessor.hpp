@@ -96,8 +96,14 @@ class EdgeAccessor final {
     return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
   }
 
-  // Unlike its siblings, not branch-redirected: index metadata comes from impl_'s transaction.
-  std::vector<storage::PropertyId> VectorIndexedProperties() const { return impl_.VectorIndexedProperties(); }
+  // The Bolt encoder omits these when storage.omit_vector_index_properties_on_return is set.
+  std::vector<storage::PropertyId> VectorIndexedProperties() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchVectorIndexedProperties();
+#endif
+    return impl_.VectorIndexedProperties();
+  }
 
   storage::Result<storage::PropertyValue> SetProperty(storage::PropertyId key, const storage::PropertyValue &value) {
 #ifdef MG_ENTERPRISE
@@ -170,6 +176,8 @@ class EdgeAccessor final {
   storage::Result<uint64_t> BranchGetPropertySize(storage::PropertyId key, storage::View view) const;
   storage::Result<void> BranchReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
                                                  std::span<storage::PropertyValue> out, storage::View view) const;
+  // A branch-native edge reads main's vector edge indexes: the branch storage mirrors none.
+  std::vector<storage::PropertyId> BranchVectorIndexedProperties() const;
 
   // Branch writes: forwarders to the BranchContext write resolver.
   storage::Result<storage::PropertyValue> BranchSetProperty(storage::PropertyId key,

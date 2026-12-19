@@ -79,6 +79,10 @@ storage::Result<void> EdgeAccessor::BranchReadPropertyValues(storage::OrderedPro
   return branch_ctx()->ReadPropertyValues(impl_, ordered_properties, out, view);
 }
 
+std::vector<storage::PropertyId> EdgeAccessor::BranchVectorIndexedProperties() const {
+  return branch_ctx()->VectorIndexedProperties(impl_);
+}
+
 storage::Result<storage::PropertyValue> EdgeAccessor::BranchSetProperty(storage::PropertyId key,
                                                                         const storage::PropertyValue &value) {
   return branch_ctx()->SetProperty(impl_, key, value);

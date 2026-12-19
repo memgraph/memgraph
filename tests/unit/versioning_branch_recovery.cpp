@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -556,6 +557,26 @@ void WriteBranch(const std::function<void(Env &)> &workload, Options options = {
   TestDatabase db{MakeConfig(/*recover_on_startup=*/false, options)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   const auto base = CreateBase(db, options.properties_on_edges);
+  if (options.key_indices) {
+    {
+      // v2 gets the label and a q, so the key (L, p, q) has a part there for a write to p to keep.
+      auto acc = db.Access(ms::WRITE);
+      auto v2 = acc->FindVertex(base.v2, ms::View::OLD);
+      ASSERT_TRUE(v2.has_value());
+      ASSERT_TRUE(v2->AddLabel(db.storage()->NameToLabel("L")).has_value());
+      ASSERT_TRUE(v2->SetProperty(db.storage()->NameToProperty("q"), ms::PropertyValue(5)).has_value());
+      Commit(*acc);
+    }
+    auto const label = db.storage()->NameToLabel("L");
+    auto const p = db.storage()->NameToProperty("p");
+    auto const q = db.storage()->NameToProperty("q");
+    for (auto const &properties : {std::vector<ms::PropertyPath>{ms::PropertyPath{p}},
+                                   std::vector<ms::PropertyPath>{ms::PropertyPath{p}, ms::PropertyPath{q}}}) {
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(label, properties).has_value());
+      Commit(*acc);
+    }
+  }
   ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
   auto ctx = Checkout(db, "b");
   ASSERT_NE(ctx, nullptr);
@@ -1234,6 +1255,11 @@ std::string Render(const dur::WalDeltaData &delta) {
       [&](const auto &d) -> std::string {
         using T = std::decay_t<decltype(d)>;
         if constexpr (std::is_same_v<T, dur::WalVertexDelete>) return "delete_vertex:" + Gs(d.gid);
+        if constexpr (std::is_same_v<T, dur::WalVertexAddLabel>) return "add_label:" + Gs(d.gid) + ":" + d.label;
+        if constexpr (std::is_same_v<T, dur::WalVertexRemoveLabel>) return "remove_label:" + Gs(d.gid) + ":" + d.label;
+        if constexpr (std::is_same_v<T, dur::WalVertexSetProperty>) {
+          return "set_prop:" + Gs(d.gid) + ":" + d.property + "=" + value(d.value);
+        }
         if constexpr (std::is_same_v<T, dur::WalEdgeDelete>) {
           return "delete_edge:" + Gs(d.gid) + ":" + d.edge_type + ":" + Gs(d.from_vertex) + "->" + Gs(d.to_vertex);
         }
@@ -1283,13 +1309,15 @@ WalContents ReadWal(const std::filesystem::path &wal_dir) {
 
 // Runs `workload` on a fresh durable branch, closes the database, and decodes the branch WAL. The header's delta count
 // must equal the records.
-WalContents RunBranch(const std::function<void(Env &)> &workload, Base &base) {
+WalContents RunBranch(const std::function<void(Env &)> &workload, Base &base, Options options = {}) {
   uint64_t id = 0;
-  WriteBranch([&](Env &e) {
-    base = e.base;
-    id = e.branch->info().id;
-    workload(e);
-  });
+  WriteBranch(
+      [&](Env &e) {
+        base = e.base;
+        id = e.branch->info().id;
+        workload(e);
+      },
+      options);
   auto wal = ReadWal(BranchWalDir(id));
   EXPECT_EQ(wal.summarized_deltas, wal.decoded_deltas);
   return wal;
@@ -1337,4 +1365,49 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesCarryEndpointsAndType
   EXPECT_THAT(wal.txns[1],
               ElementsAre("set_edge_prop:" + e1 + ":w=5:" + tail + ":T", "delete_edge:" + e1 + ":T:" + tail))
       << "a replay must set the property before it deletes the edge";
+}
+
+// The copies that keep an indexed key complete are base state, not user operations: the branch's WAL holds the same
+// records whether or not main has the index.
+TEST_F(VersioningBranchRecoveryTest, KeyPartCopiesAreNeverLogged) {
+  auto const records_of = [&](bool index) {
+    ResetStorage();
+    Base base{};
+    auto const wal = RunBranch(
+        [&](Env &e) {
+          auto const holds = [&](ms::Gid gid, std::string_view property) {
+            auto *overlay = e.branch->core()->overlay_index().Find(gid).overlay;
+            std::shared_lock guard{overlay->lock};
+            return overlay->properties.HasProperty(e.Prop(property));
+          };
+          e.Txn([&](mv::BranchContext &c) {  // removes L: the overlay holds no property yet
+            auto v1 = e.BaseVertex(e.base.v1);
+            ASSERT_TRUE(c.RemoveLabel(v1, e.Label("L")).has_value());
+          });
+          EXPECT_FALSE(holds(e.base.v1, "p"));
+          e.Txn([&](mv::BranchContext &c) {  // re-adds L: the keys' properties p and q are copied first
+            auto v1 = e.BaseVertex(e.base.v1);
+            ASSERT_TRUE(c.AddLabel(v1, e.Label("L")).has_value());
+          });
+          EXPECT_EQ(holds(e.base.v1, "p"), index);
+          EXPECT_EQ(holds(e.base.v1, "q"), index);
+          e.Txn([&](mv::BranchContext &c) {  // writes p: the partner q is copied first
+            auto v2 = e.BaseVertex(e.base.v2);
+            ASSERT_TRUE(c.SetProperty(v2, e.Prop("p"), ms::PropertyValue(9)).has_value());
+          });
+          EXPECT_EQ(holds(e.base.v2, "q"), index);
+          e.Txn([&](mv::BranchContext &c) {  // the base vertex has no q: nothing to copy
+            auto v3 = e.BaseVertex(e.base.v3);
+            ASSERT_TRUE(c.SetProperty(v3, e.Prop("p"), ms::PropertyValue(7)).has_value());
+          });
+        },
+        base,
+        Options{.key_indices = index});
+    std::vector<std::string> all;
+    for (auto const &txn : wal.txns) all.insert(all.end(), txn.begin(), txn.end());
+    return all;
+  };
+  auto const without_index = records_of(false);
+  ASSERT_FALSE(without_index.empty());
+  EXPECT_EQ(records_of(true), without_index);
 }

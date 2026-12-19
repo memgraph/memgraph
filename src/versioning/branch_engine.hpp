@@ -48,6 +48,7 @@
 #include "versioning/branch_info.hpp"
 #include "versioning/deleted_base_edges.hpp"
 #include "versioning/edge_overlay_index.hpp"
+#include "versioning/index_key_parts.hpp"
 #include "versioning/overlay_index.hpp"
 #include "versioning/version_store.hpp"
 
@@ -110,6 +111,9 @@ class BranchCore {
   // the branch has nothing to merge over the fork.
   bool HasNoVertices() const { return branch_storage_->GetApproximateCounts().vertices == 0; }
 
+  // The parts of the label+property keys of the indexes the branch storage mirrors.
+  const IndexKeyParts &key_parts() const noexcept { return key_parts_; }
+
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
@@ -132,6 +136,8 @@ class BranchCore {
   // reference.
   std::optional<memory::DbArenaScope> teardown_scope_;
   storage::InMemoryStorage *main_;  // Not owned.
+  // Set once by Build, before the core is shared.
+  IndexKeyParts key_parts_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
   ObjectCounts fork_counts_;
 
@@ -214,6 +220,11 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<void> ReadPropertyValues(const storage::VertexAccessor &vertex,
                                            const storage::OrderedPropertyPaths &ordered_properties,
                                            std::span<storage::PropertyValue> out, storage::View view);
+
+  // Branch-storage objects use main-at-fork's vector indices; any other object falls through to storage.
+  std::vector<storage::PropertyId> VectorIndexedProperties(const storage::VertexAccessor &vertex,
+                                                           std::span<storage::LabelId const> labels);
+  std::vector<storage::PropertyId> VectorIndexedProperties(const storage::EdgeAccessor &edge);
 
   // A base edge deleted on the branch is DELETED_OBJECT.
   storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> Properties(const storage::EdgeAccessor &edge,
@@ -336,9 +347,38 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
 
-  // The branch's whole counts (BranchCore::ApproximateCounts).
+  // ---- Counts and stats, as the branch sees them. Unkeyed: the branch's whole count (BranchCore::ApproximateCounts).
+  // Keyed: main at the fork plus the branch storage's own, so base objects the branch deleted or took out of the key
+  // are not subtracted; where either side lacks the index, the whole count. Index stats are main's.
   uint64_t ApproximateVertexCount() const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label,
+                                  std::span<storage::PropertyPath const> properties) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                  std::span<storage::PropertyValue const> values) const override;
+  uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                  std::span<storage::PropertyValueRange const> bounds) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property, storage::PropertyValue const &value) const override;
+  uint64_t ApproximateVertexCount(storage::PropertyId property,
+                                  std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                  std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
   uint64_t ApproximateEdgeCount() const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                storage::PropertyValue const &value) const override;
+  uint64_t ApproximateEdgeCount(storage::EdgeTypeId edge_type, storage::PropertyId property,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property, storage::PropertyValue const &value) const override;
+  uint64_t ApproximateEdgeCount(storage::PropertyId property,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                std::optional<utils::Bound<storage::PropertyValue>> const &upper) const override;
+  std::optional<storage::LabelIndexStats> GetIndexStats(const storage::LabelId &label) const override;
+  std::optional<storage::LabelPropertyIndexStats> GetIndexStats(
+      const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const override;
 
   // Base vertices (minus branch-deleted ones), then native ones, in gid order.
   class UnionVerticesIterable {
@@ -394,6 +434,20 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The vertex scan: main's own stream at the fork when the union is exactly that (OLD, no base vertex deleted on the
   // branch, nothing in the branch storage; a NEW scan must see deletes made mid-iteration), else BranchVertices.
   std::variant<storage::VerticesIterable, UnionVerticesIterable> ScanVertices(storage::View view);
+
+  // Whether main's index of this shape was committed by the fork and main still has it, so a scan of main at the fork
+  // can use it (historical()'s own readiness is main's current state). Label+property: the given order only.
+  bool ForkLabelIndex(storage::LabelId label) const;
+  bool ForkLabelPropertyIndex(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                              storage::IndexOrder order) const;
+  bool ForkVertexPropertyIndex(storage::PropertyId property) const;
+
+  // The branch storage's own index entries for a key, not main@fork's (the counts above add both): 0 means its index
+  // has nothing for a scan to merge. Counts uncommitted and un-GC'd entries too.
+  uint64_t BranchStorageVertexCount() const;
+  uint64_t BranchStorageVertexCount(storage::LabelId label) const;
+  uint64_t BranchStorageVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties) const;
+  uint64_t BranchStorageVertexCount(storage::PropertyId property) const;
 
   // The branch's edges of `vertex` as storage's In/OutEdges return them: `edge_types` and `destination` (compared by
   // gid) filter, `hops_limit` is charged per candidate edge before the filters, and branch-native edges on a base
@@ -516,12 +570,15 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // (BaseVertexOverlay::claims) can be deleted: one is, at `view`, exactly when its overlay edge is.
   OverlayExpansion ExpandOverlay(storage::Vertex *overlay, storage::EdgeDirection direction, storage::View view);
 
-  // Writes `writes` ((key, value) pairs, or a callable planning them, see overlay::WriteProperties) to a base vertex's
-  // or edge's overlay in one overlay::WriteProperties. Returns the overlay's old entries.
+  // Writes `writes` ((key, value) pairs, or a planning callable, see overlay::WriteProperties) to a base vertex's or
+  // edge's overlay. The vertex one first copies the base's other parts of any mirrored index key the write moves.
+  // Returns the overlay's old entries.
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::VertexAccessor &base,
+                                                       const storage::VertexAccessor &overlay, const Writes &writes);
   template <typename Writes>
-  storage::Result<overlay::OldEntries> WriteProperties(const EdgeOverlay &overlay, const Writes &writes);
+  storage::Result<overlay::OldEntries> WriteProperties(const storage::EdgeAccessor &base, const EdgeOverlay &overlay,
+                                                       const Writes &writes);
 
   // The merged value `key` had before a write: the overlay's old entry, else the base's.
   template <typename Object>
@@ -568,6 +625,26 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // The edge overlay of `edge` a read must consult, or null when the branch has none for it (a clear branched bit says
   // so without a lookup).
   storage::Edge *OverlayForRead(const storage::EdgeAccessor &edge);
+
+  // Forwards the count calls to InMemoryAccessor's own implementations, which the overrides here would shadow.
+  struct OwnCounts {
+    const InMemoryAccessor &self;
+
+    template <typename... Args>
+    uint64_t ApproximateVertexCount(Args &&...args) const {
+      return self.InMemoryAccessor::ApproximateVertexCount(std::forward<Args>(args)...);
+    }
+
+    template <typename... Args>
+    uint64_t ApproximateEdgeCount(Args &&...args) const {
+      return self.InMemoryAccessor::ApproximateEdgeCount(std::forward<Args>(args)...);
+    }
+  };
+
+  // Keyed count helper: `count(main@fork) + count(own)` if `ready` holds on both, else the branch's whole count
+  // (`edges` picks which). Both are generic over the accessor they are applied to.
+  template <typename Ready, typename Count>
+  uint64_t KeyedCount(bool edges, Ready &&ready, Count &&count) const;
 
   // Destroyed before the branch storage's accessor (a derived member goes before its base), so main's READ guard is
   // released first.

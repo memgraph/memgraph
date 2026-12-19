@@ -101,6 +101,12 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> VertexAcc
 
 bool VertexAccessor::BranchIsDeleted() const { return branch_ctx()->IsDeleted(impl_); }
 
+std::vector<storage::PropertyId> VertexAccessor::BranchVectorIndexedProperties(
+    std::span<storage::LabelId const> labels) const {
+  return branch_ctx()->VectorIndexedProperties(impl_, labels);
+}
+
+// Counts the merged expansion: base and branch-native edges, not a cheaper count.
 storage::Result<size_t> VertexAccessor::BranchDegree(storage::EdgeDirection direction, storage::View view) const {
   return branch_ctx()->Degree(impl_, direction, view);
 }
