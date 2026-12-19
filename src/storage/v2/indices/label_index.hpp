@@ -21,28 +21,11 @@ namespace memgraph::storage {
 
 struct ActiveIndicesUpdater;
 struct LabelIndexActiveIndices;
+
+// Defined beside the skip lists it is made of, so a caller naming it here takes on none of them.
+class LabelIndex;
 struct LabelIndexAbortProcessor;
 using LabelIndexAbortableInfo = std::map<LabelId, std::vector<Vertex *>>;
-
-class LabelIndex {
- public:
-  LabelIndex() = default;
-
-  LabelIndex(const LabelIndex &) = delete;
-  LabelIndex(LabelIndex &&) = delete;
-  LabelIndex &operator=(const LabelIndex &) = delete;
-  LabelIndex &operator=(LabelIndex &&) = delete;
-
-  virtual ~LabelIndex() = default;
-
-  virtual void DropGraphClearIndices() = 0;
-
-  using AbortableInfo = LabelIndexAbortableInfo;
-  using ActiveIndices = LabelIndexActiveIndices;
-  using AbortProcessor = LabelIndexAbortProcessor;
-
-  virtual auto GetActiveIndices() const -> std::shared_ptr<ActiveIndices> = 0;
-};
 
 struct LabelIndexAbortProcessor {
   explicit LabelIndexAbortProcessor() = default;
@@ -61,27 +44,6 @@ struct LabelIndexAbortProcessor {
   /// it for every abort is the cost this avoids.
   std::span<LabelId const> indexed_;
   LabelIndexAbortableInfo cleanup_collection_;
-};
-
-struct LabelIndexActiveIndices {
-  virtual ~LabelIndexActiveIndices() = default;
-
-  virtual void UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update, const Transaction &tx) = 0;
-
-  // Not used for in-memory
-  virtual void UpdateOnRemoveLabel(LabelId removed_label, Vertex *vertex_after_update, const Transaction &tx) = 0;
-
-  virtual bool IndexExists(LabelId label) const = 0;
-
-  virtual bool IndexReady(LabelId label) const = 0;
-
-  virtual std::vector<LabelId> ListIndices(uint64_t start_timestamp) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(LabelId label) const = 0;
-
-  virtual void AbortEntries(LabelIndexAbortableInfo const &, uint64_t start_timestamp) = 0;
-
-  virtual auto GetAbortProcessor() const -> LabelIndexAbortProcessor = 0;
 };
 
 }  // namespace memgraph::storage

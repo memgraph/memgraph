@@ -235,6 +235,57 @@ def _probe_cert_serial(
     raise AssertionError(f"Failed to probe cert serial at {host}:{port} after {retries} retries")
 
 
+def _tls13_handshake_succeeds(
+    host: str,
+    port: int,
+    client_cert: str,
+    client_key: str,
+    ca_file: str,
+    retries: int = 20,
+    retry_sleep: float = 0.5,
+) -> bool:
+    """Offer only TLS 1.3 to host:port via openssl s_client and report whether
+    the handshake completed. A server capped at TLS 1.2 rejects the hello."""
+    cmd = [
+        "openssl",
+        "s_client",
+        "-tls1_3",
+        "-connect",
+        f"{host}:{interactive_mg_runner.effective_port(port)}",
+        "-cert",
+        client_cert,
+        "-key",
+        client_key,
+        "-CAfile",
+        ca_file,
+    ]
+    for _ in range(retries):
+        try:
+            # stdin=DEVNULL makes s_client exit as soon as the handshake is done.
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+            if "New, TLSv1.3, Cipher is" in result.stdout:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(retry_sleep)
+    return False
+
+
+def test_raft_accepts_tls13(test_name):
+    """NuRaft pins its SSL contexts to TLS 1.2; Memgraph lifts that cap so the
+    coordinators' Raft servers must accept a TLS 1.3-only client."""
+    setup_cluster(test_name, get_sync_cluster())
+
+    client_cert = os.path.join(SCRIPT_TLS_CERTS, "instance1.crt")
+    client_key = os.path.join(SCRIPT_TLS_CERTS, "instance1.key")
+    ca_file = os.path.join(SCRIPT_TLS_CERTS, "ca.crt")
+
+    for raft_port in (10111, 10112, 10113):
+        assert _tls13_handshake_succeeds(
+            "127.0.0.1", raft_port, client_cert, client_key, ca_file
+        ), f"Raft server on port {raft_port} did not complete a TLS 1.3 handshake"
+
+
 def _instances_description_with_tls_dir(test_name: str, tls_dir: str) -> dict:
     """Same shape as get_instances_description_no_setup but every --cluster-*
     path points into tls_dir so the test can rotate the on-disk content."""

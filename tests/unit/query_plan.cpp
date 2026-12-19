@@ -120,13 +120,10 @@ auto CheckPlan(memgraph::query::CypherQuery *query, AstStorage &storage, TChecke
   CheckPlan(planner.plan(), symbol_table, checker...);
 }
 
-template <class T>
 class TestPlanner : public ::testing::Test {
  public:
   AstStorage storage;
 };
-
-using PlannerTypes = ::testing::Types<Planner>;
 
 void DeleteListContent(std::list<BaseOpChecker *> *list) {
   for (BaseOpChecker *ptr : *list) {
@@ -134,69 +131,66 @@ void DeleteListContent(std::list<BaseOpChecker *> *list) {
   }
 }
 
-TYPED_TEST_SUITE(TestPlanner, PlannerTypes);
-
-TYPED_TEST(TestPlanner, MatchNodeReturn) {
+TEST_F(TestPlanner, MatchNodeReturn) {
   // Test MATCH (n) RETURN n
   FakeDbAccessor dba;
   auto *as_n = NEXPR("n", IDENT("n"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(as_n)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CreateNodeReturn) {
+TEST_F(TestPlanner, CreateNodeReturn) {
   // Test CREATE (n) RETURN n AS n
   FakeDbAccessor dba;
   auto ident_n = IDENT("n");
   auto query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"))), RETURN(ident_n, AS("n"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectCreateNode(), acc, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CreateExpand) {
+TEST_F(TestPlanner, CreateExpand) {
   // Test CREATE (n) -[r :rel1]-> (m)
   auto relationship = "relationship";
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"), EDGE("r", Direction::OUT, {relationship}), NODE("m")))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, CreateMultipleNode) {
+TEST_F(TestPlanner, CreateMultipleNode) {
   // Test CREATE (n), (m)
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n")), PATTERN(NODE("m")))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectCreateNode(), ExpectCreateNode(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectCreateNode(), ExpectCreateNode(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, CreateNodeExpandNode) {
+TEST_F(TestPlanner, CreateNodeExpandNode) {
   // Test CREATE (n) -[r :rel]-> (m), (l)
   auto relationship = "rel";
   auto *query = QUERY(SINGLE_QUERY(
       CREATE(PATTERN(NODE("n"), EDGE("r", Direction::OUT, {relationship}), NODE("m")), PATTERN(NODE("l")))));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectCreateNode(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectCreateNode(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, CreateNamedPattern) {
+TEST_F(TestPlanner, CreateNamedPattern) {
   // Test CREATE p = (n) -[r :rel]-> (m)
   auto relationship = "rel";
   auto *query =
       QUERY(SINGLE_QUERY(CREATE(NAMED_PATTERN("p", NODE("n"), EDGE("r", Direction::OUT, {relationship}), NODE("m")))));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectConstructNamedPath(), ExpectEmptyResult());
+  CheckPlan<Planner>(
+      query, storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectConstructNamedPath(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchCreateExpand) {
+TEST_F(TestPlanner, MatchCreateExpand) {
   // Test MATCH (n) CREATE (n) -[r :rel1]-> (m)
   auto relationship = "relationship";
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                                    CREATE(PATTERN(NODE("n"), EDGE("r", Direction::OUT, {relationship}), NODE("m")))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectCreateExpand(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectCreateExpand(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchLabeledNodes) {
+TEST_F(TestPlanner, MatchLabeledNodes) {
   // Test MATCH (n :label) RETURN n
   FakeDbAccessor dba;
   auto label = "label";
@@ -205,19 +199,19 @@ TYPED_TEST(TestPlanner, MatchLabeledNodes) {
   {
     // Without created label index
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
   {
     // With created label index
     dba.SetIndexCount(dba.Label(label), 0);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, MatchPathReturn) {
+TEST_F(TestPlanner, MatchPathReturn) {
   // Test MATCH (n) -[r :relationship]- (m) RETURN n
   FakeDbAccessor dba;
   auto relationship = "relationship";
@@ -225,11 +219,11 @@ TYPED_TEST(TestPlanner, MatchPathReturn) {
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r", Direction::BOTH, {relationship}), NODE("m"))), RETURN(as_n)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchNamedPatternReturn) {
+TEST_F(TestPlanner, MatchNamedPatternReturn) {
   // Test MATCH p = (n) -[r :relationship]- (m) RETURN p
   FakeDbAccessor dba;
   auto relationship = "relationship";
@@ -237,11 +231,11 @@ TYPED_TEST(TestPlanner, MatchNamedPatternReturn) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(NAMED_PATTERN("p", NODE("n"), EDGE("r", Direction::BOTH, {relationship}), NODE("m"))), RETURN(as_p)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectConstructNamedPath(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchNamedPatternWithPredicateReturn) {
+TEST_F(TestPlanner, MatchNamedPatternWithPredicateReturn) {
   // Test MATCH p = (n) -[r :relationship]- (m) WHERE 2 = p RETURN p
   FakeDbAccessor dba;
   auto relationship = "relationship";
@@ -251,7 +245,7 @@ TYPED_TEST(TestPlanner, MatchNamedPatternWithPredicateReturn) {
                          WHERE(EQ(LITERAL(2), IDENT("p"))),
                          RETURN(as_p)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -261,7 +255,7 @@ TYPED_TEST(TestPlanner, MatchNamedPatternWithPredicateReturn) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, OptionalMatchNamedPatternReturn) {
+TEST_F(TestPlanner, OptionalMatchNamedPatternReturn) {
   // Test OPTIONAL MATCH p = (n) -[r]- (m) RETURN p
   FakeDbAccessor dba;
   auto node_n = NODE("n");
@@ -273,13 +267,13 @@ TYPED_TEST(TestPlanner, OptionalMatchNamedPatternReturn) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto get_symbol = [&symbol_table](const auto *ast_node) { return symbol_table.at(*ast_node->identifier_); };
   std::vector<Symbol> optional_symbols{get_symbol(pattern), get_symbol(node_n), get_symbol(edge), get_symbol(node_m)};
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   std::list<BaseOpChecker *> optional{new ExpectScanAll(), new ExpectExpand(), new ExpectConstructNamedPath()};
   CheckPlan(planner.plan(), symbol_table, ExpectOptional(optional_symbols, optional), ExpectProduce());
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, MatchWhereReturn) {
+TEST_F(TestPlanner, MatchWhereReturn) {
   // Test MATCH (n) WHERE n.property < 42 RETURN n
   FakeDbAccessor dba;
   auto property = dba.Property("property");
@@ -287,17 +281,17 @@ TYPED_TEST(TestPlanner, MatchWhereReturn) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))), WHERE(LESS(PROPERTY_LOOKUP(dba, "n", property), LITERAL(42))), RETURN(as_n)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchDelete) {
+TEST_F(TestPlanner, MatchDelete) {
   // Test MATCH (n) DELETE n
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), DELETE(IDENT("n"))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectDelete(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectDelete(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchNodeSet) {
+TEST_F(TestPlanner, MatchNodeSet) {
   // Test MATCH (n) SET n.prop = 42, n = n, n :label
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -306,27 +300,27 @@ TYPED_TEST(TestPlanner, MatchNodeSet) {
                                    SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(42)),
                                    SET("n", IDENT("n")),
                                    SET("n", {label})));
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectScanAll(),
-                       ExpectSetProperty(),
-                       ExpectSetProperties(),
-                       ExpectSetLabels(),
-                       ExpectEmptyResult());
+  CheckPlan<Planner>(query,
+                     storage,
+                     ExpectScanAll(),
+                     ExpectSetProperty(),
+                     ExpectSetProperties(),
+                     ExpectSetLabels(),
+                     ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchRemove) {
+TEST_F(TestPlanner, MatchRemove) {
   // Test MATCH (n) REMOVE n.prop REMOVE n :label
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
   auto label = "label";
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), REMOVE(PROPERTY_LOOKUP(dba, "n", prop)), REMOVE("n", {label})));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectScanAll(), ExpectRemoveProperty(), ExpectRemoveLabels(), ExpectEmptyResult());
+  CheckPlan<Planner>(
+      query, storage, ExpectScanAll(), ExpectRemoveProperty(), ExpectRemoveLabels(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPattern) {
+TEST_F(TestPlanner, MatchMultiPattern) {
   // Test MATCH (n) -[r]- (m), (j) -[e]- (i) RETURN n
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")), PATTERN(NODE("j"), EDGE("e"), NODE("i"))), RETURN("n")));
@@ -335,11 +329,11 @@ TYPED_TEST(TestPlanner, MatchMultiPattern) {
   std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAll(), new ExpectExpand()};
   std::list<BaseOpChecker *> right_cartesian_ops{new ExpectScanAll(), new ExpectExpand()};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectCartesian(left_cartesian_ops, right_cartesian_ops),
-                       ExpectEdgeUniquenessFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(query,
+                     storage,
+                     ExpectCartesian(left_cartesian_ops, right_cartesian_ops),
+                     ExpectEdgeUniquenessFilter(),
+                     ExpectProduce());
 
   DeleteListContent(&left_cartesian_ops);
   DeleteListContent(&right_cartesian_ops);
@@ -369,7 +363,7 @@ void ExpectJoinConditionEvaluableOnItsBranches(const memgraph::query::plan::Hash
 }
 }  // namespace
 
-TYPED_TEST(TestPlanner, MatchMultiPatternWithHashJoin) {
+TEST_F(TestPlanner, MatchMultiPatternWithHashJoin) {
   // Test MATCH (a:label)-[r1]->(b), (c:label)-[r2]->(d) WHERE c.id = a.id return a, b, c, d;
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -385,7 +379,7 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithHashJoin) {
   std::list<BaseOpChecker *> right_indexed_join_ops{new ExpectScanAll(), new ExpectFilter(), new ExpectExpand()};
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectHashJoin(left_indexed_join_ops, right_indexed_join_ops),
@@ -397,7 +391,7 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithHashJoin) {
   DeleteListContent(&right_indexed_join_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternWithAsymmetricHashJoin) {
+TEST_F(TestPlanner, MatchMultiPatternWithAsymmetricHashJoin) {
   // Test MATCH (a:label)-[r1]->(b), (c:label)-[r2]->(d) WHERE c.id = a.id2 return a, b, c, d;
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -414,7 +408,7 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithAsymmetricHashJoin) {
   std::list<BaseOpChecker *> right_indexed_join_ops{new ExpectScanAll(), new ExpectFilter(), new ExpectExpand()};
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectHashJoin(left_indexed_join_ops, right_indexed_join_ops),
@@ -426,7 +420,7 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithAsymmetricHashJoin) {
   DeleteListContent(&right_indexed_join_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternEqualityWithinOnePatternIsNotAJoin) {
+TEST_F(TestPlanner, MatchMultiPatternEqualityWithinOnePatternIsNotAJoin) {
   // Test MATCH (x:label) MATCH (a)-[r]->(b) WHERE a.id = b.id RETURN a
   // Both sides of the equality come from the second pattern, so it constrains that pattern alone and the two
   // patterns remain a cartesian product.
@@ -440,13 +434,13 @@ TYPED_TEST(TestPlanner, MatchMultiPatternEqualityWithinOnePatternIsNotAJoin) {
                    RETURN("a")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   EXPECT_EQ(FindOpOfType<HashJoin>(&planner.plan()), nullptr);
   EXPECT_NE(FindOpOfType<Cartesian>(&planner.plan()), nullptr);
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternJoinsOnTheEqualityThatSpansThePatterns) {
+TEST_F(TestPlanner, MatchMultiPatternJoinsOnTheEqualityThatSpansThePatterns) {
   // Test MATCH (x:label) MATCH (a)-[r]->(b) WHERE a.id = b.id AND a.id = x.id RETURN a
   // The equality spanning both patterns is a join condition, and the one confined to the second pattern does
   // not cost us that join.
@@ -461,14 +455,14 @@ TYPED_TEST(TestPlanner, MatchMultiPatternJoinsOnTheEqualityThatSpansThePatterns)
       RETURN("a")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *join = FindOpOfType<HashJoin>(&planner.plan());
   ASSERT_NE(join, nullptr);
   ExpectJoinConditionEvaluableOnItsBranches(*join, symbol_table);
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternWithIndexJoin) {
+TEST_F(TestPlanner, MatchMultiPatternWithIndexJoin) {
   // Test MATCH (a:label)-[r1]->(b), (c:label)-[r2]->(d) WHERE c.id = a.id return a, b, c, d;
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -491,7 +485,7 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithIndexJoin) {
       new ExpectExpand()};
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectIndexedJoin(left_indexed_join_ops, right_indexed_join_ops),
@@ -502,31 +496,26 @@ TYPED_TEST(TestPlanner, MatchMultiPatternWithIndexJoin) {
   DeleteListContent(&right_indexed_join_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternSameStart) {
+TEST_F(TestPlanner, MatchMultiPatternSameStart) {
   // Test MATCH (n), (n) -[e]- (m) RETURN n
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n")), PATTERN(NODE("n"), EDGE("e"), NODE("m"))), RETURN("n")));
   // We expect the second pattern to generate only an Expand, since another
   // ScanAll would be redundant.
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectExpand(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchMultiPatternSameExpandStart) {
+TEST_F(TestPlanner, MatchMultiPatternSameExpandStart) {
   // Test MATCH (n) -[r]- (m), (m) -[e]- (l) RETURN n
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")), PATTERN(NODE("m"), EDGE("e"), NODE("l"))), RETURN("n")));
   // We expect the second pattern to generate only an Expand. Another
   // ScanAll would be redundant, as it would generate the nodes obtained from
   // expansion. Additionally, a uniqueness filter is expected.
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectScanAll(),
-                       ExpectExpand(),
-                       ExpectExpand(),
-                       ExpectEdgeUniquenessFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectScanAll(), ExpectExpand(), ExpectExpand(), ExpectEdgeUniquenessFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MultiMatch) {
+TEST_F(TestPlanner, MultiMatch) {
   // Test MATCH (n) -[r]- (m) MATCH (j) -[e]- (i) -[f]- (h) RETURN n
   FakeDbAccessor dba;
   auto *node_n = NODE("n");
@@ -540,7 +529,7 @@ TYPED_TEST(TestPlanner, MultiMatch) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(node_n, edge_r, node_m)), MATCH(PATTERN(node_j, edge_e, node_i, edge_f, node_h)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Multiple MATCH clauses form a Cartesian product, so the uniqueness should
   // not cross MATCH boundaries.
@@ -553,7 +542,7 @@ TYPED_TEST(TestPlanner, MultiMatch) {
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, MultiMatchSameStart) {
+TEST_F(TestPlanner, MultiMatchSameStart) {
   // Test MATCH (n) MATCH (n) -[r]- (m) RETURN n
   FakeDbAccessor dba;
   auto *as_n = NEXPR("n", IDENT("n"));
@@ -562,22 +551,22 @@ TYPED_TEST(TestPlanner, MultiMatchSameStart) {
   // Similar to MatchMultiPatternSameStart, we expect only Expand from second
   // MATCH clause.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchWithReturn) {
+TEST_F(TestPlanner, MatchWithReturn) {
   // Test MATCH (old) WITH old AS new RETURN new
   FakeDbAccessor dba;
   auto *as_new = NEXPR("new", IDENT("new"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), WITH("old", AS("new")), RETURN(as_new)));
   // No accumulation since we only do reads.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchWithWhereReturn) {
+TEST_F(TestPlanner, MatchWithWhereReturn) {
   // Test MATCH (old) WITH old AS new WHERE new.prop < 42 RETURN new
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -588,21 +577,21 @@ TYPED_TEST(TestPlanner, MatchWithWhereReturn) {
                                    RETURN(as_new)));
   // No accumulation since we only do reads.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CreateMultiExpand) {
+TEST_F(TestPlanner, CreateMultiExpand) {
   // Test CREATE (n) -[r :r]-> (m), (n) - [p :p]-> (l)
   auto r = "r";
   auto p = "p";
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"), EDGE("r", Direction::OUT, {r}), NODE("m")),
                                           PATTERN(NODE("n"), EDGE("p", Direction::OUT, {p}), NODE("l")))));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectCreateExpand(), ExpectEmptyResult());
+  CheckPlan<Planner>(
+      query, storage, ExpectCreateNode(), ExpectCreateExpand(), ExpectCreateExpand(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchWithSumWhereReturn) {
+TEST_F(TestPlanner, MatchWithSumWhereReturn) {
   // Test MATCH (n) WITH SUM(n.prop) + 42 AS sum WHERE sum < 42
   //      RETURN sum AS result
   FakeDbAccessor dba;
@@ -614,10 +603,10 @@ TYPED_TEST(TestPlanner, MatchWithSumWhereReturn) {
                                    WHERE(LESS(IDENT("sum"), LITERAL(42))),
                                    RETURN("sum", AS("result"))));
   auto aggr = ExpectAggregate({sum}, {literal});
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), aggr, ExpectProduce(), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), aggr, ExpectProduce(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AggregationWithCompoundConstantHasNoGroupBy) {
+TEST_F(TestPlanner, AggregationWithCompoundConstantHasNoGroupBy) {
   // Test MATCH (n) RETURN SUM(n.prop) + (1 + 1) AS result
   // The constant is not a grouping key, so an empty input still produces a row.
   FakeDbAccessor dba;
@@ -626,10 +615,10 @@ TYPED_TEST(TestPlanner, AggregationWithCompoundConstantHasNoGroupBy) {
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(ADD(sum, ADD(LITERAL(1), LITERAL(1))), AS("result"))));
   auto aggr = ExpectAggregate({sum}, {});
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchReturnSum) {
+TEST_F(TestPlanner, MatchReturnSum) {
   // Test MATCH (n) RETURN SUM(n.prop1) AS sum, n.prop2 AS group
   FakeDbAccessor dba;
   auto prop1 = dba.Property("prop1");
@@ -637,13 +626,16 @@ TYPED_TEST(TestPlanner, MatchReturnSum) {
   auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop1), false);
   auto n_prop2 = PROPERTY_LOOKUP(dba, "n", prop2);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("sum"), n_prop2, AS("group"))));
-  auto aggr = ExpectAggregate({sum}, {n_prop2});
+  // Both properties ride one read, so the grouping key reads that slot. This says what kind of
+  // expression the key is rather than which one; the answer itself is pinned by the execution tests.
+  auto reads_the_pass = IDENT("read_by_the_pass");
+  auto aggr = ExpectAggregate({sum}, {reads_the_pass});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CreateWithSum) {
+TEST_F(TestPlanner, CreateWithSum) {
   // Test CREATE (n) WITH SUM(n.prop) AS sum
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -654,13 +646,13 @@ TYPED_TEST(TestPlanner, CreateWithSum) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   // We expect both the accumulation and aggregation because the part before
   // WITH updates the database.
   CheckPlan(planner.plan(), symbol_table, ExpectCreateNode(), acc, aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchWithSumWithDistinctWhereReturn) {
+TEST_F(TestPlanner, MatchWithSumWithDistinctWhereReturn) {
   // Test MATCH (n) WITH SUM(DISTINCT n.prop) + 42 AS sum WHERE sum < 42
   //      RETURN sum AS result
   FakeDbAccessor dba;
@@ -672,10 +664,10 @@ TYPED_TEST(TestPlanner, MatchWithSumWithDistinctWhereReturn) {
                                    WHERE(LESS(IDENT("sum"), LITERAL(42))),
                                    RETURN("sum", AS("result"))));
   auto aggr = ExpectAggregate({sum}, {literal});
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), aggr, ExpectProduce(), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), aggr, ExpectProduce(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchReturnSumWithDistinct) {
+TEST_F(TestPlanner, MatchReturnSumWithDistinct) {
   // Test MATCH (n) RETURN SUM(DISTINCT n.prop1) AS sum, n.prop2 AS group
   FakeDbAccessor dba;
   auto prop1 = dba.Property("prop1");
@@ -683,13 +675,16 @@ TYPED_TEST(TestPlanner, MatchReturnSumWithDistinct) {
   auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop1), true);
   auto n_prop2 = PROPERTY_LOOKUP(dba, "n", prop2);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("sum"), n_prop2, AS("group"))));
-  auto aggr = ExpectAggregate({sum}, {n_prop2});
+  // Both properties ride one read, so the grouping key reads that slot. This says what kind of
+  // expression the key is rather than which one; the answer itself is pinned by the execution tests.
+  auto reads_the_pass = IDENT("read_by_the_pass");
+  auto aggr = ExpectAggregate({sum}, {reads_the_pass});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CreateWithSumWithDistinct) {
+TEST_F(TestPlanner, CreateWithSumWithDistinct) {
   // Test CREATE (n) WITH SUM(DISTINCT n.prop) AS sum
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -700,7 +695,7 @@ TYPED_TEST(TestPlanner, CreateWithSumWithDistinct) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   // We expect both the accumulation and aggregation because the part before
   // WITH updates the database.
   CheckPlan(planner.plan(), symbol_table, ExpectCreateNode(), acc, aggr, ExpectProduce());
@@ -708,61 +703,60 @@ TYPED_TEST(TestPlanner, CreateWithSumWithDistinct) {
 
 // An aggregation inside a CASE plans like one inside any other expression: the Aggregate writes it into its own
 // symbol and the Produce evaluates the CASE against the post-aggregate frame.
-TYPED_TEST(TestPlanner, MatchReturnCaseWithAggregationAndImplicitGroupingKey) {
+TEST_F(TestPlanner, MatchReturnCaseWithAggregationAndImplicitGroupingKey) {
   // Test MATCH (n) RETURN CASE WHEN n.prop THEN COUNT(n) ELSE 0 END AS c
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
   auto count = COUNT(IDENT("n"), false);
   auto n_prop = PROPERTY_LOOKUP(dba, "n", prop);
-  auto *case_expr = this->storage.template Create<memgraph::query::IfOperator>(n_prop, count, LITERAL(0));
+  auto *case_expr = storage.template Create<memgraph::query::IfOperator>(n_prop, count, LITERAL(0));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(case_expr, AS("c"))));
   // The condition does not aggregate and names `n`, so it is evaluated once per group and becomes the key.
   auto aggr = ExpectAggregate({count}, {n_prop});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
 // Every arm of a simple CASE compares against the same test node, so the return body reaches an aggregation in the
 // test once per arm. A query the parse cache clones arrives as a tree; one that is not cacheable keeps the shared
 // node. Either way the Aggregate holds one element for the one aggregation written.
-TYPED_TEST(TestPlanner, MatchReturnSimpleCaseOnAggregationSharingOneTest) {
+TEST_F(TestPlanner, MatchReturnSimpleCaseOnAggregationSharingOneTest) {
   // Test MATCH (n) RETURN CASE COUNT(n) WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END AS c
   FakeDbAccessor dba;
   auto count = COUNT(IDENT("n"), false);
   auto *first_arm =
-      this->storage.template Create<memgraph::query::IfOperator>(EQ(count, LITERAL(1)), LITERAL("a"), LITERAL("c"));
+      storage.template Create<memgraph::query::IfOperator>(EQ(count, LITERAL(1)), LITERAL("a"), LITERAL("c"));
   auto *case_expr =
-      this->storage.template Create<memgraph::query::IfOperator>(EQ(count, LITERAL(2)), LITERAL("b"), first_arm);
+      storage.template Create<memgraph::query::IfOperator>(EQ(count, LITERAL(2)), LITERAL("b"), first_arm);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(case_expr, AS("c"))));
   // Every arm holds a literal, so nothing is row-dependent and the aggregation groups over the whole input.
   auto aggr = ExpectAggregate({count}, {});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchWithCreate) {
+TEST_F(TestPlanner, MatchWithCreate) {
   // Test MATCH (n) WITH n AS a CREATE (a) -[r :r]-> (b)
   auto r_type = "r";
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                                    WITH("n", AS("a")),
                                    CREATE(PATTERN(NODE("a"), EDGE("r", Direction::OUT, {r_type}), NODE("b")))));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectScanAll(), ExpectProduce(), ExpectCreateExpand(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectProduce(), ExpectCreateExpand(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchReturnSkipLimit) {
+TEST_F(TestPlanner, MatchReturnSkipLimit) {
   // Test MATCH (n) RETURN n SKIP 2 LIMIT 1
   FakeDbAccessor dba;
   auto *as_n = NEXPR("n", IDENT("n"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(as_n, SKIP(LITERAL(2)), LIMIT(LITERAL(1)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectSkip(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, CreateWithSkipReturnLimit) {
+TEST_F(TestPlanner, CreateWithSkipReturnLimit) {
   // Test CREATE (n) WITH n AS m SKIP 2 RETURN m LIMIT 1
   FakeDbAccessor dba;
   auto ident_n = IDENT("n");
@@ -770,7 +764,7 @@ TYPED_TEST(TestPlanner, CreateWithSkipReturnLimit) {
       CREATE(PATTERN(NODE("n"))), WITH(ident_n, AS("m"), SKIP(LITERAL(2))), RETURN("m", LIMIT(LITERAL(1)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   // Since we have a write query, we need to have Accumulate. This is a bit
   // different than Neo4j 3.0, which optimizes WITH followed by RETURN as a
   // single RETURN clause and then moves Skip and Limit before Accumulate.
@@ -786,7 +780,7 @@ TYPED_TEST(TestPlanner, CreateWithSkipReturnLimit) {
             ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, CreateReturnSumSkipLimit) {
+TEST_F(TestPlanner, CreateReturnSumSkipLimit) {
   // Test CREATE (n) RETURN SUM(n.prop) AS s SKIP 2 LIMIT 1
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -798,11 +792,11 @@ TYPED_TEST(TestPlanner, CreateReturnSumSkipLimit) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectCreateNode(), acc, aggr, ExpectProduce(), ExpectSkip(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, CreateReturnSumWithDistinctSkipLimit) {
+TEST_F(TestPlanner, CreateReturnSumWithDistinctSkipLimit) {
   // Test CREATE (n) RETURN SUM(n.prop) AS s SKIP 2 LIMIT 1
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -814,11 +808,11 @@ TYPED_TEST(TestPlanner, CreateReturnSumWithDistinctSkipLimit) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectCreateNode(), acc, aggr, ExpectProduce(), ExpectSkip(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, MatchReturnOrderBy) {
+TEST_F(TestPlanner, MatchReturnOrderBy) {
   // Test MATCH (n) RETURN n AS m ORDER BY n.prop
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -827,11 +821,11 @@ TYPED_TEST(TestPlanner, MatchReturnOrderBy) {
   auto ret = RETURN(as_m, ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop)));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitSinkBelowProduce) {
+TEST_F(TestPlanner, OrderByLimitSinkBelowProduce) {
   // Test MATCH (n) RETURN n.a AS a ORDER BY n.b LIMIT 10
   FakeDbAccessor dba;
   auto a = dba.Property("a");
@@ -840,11 +834,11 @@ TYPED_TEST(TestPlanner, OrderByLimitSinkBelowProduce) {
   auto ret = RETURN(PROPERTY_LOOKUP(dba, "n", a), AS("a"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", b)), LIMIT(LITERAL(10)));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectOrderBy(), ExpectLimit(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, OrderByOnProjectedAliasStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByOnProjectedAliasStaysAboveProduce) {
   // Test MATCH (n) RETURN n.a AS a ORDER BY a LIMIT 10
   // The sort key is the projected alias, which only exists once Produce has run.
   FakeDbAccessor dba;
@@ -855,11 +849,11 @@ TYPED_TEST(TestPlanner, OrderByOnProjectedAliasStaysAboveProduce) {
   auto ret = RETURN(as_a, ORDER_BY(ident_a), LIMIT(LITERAL(10)));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectOrderBy(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, OrderByWithoutLimitStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByWithoutLimitStaysAboveProduce) {
   // Test MATCH (n) RETURN n.a AS a ORDER BY n.b
   FakeDbAccessor dba;
   auto a = dba.Property("a");
@@ -868,11 +862,11 @@ TYPED_TEST(TestPlanner, OrderByWithoutLimitStaysAboveProduce) {
   auto ret = RETURN(PROPERTY_LOOKUP(dba, "n", a), AS("a"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", b)));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitWithDistinctStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitWithDistinctStaysAboveProduce) {
   // Test MATCH (n) RETURN DISTINCT n.a AS a ORDER BY n.b LIMIT 10
   FakeDbAccessor dba;
   auto a = dba.Property("a");
@@ -882,12 +876,12 @@ TYPED_TEST(TestPlanner, OrderByLimitWithDistinctStaysAboveProduce) {
       PROPERTY_LOOKUP(dba, "n", a), AS("a"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", b)), LIMIT(LITERAL(10)));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectDistinct(), ExpectOrderBy(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, SunkOrderByRestoresEverythingTheProjectionReads) {
+TEST_F(TestPlanner, SunkOrderByRestoresEverythingTheProjectionReads) {
   // Test MATCH (n) RETURN n.a AS a, n.b AS b ORDER BY n.c LIMIT 10
   // Asserts the coverage rather than the operator order: an omission reads as Null and the row
   // comes back wrong rather than the query failing.
@@ -903,7 +897,7 @@ TYPED_TEST(TestPlanner, SunkOrderByRestoresEverythingTheProjectionReads) {
                                           ORDER_BY(PROPERTY_LOOKUP(dba, "n", c)),
                                           LIMIT(LITERAL(10)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *order_by = FindOpOfType<OrderBy>(&plan);
@@ -941,7 +935,7 @@ TYPED_TEST(TestPlanner, SunkOrderByRestoresEverythingTheProjectionReads) {
   }
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitReturningAVariableStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitReturningAVariableStaysAboveProduce) {
   // Test MATCH (n) RETURN n ORDER BY n.b LIMIT 10
   // `RETURN n` means `RETURN n AS n`, and the alias has its own frame slot, so the sort key reads a
   // slot nothing fills until the projection runs. Sinking the sort would be correct here, but only
@@ -952,11 +946,11 @@ TYPED_TEST(TestPlanner, OrderByLimitReturningAVariableStaysAboveProduce) {
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                                    RETURN(as_n, ORDER_BY(PROPERTY_LOOKUP(dba, "n", b)), LIMIT(LITERAL(10)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectOrderBy(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitOnShadowedVariableStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitOnShadowedVariableStaysAboveProduce) {
   // Test MATCH (n) RETURN n.prop AS n ORDER BY n LIMIT 10
   // openCypher 9, ORDER BY scope: "When the projection clause shadows already existing variables,
   // only the new variables are available." The sort key is the projected property, not the node it
@@ -967,11 +961,11 @@ TYPED_TEST(TestPlanner, OrderByLimitOnShadowedVariableStaysAboveProduce) {
   auto *ident_n = IDENT("n");
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(as_n, ORDER_BY(ident_n), LIMIT(LITERAL(10)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectOrderBy(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitWithAggregationStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitWithAggregationStaysAboveProduce) {
   // Test MATCH (n) RETURN n.prop1 AS a, sum(n.prop2) AS s ORDER BY 1 LIMIT 10
   // A constant sort key names no symbol, so only the aggregate itself can refuse here.
   FakeDbAccessor dba;
@@ -983,14 +977,14 @@ TYPED_TEST(TestPlanner, OrderByLimitWithAggregationStaysAboveProduce) {
                                    RETURN(group, AS("a"), sum, AS("s"), ORDER_BY(LITERAL(1)), LIMIT(LITERAL(10)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   EXPECT_EQ(dynamic_cast<Produce *>(&plan), nullptr)
       << "the projection sank above the Limit, leaving the aggregate that feeds it below the sort";
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitWithAnyProjectedBranchStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitWithAnyProjectedBranchStaysAboveProduce) {
   // Test MATCH (n) RETURN EXISTS { MATCH (n)-[r]->(m) } AS e ORDER BY n.prop LIMIT 10
   // A projection reading a planned branch stays above it, whatever the sort keys allow.
   FakeDbAccessor dba;
@@ -1002,14 +996,14 @@ TYPED_TEST(TestPlanner, OrderByLimitWithAnyProjectedBranchStaysAboveProduce) {
           EXISTS_SUBQUERY(exists_subquery), AS("e"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop)), LIMIT(LITERAL(10)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   EXPECT_EQ(dynamic_cast<Produce *>(&plan), nullptr)
       << "the projection sank above the Limit, leaving the branch that feeds it below the sort";
 }
 
-TYPED_TEST(TestPlanner, OrderByLimitWithProjectedPatternComprehensionStaysAboveProduce) {
+TEST_F(TestPlanner, OrderByLimitWithProjectedPatternComprehensionStaysAboveProduce) {
   // Test MATCH (n) RETURN [(n)-[]-(m) | 1] AS c ORDER BY n.prop LIMIT 10
   // The same rule where the branch is a pattern comprehension and the sort key would otherwise
   // allow the sink: the sort keys read only `n`.
@@ -1022,7 +1016,7 @@ TYPED_TEST(TestPlanner, OrderByLimitWithProjectedPatternComprehensionStaysAboveP
                          RETURN(pattern_comp, AS("c"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop)), LIMIT(LITERAL(10)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *order_by = FindOpOfType<OrderBy>(&plan);
@@ -1031,7 +1025,7 @@ TYPED_TEST(TestPlanner, OrderByLimitWithProjectedPatternComprehensionStaysAboveP
       << "OrderBy sank below the Produce that reads the pattern comprehension";
 }
 
-TYPED_TEST(TestPlanner, CreateWithOrderByWhere) {
+TEST_F(TestPlanner, CreateWithOrderByWhere) {
   // Test CREATE (n) -[r :r]-> (m)
   //      WITH n AS new ORDER BY new.prop, r.prop WHERE m.prop < 42
   FakeDbAccessor dba;
@@ -1053,7 +1047,7 @@ TYPED_TEST(TestPlanner, CreateWithOrderByWhere) {
       symbol_table.at(*ident_r),  // `r` in ORDER BY
       symbol_table.at(*ident_m),  // `m` in WHERE
   });
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectCreateNode(),
@@ -1065,25 +1059,25 @@ TYPED_TEST(TestPlanner, CreateWithOrderByWhere) {
             ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, ReturnAddSumCountOrderBy) {
+TEST_F(TestPlanner, ReturnAddSumCountOrderBy) {
   // Test RETURN SUM(1) + COUNT(2) AS result ORDER BY result
   auto sum = SUM(LITERAL(1), false);
   auto count = COUNT(LITERAL(2), false);
   auto *query = QUERY(SINGLE_QUERY(RETURN(ADD(sum, count), AS("result"), ORDER_BY(IDENT("result")))));
   auto aggr = ExpectAggregate({sum, count}, {});
-  CheckPlan<TypeParam>(query, this->storage, aggr, ExpectProduce(), ExpectOrderBy());
+  CheckPlan<Planner>(query, storage, aggr, ExpectProduce(), ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ReturnAddSumCountWithDistinctOrderBy) {
+TEST_F(TestPlanner, ReturnAddSumCountWithDistinctOrderBy) {
   // Test RETURN SUM(1) + COUNT(2) AS result ORDER BY result
   auto sum = SUM(LITERAL(1), true);
   auto count = COUNT(LITERAL(2), true);
   auto *query = QUERY(SINGLE_QUERY(RETURN(ADD(sum, count), AS("result"), ORDER_BY(IDENT("result")))));
   auto aggr = ExpectAggregate({sum, count}, {});
-  CheckPlan<TypeParam>(query, this->storage, aggr, ExpectProduce(), ExpectOrderBy());
+  CheckPlan<Planner>(query, storage, aggr, ExpectProduce(), ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, MatchMerge) {
+TEST_F(TestPlanner, MatchMerge) {
   // Test MATCH (n) MERGE (n) -[r :r]- (m)
   //      ON MATCH SET n.prop = 42 ON CREATE SET m = n
   //      RETURN n AS n
@@ -1101,13 +1095,13 @@ TYPED_TEST(TestPlanner, MatchMerge) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   // We expect Accumulate after Merge, because it is considered as a write.
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectMerge(on_match, on_create), acc, ExpectProduce());
   DeleteListContent(&on_match);
   DeleteListContent(&on_create);
 }
 
-TYPED_TEST(TestPlanner, MatchOptionalMatchWhereReturn) {
+TEST_F(TestPlanner, MatchOptionalMatchWhereReturn) {
   // Test MATCH (n) OPTIONAL MATCH (n) -[r]- (m) WHERE m.prop < 42 RETURN r
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -1116,21 +1110,21 @@ TYPED_TEST(TestPlanner, MatchOptionalMatchWhereReturn) {
                                    WHERE(LESS(PROPERTY_LOOKUP(dba, "m", prop), LITERAL(42))),
                                    RETURN("r")));
   std::list<BaseOpChecker *> optional{new ExpectScanAll(), new ExpectExpand(), new ExpectFilter()};
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectOptional(optional), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectOptional(optional), ExpectProduce());
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, OptionalMatchThenMatch) {
+TEST_F(TestPlanner, OptionalMatchThenMatch) {
   // OPTIONAL MATCH (n) MATCH (n)-[r]->(m) RETURN m: the MATCH expands on the optional's rows, above the Optional.
   auto *query = QUERY(SINGLE_QUERY(OPTIONAL_MATCH(PATTERN(NODE("n"))),
                                    MATCH(PATTERN(NODE("n"), EDGE("r", Direction::OUT), NODE("m"))),
                                    RETURN("m")));
   std::list<BaseOpChecker *> optional{new ExpectScanAll()};
-  CheckPlan<TypeParam>(query, this->storage, ExpectOptional(optional), ExpectExpand(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectOptional(optional), ExpectExpand(), ExpectProduce());
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, MatchOptionalMatchNodePropertyWithIndex) {
+TEST_F(TestPlanner, MatchOptionalMatchNodePropertyWithIndex) {
   // Test MATCH (n:Label) OPTIONAL MATCH (m:Label) WHERE n.prop = m.prop RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -1145,7 +1139,7 @@ TYPED_TEST(TestPlanner, MatchOptionalMatchNodePropertyWithIndex) {
                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto m_prop = PROPERTY_LOOKUP(dba, "m", property);
   std::list<BaseOpChecker *> optional{new ExpectScanAllByLabelProperties(
@@ -1155,7 +1149,7 @@ TYPED_TEST(TestPlanner, MatchOptionalMatchNodePropertyWithIndex) {
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, MatchUnwindReturn) {
+TEST_F(TestPlanner, MatchUnwindReturn) {
   // Test MATCH (n) UNWIND [1,2,3] AS x RETURN n, x
   FakeDbAccessor dba;
   auto *as_n = NEXPR("n", IDENT("n"));
@@ -1163,11 +1157,11 @@ TYPED_TEST(TestPlanner, MatchUnwindReturn) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))), UNWIND(LIST(LITERAL(1), LITERAL(2), LITERAL(3)), AS("x")), RETURN(as_n, as_x)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectUnwind(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInUnwind) {
+TEST_F(TestPlanner, PatternComprehensionInUnwind) {
   // Test UNWIND [()--() | 1] AS x RETURN x
   // This tests that pattern comprehensions in UNWIND expressions are handled correctly.
   // The pattern comprehension should be planned with RollUpApply before Unwind.
@@ -1191,14 +1185,11 @@ TYPED_TEST(TestPlanner, PatternComprehensionInUnwind) {
   Checkers list_branch{ExpectOnce{}, ExpectScanAll{}, ExpectExpand{}, ExpectProduce{}};
   Checkers input{ExpectOnce{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectRollUpApply{std::move(input), std::move(list_branch)},
-                       ExpectUnwind{},
-                       ExpectProduce{});
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply{std::move(input), std::move(list_branch)}, ExpectUnwind{}, ExpectProduce{});
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInForeach) {
+TEST_F(TestPlanner, PatternComprehensionInForeach) {
   // Test FOREACH (x IN [()--() | 1] | CREATE ())
   // This tests that pattern comprehensions in FOREACH list expressions are handled correctly.
   // The pattern comprehension should be planned with RollUpApply before Foreach.
@@ -1224,7 +1215,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeach) {
 
   auto *query = QUERY(SINGLE_QUERY(foreach_clause));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify the plan has the right structure by walking it
   // The plan should be: Once -> RollUpApply -> Foreach -> EmptyResult
@@ -1239,15 +1230,14 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeach) {
   ASSERT_NE(once, nullptr);
 }
 
-TYPED_TEST(TestPlanner, ReturnDistinctOrderBySkipLimit) {
+TEST_F(TestPlanner, ReturnDistinctOrderBySkipLimit) {
   // Test RETURN DISTINCT 1 ORDER BY 1 SKIP 1 LIMIT 1
   auto *query = QUERY(
       SINGLE_QUERY(RETURN_DISTINCT(LITERAL(1), AS("1"), ORDER_BY(LITERAL(1)), SKIP(LITERAL(1)), LIMIT(LITERAL(1)))));
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectProduce(), ExpectDistinct(), ExpectOrderBy(), ExpectSkip(), ExpectLimit());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), ExpectDistinct(), ExpectOrderBy(), ExpectSkip(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, CreateWithDistinctSumWhereReturn) {
+TEST_F(TestPlanner, CreateWithDistinctSumWhereReturn) {
   // Test CREATE (n) WITH DISTINCT SUM(n.prop) AS s WHERE s < 42 RETURN s
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -1258,7 +1248,7 @@ TYPED_TEST(TestPlanner, CreateWithDistinctSumWhereReturn) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*node_n->identifier_)});
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectCreateNode(),
@@ -1270,16 +1260,16 @@ TYPED_TEST(TestPlanner, CreateWithDistinctSumWhereReturn) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchCrossReferenceVariable) {
+TEST_F(TestPlanner, MatchCrossReferenceVariable) {
   // Test MATCH (n {prop: m.prop}), (m {prop: n.prop}) RETURN n
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "prop");
   auto node_n = NODE("n");
   auto m_prop = PROPERTY_LOOKUP(dba, "m", prop.second);
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx(prop.first)] = m_prop;
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx(prop.first)] = m_prop;
   auto node_m = NODE("m");
   auto n_prop = PROPERTY_LOOKUP(dba, "n", prop.second);
-  std::get<0>(node_m->properties_)[this->storage.GetPropertyIx(prop.first)] = n_prop;
+  std::get<0>(node_m->properties_)[storage.GetPropertyIx(prop.first)] = n_prop;
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n), PATTERN(node_m)), RETURN("n")));
 
   // We expect both ScanAll to come before filters (2 are joined into one),
@@ -1289,14 +1279,14 @@ TYPED_TEST(TestPlanner, MatchCrossReferenceVariable) {
   std::list<BaseOpChecker *> left_hash_join_ops{new ExpectScanAll()};
   std::list<BaseOpChecker *> right_hash_join_ops{new ExpectScanAll()};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectHashJoin(left_hash_join_ops, right_hash_join_ops), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectHashJoin(left_hash_join_ops, right_hash_join_ops), ExpectFilter(), ExpectProduce());
 
   DeleteListContent(&left_hash_join_ops);
   DeleteListContent(&right_hash_join_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchWhereBeforeExpand) {
+TEST_F(TestPlanner, MatchWhereBeforeExpand) {
   // Test MATCH (n) -[r]- (m) WHERE n.prop < 42 RETURN n
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -1306,11 +1296,11 @@ TYPED_TEST(TestPlanner, MatchWhereBeforeExpand) {
                                    RETURN(as_n)));
   // We expect Filter to come immediately after ScanAll, since it only uses `n`.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
+TEST_F(TestPlanner, MatchEdgeTypeIndex) {
   FakeDbAccessor dba;
   auto indexed_edge_type = dba.EdgeType("indexed_edgetype");
   dba.SetIndexCount(indexed_edge_type, 1);
@@ -1321,7 +1311,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
             NODE("anon1"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed_edgetype"}), NODE("anon2"))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectProduce());
   }
   {
@@ -1331,7 +1321,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
             NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed_edgetype"}), NODE("anon2"))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectProduce());
   }
   {
@@ -1341,7 +1331,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
             NODE("anon1"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed_edgetype"}), NODE("b"))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectProduce());
   }
   {
@@ -1351,7 +1341,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
             PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed_edgetype"}), NODE("b"))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectProduce());
   }
   {
@@ -1362,7 +1352,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
                                          NODE("anon2"))),
                            RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectProduce());
   }
   {
@@ -1375,12 +1365,12 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndex) {
                                          NODE("anon2"))),
                      RETURN(as_p)));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectConstructNamedPath(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, MatchEdgeTypeIndexKeepsBoundEndpoint) {
+TEST_F(TestPlanner, MatchEdgeTypeIndexKeepsBoundEndpoint) {
   // MATCH (m) WITH m MATCH (s)-[r:indexed_edgetype]->(m) RETURN s: the Expand into the WITH-bound m keeps
   // existing_node, so it cannot become an edge scan, which would overwrite m.
   FakeDbAccessor dba;
@@ -1391,12 +1381,12 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndexKeepsBoundEndpoint) {
                          MATCH(PATTERN(NODE("s"), EDGE("r", Direction::OUT, {"indexed_edgetype"}), NODE("m"))),
                          RETURN("s")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, VariableStartDoesNotScanAnEdgeIntoABoundEndpoint) {
+TEST_F(TestPlanner, VariableStartDoesNotScanAnEdgeIntoABoundEndpoint) {
   // MATCH (m) WITH m MATCH (s)-[r]->(m) RETURN s: an edge scan writes both endpoints, so the plan that starts at
   // the edge must keep an Expand into the WITH-bound m.
   FakeDbAccessor dba;
@@ -1405,8 +1395,8 @@ TYPED_TEST(TestPlanner, VariableStartDoesNotScanAnEdgeIntoABoundEndpoint) {
                                    MATCH(PATTERN(NODE("s"), EDGE("r", Direction::OUT), NODE("m"))),
                                    RETURN("s")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planning_context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto planning_context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   size_t plan_count = 0;
   for (auto &&plan : MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, &planning_context)) {
     ASSERT_TRUE(plan);
@@ -1416,7 +1406,7 @@ TYPED_TEST(TestPlanner, VariableStartDoesNotScanAnEdgeIntoABoundEndpoint) {
   ASSERT_GT(plan_count, 1U) << "the edge must be offered as a start";
 }
 
-TYPED_TEST(TestPlanner, MatchEdgeTypeIndexKeepsAnExpandOverAnotherScan) {
+TEST_F(TestPlanner, MatchEdgeTypeIndexKeepsAnExpandOverAnotherScan) {
   // MATCH (a) WITH a MATCH (x), (a)-[e:indexed_edgetype]->(b) RETURN x: without cartesian products the Expand from
   // the bound a sits on ScanAll (x); an edge scan would drop x and overwrite a.
   const auto settings_dir =
@@ -1435,12 +1425,12 @@ TYPED_TEST(TestPlanner, MatchEdgeTypeIndexKeepsAnExpandOverAnotherScan) {
       MATCH(PATTERN(NODE("x")), PATTERN(NODE("a"), EDGE("e", Direction::OUT, {"indexed_edgetype"}), NODE("b"))),
       RETURN("x")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
+TEST_F(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
   FakeDbAccessor dba;
   auto edge_type = dba.EdgeType("indexed_edgetype");
   auto prop = dba.Property("indexed_property");
@@ -1455,7 +1445,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
         WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "r", prop)))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, prop_pair, ExpressionRange::IsNotNull()),
@@ -1469,7 +1459,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
         WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "r", prop)))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, prop_pair, ExpressionRange::IsNotNull()),
@@ -1483,7 +1473,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
         WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "r", prop)))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, prop_pair, ExpressionRange::IsNotNull()),
@@ -1497,7 +1487,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
         WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "r", prop)))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, prop_pair, ExpressionRange::IsNotNull()),
@@ -1512,12 +1502,12 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
                            WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "r", prop)))),
                            RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectFilter(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
+TEST_F(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
   FakeDbAccessor dba;
   auto edge_type = dba.EdgeType("indexed_edgetype");
   auto prop = dba.Property("indexed_property");
@@ -1532,7 +1522,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
         WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, property_pair, ExpressionRange::Equal(lit_1)),
@@ -1546,7 +1536,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
         WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, property_pair, ExpressionRange::Equal(lit_1)),
@@ -1560,7 +1550,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
         WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, property_pair, ExpressionRange::Equal(lit_1)),
@@ -1574,7 +1564,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
         WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
         RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, property_pair, ExpressionRange::Equal(lit_1)),
@@ -1589,7 +1579,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
                            WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
                            RETURN("r")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectFilter(), ExpectProduce());
   }
   {
@@ -1603,7 +1593,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
                      WHERE(EQ(PROPERTY_LOOKUP(dba, "r", prop), LITERAL(1))),
                      RETURN(as_p)));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByEdgeTypeProperty(edge_type, property_pair, ExpressionRange::Equal(lit_1)),
@@ -1612,7 +1602,7 @@ TYPED_TEST(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
   }
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex1) {
+TEST_F(TestPlanner, EdgeRangeFilterNoIndex1) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 1 < r.prop < 10 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1626,7 +1616,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex1) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -1636,7 +1626,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex1) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex1) {
+TEST_F(TestPlanner, EdgeRangeFilterWIndex1) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 1 < r.prop < 10 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1652,7 +1642,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex1) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -1664,7 +1654,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex1) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex2) {
+TEST_F(TestPlanner, EdgeRangeFilterNoIndex2) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop > 1 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1678,7 +1668,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex2) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -1688,7 +1678,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex2) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex2) {
+TEST_F(TestPlanner, EdgeRangeFilterWIndex2) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop > 1 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1704,7 +1694,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex2) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -1716,7 +1706,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex2) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex3) {
+TEST_F(TestPlanner, EdgeRangeFilterNoIndex3) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop > 1 AND r.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1731,7 +1721,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex3) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -1741,7 +1731,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex3) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex3) {
+TEST_F(TestPlanner, EdgeRangeFilterWIndex3) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop > 1 AND r.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1758,7 +1748,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex3) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -1771,7 +1761,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex3) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex4) {
+TEST_F(TestPlanner, EdgeRangeFilterNoIndex4) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop < 7 AND r.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1786,7 +1776,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex4) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -1796,7 +1786,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex4) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex4) {
+TEST_F(TestPlanner, EdgeRangeFilterWIndex4) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 >= r.prop < 7 AND r.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1813,7 +1803,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex4) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -1826,7 +1816,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex4) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex5) {
+TEST_F(TestPlanner, EdgeRangeFilterNoIndex5) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 > r.prop < 7 AND r.prop >= 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1841,7 +1831,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex5) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -1851,7 +1841,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterNoIndex5) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex5) {
+TEST_F(TestPlanner, EdgeRangeFilterWIndex5) {
   // Test MATCH (n)-[r:TYPE]->(m) WHERE 10 > r.prop < 7 AND r.prop >= 5 RETURN n
   FakeDbAccessor dba;
   const auto edge_type_name = "TYPE";
@@ -1868,7 +1858,7 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex5) {
       RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -1881,7 +1871,134 @@ TYPED_TEST(TestPlanner, EdgeRangeFilterWIndex5) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchFilterPropIsNotNull) {
+// Two indexes can answer one query, and the one holding fewer entries need not be the one the scan
+// reads fewer of. A bound admitting a single entry of a large index beats one admitting half of a
+// small index, so the choice follows what the bounds admit rather than what the index holds.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeast) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  dba.SetIndexCount(label, 100000);
+  // The selective index is the larger of the two, and this query's bound admits one of its entries.
+  dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+  // The broad index is half the size, and its bound admits half of what it holds.
+  dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(
+      planner.plan(),
+      symbol_table,
+      ExpectScanAllByLabelProperties(
+          label, std::vector{ms::PropertyPath{selective.second}}, std::vector{ExpressionRange::Equal(LITERAL(5))}),
+      ExpectFilter(),
+      ExpectProduce());
+}
+
+// An average group size says how many rows one equality yields, which is no answer for a range. Where the
+// bounds can be counted, that count is what the scan will read, and it decides even against statistics
+// saying the other index groups more tightly.
+TEST_F(TestPlanner, CountedBoundsDecideOverStatisticsThatDescribeEqualities) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // One vertex per value, so an equality on it would yield one row and ANALYZE GRAPH prefers it outright.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{tight.second}}, 100000);
+  // Ten per value, but this query's range admits well under half of what the other one does. The gap is
+  // inside the order of magnitude at which a count overrides the statistics outright, so the statistics
+  // are what decide unless a counted bound is preferred to them.
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+  dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{loose.second}}, 40000);
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", tight), LITERAL(0)),
+                                             GREATER(PROPERTY_LOOKUP(dba, "n", loose), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{loose.second}}}));
+}
+
+// A list is left uncounted, so neither candidate has a count and the statistics are all the planner has.
+// They are the right thing to ask: a list is a set of equalities, which is what an average group size
+// describes.
+TEST_F(TestPlanner, StatisticsRankAListNoCountCanReach) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("label");
+  auto tight = PROPERTY_PAIR(dba, "tight");
+  auto loose = PROPERTY_PAIR(dba, "loose");
+  dba.SetIndexCount(label, 100000);
+  // The larger index, so ranking by size alone would pass it over, and the tighter groups, so the
+  // statistics prefer it. Three elements against one vertex each beats three against ten.
+  dba.SetIndexCount(label, ms::PropertyPath{tight.second}, 100000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{tight.second}}, {.statistic = 0, .avg_group_size = 1});
+  dba.SetIndexCount(label, ms::PropertyPath{loose.second}, 50000);
+  dba.SetIndexStats(label, std::vector{ms::PropertyPath{loose.second}}, {.statistic = 0, .avg_group_size = 10});
+
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
+                                   WHERE(AND(IN_LIST(PROPERTY_LOOKUP(dba, "n", tight), LIST(LITERAL(1), LITERAL(2))),
+                                             IN_LIST(PROPERTY_LOOKUP(dba, "n", loose), LIST(LITERAL(1), LITERAL(2))))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::ElementsAre(std::pair{label, std::vector{ms::PropertyPath{tight.second}}}));
+}
+
+// The same choice where the labels are disjoined. Each label is served by its own scan, and each picks the
+// index its bounds read least of rather than the one holding fewest entries.
+TEST_F(TestPlanner, ChoosesTheIndexWhoseBoundsAdmitLeastUnderDisjoinedLabels) {
+  FakeDbAccessor dba;
+  auto selective = PROPERTY_PAIR(dba, "selective");
+  auto broad = PROPERTY_PAIR(dba, "broad");
+  std::vector<memgraph::storage::LabelId> labels;
+  for (auto const *name : {"Label1", "Label2"}) {
+    auto label = dba.Label(name);
+    labels.push_back(label);
+    dba.SetIndexCount(label, 100000);
+    // As in the single-label case: the selective index is the larger of the two, and holding fewer entries
+    // is what the broad one has going for it.
+    dba.SetIndexCount(label, ms::PropertyPath{selective.second}, 100000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{selective.second}}, 1);
+    dba.SetIndexCount(label, ms::PropertyPath{broad.second}, 50000);
+    dba.SetAdmittedCount(label, std::vector{ms::PropertyPath{broad.second}}, 25000);
+  }
+
+  auto *node = NODE_WITH_TERM("n", LABEL_TERM_OR(LABEL_TERM_LEAF("Label1"), LABEL_TERM_LEAF("Label2")));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)),
+                                   WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", selective), LITERAL(5)),
+                                             EQ(PROPERTY_LOOKUP(dba, "n", broad), LITERAL(0)))),
+                                   RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  memgraph::query::plan::UsedIndexChecker checker;
+  planner.plan().Accept(checker);
+  EXPECT_THAT(checker.required_indices_.label_properties_,
+              ::testing::UnorderedElementsAre(std::pair{labels[0], std::vector{ms::PropertyPath{selective.second}}},
+                                              std::pair{labels[1], std::vector{ms::PropertyPath{selective.second}}}));
+}
+
+TEST_F(TestPlanner, MatchFilterPropIsNotNull) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
   auto prop = PROPERTY_PAIR(dba, "prop");
@@ -1893,7 +2010,7 @@ TYPED_TEST(TestPlanner, MatchFilterPropIsNotNull) {
                                      WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", prop)))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // We expect ExpectScanAllByLabelProperties to come instead of ScanAll > Filter.
     CheckPlan(planner.plan(),
               symbol_table,
@@ -1909,7 +2026,7 @@ TYPED_TEST(TestPlanner, MatchFilterPropIsNotNull) {
                                      WHERE(OR(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", prop))), LITERAL(true))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // We expect ScanAllBy > Filter because of the "or true" condition.
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectExpand(), ExpectProduce());
   }
@@ -1923,7 +2040,7 @@ TYPED_TEST(TestPlanner, MatchFilterPropIsNotNull) {
         WHERE(AND(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", prop))), EQ(PROPERTY_LOOKUP(dba, "n", prop_x), LITERAL(2)))),
         RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // We expect ScanAllByLabelProperties > Filter
     // to come instead of ScanAll > Filter.
     CheckPlan(planner.plan(),
@@ -1936,7 +2053,7 @@ TYPED_TEST(TestPlanner, MatchFilterPropIsNotNull) {
   }
 }
 
-TYPED_TEST(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
+TEST_F(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
   auto prop = PROPERTY_PAIR(dba, "prop");
@@ -1950,7 +2067,7 @@ TYPED_TEST(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
                                      WHERE(NOT(NOT(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(42))))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByLabelProperties(
@@ -1965,7 +2082,7 @@ TYPED_TEST(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
                                      WHERE(NOT(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(42)))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectExpand(), ExpectProduce());
   }
 
@@ -1976,7 +2093,7 @@ TYPED_TEST(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
                                      WHERE(NOT(NOT(NOT(NOT(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(42))))))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByLabelProperties(
@@ -1992,12 +2109,12 @@ TYPED_TEST(TestPlanner, MatchFilterDoubleNegatedPropertyUsesIndex) {
                                      WHERE(NOT(NOT(NOT(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(42)))))),
                                      RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectExpand(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, MatchFilterWhere) {
+TEST_F(TestPlanner, MatchFilterWhere) {
   // Test MATCH (n)-[r]-(m) WHERE exists((n)-[]-()) and n!=n and 7!=8 RETURN n
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))),
@@ -2008,18 +2125,17 @@ TYPED_TEST(TestPlanner, MatchFilterWhere) {
                          RETURN("n")));
 
   std::list<BaseOpChecker *> pattern_filter{new ExpectScanAll(), new ExpectExpand(), new ExpectEvaluatePatternFilter()};
-  CheckPlan<TypeParam>(
-      query,
-      this->storage,
-      ExpectFilter(),  // 7!=8
-      ExpectScanAll(),
-      ExpectFilter(std::vector<std::list<BaseOpChecker *>>{pattern_filter}),  // filter pulls from expand
-      ExpectExpand(),
-      ExpectProduce());
+  CheckPlan<Planner>(query,
+                     storage,
+                     ExpectFilter(),  // 7!=8
+                     ExpectScanAll(),
+                     ExpectFilter(std::vector<std::list<BaseOpChecker *>>{pattern_filter}),  // filter pulls from expand
+                     ExpectExpand(),
+                     ExpectProduce());
   DeleteListContent(&pattern_filter);
 }
 
-TYPED_TEST(TestPlanner, MultiMatchWhere) {
+TEST_F(TestPlanner, MultiMatchWhere) {
   // Test MATCH (n) -[r]- (m) MATCH (l) WHERE n.prop < 42 RETURN n
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2032,13 +2148,13 @@ TYPED_TEST(TestPlanner, MultiMatchWhere) {
   std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAll(), new ExpectFilter(), new ExpectExpand()};
   std::list<BaseOpChecker *> right_cartesian_ops{new ExpectScanAll()};
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectCartesian(left_cartesian_ops, right_cartesian_ops), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectCartesian(left_cartesian_ops, right_cartesian_ops), ExpectProduce());
 
   DeleteListContent(&left_cartesian_ops);
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchOptionalMatchWhere) {
+TEST_F(TestPlanner, MatchOptionalMatchWhere) {
   // Test MATCH (n) -[r]- (m) OPTIONAL MATCH (l) WHERE n.prop < 42 RETURN n
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2050,12 +2166,11 @@ TYPED_TEST(TestPlanner, MatchOptionalMatchWhere) {
   // first ScanAll, it must remain part of the Optional. It should come before
   // optional ScanAll.
   std::list<BaseOpChecker *> optional{new ExpectFilter(), new ExpectScanAll()};
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectScanAll(), ExpectExpand(), ExpectOptional(optional), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpand(), ExpectOptional(optional), ExpectProduce());
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, MatchReturnAsterisk) {
+TEST_F(TestPlanner, MatchReturnAsterisk) {
   // Test MATCH (n) -[e]- (m) RETURN *, m.prop
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2063,7 +2178,7 @@ TYPED_TEST(TestPlanner, MatchReturnAsterisk) {
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("e"), NODE("m"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectProduce());
   std::vector<std::string> output_names;
   for (const auto &output_symbol : planner.plan().OutputSymbols(symbol_table)) {
@@ -2073,7 +2188,7 @@ TYPED_TEST(TestPlanner, MatchReturnAsterisk) {
   EXPECT_EQ(output_names, expected_names);
 }
 
-TYPED_TEST(TestPlanner, MatchReturnAsteriskSum) {
+TEST_F(TestPlanner, MatchReturnAsteriskSum) {
   // Test MATCH (n) RETURN *, SUM(n.prop) AS s
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2082,7 +2197,7 @@ TYPED_TEST(TestPlanner, MatchReturnAsteriskSum) {
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_TRUE(produce);
   const auto &named_expressions = produce->named_expressions_;
@@ -2099,19 +2214,19 @@ TYPED_TEST(TestPlanner, MatchReturnAsteriskSum) {
   EXPECT_EQ(output_names, expected_names);
 }
 
-TYPED_TEST(TestPlanner, UnwindMergeNodeProperty) {
+TEST_F(TestPlanner, UnwindMergeNodeProperty) {
   // Test UNWIND [1] AS i MERGE (n {prop: i})
   auto node_n = NODE("n");
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx("prop")] = IDENT("i");
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx("prop")] = IDENT("i");
   auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")), MERGE(PATTERN(node_n))));
   std::list<BaseOpChecker *> on_match{new ExpectScanAll(), new ExpectFilter()};
   std::list<BaseOpChecker *> on_create{new ExpectCreateNode()};
-  CheckPlan<TypeParam>(query, this->storage, ExpectUnwind(), ExpectMerge(on_match, on_create), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectUnwind(), ExpectMerge(on_match, on_create), ExpectEmptyResult());
   DeleteListContent(&on_match);
   DeleteListContent(&on_create);
 }
 
-TYPED_TEST(TestPlanner, UnwindMergeNodePropertyWithIndex) {
+TEST_F(TestPlanner, UnwindMergeNodePropertyWithIndex) {
   // Test UNWIND [1] AS i MERGE (n :label {prop: i}) with label-property index
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -2119,28 +2234,28 @@ TYPED_TEST(TestPlanner, UnwindMergeNodePropertyWithIndex) {
   const auto property = PROPERTY_PAIR(dba, "prop");
   dba.SetIndexCount(label, property.second, 1);
   auto node_n = NODE("n", label_name);
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx(property.first)] = IDENT("i");
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx(property.first)] = IDENT("i");
   auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")), MERGE(PATTERN(node_n))));
   std::list<BaseOpChecker *> on_match{new ExpectScanAllByLabelProperties(
       label, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(IDENT("i"))})};
   std::list<BaseOpChecker *> on_create{new ExpectCreateNode()};
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectUnwind(), ExpectMerge(on_match, on_create), ExpectEmptyResult());
   DeleteListContent(&on_match);
   DeleteListContent(&on_create);
 }
 
-TYPED_TEST(TestPlanner, MultipleOptionalMatchReturn) {
+TEST_F(TestPlanner, MultipleOptionalMatchReturn) {
   // Test OPTIONAL MATCH (n) OPTIONAL MATCH (m) RETURN n
   auto *query =
       QUERY(SINGLE_QUERY(OPTIONAL_MATCH(PATTERN(NODE("n"))), OPTIONAL_MATCH(PATTERN(NODE("m"))), RETURN("n")));
   std::list<BaseOpChecker *> optional{new ExpectScanAll()};
-  CheckPlan<TypeParam>(query, this->storage, ExpectOptional(optional), ExpectOptional(optional), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectOptional(optional), ExpectOptional(optional), ExpectProduce());
   DeleteListContent(&optional);
 }
 
-TYPED_TEST(TestPlanner, FunctionAggregationReturn) {
+TEST_F(TestPlanner, FunctionAggregationReturn) {
   // Test WITH 42 AS group_by RETURN sqrt(SUM(2)) AS result, group_by AS group_by
   auto sum = SUM(LITERAL(2), false);
   const std::string group_by_ident = "group_by";
@@ -2148,16 +2263,16 @@ TYPED_TEST(TestPlanner, FunctionAggregationReturn) {
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
   auto *query = QUERY(SINGLE_QUERY(with_group_by, RETURN(FN("sqrt", sum), AS("result"), group_by, AS(group_by_ident))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, FunctionWithoutArguments) {
+TEST_F(TestPlanner, FunctionWithoutArguments) {
   // Test RETURN pi() AS pi
   auto *query = QUERY(SINGLE_QUERY(RETURN(FN("pi"), AS("pi"))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ListLiteralAggregationReturn) {
+TEST_F(TestPlanner, ListLiteralAggregationReturn) {
   // Test WITH 42 AS group_by RETURN [SUM(2)] AS result, group_by AS group_by
   auto sum = SUM(LITERAL(2), false);
   const std::string group_by_ident = "group_by";
@@ -2165,23 +2280,22 @@ TYPED_TEST(TestPlanner, ListLiteralAggregationReturn) {
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
   auto *query = QUERY(SINGLE_QUERY(with_group_by, RETURN(LIST(sum), AS("result"), group_by, AS(group_by_ident))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MapLiteralAggregationReturn) {
+TEST_F(TestPlanner, MapLiteralAggregationReturn) {
   // Test WITH 42 AS group_by RETURN {sum: SUM(2)} AS result, group_by AS group_by
   auto sum = SUM(LITERAL(2), false);
   const std::string group_by_ident = "group_by";
   auto group_by = IDENT(group_by_ident);
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
-  auto *query = QUERY(
-      SINGLE_QUERY(with_group_by,
-                   RETURN(MAP({this->storage.GetPropertyIx("sum"), sum}), AS("result"), group_by, AS(group_by_ident))));
+  auto *query = QUERY(SINGLE_QUERY(
+      with_group_by, RETURN(MAP({storage.GetPropertyIx("sum"), sum}), AS("result"), group_by, AS(group_by_ident))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MapProjectionLiteralAggregationReturn) {
+TEST_F(TestPlanner, MapProjectionLiteralAggregationReturn) {
   // Test WITH 42 AS group_by, {} as map RETURN map {sum: SUM(2)} AS result, group_by AS group_by
   AstStorage storage;
   FakeDbAccessor dba;
@@ -2194,30 +2308,29 @@ TYPED_TEST(TestPlanner, MapProjectionLiteralAggregationReturn) {
   auto *query = QUERY(SINGLE_QUERY(
       with_clause, RETURN(MAP_PROJECTION(IDENT("map"), elements), AS("result"), group_by, AS(group_by_ident))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, EmptyListIndexAggregation) {
+TEST_F(TestPlanner, EmptyListIndexAggregation) {
   // Test WITH 42 AS group_by RETURN [][SUM(2)] AS result, group_by AS group_by
   auto sum = SUM(LITERAL(2), false);
   auto empty_list = LIST();
   const std::string group_by_ident = "group_by";
   auto group_by = IDENT(group_by_ident);
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
-  auto *query =
-      QUERY(SINGLE_QUERY(with_group_by,
-                         RETURN(this->storage.template Create<memgraph::query::SubscriptOperator>(empty_list, sum),
-                                AS("result"),
-                                group_by,
-                                AS(group_by_ident))));
+  auto *query = QUERY(SINGLE_QUERY(with_group_by,
+                                   RETURN(storage.template Create<memgraph::query::SubscriptOperator>(empty_list, sum),
+                                          AS("result"),
+                                          group_by,
+                                          AS(group_by_ident))));
   // We expect to group by `group_by` and the empty list, because it is a
   // sub-expression of a binary operator which contains an aggregation. This is
   // similar to grouping by '1' in `RETURN 1 + SUM(2)`.
   auto aggr = ExpectAggregate({sum}, {empty_list, group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ListSliceAggregationReturn) {
+TEST_F(TestPlanner, ListSliceAggregationReturn) {
   // Test WITH 42 AS group_by RETURN [1, 2][0..SUM(2)] AS result, group_by AS group_by
   auto sum = SUM(LITERAL(2), false);
   auto list = LIST(LITERAL(1), LITERAL(2));
@@ -2229,10 +2342,10 @@ TYPED_TEST(TestPlanner, ListSliceAggregationReturn) {
   // Similarly to EmptyListIndexAggregation test, we expect grouping by list and
   // `group_by`, because slicing is an operator.
   auto aggr = ExpectAggregate({sum}, {list, group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ListWithAggregationAndGroupBy) {
+TEST_F(TestPlanner, ListWithAggregationAndGroupBy) {
   // Test WITH 42 AS s RETURN [sum(2), s]
   auto sum = SUM(LITERAL(2), false);
   const std::string group_by_ident = "s";
@@ -2240,10 +2353,10 @@ TYPED_TEST(TestPlanner, ListWithAggregationAndGroupBy) {
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
   auto *query = QUERY(SINGLE_QUERY(with_group_by, RETURN(LIST(sum, group_by), AS("result"))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AggregationWithListWithAggregationAndGroupBy) {
+TEST_F(TestPlanner, AggregationWithListWithAggregationAndGroupBy) {
   // Test WITH 42 AS s RETURN sum(2), [sum(3), s]
   auto sum2 = SUM(LITERAL(2), false);
   auto sum3 = SUM(LITERAL(3), false);
@@ -2252,10 +2365,10 @@ TYPED_TEST(TestPlanner, AggregationWithListWithAggregationAndGroupBy) {
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
   auto *query = QUERY(SINGLE_QUERY(with_group_by, RETURN(sum2, AS("sum2"), LIST(sum3, group_by), AS("list"))));
   auto aggr = ExpectAggregate({sum2, sum3}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MapWithAggregationAndGroupBy) {
+TEST_F(TestPlanner, MapWithAggregationAndGroupBy) {
   // Test WITH 42 as s RETURN {lit: s, sum: sum(2)}
   auto sum = SUM(LITERAL(2), false);
   const std::string group_by_ident = "s";
@@ -2263,13 +2376,12 @@ TYPED_TEST(TestPlanner, MapWithAggregationAndGroupBy) {
   auto with_group_by = WITH(LITERAL(42), AS(group_by_ident));
   auto *query = QUERY(SINGLE_QUERY(
       with_group_by,
-      RETURN(MAP({this->storage.GetPropertyIx("sum"), sum}, {this->storage.GetPropertyIx("lit"), group_by}),
-             AS("result"))));
+      RETURN(MAP({storage.GetPropertyIx("sum"), sum}, {storage.GetPropertyIx("lit"), group_by}), AS("result"))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, this->storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MapProjectionWithAggregationAndGroupBy) {
+TEST_F(TestPlanner, MapProjectionWithAggregationAndGroupBy) {
   // Test WITH 42 as s, {} as map RETURN map {lit: s, sum: SUM(2)} AS result
   AstStorage storage;
   FakeDbAccessor dba;
@@ -2281,10 +2393,10 @@ TYPED_TEST(TestPlanner, MapProjectionWithAggregationAndGroupBy) {
       {storage.GetPropertyIx("lit"), group_by}, {storage.GetPropertyIx("sum"), sum}};
   auto *query = QUERY(SINGLE_QUERY(with_clause, RETURN(MAP_PROJECTION(IDENT("map"), projection), AS("result"))));
   auto aggr = ExpectAggregate({sum}, {group_by});
-  CheckPlan<TypeParam>(query, storage, ExpectProduce(), aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectProduce(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AtomIndexedLabelProperty) {
+TEST_F(TestPlanner, AtomIndexedLabelProperty) {
   // Test MATCH (n :label {property: 42, not_indexed: 0}) RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2294,11 +2406,11 @@ TYPED_TEST(TestPlanner, AtomIndexedLabelProperty) {
   dba.SetIndexCount(label, property.second, 1);
   auto node = NODE("n", "label");
   auto lit_42 = LITERAL(42);
-  std::get<0>(node->properties_)[this->storage.GetPropertyIx(property.first)] = lit_42;
-  std::get<0>(node->properties_)[this->storage.GetPropertyIx(not_indexed.first)] = LITERAL(0);
+  std::get<0>(node->properties_)[storage.GetPropertyIx(property.first)] = lit_42;
+  std::get<0>(node->properties_)[storage.GetPropertyIx(not_indexed.first)] = LITERAL(0);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2307,7 +2419,7 @@ TYPED_TEST(TestPlanner, AtomIndexedLabelProperty) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AtomPropertyWhereLabelIndexing) {
+TEST_F(TestPlanner, AtomPropertyWhereLabelIndexing) {
   // Test MATCH (n {property: 42}) WHERE n.not_indexed AND n:label RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2316,15 +2428,15 @@ TYPED_TEST(TestPlanner, AtomPropertyWhereLabelIndexing) {
   dba.SetIndexCount(label, property.second, 0);
   auto node = NODE("n");
   auto lit_42 = LITERAL(42);
-  std::get<0>(node->properties_)[this->storage.GetPropertyIx(property.first)] = lit_42;
-  auto *query = QUERY(SINGLE_QUERY(
-      MATCH(PATTERN(node)),
-      WHERE(AND(PROPERTY_LOOKUP(dba, "n", not_indexed),
-                this->storage.template Create<memgraph::query::LabelsTest>(
-                    IDENT("n"), std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("label")}))),
-      RETURN("n")));
+  std::get<0>(node->properties_)[storage.GetPropertyIx(property.first)] = lit_42;
+  auto *query = QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(node)),
+                   WHERE(AND(PROPERTY_LOOKUP(dba, "n", not_indexed),
+                             storage.template Create<memgraph::query::LabelsTest>(
+                                 IDENT("n"), std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("label")}))),
+                   RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2333,7 +2445,7 @@ TYPED_TEST(TestPlanner, AtomPropertyWhereLabelIndexing) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, WhereIndexedLabelProperty) {
+TEST_F(TestPlanner, WhereIndexedLabelProperty) {
   // Test MATCH (n :label) WHERE n.property = 42 RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2343,7 +2455,7 @@ TYPED_TEST(TestPlanner, WhereIndexedLabelProperty) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "label"))), WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property), lit_42)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2351,7 +2463,7 @@ TYPED_TEST(TestPlanner, WhereIndexedLabelProperty) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, BestPropertyIndexed) {
+TEST_F(TestPlanner, BestPropertyIndexed) {
   // Test MATCH (n :label) WHERE n.property = 1 AND n.better = 42 RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2367,7 +2479,7 @@ TYPED_TEST(TestPlanner, BestPropertyIndexed) {
       WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", property), LITERAL(1)), EQ(PROPERTY_LOOKUP(dba, "n", better), lit_42))),
       RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2376,7 +2488,7 @@ TYPED_TEST(TestPlanner, BestPropertyIndexed) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MultiPropertyIndexScan) {
+TEST_F(TestPlanner, MultiPropertyIndexScan) {
   // Test MATCH (n :label1), (m :label2) WHERE n.prop1 = 1 AND m.prop2 = 2
   //      RETURN n, m
   FakeDbAccessor dba;
@@ -2393,7 +2505,7 @@ TYPED_TEST(TestPlanner, MultiPropertyIndexScan) {
                    WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop1), lit_1), EQ(PROPERTY_LOOKUP(dba, "m", prop2), lit_2))),
                    RETURN("n", "m")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAllByLabelProperties(
       label1, std::vector{ms::PropertyPath{prop1.second}}, std::vector{ExpressionRange::Equal(lit_1)})};
@@ -2406,7 +2518,7 @@ TYPED_TEST(TestPlanner, MultiPropertyIndexScan) {
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, WhereIndexedLabelPropertyRange) {
+TEST_F(TestPlanner, WhereIndexedLabelPropertyRange) {
   // Test MATCH (n :label) WHERE n.property REL_OP 42 RETURN n
   // REL_OP is one of: `<`, `<=`, `>`, `>=`
   FakeDbAccessor dba;
@@ -2416,12 +2528,12 @@ TYPED_TEST(TestPlanner, WhereIndexedLabelPropertyRange) {
   auto lit_42 = LITERAL(42);
   auto n_prop = PROPERTY_LOOKUP(dba, "n", property);
   auto check_planned_range = [&, this](const auto &rel_expr, auto lower_bound, auto upper_bound) {
-    // Shadow the first this->storage, so that the query is created in this one.
-    this->storage.GetLabelIx("label");
-    this->storage.GetPropertyIx("property");
+    // Shadow the first storage, so that the query is created in this one.
+    storage.GetLabelIx("label");
+    storage.GetPropertyIx("property");
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))), WHERE(rel_expr), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByLabelProperties(label,
@@ -2453,7 +2565,7 @@ TYPED_TEST(TestPlanner, WhereIndexedLabelPropertyRange) {
   }
 }
 
-TYPED_TEST(TestPlanner, WherePreferEqualityIndexOverRange) {
+TEST_F(TestPlanner, WherePreferEqualityIndexOverRange) {
   // Test MATCH (n :label) WHERE n.property = 42 AND n.property > 0 RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2465,7 +2577,7 @@ TYPED_TEST(TestPlanner, WherePreferEqualityIndexOverRange) {
                                              GREATER(PROPERTY_LOOKUP(dba, "n", property), LITERAL(0)))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2474,7 +2586,7 @@ TYPED_TEST(TestPlanner, WherePreferEqualityIndexOverRange) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, UnableToUsePropertyIndex) {
+TEST_F(TestPlanner, UnableToUsePropertyIndex) {
   // Test MATCH (n: label) WHERE n.property = n.property RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2485,7 +2597,7 @@ TYPED_TEST(TestPlanner, UnableToUsePropertyIndex) {
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property), PROPERTY_LOOKUP(dba, "n", property))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   // We can only get ScanAllByLabelIndex, because we are comparing properties
   // with those on the same node.
   CheckPlan(planner.plan(),
@@ -2496,7 +2608,7 @@ TYPED_TEST(TestPlanner, UnableToUsePropertyIndex) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, SecondPropertyIndex) {
+TEST_F(TestPlanner, SecondPropertyIndex) {
   // Test MATCH (n :label), (m :label) WHERE m.property = n.property RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2508,7 +2620,7 @@ TYPED_TEST(TestPlanner, SecondPropertyIndex) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "label")), PATTERN(NODE("m", "label"))), WHERE(EQ(m_prop, n_prop)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Note: We are scanning for m, therefore property should equal n_prop.
   std::list<BaseOpChecker *> left_index_join_ops{new ExpectScanAllByLabel()};
@@ -2522,7 +2634,7 @@ TYPED_TEST(TestPlanner, SecondPropertyIndex) {
   DeleteListContent(&right_index_join_ops);
 }
 
-TYPED_TEST(TestPlanner, UnableToUseSecondPropertyIndex) {
+TEST_F(TestPlanner, UnableToUseSecondPropertyIndex) {
   // Test MATCH (n :label), (m :label) WHERE m.property = n.property RETURN n
   FakeDbAccessor dba;
   auto property = PROPERTY_PAIR(dba, "property");
@@ -2531,7 +2643,7 @@ TYPED_TEST(TestPlanner, UnableToUseSecondPropertyIndex) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "label")), PATTERN(NODE("m", "label"))), WHERE(EQ(m_prop, n_prop)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_index_join_ops{new ExpectScanAll(), new ExpectFilter()};
   std::list<BaseOpChecker *> right_index_join_ops{new ExpectScanAll(), new ExpectFilter()};
@@ -2542,59 +2654,58 @@ TYPED_TEST(TestPlanner, UnableToUseSecondPropertyIndex) {
   DeleteListContent(&right_index_join_ops);
 }
 
-TYPED_TEST(TestPlanner, ReturnSumGroupByAll) {
+TEST_F(TestPlanner, ReturnSumGroupByAll) {
   // Test RETURN sum([1,2,3]), all(x in [1] where x = 1)
   auto sum = SUM(LIST(LITERAL(1), LITERAL(2), LITERAL(3)), false);
   auto *all = ALL("x", LIST(LITERAL(1)), WHERE(EQ(IDENT("x"), LITERAL(1))));
   auto *query = QUERY(SINGLE_QUERY(RETURN(sum, AS("sum"), all, AS("all"))));
   auto aggr = ExpectAggregate({sum}, {all});
-  CheckPlan<TypeParam>(query, this->storage, aggr, ExpectProduce());
+  CheckPlan<Planner>(query, storage, aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchExpandVariable) {
+TEST_F(TestPlanner, MatchExpandVariable) {
   // Test MATCH (n) -[r *..3]-> (m) RETURN r
   auto edge = EDGE_VARIABLE("r");
   edge->upper_bound_ = LITERAL(3);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchExpandVariableNoBounds) {
+TEST_F(TestPlanner, MatchExpandVariableNoBounds) {
   // Test MATCH (n) -[r *]-> (m) RETURN r
   auto edge = EDGE_VARIABLE("r");
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchExpandVariableInlinedFilter) {
+TEST_F(TestPlanner, MatchExpandVariableInlinedFilter) {
   // Test MATCH (n) -[r :type * {prop: 42}]-> (m) RETURN r
   FakeDbAccessor dba;
   auto type = "type";
   auto prop = PROPERTY_PAIR(dba, "prop");
   auto edge = EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::BOTH, {type});
-  std::get<0>(edge->properties_)[this->storage.GetPropertyIx(prop.first)] = LITERAL(42);
+  std::get<0>(edge->properties_)[storage.GetPropertyIx(prop.first)] = LITERAL(42);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("r")));
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectScanAll(),
-                       ExpectExpandVariable(),  // Filter is both inlined and post-expand
-                       ExpectFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(query,
+                     storage,
+                     ExpectScanAll(),
+                     ExpectExpandVariable(),  // Filter is both inlined and post-expand
+                     ExpectFilter(),
+                     ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchExpandVariableNotInlinedFilter) {
+TEST_F(TestPlanner, MatchExpandVariableNotInlinedFilter) {
   // Test MATCH (n) -[r :type * {prop: m.prop}]-> (m) RETURN r
   FakeDbAccessor dba;
   auto type = "type";
   auto prop = PROPERTY_PAIR(dba, "prop");
   auto edge = EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::BOTH, {type});
-  std::get<0>(edge->properties_)[this->storage.GetPropertyIx(prop.first)] =
-      EQ(PROPERTY_LOOKUP(dba, "m", prop), LITERAL(42));
+  std::get<0>(edge->properties_)[storage.GetPropertyIx(prop.first)] = EQ(PROPERTY_LOOKUP(dba, "m", prop), LITERAL(42));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectExpandVariable(), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpandVariable(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchExpandVariableTotalWeightSymbol) {
+TEST_F(TestPlanner, MatchExpandVariableTotalWeightSymbol) {
   // Test MATCH p = (a {id: 0})-[r* wShortest (e, v | 1) total_weight]->(b)
   // RETURN *
   FakeDbAccessor dba;
@@ -2610,7 +2721,7 @@ TYPED_TEST(TestPlanner, MatchExpandVariableTotalWeightSymbol) {
                             IDENT("total_weight"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("*")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto *root = dynamic_cast<Produce *>(&planner.plan());
 
   ASSERT_TRUE(root);
@@ -2628,7 +2739,7 @@ TYPED_TEST(TestPlanner, MatchExpandVariableTotalWeightSymbol) {
   EXPECT_TRUE(std::ranges::contains(names, "total_weight"));
 }
 
-TYPED_TEST(TestPlanner, UnwindMatchVariable) {
+TEST_F(TestPlanner, UnwindMatchVariable) {
   // Test UNWIND [1,2,3] AS depth MATCH (n) -[r*d]-> (m) RETURN r
   auto edge = EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::OUT);
   edge->lower_bound_ = IDENT("d");
@@ -2636,18 +2747,18 @@ TYPED_TEST(TestPlanner, UnwindMatchVariable) {
   auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1), LITERAL(2), LITERAL(3)), AS("d")),
                                    MATCH(PATTERN(NODE("n"), edge, NODE("m"))),
                                    RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectUnwind(), ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectUnwind(), ExpectScanAll(), ExpectExpandVariable(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchBfs) {
+TEST_F(TestPlanner, MatchBfs) {
   // Test MATCH (n) -[r:type *..10 (r, n|n)]-> (m) RETURN r
   FakeDbAccessor dba;
-  auto edge_type = this->storage.GetEdgeTypeIx("type");
+  auto edge_type = storage.GetEdgeTypeIx("type");
   auto *bfs =
-      this->storage.template Create<memgraph::query::EdgeAtom>(IDENT("r"),
-                                                               memgraph::query::EdgeAtom::Type::BREADTH_FIRST,
-                                                               Direction::OUT,
-                                                               std::vector<memgraph::query::QueryEdgeType>{edge_type});
+      storage.template Create<memgraph::query::EdgeAtom>(IDENT("r"),
+                                                         memgraph::query::EdgeAtom::Type::BREADTH_FIRST,
+                                                         Direction::OUT,
+                                                         std::vector<memgraph::query::QueryEdgeType>{edge_type});
   bfs->filter_lambda_.inner_edge = IDENT("r");
   bfs->filter_lambda_.inner_node = IDENT("n");
   bfs->filter_lambda_.expression = IDENT("n");
@@ -2655,11 +2766,11 @@ TYPED_TEST(TestPlanner, MatchBfs) {
   auto *as_r = NEXPR("r", IDENT("r"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), bfs, NODE("m"))), RETURN(as_r)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpandBfs(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchScanToExpand) {
+TEST_F(TestPlanner, MatchScanToExpand) {
   // Test MATCH (n) -[r]- (m :label {property: 1}) RETURN r
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -2668,16 +2779,16 @@ TYPED_TEST(TestPlanner, MatchScanToExpand) {
   dba.SetIndexCount(label, property, FLAGS_query_vertex_count_to_expand_existing + 1);
   dba.SetIndexCount(label, FLAGS_query_vertex_count_to_expand_existing + 1);
   auto node_m = NODE("m", "label");
-  std::get<0>(node_m->properties_)[this->storage.GetPropertyIx("property")] = LITERAL(1);
+  std::get<0>(node_m->properties_)[storage.GetPropertyIx("property")] = LITERAL(1);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), node_m)), RETURN("r")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   // We expect 1x ScanAll and then Expand, since we are guessing that
   // is faster (due to high label index vertex count).
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchWhereAndSplit) {
+TEST_F(TestPlanner, MatchWhereAndSplit) {
   // Test MATCH (n) -[r]- (m) WHERE n.prop AND r.prop RETURN m
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "prop");
@@ -2685,22 +2796,21 @@ TYPED_TEST(TestPlanner, MatchWhereAndSplit) {
                                    WHERE(AND(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "r", prop))),
                                    RETURN("m")));
   // We expect `n.prop` filter right after scanning `n`.
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectScanAll(), ExpectFilter(), ExpectExpand(), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectFilter(), ExpectExpand(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ReturnAsteriskOmitsLambdaSymbols) {
+TEST_F(TestPlanner, ReturnAsteriskOmitsLambdaSymbols) {
   // Test MATCH (n) -[r* (ie, in | true)]- (m) RETURN *
   FakeDbAccessor dba;
   auto edge = EDGE_VARIABLE("r", Type::DEPTH_FIRST, Direction::BOTH);
   edge->filter_lambda_.inner_edge = IDENT("ie");
   edge->filter_lambda_.inner_node = IDENT("in");
   edge->filter_lambda_.expression = LITERAL(true);
-  auto ret = this->storage.template Create<memgraph::query::Return>();
+  auto ret = storage.template Create<memgraph::query::Return>();
   ret->body_.all_identifiers = true;
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_TRUE(produce);
   std::vector<std::string> outputs;
@@ -2714,7 +2824,7 @@ TYPED_TEST(TestPlanner, ReturnAsteriskOmitsLambdaSymbols) {
   }
 }
 
-TYPED_TEST(TestPlanner, FilterRegexMatchIndex) {
+TEST_F(TestPlanner, FilterRegexMatchIndex) {
   // Test MATCH (n :label) WHERE n.prop =~ "regex" RETURN n
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2722,10 +2832,10 @@ TYPED_TEST(TestPlanner, FilterRegexMatchIndex) {
   dba.SetIndexCount(label, 0);
   dba.SetIndexCount(label, prop, 0);
   auto *regex_match =
-      this->storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
+      storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))), WHERE(regex_match), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2734,7 +2844,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchIndex) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex) {
+TEST_F(TestPlanner, FilterRegexMatchPreferEqualityIndex) {
   // Test MATCH (n :label) WHERE n.prop =~ "regex" AND n.prop = 42 RETURN n
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "prop");
@@ -2742,7 +2852,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex) {
   dba.SetIndexCount(label, 0);
   dba.SetIndexCount(label, prop.second, 0);
   auto *regex_match =
-      this->storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
+      storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
   auto *lit_42 = LITERAL(42);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
                                    WHERE(AND(regex_match, EQ(PROPERTY_LOOKUP(dba, "n", prop), lit_42))),
@@ -2750,7 +2860,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex) {
   // We expect that we use index by property value equal to 42, because that's
   // much better than property range for regex matching.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2759,7 +2869,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex2) {
+TEST_F(TestPlanner, FilterRegexMatchPreferEqualityIndex2) {
   // Test MATCH (n :label)
   // WHERE n.prop =~ "regex" AND n.prop = 42 AND n.prop > 0 RETURN n
   FakeDbAccessor dba;
@@ -2768,7 +2878,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex2) {
   dba.SetIndexCount(label, 0);
   dba.SetIndexCount(label, prop.second, 0);
   auto *regex_match =
-      this->storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
+      storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
   auto *lit_42 = LITERAL(42);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
                                    WHERE(AND(AND(regex_match, EQ(PROPERTY_LOOKUP(dba, "n", prop), lit_42)),
@@ -2777,7 +2887,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex2) {
   // We expect that we use index by property value equal to 42, because that's
   // much better than property range.
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAllByLabelProperties(
@@ -2786,7 +2896,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferEqualityIndex2) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, FilterRegexMatchPreferRangeIndex) {
+TEST_F(TestPlanner, FilterRegexMatchPreferRangeIndex) {
   // Test MATCH (n :label) WHERE n.prop =~ "regex" AND n.prop > 42 RETURN n
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -2794,7 +2904,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferRangeIndex) {
   dba.SetIndexCount(label, 0);
   dba.SetIndexCount(label, prop, 0);
   auto *regex_match =
-      this->storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
+      storage.template Create<memgraph::query::RegexMatch>(PROPERTY_LOOKUP(dba, "n", prop), LITERAL("regex"));
   auto *lit_42 = LITERAL(42);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "label"))),
                                    WHERE(AND(regex_match, GREATER(PROPERTY_LOOKUP(dba, "n", prop), lit_42))),
@@ -2803,7 +2913,7 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferRangeIndex) {
   // it is much better than using a range from empty string for regex matching.
   Bound lower_bound(lit_42, Bound::Type::EXCLUSIVE);
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(),
       symbol_table,
@@ -2813,10 +2923,10 @@ TYPED_TEST(TestPlanner, FilterRegexMatchPreferRangeIndex) {
       ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CallProcedureStandalone) {
+TEST_F(TestPlanner, CallProcedureStandalone) {
   // Test CALL proc(1,2,3) YIELD field AS result
   FakeDbAccessor dba;
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->arguments_ = {LITERAL(1), LITERAL(2), LITERAL(3)};
   ast_call->result_fields_ = {"field"};
@@ -2828,17 +2938,17 @@ TYPED_TEST(TestPlanner, CallProcedureStandalone) {
   for (const auto *ident : ast_call->result_identifiers_) {
     result_syms.push_back(symbol_table.at(*ident));
   }
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(),
       symbol_table,
       ExpectCallProcedure(ast_call->procedure_name_, ast_call->arguments_, ast_call->result_fields_, result_syms));
 }
 
-TYPED_TEST(TestPlanner, CallProcedureWithYieldWhere) {
+TEST_F(TestPlanner, CallProcedureWithYieldWhere) {
   // Test CALL proc() YIELD field WHERE field > 0 RETURN field
   FakeDbAccessor dba;
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->result_fields_ = {"field"};
   ast_call->result_identifiers_ = {IDENT("field")};
@@ -2850,7 +2960,7 @@ TYPED_TEST(TestPlanner, CallProcedureWithYieldWhere) {
   for (const auto *ident : ast_call->result_identifiers_) {
     result_syms.push_back(symbol_table.at(*ident));
   }
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectCallProcedure(ast_call->procedure_name_, ast_call->arguments_, ast_call->result_fields_, result_syms),
@@ -2858,10 +2968,10 @@ TYPED_TEST(TestPlanner, CallProcedureWithYieldWhere) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CallProcedureAfterScanAll) {
+TEST_F(TestPlanner, CallProcedureAfterScanAll) {
   // Test MATCH (n) CALL proc(n) YIELD field AS result RETURN result
   FakeDbAccessor dba;
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->arguments_ = {IDENT("n")};
   ast_call->result_fields_ = {"field"};
@@ -2873,7 +2983,7 @@ TYPED_TEST(TestPlanner, CallProcedureAfterScanAll) {
   for (const auto *ident : ast_call->result_identifiers_) {
     result_syms.push_back(symbol_table.at(*ident));
   }
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -2881,10 +2991,10 @@ TYPED_TEST(TestPlanner, CallProcedureAfterScanAll) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CallProcedureBeforeScanAll) {
+TEST_F(TestPlanner, CallProcedureBeforeScanAll) {
   // Test CALL proc() YIELD field MATCH (n) WHERE n.prop = field RETURN n
   FakeDbAccessor dba;
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->result_fields_ = {"field"};
   ast_call->result_identifiers_ = {IDENT("field")};
@@ -2899,7 +3009,7 @@ TYPED_TEST(TestPlanner, CallProcedureBeforeScanAll) {
   for (const auto *ident : ast_call->result_identifiers_) {
     result_syms.push_back(symbol_table.at(*ident));
   }
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectCallProcedure(ast_call->procedure_name_, ast_call->arguments_, ast_call->result_fields_, result_syms),
@@ -2908,32 +3018,32 @@ TYPED_TEST(TestPlanner, CallProcedureBeforeScanAll) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllById) {
+TEST_F(TestPlanner, ScanAllById) {
   // Test MATCH (n) WHERE id(n) = 42 RETURN n
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EQ(FN("id", IDENT("n")), LITERAL(42))), RETURN("n")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAllById(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAllById(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByIdInListParameter) {
+TEST_F(TestPlanner, ScanAllByIdInListParameter) {
   // MATCH (n) WHERE id(n) IN $ids RETURN n lowers the IN-list to an
   // Unwind feeding a per-element ScanAllById.
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(IN_LIST(FN("id", IDENT("n")), PARAMETER_LOOKUP(0))), RETURN("n")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectUnwind(), ExpectScanAllById(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectUnwind(), ExpectScanAllById(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByIdInListWithLabelResidual) {
+TEST_F(TestPlanner, ScanAllByIdInListWithLabelResidual) {
   // The id scan is selected and the label survives as a residual Filter.
   FakeDbAccessor dba;
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "L"))), WHERE(IN_LIST(FN("id", IDENT("n")), PARAMETER_LOOKUP(0))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectUnwind(), ExpectScanAllById(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByIdInListSelfReferentialNotOptimized) {
+TEST_F(TestPlanner, ScanAllByIdInListSelfReferentialNotOptimized) {
   // The RHS list references the scanned node, so it cannot be evaluated before
   // n is bound; the id scan must not fire and a full ScanAll + Filter remains.
   FakeDbAccessor dba;
@@ -2942,7 +3052,7 @@ TYPED_TEST(TestPlanner, ScanAllByIdInListSelfReferentialNotOptimized) {
       MATCH(PATTERN(NODE("n"))), WHERE(IN_LIST(FN("id", IDENT("n")), PROPERTY_LOOKUP(dba, "n", lst))), RETURN("n")));
   {
     auto symbol_table = memgraph::query::MakeSymbolTable(prop_rhs);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, prop_rhs);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, prop_rhs);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
   auto *list_rhs = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
@@ -2950,57 +3060,57 @@ TYPED_TEST(TestPlanner, ScanAllByIdInListSelfReferentialNotOptimized) {
                                       RETURN("n")));
   {
     auto symbol_table = memgraph::query::MakeSymbolTable(list_rhs);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, list_rhs);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, list_rhs);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, ScanAllByEdgeId) {
+TEST_F(TestPlanner, ScanAllByEdgeId) {
   // Test MATCH ()-[r]->() WHERE id(r) = 42 RETURN r
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("anon1"), EDGE("r"), NODE("anon2"))),
                                    WHERE(EQ(FN("id", IDENT("r")), LITERAL(42))),
                                    RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAllByEdgeId(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAllByEdgeId(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByEdgeIdInList) {
+TEST_F(TestPlanner, ScanAllByEdgeIdInList) {
   // MATCH ()-[r]->() WHERE id(r) IN $ids RETURN r lowers the IN-list to an
   // Unwind feeding a per-element ScanAllByEdgeId, mirroring the vertex id scan.
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("anon1"), EDGE("r"), NODE("anon2"))),
                                    WHERE(IN_LIST(FN("id", IDENT("r")), PARAMETER_LOOKUP(0))),
                                    RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectUnwind(), ExpectScanAllByEdgeId(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectUnwind(), ExpectScanAllByEdgeId(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByElementId) {
+TEST_F(TestPlanner, ScanAllByElementId) {
   // Test MATCH (n) WHERE elementId(n) = "42" RETURN n
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EQ(FN("elementId", IDENT("n")), LITERAL("42"))), RETURN("n")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAllById(/* expects_string_id */ true), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAllById(/* expects_string_id */ true), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ScanAllByEdgeElementId) {
+TEST_F(TestPlanner, ScanAllByEdgeElementId) {
   // Test MATCH ()-[r]->() WHERE elementId(r) = "42" RETURN r
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("anon1"), EDGE("r"), NODE("anon2"))),
                                    WHERE(EQ(FN("elementId", IDENT("r")), LITERAL("42"))),
                                    RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAllByEdgeId(/* expects_string_id */ true), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAllByEdgeId(/* expects_string_id */ true), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, BfsToExisting) {
+TEST_F(TestPlanner, BfsToExisting) {
   // Test MATCH (n)-[r *bfs]-(m) WHERE id(m) = 42 RETURN r
   // Since the graph is empty its cheaper to use ScanAll
-  auto *bfs = this->storage.template Create<memgraph::query::EdgeAtom>(
+  auto *bfs = storage.template Create<memgraph::query::EdgeAtom>(
       IDENT("r"), memgraph::query::EdgeAtom::Type::BREADTH_FIRST, Direction::BOTH);
   bfs->filter_lambda_.inner_edge = IDENT("ie");
   bfs->filter_lambda_.inner_node = IDENT("in");
   bfs->filter_lambda_.expression = LITERAL(true);
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"), bfs, NODE("m"))), WHERE(EQ(FN("id", IDENT("m")), LITERAL(42))), RETURN("r")));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectExpandBfs(), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectExpandBfs(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, LabelPropertyInListValidOptimization) {
+TEST_F(TestPlanner, LabelPropertyInListValidOptimization) {
   // Test MATCH (n:label) WHERE n.property IN ['a'] RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -3011,19 +3121,19 @@ TYPED_TEST(TestPlanner, LabelPropertyInListValidOptimization) {
                                    RETURN("n")));
   {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
   {
     dba.SetIndexCount(label, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
   }
   {
     dba.SetIndexCount(label, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // Unwind produces a sybmol, then scan would be based on that identifier
     // CheckPlan ATM is only checking stucture and types, values are not checked
     // Hence a fake Identifier is enough for this test
@@ -3038,7 +3148,7 @@ TYPED_TEST(TestPlanner, LabelPropertyInListValidOptimization) {
   }
 }
 
-TYPED_TEST(TestPlanner, LabelPropertyInListParameter) {
+TEST_F(TestPlanner, LabelPropertyInListParameter) {
   // A parameter on the right of a property IN lowers to the Unwind +
   // label+property scan, the same shape as a literal list.
   FakeDbAccessor dba;
@@ -3049,7 +3159,7 @@ TYPED_TEST(TestPlanner, LabelPropertyInListParameter) {
                                    RETURN("n")));
   dba.SetIndexCount(label, property.second, 1);
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto fake_identifier = IDENT("fake");
   CheckPlan(planner.plan(),
             symbol_table,
@@ -3060,7 +3170,7 @@ TYPED_TEST(TestPlanner, LabelPropertyInListParameter) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, LabelPropertyInListWhereLabelPropertyOnLeftNotListOnRight) {
+TEST_F(TestPlanner, LabelPropertyInListWhereLabelPropertyOnLeftNotListOnRight) {
   // Test MATCH (n:label) WHERE n.property IN 'a' RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -3071,12 +3181,12 @@ TYPED_TEST(TestPlanner, LabelPropertyInListWhereLabelPropertyOnLeftNotListOnRigh
   {
     dba.SetIndexCount(label, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, LabelPropertyInListWhereLabelPropertyOnRight) {
+TEST_F(TestPlanner, LabelPropertyInListWhereLabelPropertyOnRight) {
   // Test MATCH (n:label) WHERE ['a'] IN n.property RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -3087,24 +3197,24 @@ TYPED_TEST(TestPlanner, LabelPropertyInListWhereLabelPropertyOnRight) {
                                    RETURN("n")));
   {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
   }
   {
     dba.SetIndexCount(label, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
   }
   {
     dba.SetIndexCount(label, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
   }
 }
 
-TYPED_TEST(TestPlanner, Foreach) {
+TEST_F(TestPlanner, Foreach) {
   FakeDbAccessor dba;
   {
     auto *i = NEXPR("i", IDENT("i"));
@@ -3112,7 +3222,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     auto create = ExpectCreateNode();
     std::list<BaseOpChecker *> updates{&create};
     std::list<BaseOpChecker *> input;
-    CheckPlan<TypeParam>(query, this->storage, ExpectForeach(input, updates), ExpectEmptyResult());
+    CheckPlan<Planner>(query, storage, ExpectForeach(input, updates), ExpectEmptyResult());
   }
   {
     auto *i = NEXPR("i", IDENT("i"));
@@ -3120,7 +3230,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     auto del = ExpectDelete();
     std::list<BaseOpChecker *> updates{&del};
     std::list<BaseOpChecker *> input;
-    CheckPlan<TypeParam>(query, this->storage, ExpectForeach({input}, updates), ExpectEmptyResult());
+    CheckPlan<Planner>(query, storage, ExpectForeach({input}, updates), ExpectEmptyResult());
   }
   {
     auto prop = dba.Property("prop");
@@ -3129,7 +3239,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     auto set_prop = ExpectSetProperty();
     std::list<BaseOpChecker *> updates{&set_prop};
     std::list<BaseOpChecker *> input;
-    CheckPlan<TypeParam>(query, this->storage, ExpectForeach({input}, updates), ExpectEmptyResult());
+    CheckPlan<Planner>(query, storage, ExpectForeach({input}, updates), ExpectEmptyResult());
   }
   {
     auto *i = NEXPR("i", IDENT("i"));
@@ -3141,7 +3251,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     std::list<BaseOpChecker *> nested_updates{{&create, &del}};
     auto nested_foreach = ExpectForeach(input, nested_updates);
     std::list<BaseOpChecker *> updates{&nested_foreach};
-    CheckPlan<TypeParam>(query, this->storage, ExpectForeach(input, updates), ExpectEmptyResult());
+    CheckPlan<Planner>(query, storage, ExpectForeach(input, updates), ExpectEmptyResult());
   }
   {
     auto *i = NEXPR("i", IDENT("i"));
@@ -3153,7 +3263,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     std::list<BaseOpChecker *> input{&input_op};
     auto *query =
         QUERY(SINGLE_QUERY(FOREACH(i, {CREATE(PATTERN(NODE("n")))}), FOREACH(j, {CREATE(PATTERN(NODE("n")))})));
-    CheckPlan<TypeParam>(query, this->storage, ExpectForeach(input, updates), ExpectEmptyResult());
+    CheckPlan<Planner>(query, storage, ExpectForeach(input, updates), ExpectEmptyResult());
   }
 
   {
@@ -3167,7 +3277,7 @@ TYPED_TEST(TestPlanner, Foreach) {
     auto *query = QUERY(SINGLE_QUERY(FOREACH(n, {MERGE(PATTERN(NODE("v", label_name)))})));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     std::list<BaseOpChecker *> on_match{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> on_create{new ExpectCreateNode()};
@@ -3182,7 +3292,7 @@ TYPED_TEST(TestPlanner, Foreach) {
   }
 }
 
-TYPED_TEST(TestPlanner, SubqueryExpression) {
+TEST_F(TestPlanner, SubqueryExpression) {
   // MATCH (n) WHERE exists((n)-[]-())
   FakeDbAccessor dba;
   {
@@ -3194,7 +3304,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
                            RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> pattern_filter{new ExpectExpand(), new ExpectEvaluatePatternFilter()};
 
     CheckPlan(planner.plan(),
@@ -3216,7 +3326,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
                      RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> pattern_filter{
         new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()};
 
@@ -3242,7 +3352,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
                      RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> pattern_filter_with_types{
         new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()};
     std::list<BaseOpChecker *> pattern_filter_without_types{new ExpectExpand(), new ExpectEvaluatePatternFilter()};
@@ -3270,7 +3380,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
                      RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> pattern_filter{
         new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()};
 
@@ -3296,7 +3406,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
                      RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> pattern_filter_with_types{
         new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()};
     std::list<BaseOpChecker *> pattern_filter_without_types{new ExpectExpand(), new ExpectEvaluatePatternFilter()};
@@ -3313,7 +3423,7 @@ TYPED_TEST(TestPlanner, SubqueryExpression) {
   }
 }
 
-TYPED_TEST(TestPlanner, Subqueries) {
+TEST_F(TestPlanner, Subqueries) {
   // MATCH (n) CALL { MATCH (m) RETURN (m) } RETURN n, m
   FakeDbAccessor dba;
   {
@@ -3321,7 +3431,7 @@ TYPED_TEST(TestPlanner, Subqueries) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> subquery_plan{new ExpectScanAll(), new ExpectProduce()};
 
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectApply(subquery_plan), ExpectProduce());
@@ -3335,7 +3445,7 @@ TYPED_TEST(TestPlanner, Subqueries) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> subquery_plan{new ExpectScanAll(), new ExpectExpand(), new ExpectProduce()};
 
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectApply(subquery_plan), ExpectProduce());
@@ -3352,7 +3462,7 @@ TYPED_TEST(TestPlanner, Subqueries) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY(subquery), RETURN("n", "p")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> subquery_plan{
         new ExpectScanAll(), new ExpectExpand(), new ExpectFilter(), new ExpectProduce()};
 
@@ -3368,7 +3478,7 @@ TYPED_TEST(TestPlanner, Subqueries) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n", "o")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> subquery_inside_subquery_plan{new ExpectScanAll(), new ExpectProduce()};
     std::list<BaseOpChecker *> subquery_plan{
         new ExpectScanAll(), new ExpectApply(subquery_inside_subquery_plan), new ExpectProduce()};
@@ -3386,7 +3496,7 @@ TYPED_TEST(TestPlanner, Subqueries) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("m", "n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAll(), new ExpectProduce()};
     std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAll(), new ExpectProduce()};
@@ -3416,7 +3526,7 @@ Conditional *CallConditional(LogicalOperator &plan) {
 
 // A conditional body is a Conditional with one branch per WHEN. A branch runs only on the rows that take it, so an
 // untaken aggregating branch yields no row rather than an aggregate over nothing.
-TYPED_TEST(TestPlanner, ConditionalSubquery) {
+TEST_F(TestPlanner, ConditionalSubquery) {
   FakeDbAccessor dba;
 
   // UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN MATCH (n) RETURN count(n) AS c ELSE RETURN 0 AS c } RETURN i, c
@@ -3430,7 +3540,7 @@ TYPED_TEST(TestPlanner, ConditionalSubquery) {
                                      RETURN("i", "c")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *call = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(call, nullptr);
     EXPECT_EQ(call->on_empty_branch_, OnEmptyBranch::kDropRow);
@@ -3463,11 +3573,11 @@ TYPED_TEST(TestPlanner, ConditionalSubquery) {
         {EQ(IDENT("i"), LITERAL(1)), SINGLE_QUERY(CREATE(PATTERN(NODE("n"))), RETURN(LITERAL(1), AS("x")))});
     auto *call = CALL_PERIODIC_SUBQUERY(branches, COMMIT_FREQUENCY(LITERAL(1)));
     call->has_variable_scope_ = true;
-    call->scoped_variables_.push_back(this->storage.template Create<memgraph::query::NamedExpression>("i", IDENT("i")));
+    call->scoped_variables_.push_back(storage.template Create<memgraph::query::NamedExpression>("i", IDENT("i")));
     auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")), call, RETURN("x")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *periodic = FindOpOfType<PeriodicSubquery>(&planner.plan());
     ASSERT_NE(periodic, nullptr);
     auto *root = dynamic_cast<Conditional *>(periodic->subquery_.get());
@@ -3485,7 +3595,7 @@ TYPED_TEST(TestPlanner, ConditionalSubquery) {
         UNWIND(LIST(LITERAL(1)), AS("i")), CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"i"}), RETURN("i")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *call = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(call, nullptr);
     EXPECT_EQ(call->on_empty_branch_, OnEmptyBranch::kPassRow);
@@ -3495,7 +3605,7 @@ TYPED_TEST(TestPlanner, ConditionalSubquery) {
 
 // A subquery predicate is a deferred fold in its own predicate's list, so the operator pulls it only when an earlier
 // predicate was not true.
-TYPED_TEST(TestPlanner, ConditionalPredicateSubqueryIsDeferred) {
+TEST_F(TestPlanner, ConditionalPredicateSubqueryIsDeferred) {
   FakeDbAccessor dba;
   // MATCH (a) CALL (a) { WHEN a.k = 1 THEN RETURN 1 AS x WHEN EXISTS { (a)-->() } THEN RETURN 2 AS x } RETURN x
   auto k = dba.Property("k");
@@ -3506,7 +3616,7 @@ TYPED_TEST(TestPlanner, ConditionalPredicateSubqueryIsDeferred) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("a"))), CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"a"}), RETURN("x")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *root = CallConditional(planner.plan());
   ASSERT_NE(root, nullptr);
@@ -3521,7 +3631,7 @@ TYPED_TEST(TestPlanner, ConditionalPredicateSubqueryIsDeferred) {
 
 // A predicate filter whose symbols the conditional does not bind would plan to no fold, and the predicate would then
 // read an unwritten slot at runtime; the planner refuses it instead.
-TYPED_TEST(TestPlanner, ConditionalUnboundPredicateThrows) {
+TEST_F(TestPlanner, ConditionalUnboundPredicateThrows) {
   FakeDbAccessor dba;
   // MATCH (a) CALL (a) { WHEN EXISTS { (a)-->() } THEN RETURN 1 AS x } RETURN x, its filter naming one more symbol
   auto *branches =
@@ -3530,8 +3640,8 @@ TYPED_TEST(TestPlanner, ConditionalUnboundPredicateThrows) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("a"))), CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"a"}), RETURN("x")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planning_context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto planning_context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   auto &body = query_parts.query_parts[0].single_query_parts[0].subqueries[0]->query_parts[0];
   ASSERT_NE(body.conditional, nullptr);
   auto &filters = body.conditional->branches[0].predicate_filters;
@@ -3546,7 +3656,7 @@ TYPED_TEST(TestPlanner, ConditionalUnboundPredicateThrows) {
 }
 
 // Each rewriter reaches a conditional's branches and its predicates' folds, with the imports bound.
-TYPED_TEST(TestPlanner, ConditionalRewritersReachBranchesAndFolds) {
+TEST_F(TestPlanner, ConditionalRewritersReachBranchesAndFolds) {
   FakeDbAccessor dba;
   auto label = dba.Label("L");
   auto p = dba.Property("p");
@@ -3557,7 +3667,7 @@ TYPED_TEST(TestPlanner, ConditionalRewritersReachBranchesAndFolds) {
   dba.SetIndexCount(edge_type, p, 1);
   auto names_of = [&](memgraph::query::CypherQuery *query) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     return OpNames(&planner.plan());
   };
   using testing::Contains;
@@ -3653,7 +3763,7 @@ TYPED_TEST(TestPlanner, ConditionalRewritersReachBranchesAndFolds) {
 
 // `OPTIONAL CALL` differs from `CALL` only in what the Apply does with an input row the branch returned nothing
 // for, so the plan shape is identical and the mode plus the null-fill list carry the whole feature.
-TYPED_TEST(TestPlanner, OptionalSubquery) {
+TEST_F(TestPlanner, OptionalSubquery) {
   FakeDbAccessor dba;
 
   // MATCH (n) OPTIONAL CALL (n) { MATCH (n)-[r]->(m) RETURN m } RETURN n, m
@@ -3664,7 +3774,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
                                      RETURN("n", "m")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> branch{new ExpectScanAll(), new ExpectExpand(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectApply(branch), ExpectProduce());
     DeleteListContent(&branch);
@@ -3676,7 +3786,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
 
     // The index rewriter clones the whole plan whenever it eliminates the root operator, so both new fields have to
     // survive Clone. A dropped `on_empty_branch_` would default back to dropping the row.
-    auto const cloned = planner.plan().Clone(&this->storage);
+    auto const cloned = planner.plan().Clone(&storage);
     auto *cloned_apply = FindOpOfType<Apply>(cloned.get());
     ASSERT_NE(cloned_apply, nullptr);
     EXPECT_EQ(cloned_apply->on_empty_branch_, OnEmptyBranch::kPassRowWithNulls);
@@ -3690,7 +3800,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
         MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"n"}), RETURN("n", "m")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *apply = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(apply, nullptr);
     EXPECT_EQ(apply->on_empty_branch_, OnEmptyBranch::kDropRow);
@@ -3706,7 +3816,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
                                      RETURN("n")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *apply = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(apply, nullptr);
     EXPECT_EQ(apply->on_empty_branch_, OnEmptyBranch::kPassRow);
@@ -3721,7 +3831,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
                                      RETURN("n", "m")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *apply = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(apply, nullptr);
     EXPECT_EQ(apply->on_empty_branch_, OnEmptyBranch::kPassRowWithNulls);
@@ -3738,7 +3848,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
         QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), OPTIONAL_CALL(CALL_SUBQUERY(subquery)), RETURN("n", "x")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *apply = FindOpOfType<Apply>(&planner.plan());
     ASSERT_NE(apply, nullptr);
     EXPECT_EQ(apply->on_empty_branch_, OnEmptyBranch::kPassRowWithNulls);
@@ -3753,7 +3863,7 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
                                      RETURN("n", "m")));
 
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *periodic = FindOpOfType<PeriodicSubquery>(&planner.plan());
     ASSERT_NE(periodic, nullptr);
     EXPECT_EQ(periodic->on_empty_branch_, OnEmptyBranch::kPassRowWithNulls);
@@ -3761,14 +3871,14 @@ TYPED_TEST(TestPlanner, OptionalSubquery) {
   }
 }
 
-TYPED_TEST(TestPlanner, SubqueryReturnAllIncludesSubquerySymbols) {
+TEST_F(TestPlanner, SubqueryReturnAllIncludesSubquerySymbols) {
   FakeDbAccessor dba;
   // WITH 1 AS outer CALL { WITH 2 AS tmp RETURN tmp AS inner } RETURN *
   auto *subquery = SINGLE_QUERY(WITH(LITERAL(2), AS("tmp")), RETURN(IDENT("tmp"), AS("inner")));
   auto *query = QUERY(SINGLE_QUERY(WITH(LITERAL(1), AS("outer")), CALL_SUBQUERY(subquery), RETURN("*")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Check that the plan structure is correct: Produce -> Apply{Produce -> Produce} -> Once
   std::list<BaseOpChecker *> subquery_plan{new ExpectProduce(), new ExpectProduce()};
@@ -3795,7 +3905,7 @@ TYPED_TEST(TestPlanner, SubqueryReturnAllIncludesSubquerySymbols) {
 
 // A predicate on a variable imported into a scoped CALL must drive an index. The branch is rewritten
 // by its own rewriter, so the imported symbol reaches it only via inherited_bound_symbols_.
-TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesLabelPropertyIndex) {
+TEST_F(TestPlanner, SubqueryScopedImportDrivesLabelPropertyIndex) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
   auto property = PROPERTY_PAIR(dba, "property");
@@ -3810,7 +3920,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesLabelPropertyIndex) {
   {
     // Without the index the same shape must stay ScanAll + Filter: nothing fabricates index usage.
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> branch{new ExpectScanAll(), new ExpectFilter(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
     DeleteListContent(&branch);
@@ -3818,7 +3928,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesLabelPropertyIndex) {
   {
     dba.SetIndexCount(label, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // No Filter in the branch: the predicate is fully consumed by the scan.
     auto *fake_identifier = IDENT("fake");
     std::list<BaseOpChecker *> branch{
@@ -3847,7 +3957,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesLabelPropertyIndex) {
 }
 
 // Plain equality, which reaches the scan directly rather than through the IN-list lowering.
-TYPED_TEST(TestPlanner, SubqueryScopedImportEqualityDrivesLabelPropertyIndex) {
+TEST_F(TestPlanner, SubqueryScopedImportEqualityDrivesLabelPropertyIndex) {
   // WITH 'a' AS v CALL (v) { MATCH (n:label) WHERE n.property = v RETURN n } RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -3860,7 +3970,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportEqualityDrivesLabelPropertyIndex) {
       WITH(LITERAL("a"), AS("v")), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"v"}), RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *fake_identifier = IDENT("fake");
   std::list<BaseOpChecker *> branch{
@@ -3873,7 +3983,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportEqualityDrivesLabelPropertyIndex) {
 
 // id() lookups gate on bound symbols, so an imported symbol drives them too. The edge-type property
 // path does not, because its candidate selection never consults the bound set.
-TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesIdIndex) {
+TEST_F(TestPlanner, SubqueryScopedImportDrivesIdIndex) {
   FakeDbAccessor dba;
   {
     // WITH 0 AS v CALL (v) { MATCH (n) WHERE id(n) = v RETURN n } RETURN n
@@ -3881,7 +3991,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesIdIndex) {
     auto *query = QUERY(SINGLE_QUERY(
         WITH(LITERAL(0), AS("v")), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"v"}), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> branch{new ExpectScanAllById(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
     DeleteListContent(&branch);
@@ -3895,7 +4005,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesIdIndex) {
     auto *query = QUERY(SINGLE_QUERY(
         WITH(LITERAL(0), AS("v")), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"v"}), RETURN("e")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> branch{new ExpectScanAllByEdgeId(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
     DeleteListContent(&branch);
@@ -3904,11 +4014,11 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportDrivesIdIndex) {
 
 // ScanAllByEdgeId carries no edge type and no node identity, so patterns constraining either must
 // keep their Expand. The untyped form above still gets the id scan.
-TYPED_TEST(TestPlanner, SubqueryScopedImportEdgeIdKeepsPatternConstraints) {
+TEST_F(TestPlanner, SubqueryScopedImportEdgeIdKeepsPatternConstraints) {
   FakeDbAccessor dba;
   auto expect_no_edge_id_scan = [&](memgraph::query::CypherQuery *query) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> branch{new ExpectScanAll(), new ExpectExpand(), new ExpectFilter(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
     DeleteListContent(&branch);
@@ -3934,7 +4044,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportEdgeIdKeepsPatternConstraints) {
 }
 
 // The scanned symbol is in the filter's value, so is_symbol_in_value_ must still block the index.
-TYPED_TEST(TestPlanner, SubqueryScopedImportSelfReferentialFilterNoIndex) {
+TEST_F(TestPlanner, SubqueryScopedImportSelfReferentialFilterNoIndex) {
   // WITH 1 AS x CALL (x) { MATCH (n:label) WHERE n.property = x + n.other RETURN n } RETURN n
   FakeDbAccessor dba;
   auto label = dba.Label("label");
@@ -3951,15 +4061,16 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportSelfReferentialFilterNoIndex) {
       WITH(LITERAL(1), AS("x")), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"x"}), RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
-  std::list<BaseOpChecker *> branch{new ExpectScanAllByLabel(), new ExpectFilter(), new ExpectProduce()};
+  std::list<BaseOpChecker *> branch{
+      new ExpectScanAllByLabel(), new ExpectPrefetchProperties("n", 2), new ExpectFilter(), new ExpectProduce()};
   CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
   DeleteListContent(&branch);
 }
 
 // An import outlives a WITH that drops its name, so the next pattern expands from it, never re-scans.
-TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWith) {
+TEST_F(TestPlanner, SubqueryScopedImportSurvivesIntermediateWith) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"), EDGE("r"), NODE("a"))),
@@ -3970,7 +4081,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWith) {
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // No ExpectScanAll before the second ExpectExpand: `m` is still bound.
   std::list<BaseOpChecker *> branch{new ExpectExpand(), new ExpectProduce(), new ExpectExpand(), new ExpectProduce()};
@@ -3979,7 +4090,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWith) {
 }
 
 // `CALL (*) { ... }` imports the same way, through all_variables_scoped_.
-TYPED_TEST(TestPlanner, SubqueryScopedAllImportSurvivesIntermediateWith) {
+TEST_F(TestPlanner, SubqueryScopedAllImportSurvivesIntermediateWith) {
   // MATCH (m) CALL (*) { MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"), EDGE("r"), NODE("a"))),
@@ -3989,7 +4100,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedAllImportSurvivesIntermediateWith) {
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED_ALL(subquery), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> branch{new ExpectExpand(), new ExpectProduce(), new ExpectExpand(), new ExpectProduce()};
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectApply(branch), ExpectProduce());
@@ -3998,7 +4109,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedAllImportSurvivesIntermediateWith) {
 
 // The legacy leading-WITH form imports nothing, so the name after the WITH is fresh and gets scanned.
 // Plans identically before and after the fix: this guards the intended divergence, not the defect.
-TYPED_TEST(TestPlanner, SubqueryLegacyImportDoesNotSurviveIntermediateWith) {
+TEST_F(TestPlanner, SubqueryLegacyImportDoesNotSurviveIntermediateWith) {
   // MATCH (m) CALL { WITH m MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
   auto *subquery = SINGLE_QUERY(WITH("m"),
@@ -4009,7 +4120,7 @@ TYPED_TEST(TestPlanner, SubqueryLegacyImportDoesNotSurviveIntermediateWith) {
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY(subquery), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> branch{new ExpectProduce(),
                                     new ExpectExpand(),
@@ -4022,7 +4133,7 @@ TYPED_TEST(TestPlanner, SubqueryLegacyImportDoesNotSurviveIntermediateWith) {
 }
 
 // A nested `CALL (*) { ... }` builds its imports from the bound set, so the preserved one must reach it.
-TYPED_TEST(TestPlanner, SubqueryScopedImportReachesNestedScopedAllAfterWith) {
+TEST_F(TestPlanner, SubqueryScopedImportReachesNestedScopedAllAfterWith) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a CALL (*) { MATCH (m)-[r2]-(b) RETURN b }
   //                      RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
@@ -4033,7 +4144,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportReachesNestedScopedAllAfterWith) {
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> nested_branch{new ExpectExpand(), new ExpectProduce()};
   std::list<BaseOpChecker *> branch{
@@ -4045,7 +4156,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportReachesNestedScopedAllAfterWith) {
 
 // The import keeps its outer symbol, so listing it in `optional_symbols_` would null the outer slot on a
 // miss - `Apply` shares the frame. Hence the assertion that only the edge and far node are listed.
-TYPED_TEST(TestPlanner, SubqueryScopedImportNotNulledByOptionalMatchAfterWith) {
+TEST_F(TestPlanner, SubqueryScopedImportNotNulledByOptionalMatchAfterWith) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a OPTIONAL MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
   auto *opt_edge = EDGE("r2");
@@ -4058,7 +4169,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportNotNulledByOptionalMatchAfterWith) {
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Only the edge and the far node are new; `m` stays bound, so it is never null-filled.
   std::vector<Symbol> optional_symbols{symbol_table.at(*opt_edge->identifier_),
@@ -4074,7 +4185,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportNotNulledByOptionalMatchAfterWith) {
 }
 
 // A nested legacy `CALL { WITH ... }` clears the import set; without the restore the next WITH drops it.
-TYPED_TEST(TestPlanner, SubqueryScopedImportRestoredAfterNestedLegacySubquery) {
+TEST_F(TestPlanner, SubqueryScopedImportRestoredAfterNestedLegacySubquery) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) CALL { WITH a MATCH (a)-[r3]-(c) RETURN c }
   //                      WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   FakeDbAccessor dba;
@@ -4088,7 +4199,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportRestoredAfterNestedLegacySubquery) {
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a", "b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // No ExpectScanAll before the last ExpectExpand: `m` is bound again once the nested body is planned.
   std::list<BaseOpChecker *> nested_branch{new ExpectProduce(), new ExpectExpand(), new ExpectProduce()};
@@ -4102,7 +4213,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportRestoredAfterNestedLegacySubquery) {
 // A named expression may redeclare an import's name; the import must stay suppressed, not coexist with
 // the shadow. Plans identically before and after the fix - it guards `GenWith`'s shadow check, without
 // which `WITH *` projects `m` twice.
-TYPED_TEST(TestPlanner, SubqueryScopedImportShadowedByNamedExpressionIsNotProjectedTwice) {
+TEST_F(TestPlanner, SubqueryScopedImportShadowedByNamedExpressionIsNotProjectedTwice) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a, a AS m WITH * RETURN a } RETURN a
   FakeDbAccessor dba;
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"), EDGE("r"), NODE("a"))),
@@ -4113,7 +4224,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportShadowedByNamedExpressionIsNotProjec
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> branch{
       new ExpectExpand(), new ExpectProduce(), new ExpectProduceColumns({"a", "m"}), new ExpectProduce()};
@@ -4122,7 +4233,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportShadowedByNamedExpressionIsNotProjec
 }
 
 // An unshadowed import is still in scope at a trailing `RETURN *`, so `*` projects it as a column.
-TYPED_TEST(TestPlanner, SubqueryScopedImportProjectedByReturnStarAfterWith) {
+TEST_F(TestPlanner, SubqueryScopedImportProjectedByReturnStarAfterWith) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a RETURN * } RETURN a
   FakeDbAccessor dba;
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"), EDGE("r"), NODE("a"))), WITH("a"), RETURN("*"));
@@ -4130,7 +4241,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportProjectedByReturnStarAfterWith) {
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("a")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> branch{new ExpectExpand(), new ExpectProduce(), new ExpectProduceColumns({"a", "m"})};
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectApply(branch), ExpectProduce());
@@ -4138,7 +4249,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportProjectedByReturnStarAfterWith) {
 }
 
 // The import set is not reset per query part, so every UNION branch keeps it, as SymbolGenerator does.
-TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWithInEveryUnionBranch) {
+TEST_F(TestPlanner, SubqueryScopedImportSurvivesIntermediateWithInEveryUnionBranch) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN b
   //                      UNION ALL
   //                      MATCH (m)-[r3]-(c) WITH c MATCH (m)-[r4]-(d) RETURN d AS b } RETURN b
@@ -4155,7 +4266,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWithInEveryUnion
       MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED(subquery, std::vector<std::string>{"m"}), RETURN("b")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Neither branch re-scans `m`.
   std::list<BaseOpChecker *> left_branch{
@@ -4169,7 +4280,7 @@ TYPED_TEST(TestPlanner, SubqueryScopedImportSurvivesIntermediateWithInEveryUnion
   DeleteListContent(&right_branch);
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInReturn) {
+TEST_F(TestPlanner, PatternComprehensionInReturn) {
   FakeDbAccessor dba;
   const auto prop = PROPERTY_PAIR(dba, "prop");
   // MATCH (n) RETURN [(n)-[edge]->(m) | m.prop]
@@ -4189,12 +4300,12 @@ TYPED_TEST(TestPlanner, PatternComprehensionInReturn) {
   list_collection_branch_ops.push_back(std::make_unique<ExpectExpand>());
   list_collection_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
 }
 
 // A comprehension in a projection starts from a bare Once, so only the rewriter's inherited set can let its
 // predicate key a seek on the outer row. In a WHERE the branch's Once carries those symbols already.
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropertyIndex) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropertyIndex) {
   FakeDbAccessor dba;
   auto label = dba.Label("label");
   auto property = PROPERTY_PAIR(dba, "property");
@@ -4214,7 +4325,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropert
   {
     // Without the index the same shape must stay ScanAll + Filter: nothing fabricates index usage.
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> input{new ExpectScanAll()};
     std::list<BaseOpChecker *> branch{new ExpectScanAll(), new ExpectFilter(), new ExpectExpand(), new ExpectProduce()};
     CheckPlan(planner.plan(), symbol_table, ExpectRollUpApply(input, branch), ExpectProduce());
@@ -4224,7 +4335,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropert
   {
     dba.SetIndexCount(label, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // No Filter in the branch: the scan consumes the predicate whole.
     auto *fake_lookup = PROPERTY_LOOKUP(dba, "fake", outer);
     std::list<BaseOpChecker *> input{new ExpectScanAll()};
@@ -4257,7 +4368,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesLabelPropert
 
 // The edge rewriter needs the same inherited row, or the branch seeks a node property and still scans
 // every edge of the type.
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesEdgeTypePropertyIndex) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesEdgeTypePropertyIndex) {
   FakeDbAccessor dba;
   auto edge_type = dba.EdgeType("indexed_edgetype");
   auto property = PROPERTY_PAIR(dba, "indexed_property");
@@ -4277,7 +4388,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesEdgeTypeProp
   {
     // Without the index the branch must stay a type scan plus a filter.
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> input{new ExpectScanAll()};
     std::list<BaseOpChecker *> branch{new ExpectScanAll(),
                                       new ExpectExpand(),
@@ -4291,7 +4402,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesEdgeTypeProp
   {
     dba.SetIndexCount(edge_type, property.second, 1);
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto *fake_lookup = PROPERTY_LOOKUP(dba, "fake", outer);
     std::list<BaseOpChecker *> input{new ExpectScanAll()};
     std::list<BaseOpChecker *> branch{
@@ -4317,7 +4428,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInReturnDrivesEdgeTypeProp
   }
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInWith) {
+TEST_F(TestPlanner, PatternComprehensionInWith) {
   FakeDbAccessor dba;
   const auto prop = PROPERTY_PAIR(dba, "prop");
   // MATCH (n) WITH [(n)-[edge]->(m) | m.prop] AS alias RETURN alias
@@ -4338,11 +4449,11 @@ TYPED_TEST(TestPlanner, PatternComprehensionInWith) {
   list_collection_branch_ops.push_back(std::make_unique<ExpectExpand>());
   list_collection_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionStandalonePattern) {
+TEST_F(TestPlanner, PatternComprehensionStandalonePattern) {
   // Test RETURN [(n)-[r]->(m) | 1]
   auto *query = QUERY(SINGLE_QUERY(RETURN(
       NEXPR("alias", PATTERN_COMPREHENSION(nullptr, PATTERN(NODE("n"), EDGE("r"), NODE("m")), nullptr, LITERAL(1))))));
@@ -4351,10 +4462,10 @@ TYPED_TEST(TestPlanner, PatternComprehensionStandalonePattern) {
   auto input_ops = PlanFromTopDown<ExpectOnce>();
   auto list_collection_branch_ops = PlanFromTopDown<ExpectProduce, ExpectExpand, ExpectScanAll, ExpectOnce>();
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInWithWhere) {
+TEST_F(TestPlanner, PatternComprehensionInWithWhere) {
   // Test WITH 1 AS a WHERE [()--() | 1] = [] RETURN a
   // This tests that pattern comprehensions in WHERE clauses of WITH statements are handled correctly
   auto *pattern_comp =
@@ -4376,11 +4487,11 @@ TYPED_TEST(TestPlanner, PatternComprehensionInWithWhere) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhere) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhere) {
   // Test MATCH (n) WITH n WHERE [(n)--(m) | 1] = [] RETURN n
   // The comprehension expands from `n`, which WITH re-declares. Its branch must expand from the bound `n` rather
   // than re-scanning it, which is only possible if the RollUpApply is planned after the WITH's Produce.
@@ -4399,11 +4510,11 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhere) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterWriteClause) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterWriteClause) {
   // Test MATCH (n) SET n.prop = 1 WITH n WHERE [(n)--(m) | 1] = [] RETURN n
   // A write clause drains the pending comprehensions before it is planned, and `n` is bound there - but the
   // comprehension resolves to the symbol the later WITH re-binds, not to the MATCH's `n`. Only because
@@ -4420,7 +4531,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterWriteClaus
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   // Produce (RETURN) -> Filter (WHERE) -> RollUpApply -> Produce (WITH) -> Accumulate -> SetProperty -> ScanAll
@@ -4447,7 +4558,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterWriteClaus
       << "Correlated branch must start at Once, not ScanAll";
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterForeach) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterForeach) {
   // Test MATCH (n) FOREACH (i IN [1] | SET n.prop = 1) WITH n WHERE [(n)--(m) | 1] = [] RETURN n
   // FOREACH drains onto its own body chain, and it must apply the same dependency check as the main clause loop. Its
   // own copy tested only `external_symbols`, which is empty here - the comprehension's sole free reference is its
@@ -4461,7 +4572,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterForeach) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), foreach_clause, WITH("n"), WHERE(EQ(pattern_comp, LIST())), RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   // Produce (RETURN) -> Filter (WHERE) -> RollUpApply -> Produce (WITH) -> Accumulate -> Foreach -> ScanAll
@@ -4492,7 +4603,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterForeach) {
       << "Correlated branch must start at Once, not ScanAll";
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithOrderBy) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithOrderBy) {
   // Test MATCH (n) WITH n ORDER BY length([(n)--(m) | 1]) RETURN n
   // As above, but for ORDER BY: the sort key must be computed per row from the bound `n`.
   auto *pattern_comp = PATTERN_COMPREHENSION(
@@ -4510,11 +4621,11 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithOrderBy) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectOrderBy(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectOrderBy(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereWithAggregation) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhereWithAggregation) {
   // Test MATCH (n) WITH n, count(*) AS c WHERE [(n)--(m) | 1] = [] RETURN n
   // With an aggregation present, ORDER BY / WHERE are not visited for group-by collection. The comprehension there
   // must still be planned, and after the Produce - otherwise it is never planned at all and its frame slot is null.
@@ -4527,7 +4638,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereWithAggregation
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   FakeDbAccessor dba;
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   // Produce (RETURN) -> Filter (WHERE) -> RollUpApply -> Produce (WITH) -> Aggregate
@@ -4549,7 +4660,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInWithWhereWithAggregation
       << "Correlated branch must start at Once, not ScanAll";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInWithWhereWithOrderBy) {
+TEST_F(TestPlanner, PatternComprehensionInWithWhereWithOrderBy) {
   // Test MATCH (n) WITH n ORDER BY n.prop WHERE [(n)--(m) | 1] = [] RETURN n
   // OrderBy restores only its own output symbols, so a comprehension feeding the WHERE must be planned ABOVE it -
   // below it, the Filter would read one frozen value for every row OrderBy replays.
@@ -4563,7 +4674,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInWithWhereWithOrderBy) {
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   // Produce (RETURN) -> Filter (WHERE) -> RollUpApply -> OrderBy -> Produce (WITH)
@@ -4577,7 +4688,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInWithWhereWithOrderBy) {
       << "RollUpApply for a WHERE comprehension must sit above OrderBy";
 }
 
-TYPED_TEST(TestPlanner, OrderByRemembersSymbolsUsedByWhere) {
+TEST_F(TestPlanner, OrderByRemembersSymbolsUsedByWhere) {
   // Test MATCH (n) WITH n.prop AS x ORDER BY x WHERE n.prop2 = 1 RETURN x
   // Filter(where) is planned above OrderBy, so every symbol the WHERE reads must be in OrderBy's remember set -
   // otherwise `n` is frozen at the last row pulled during the collection sweep.
@@ -4590,7 +4701,7 @@ TYPED_TEST(TestPlanner, OrderByRemembersSymbolsUsedByWhere) {
                                    RETURN("x")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *produce = dynamic_cast<Produce *>(&plan);
@@ -4603,7 +4714,7 @@ TYPED_TEST(TestPlanner, OrderByRemembersSymbolsUsedByWhere) {
       << "OrderBy must remember `n`, which the WHERE above it reads";
 }
 
-TYPED_TEST(TestPlanner, OrderByRemembersSymbolsReadOnlyInsideComprehension) {
+TEST_F(TestPlanner, OrderByRemembersSymbolsReadOnlyInsideComprehension) {
   // MATCH (n), (q) WITH n.prop AS x ORDER BY x WHERE size([(n)-->(m) WHERE q.prop2 = 1 | m]) > 0 RETURN x
   // `q` is read only from the comprehension's own filter, which the WHERE-bucket RollUpApply evaluates above
   // OrderBy. It must therefore be remembered too, or `q` is frozen at the last row of the collection sweep.
@@ -4620,7 +4731,7 @@ TYPED_TEST(TestPlanner, OrderByRemembersSymbolsReadOnlyInsideComprehension) {
                                    RETURN("x")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *produce = dynamic_cast<Produce *>(&plan);
@@ -4635,7 +4746,7 @@ TYPED_TEST(TestPlanner, OrderByRemembersSymbolsReadOnlyInsideComprehension) {
       << "OrderBy must remember `q`, which the comprehension's filter reads above it";
 }
 
-TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInWithWhere) {
+TEST_F(TestPlanner, MultiplePatternComprehensionsInWithWhere) {
   // Test WITH 1 AS a WHERE [()--() | 1] = [()--() | 1] RETURN *
   // This tests that multiple pattern comprehensions in WHERE clauses are handled correctly
   auto *pattern_comp1 =
@@ -4671,11 +4782,11 @@ TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInWithWhere) {
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectFilter(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, NestedPatternComprehensionInMatchWhere) {
+TEST_F(TestPlanner, NestedPatternComprehensionInMatchWhere) {
   // Test MATCH (n) WHERE [(n)--() | [(n)--() | 1]] = [] RETURN n
   // This tests that nested pattern comprehensions in WHERE clauses are handled correctly.
   // The inner pattern comprehension should be planned with its own RollUpApply.
@@ -4729,11 +4840,10 @@ TYPED_TEST(TestPlanner, NestedPatternComprehensionInMatchWhere) {
   std::vector<Checkers> pattern_filters{
       Checkers{ExpectRollUpApply{std::move(outer_input), std::move(outer_list_branch)}}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectScanAll(), ExpectFilter{std::move(pattern_filters)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectFilter{std::move(pattern_filters)}, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, SinglePatternComprehensionInWithNamedExpression) {
+TEST_F(TestPlanner, SinglePatternComprehensionInWithNamedExpression) {
   // Test WITH [()--() | 1] AS a RETURN a
   // This tests that a single pattern comprehension in a WITH named expression is handled correctly
   auto *pattern_comp =
@@ -4751,11 +4861,11 @@ TYPED_TEST(TestPlanner, SinglePatternComprehensionInWithNamedExpression) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInWithNamedExpression) {
+TEST_F(TestPlanner, MultiplePatternComprehensionsInWithNamedExpression) {
   // Test WITH [()--() | 1] + [()--() | 1] AS a RETURN a
   // This tests that multiple pattern comprehensions in a single named expression are handled correctly
   auto *pattern_comp1 =
@@ -4787,11 +4897,11 @@ TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInWithNamedExpression) {
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectProduce(), ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectProduce(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, SinglePatternComprehensionInOrderBy) {
+TEST_F(TestPlanner, SinglePatternComprehensionInOrderBy) {
   // Test RETURN 1 AS x ORDER BY length([()--() | 1])
   // This tests that pattern comprehensions in ORDER BY clauses are handled correctly
   auto *pattern_comp =
@@ -4813,10 +4923,10 @@ TYPED_TEST(TestPlanner, SinglePatternComprehensionInOrderBy) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectOrderBy());
+  CheckPlan<Planner>(query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInOrderBy) {
+TEST_F(TestPlanner, MultiplePatternComprehensionsInOrderBy) {
   // Test RETURN 1 AS x ORDER BY length([()--() | 1] + [()--() | 1])
   // This tests that multiple pattern comprehensions in ORDER BY clauses are handled correctly
   auto *pattern_comp1 =
@@ -4850,14 +4960,14 @@ TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInOrderBy) {
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectOrderBy());
+  CheckPlan<Planner>(query, storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectOrderBy());
 }
 
 // Note: Nested pattern comprehensions (e.g., RETURN [()--() | [()--() | 1]] AS x) are supported.
 // The functionality is tested via E2E tests. The plan structure for nested pattern comprehensions
 // involves nested RollUpApply operators which are complex to verify in unit tests.
 
-TYPED_TEST(TestPlanner, SinglePatternComprehensionInSkip) {
+TEST_F(TestPlanner, SinglePatternComprehensionInSkip) {
   // Test RETURN 1 AS x SKIP size([()--() | 1])
   // This tests that pattern comprehensions in SKIP clauses are handled correctly
   auto *pattern_comp =
@@ -4878,11 +4988,11 @@ TYPED_TEST(TestPlanner, SinglePatternComprehensionInSkip) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectSkip());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectSkip());
 }
 
-TYPED_TEST(TestPlanner, SinglePatternComprehensionInLimit) {
+TEST_F(TestPlanner, SinglePatternComprehensionInLimit) {
   // Test RETURN 1 AS x LIMIT size([()--() | 1])
   // This tests that pattern comprehensions in LIMIT clauses are handled correctly
   auto *pattern_comp =
@@ -4903,11 +5013,11 @@ TYPED_TEST(TestPlanner, SinglePatternComprehensionInLimit) {
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectLimit());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops, pattern_comp_branch_ops), ExpectProduce(), ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInSkip) {
+TEST_F(TestPlanner, MultiplePatternComprehensionsInSkip) {
   // Test RETURN 1 AS x SKIP size([()--() | 1]) + size([()--() | 2])
   // This tests that multiple pattern comprehensions in SKIP clause are handled correctly
   auto *pattern_comp1 =
@@ -4939,11 +5049,11 @@ TYPED_TEST(TestPlanner, MultiplePatternComprehensionsInSkip) {
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectExpand>());
   pattern_comp_branch_ops2.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectProduce(), ExpectSkip());
+  CheckPlan<Planner>(
+      query, storage, ExpectRollUpApply(input_ops2, pattern_comp_branch_ops2), ExpectProduce(), ExpectSkip());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterNoIndex1) {
+TEST_F(TestPlanner, RangeFilterNoIndex1) {
   // Test MATCH (n:Label) WHERE 1 < n.prop < 10 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -4955,11 +5065,11 @@ TYPED_TEST(TestPlanner, RangeFilterNoIndex1) {
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterWIndex1) {
+TEST_F(TestPlanner, RangeFilterWIndex1) {
   // Test MATCH (n:Label) WHERE 1 < n.prop < 10 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -4973,7 +5083,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex1) {
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -4985,7 +5095,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex1) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterNoIndex2) {
+TEST_F(TestPlanner, RangeFilterNoIndex2) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop > 1 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -4997,11 +5107,11 @@ TYPED_TEST(TestPlanner, RangeFilterNoIndex2) {
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterWIndex2) {
+TEST_F(TestPlanner, RangeFilterWIndex2) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop > 1 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5015,7 +5125,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex2) {
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -5027,7 +5137,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex2) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterNoIndex3) {
+TEST_F(TestPlanner, RangeFilterNoIndex3) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop > 1 AND n.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5041,11 +5151,11 @@ TYPED_TEST(TestPlanner, RangeFilterNoIndex3) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterWIndex3) {
+TEST_F(TestPlanner, RangeFilterWIndex3) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop > 1 AND n.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5061,7 +5171,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex3) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -5074,7 +5184,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex3) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterNoIndex4) {
+TEST_F(TestPlanner, RangeFilterNoIndex4) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop < 7 AND n.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5088,11 +5198,11 @@ TYPED_TEST(TestPlanner, RangeFilterNoIndex4) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterWIndex4) {
+TEST_F(TestPlanner, RangeFilterWIndex4) {
   // Test MATCH (n:Label) WHERE 10 >= n.prop < 7 AND n.prop < 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5108,7 +5218,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex4) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(
       planner.plan(),
@@ -5122,7 +5232,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex4) {
       ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterNoIndex5) {
+TEST_F(TestPlanner, RangeFilterNoIndex5) {
   // Test MATCH (n:Label) WHERE 10 > n.prop < 7 AND n.prop >= 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5136,11 +5246,11 @@ TYPED_TEST(TestPlanner, RangeFilterNoIndex5) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, RangeFilterWIndex5) {
+TEST_F(TestPlanner, RangeFilterWIndex5) {
   // Test MATCH (n:Label) WHERE 10 > n.prop < 7 AND n.prop >= 5 RETURN n
   FakeDbAccessor dba;
   const auto label_name = "label";
@@ -5156,7 +5266,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex5) {
                          RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -5169,7 +5279,7 @@ TYPED_TEST(TestPlanner, RangeFilterWIndex5) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateQuery) {
+TEST_F(TestPlanner, PeriodicCommitCreateQuery) {
   // Test USING PERIODIC COMMIT 1 UNWIND range(1, 3) as x CREATE (n);
   FakeDbAccessor dba;
 
@@ -5178,13 +5288,13 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQuery) {
       COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(
       planner.plan(), symbol_table, ExpectUnwind(), ExpectCreateNode(), ExpectPeriodicCommit(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryReturn) {
+TEST_F(TestPlanner, PeriodicCommitCreateQueryReturn) {
   // Test USING PERIODIC COMMIT 1 UNWIND range(1, 3) as x CREATE (n) RETURN n;
   // this one without periodic commit returns accumulate and we don't want to accumulate
   // because that will create all the deltas in advance and we won't be able to periodically commit
@@ -5195,12 +5305,12 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryReturn) {
       COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectUnwind(), ExpectCreateNode(), ExpectPeriodicCommit(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNested) {
+TEST_F(TestPlanner, PeriodicCommitCreateQueryNested) {
   // Test UNWIND range(1, 3) as x CALL { CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5210,7 +5320,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNested) {
                                    CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5224,7 +5334,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNested) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWith) {
+TEST_F(TestPlanner, PeriodicCommitCreateQueryNestedWith) {
   // Test UNWIND range(1, 3) as x CALL { WITH (n) CREATE (m) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5234,7 +5344,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWith) {
                                    CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectProduce(), new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5248,7 +5358,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWith) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWholeQuery) {
+TEST_F(TestPlanner, PeriodicCommitCreateQueryNestedWholeQuery) {
   // Test CALL { UNWIND range(1, 3) as x CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5257,7 +5367,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWholeQuery) {
       COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectUnwind(), new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5267,7 +5377,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateQueryNestedWholeQuery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadParquet) {
+TEST_F(TestPlanner, PeriodicCommitLoadParquet) {
   // Test USING PERIODIC COMMIT 1 LOAD PARQUET FROM "x" AS row CREATE (n) ;
   FakeDbAccessor dba;
 
@@ -5275,7 +5385,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquet) {
                                COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -5285,7 +5395,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquet) {
             ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetWithCallAtEnd) {
+TEST_F(TestPlanner, PeriodicCommitLoadParquetWithCallAtEnd) {
   // Test USING PERIODIC COMMIT 1 LOAD PARQUET FROM "x" AS row CALL { CREATE (n) };
   FakeDbAccessor dba;
 
@@ -5294,7 +5404,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetWithCallAtEnd) {
       COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5308,7 +5418,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetWithCallAtEnd) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNested) {
+TEST_F(TestPlanner, PeriodicCommitLoadParquetNested) {
   // Test LOAD PARQUET FROM "x" AS row CALL { CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5318,7 +5428,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNested) {
                                    CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5332,7 +5442,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNested) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNestedWholeQuery) {
+TEST_F(TestPlanner, PeriodicCommitLoadParquetNestedWholeQuery) {
   // Test CALL { LOAD PARQUET FROM "x" AS row CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5340,7 +5450,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNestedWholeQuery) {
       SINGLE_QUERY(LOAD_PARQUET(LITERAL("temp"), "row"), CREATE(PATTERN(NODE("n")))), COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectLoadParquet(), new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5350,7 +5460,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadParquetNestedWholeQuery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadCsv) {
+TEST_F(TestPlanner, PeriodicCommitLoadCsv) {
   // Test USING PERIODIC COMMIT 1 LOAD CSV FROM "x" WITH HEADER AS row CREATE (n);
   FakeDbAccessor dba;
 
@@ -5358,13 +5468,13 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsv) {
                                COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(
       planner.plan(), symbol_table, ExpectLoadCsv(), ExpectCreateNode(), ExpectPeriodicCommit(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvWithCallAtEnd) {
+TEST_F(TestPlanner, PeriodicCommitLoadCsvWithCallAtEnd) {
   // Test USING PERIODIC COMMIT 1 LOAD CSV FROM "x" WITH HEADER AS row CALL { CREATE (n) };
   FakeDbAccessor dba;
 
@@ -5373,7 +5483,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvWithCallAtEnd) {
       COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5387,7 +5497,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvWithCallAtEnd) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNested) {
+TEST_F(TestPlanner, PeriodicCommitLoadCsvNested) {
   // Test LOAD CSV FROM "x" WITH HEADER AS row CALL { CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5397,7 +5507,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNested) {
                                    CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5411,7 +5521,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNested) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNestedWholeQuery) {
+TEST_F(TestPlanner, PeriodicCommitLoadCsvNestedWholeQuery) {
   // Test CALL { LOAD CSV FROM "x" WITH HEADER AS row CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5419,7 +5529,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNestedWholeQuery) {
       SINGLE_QUERY(LOAD_CSV(LITERAL("temp"), "row"), CREATE(PATTERN(NODE("n")))), COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectLoadCsv(), new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5429,15 +5539,15 @@ TYPED_TEST(TestPlanner, PeriodicCommitLoadCsvNestedWholeQuery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedure) {
+TEST_F(TestPlanner, PeriodicCommitCreateCallProcedure) {
   // Test USING PERIODIC COMMIT 1 CALL migrate.migrate() YIELD result CREATE (n);
   FakeDbAccessor dba;
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   auto *query = PERIODIC_QUERY(SINGLE_QUERY(ast_call, CREATE(PATTERN(NODE("n")))), COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -5447,16 +5557,16 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedure) {
             ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedureNested) {
+TEST_F(TestPlanner, PeriodicCommitCreateCallProcedureNested) {
   // Test CALL migrate.migrate() YIELD result CALL { CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   auto *subquery = SINGLE_QUERY(CREATE(PATTERN(NODE("n"))));
   auto *query = QUERY(SINGLE_QUERY(ast_call, CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectCreateNode(), new ExpectEmptyResult()};
 
@@ -5470,16 +5580,16 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedureNested) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedureNestedWholeQuery) {
+TEST_F(TestPlanner, PeriodicCommitCreateCallProcedureNestedWholeQuery) {
   // Test CALL { CALL migrate.migrate() YIELD result CREATE (n) } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   auto *query = QUERY(SINGLE_QUERY(
       CALL_PERIODIC_SUBQUERY(SINGLE_QUERY(ast_call, CREATE(PATTERN(NODE("n")))), COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{
       new ExpectBasicCallProcedure(), new ExpectCreateNode(), new ExpectEmptyResult()};
@@ -5490,7 +5600,7 @@ TYPED_TEST(TestPlanner, PeriodicCommitCreateCallProcedureNestedWholeQuery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, PeriodicSubqueryWithDeleteCantCombine) {
+TEST_F(TestPlanner, PeriodicSubqueryWithDeleteCantCombine) {
   // Test MATCH (n) CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1 ROWS;
   FakeDbAccessor dba;
 
@@ -5499,10 +5609,10 @@ TYPED_TEST(TestPlanner, PeriodicSubqueryWithDeleteCantCombine) {
                    CALL_PERIODIC_SUBQUERY(SINGLE_QUERY(WITH("n"), DELETE(IDENT("n"))), COMMIT_FREQUENCY(LITERAL(1)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  ASSERT_THROW(MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query), memgraph::utils::NotYetImplemented);
+  ASSERT_THROW(MakePlanner<Planner>(&dba, storage, symbol_table, query), memgraph::utils::NotYetImplemented);
 }
 
-TYPED_TEST(TestPlanner, PeriodicCommitWithDelete) {
+TEST_F(TestPlanner, PeriodicCommitWithDelete) {
   // Test USING PERIODIC COMMIT 1 MATCH (n) DETACH DELETE n;
   FakeDbAccessor dba;
 
@@ -5510,12 +5620,12 @@ TYPED_TEST(TestPlanner, PeriodicCommitWithDelete) {
       PERIODIC_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), DELETE(IDENT("n"))), COMMIT_FREQUENCY(LITERAL(1)));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectDelete(), ExpectPeriodicCommit(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionWithoutBothIndices) {
+TEST_F(TestPlanner, ORLabelExpressionWithoutBothIndices) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
   auto label1 = dba.Label("Label1");
@@ -5526,12 +5636,12 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWithoutBothIndices) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2"}))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionWithIndex) {
+TEST_F(TestPlanner, ORLabelExpressionWithIndex) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
   auto label1 = dba.Label("Label1");
@@ -5545,7 +5655,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWithIndex) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2"}))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
@@ -5559,7 +5669,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWithIndex) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionWithMultipleLabels) {
+TEST_F(TestPlanner, ORLabelExpressionWithMultipleLabels) {
   // Test MATCH (n:Label1|Label2|Label3) RETURN n
   FakeDbAccessor dba;
   auto label1 = dba.Label("Label1");
@@ -5572,7 +5682,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWithMultipleLabels) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2", "Label3"}))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // expect union of union and scan all by label
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
@@ -5594,11 +5704,11 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWithMultipleLabels) {
   DeleteListContent(&second_subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionWhereClause) {
+TEST_F(TestPlanner, ORLabelExpressionWhereClause) {
   // Test MATCH (n) WHERE n:Label1 OR n:Label2 RETURN n
   FakeDbAccessor dba;
-  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
-  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label2")};
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
 
@@ -5611,7 +5721,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWhereClause) {
                          WHERE(OR(LABELS_TEST(node_identifier, label1_ix), LABELS_TEST(node_identifier, label2_ix))),
                          RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
@@ -5626,12 +5736,12 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWhereClause) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionWhereClauseMultipleLabels) {
+TEST_F(TestPlanner, ORLabelExpressionWhereClauseMultipleLabels) {
   // Test MATCH (n) WHERE n:Label1 OR n:Label2 OR n:Label3 RETURN n
   FakeDbAccessor dba;
-  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
-  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
-  auto label3_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label3")};
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label2")};
+  auto label3_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label3")};
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
   auto label3_id = dba.Label("Label3");
@@ -5647,7 +5757,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionWhereClauseMultipleLabels) {
                             OR(LABELS_TEST(node_identifier, label2_ix), LABELS_TEST(node_identifier, label3_ix)))),
                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
@@ -5704,7 +5814,7 @@ struct UnionPlanShape : public memgraph::query::plan::HierarchicalLogicalOperato
   }
 };
 
-TYPED_TEST(TestPlanner, ORLabelExpressionBalancedUnionTree) {
+TEST_F(TestPlanner, ORLabelExpressionBalancedUnionTree) {
   // MATCH (n) WHERE n:L0 OR n:L1 OR ... OR n:L7 RETURN n, all labels indexed.
   // The disjunction compiles to a single Distinct over a balanced Union tree,
   // so its depth is O(log N) (ceil(log2(8)) == 3), not the N-1 == 7 of a
@@ -5716,13 +5826,13 @@ TYPED_TEST(TestPlanner, ORLabelExpressionBalancedUnionTree) {
   for (int i = 0; i < kLabels; ++i) {
     const auto name = "L" + std::to_string(i);
     dba.SetIndexCount(dba.Label(name), 1);
-    auto label_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx(name)};
+    auto label_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx(name)};
     memgraph::query::Expression *test = LABELS_TEST(node_identifier, label_ix);
     or_expr = or_expr ? static_cast<memgraph::query::Expression *>(OR(or_expr, test)) : test;
   }
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(or_expr), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   UnionPlanShape shape;
   planner.plan().Accept(shape);
@@ -5871,13 +5981,13 @@ TEST(PlanRequiresStorageAccess, PlansThatReachStorage) {
   EXPECT_TRUE(PlanRequiresStorageAccess(*writing_call));
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionMatchWhereCombination) {
+TEST_F(TestPlanner, ORLabelExpressionMatchWhereCombination) {
   // Test Match (n:Label1|Label2) WHERE n:Label3 OR n:Label4 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
-  auto label3_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label3")};
-  auto label4_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label4")};
+  auto label3_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label3")};
+  auto label4_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label4")};
   auto label3_id = dba.Label("Label3");
   auto label4_id = dba.Label("Label4");
 
@@ -5892,7 +6002,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionMatchWhereCombination) {
                          WHERE(OR(LABELS_TEST(node_identifier, label3_ix), LABELS_TEST(node_identifier, label4_ix))),
                          RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel(label1_id)};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel(label2_id)};
@@ -5908,12 +6018,12 @@ TYPED_TEST(TestPlanner, ORLabelExpressionMatchWhereCombination) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, LabelExpressionCombination) {
+TEST_F(TestPlanner, LabelExpressionCombination) {
   // Test MATCH (n) WHERE n:Label1 OR n:Label2 AND n:Label3 RETURN n -> fallback to scan all and generic filter
   FakeDbAccessor dba;
-  auto label1_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label1")};
-  auto label2_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label2")};
-  auto label3_ix = std::vector<memgraph::query::LabelIx>{this->storage.GetLabelIx("Label3")};
+  auto label1_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label1")};
+  auto label2_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label2")};
+  auto label3_ix = std::vector<memgraph::query::LabelIx>{storage.GetLabelIx("Label3")};
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
   auto label3_id = dba.Label("Label3");
@@ -5929,13 +6039,13 @@ TYPED_TEST(TestPlanner, LabelExpressionCombination) {
                             AND(LABELS_TEST(node_identifier, label2_ix), LABELS_TEST(node_identifier, label3_ix)))),
                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 // A negation and a wildcard name no label to scan by, so both scan everything and filter.
-TYPED_TEST(TestPlanner, LabelNegationAndWildcardScanAll) {
+TEST_F(TestPlanner, LabelNegationAndWildcardScanAll) {
   // MATCH (n:!Label1) RETURN n  /  MATCH (n:%) RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
@@ -5945,7 +6055,7 @@ TYPED_TEST(TestPlanner, LabelNegationAndWildcardScanAll) {
                           NODE_WITH_TERM("n", LABEL_TERM_NOT(LABEL_TERM_WILDCARD()))}) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(term_node)), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllAndNoIndex(), ExpectFilter(), ExpectProduce());
   }
@@ -5953,24 +6063,24 @@ TYPED_TEST(TestPlanner, LabelNegationAndWildcardScanAll) {
 
 // An edge-type index scan implies the type, not `%`, so `r:%` keeps its filter: without the index the test
 // raises on an edge, and with it the same has to happen.
-TYPED_TEST(TestPlanner, WildcardSurvivesEdgeTypeIndexScan) {
+TEST_F(TestPlanner, WildcardSurvivesEdgeTypeIndexScan) {
   // MATCH ()-[r]->() WHERE r:Type1 AND r:% RETURN r
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.EdgeType("Type1"), 1);
 
-  auto *wildcard = LabelsTest::Make(this->storage, IDENT("r"), LABEL_TERM_WILDCARD());
+  auto *wildcard = LabelsTest::Make(storage, IDENT("r"), LABEL_TERM_WILDCARD());
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("anon1"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT), NODE("anon2"))),
-                   WHERE(AND(LABELS_TEST(IDENT("r"), std::vector{this->storage.GetLabelIx("Type1")}), wildcard)),
+                   WHERE(AND(LABELS_TEST(IDENT("r"), std::vector{storage.GetLabelIx("Type1")}), wildcard)),
                    RETURN("r")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByEdgeType(), ExpectFilter(), ExpectProduce());
 }
 
 // A label a disjunction repeats is one choice, so it earns one index scan.
-TYPED_TEST(TestPlanner, RepeatedDisjunctionLabelIsScannedOnce) {
+TEST_F(TestPlanner, RepeatedDisjunctionLabelIsScannedOnce) {
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   auto label2_id = dba.Label("Label2");
@@ -5981,7 +6091,7 @@ TYPED_TEST(TestPlanner, RepeatedDisjunctionLabelIsScannedOnce) {
     // MATCH (n:Label1|Label1) RETURN n
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label1"}))), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label1_id), ExpectProduce());
   }
   {
@@ -5989,7 +6099,7 @@ TYPED_TEST(TestPlanner, RepeatedDisjunctionLabelIsScannedOnce) {
     auto *query =
         QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2", "Label1"}))), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel(label1_id)};
     std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel(label2_id)};
     CheckPlan(planner.plan(),
@@ -6003,7 +6113,7 @@ TYPED_TEST(TestPlanner, RepeatedDisjunctionLabelIsScannedOnce) {
 }
 
 // A choice that names one label demands that label outright, so it merges into the node's labels, not a group.
-TYPED_TEST(TestPlanner, OneLabelChoiceIsAPlainLabel) {
+TEST_F(TestPlanner, OneLabelChoiceIsAPlainLabel) {
   FakeDbAccessor dba;
   // MATCH (n:(Label1|Label1)&Label2) RETURN n
   auto *query = QUERY(SINGLE_QUERY(
@@ -6012,14 +6122,14 @@ TYPED_TEST(TestPlanner, OneLabelChoiceIsAPlainLabel) {
                                                   LABEL_TERM_LEAF("Label2"))))),
       RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilterLabels({"Label1", "Label2"}), ExpectProduce());
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilterOrLabels({}), ExpectProduce());
 }
 
 // A mixed term still hands index selection the disjunction it can use, and keeps the rest as a filter. The same
 // expression in pattern position and in WHERE has to reach the planner the same way.
-TYPED_TEST(TestPlanner, MixedTermExtractsTheDisjunction) {
+TEST_F(TestPlanner, MixedTermExtractsTheDisjunction) {
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
   dba.SetIndexCount(dba.Label("Label2"), 1);
@@ -6032,12 +6142,11 @@ TYPED_TEST(TestPlanner, MixedTermExtractsTheDisjunction) {
       // MATCH (n:(Label1|Label2)&!Label3) RETURN n
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_TERM("n", term()))), RETURN("n"))),
       // MATCH (n) WHERE n:(Label1|Label2)&!Label3 RETURN n
-      QUERY(SINGLE_QUERY(
-          MATCH(PATTERN(NODE("n"))), WHERE(LabelsTest::Make(this->storage, IDENT("n"), term())), RETURN("n"))),
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(LabelsTest::Make(storage, IDENT("n"), term())), RETURN("n"))),
   };
   for (auto *query : cases) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     // The index scans consume the disjunction, so the filter left above them tests only the negation.
     std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
@@ -6055,7 +6164,7 @@ TYPED_TEST(TestPlanner, MixedTermExtractsTheDisjunction) {
 }
 
 // A node already bound by an earlier clause is not scanned again, and a term over it still filters.
-TYPED_TEST(TestPlanner, BoundNodeWithTermOnlyGetsAFilter) {
+TEST_F(TestPlanner, BoundNodeWithTermOnlyGetsAFilter) {
   // MATCH (n) WITH n MATCH (n:!Label1) RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
@@ -6063,31 +6172,30 @@ TYPED_TEST(TestPlanner, BoundNodeWithTermOnlyGetsAFilter) {
   auto *node = NODE_WITH_TERM("n", LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1")));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH("n"), MATCH(PATTERN(node)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce(), ExpectFilter(), ExpectProduce());
 }
 
 // A term demands no label outright, so no label merges into it: a scan by the label would then take the whole
 // filter, `!Label1` with it.
-TYPED_TEST(TestPlanner, TermTestIsNeverALabelFilter) {
+TEST_F(TestPlanner, TermTestIsNeverALabelFilter) {
   // MATCH (n:!Label1) WHERE n:Label1 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   dba.SetIndexCount(label1_id, 1);
 
   auto *node = NODE_WITH_TERM("n", LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1")));
-  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)),
-                                   WHERE(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")})),
-                                   RETURN("n")));
+  auto *query = QUERY(SINGLE_QUERY(
+      MATCH(PATTERN(node)), WHERE(LABELS_TEST(IDENT("n"), std::vector{storage.GetLabelIx("Label1")})), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label1_id), ExpectFilter(), ExpectProduce());
 }
 
 // `!!` cancels out before the term splits, so a label under it still earns its index scan.
-TYPED_TEST(TestPlanner, DoubleNegationKeepsTheIndexScan) {
+TEST_F(TestPlanner, DoubleNegationKeepsTheIndexScan) {
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   dba.SetIndexCount(label1_id, 1);
@@ -6098,7 +6206,7 @@ TYPED_TEST(TestPlanner, DoubleNegationKeepsTheIndexScan) {
     auto *node = NODE_WITH_TERM("n", LABEL_TERM_NOT(LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1"))));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label1_id), ExpectProduce());
   }
   {
@@ -6109,7 +6217,7 @@ TYPED_TEST(TestPlanner, DoubleNegationKeepsTheIndexScan) {
             LABEL_TERM_LEAF("Label1"), LABEL_TERM_OR(LABEL_TERM_LEAF("Label2"), LABEL_TERM_LEAF("Label3"))))));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAllByLabel(label1_id),
@@ -6125,13 +6233,13 @@ TYPED_TEST(TestPlanner, DoubleNegationKeepsTheIndexScan) {
                                           LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label3")))))));
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label1_id), ExpectFilter(), ExpectProduce());
   }
 }
 
 // The pieces a term splits into merge with what WHERE says of the node, as separately written tests do.
-TYPED_TEST(TestPlanner, SplitTermMergesWithWhereGroup) {
+TEST_F(TestPlanner, SplitTermMergesWithWhereGroup) {
   // MATCH (n:(Label1|Label2)&!Label3) WHERE n:Label3|Label1 RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
@@ -6143,11 +6251,11 @@ TYPED_TEST(TestPlanner, SplitTermMergesWithWhereGroup) {
                               LABEL_TERM_AND(LABEL_TERM_OR(LABEL_TERM_LEAF("Label1"), LABEL_TERM_LEAF("Label2")),
                                              LABEL_TERM_NOT(LABEL_TERM_LEAF("Label3"))));
   auto *where = LABELS_TEST(IDENT("n"),
-                            std::vector{this->storage.GetLabelIx("Label3"), this->storage.GetLabelIx("Label1")},
+                            std::vector{storage.GetLabelIx("Label3"), storage.GetLabelIx("Label1")},
                             /*or_group=*/true);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), WHERE(where), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
@@ -6175,7 +6283,7 @@ class ExpectFilterCount : public OpChecker<Filter> {
 };
 
 // A term with no conjunct index selection can use stays one test, so the node's labels are read once for it.
-TYPED_TEST(TestPlanner, TermWithoutIndexableConjunctIsOneFilter) {
+TEST_F(TestPlanner, TermWithoutIndexableConjunctIsOneFilter) {
   // MATCH (n:!Label1&!Label2) RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
@@ -6184,13 +6292,13 @@ TYPED_TEST(TestPlanner, TermWithoutIndexableConjunctIsOneFilter) {
       "n", LABEL_TERM_AND(LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1")), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllAndNoIndex(), ExpectFilterCount(1), ExpectProduce());
 }
 
 // The conjuncts index selection cannot use stay one test beside the label it scans by.
-TYPED_TEST(TestPlanner, TermRestBesideAnIndexedLabelIsOneFilter) {
+TEST_F(TestPlanner, TermRestBesideAnIndexedLabelIsOneFilter) {
   // MATCH (n:Label1&!Label2&!Label3) RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6202,41 +6310,41 @@ TYPED_TEST(TestPlanner, TermRestBesideAnIndexedLabelIsOneFilter) {
                                              LABEL_TERM_NOT(LABEL_TERM_LEAF("Label3"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(label1_id), ExpectFilterCount(1), ExpectProduce());
 }
 
 // A subject that is no identifier is not split, as each piece would evaluate it again; nor can its label reach
 // an index.
-TYPED_TEST(TestPlanner, TermOverAnExpressionIsNotSplit) {
+TEST_F(TestPlanner, TermOverAnExpressionIsNotSplit) {
   // MATCH (n) WHERE head([n]):Label1&!Label2 RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
 
   auto *subject = FN("head", LIST(IDENT("n")));
   auto *where = LabelsTest::Make(
-      this->storage, subject, LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
+      storage, subject, LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(where), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllAndNoIndex(), ExpectFilterCount(1), ExpectProduce());
 }
 
 // WITH ... WHERE builds its Filter from the expression, so the expression is split as filter collection splits it,
 // and the index scan below takes its label out of the filter.
-TYPED_TEST(TestPlanner, WithWhereLabelExpressionUsesTheIndex) {
+TEST_F(TestPlanner, WithWhereLabelExpressionUsesTheIndex) {
   // MATCH (n) WITH * WHERE n:Label1&!Label2 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   dba.SetIndexCount(label1_id, 1);
 
   auto *where = LabelsTest::Make(
-      this->storage, IDENT("n"), LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
+      storage, IDENT("n"), LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH("*"), WHERE(where), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -6248,22 +6356,21 @@ TYPED_TEST(TestPlanner, WithWhereLabelExpressionUsesTheIndex) {
 
 // A label expression in CALL ... YIELD ... WHERE splits as one in MATCH ... WHERE does, so the index scan below
 // takes its label out of the filter.
-TYPED_TEST(TestPlanner, CallYieldWhereLabelExpressionUsesTheIndex) {
+TEST_F(TestPlanner, CallYieldWhereLabelExpressionUsesTheIndex) {
   // MATCH (n) CALL proc() YIELD field WHERE n:Label1&!Label2 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
   dba.SetIndexCount(label1_id, 1);
 
   auto term = [&] {
-    return LabelsTest::Make(this->storage,
-                            IDENT("n"),
-                            LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
+    return LabelsTest::Make(
+        storage, IDENT("n"), LABEL_TERM_AND(LABEL_TERM_LEAF("Label1"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label2"))));
   };
   auto negation = [&](memgraph::query::Expression *operand) {
-    return this->storage.template Create<memgraph::query::NotOperator>(operand);
+    return storage.template Create<memgraph::query::NotOperator>(operand);
   };
   auto plan_with = [&](memgraph::query::Expression *where) {
-    auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+    auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
     ast_call->procedure_name_ = "proc";
     ast_call->result_fields_ = {"field"};
     ast_call->result_identifiers_ = {IDENT("field")};
@@ -6274,7 +6381,7 @@ TYPED_TEST(TestPlanner, CallYieldWhereLabelExpressionUsesTheIndex) {
     for (const auto *ident : ast_call->result_identifiers_) {
       result_syms.push_back(symbol_table.at(*ident));
     }
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     auto call =
         ExpectCallProcedure(ast_call->procedure_name_, ast_call->arguments_, ast_call->result_fields_, result_syms);
     CheckPlan(planner.plan(),
@@ -6295,22 +6402,22 @@ TYPED_TEST(TestPlanner, CallYieldWhereLabelExpressionUsesTheIndex) {
 
 // An OR fold takes only disjuncts of plain labels. A whole term among them leaves the OR one generic filter, so
 // no index scan or union of scans stands in for it.
-TYPED_TEST(TestPlanner, TermDisjunctIsNotFoldedIntoAGroup) {
+TEST_F(TestPlanner, TermDisjunctIsNotFoldedIntoAGroup) {
   // MATCH (n) WHERE n:!Label1 OR n:Label2 RETURN n
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
   dba.SetIndexCount(dba.Label("Label2"), 1);
 
-  auto *where = OR(LabelsTest::Make(this->storage, IDENT("n"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1"))),
-                   LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label2")}));
+  auto *where = OR(LabelsTest::Make(storage, IDENT("n"), LABEL_TERM_NOT(LABEL_TERM_LEAF("Label1"))),
+                   LABELS_TEST(IDENT("n"), std::vector{storage.GetLabelIx("Label2")}));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(where), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllAndNoIndex(), ExpectFilterCount(1), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionUsingIndexCombination) {
+TEST_F(TestPlanner, ORLabelExpressionUsingIndexCombination) {
   // Test MATCH (n:Label1|Label2) WHERE n.prop = 1 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6326,7 +6433,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingIndexCombination) {
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property.second), lit_1)),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabelProperties(
@@ -6343,7 +6450,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingIndexCombination) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionUsingOnlyPropertyIndex) {
+TEST_F(TestPlanner, ORLabelExpressionUsingOnlyPropertyIndex) {
   // Test MATCH (n:Label1|Label2) WHERE n.prop = 1 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6359,7 +6466,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingOnlyPropertyIndex) {
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property.second), lit_1)),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabelProperties(
       label2_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)})};
@@ -6376,7 +6483,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingOnlyPropertyIndex) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
+TEST_F(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
   // Test MATCH (n:Label1|Label2) RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6389,12 +6496,12 @@ TYPED_TEST(TestPlanner, ORLabelExpressionUsingPropertyIndexNoLabelIndex) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2"}))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ORLabelExpressionMultipleMatchStatementsPropertyIndex) {
+TEST_F(TestPlanner, ORLabelExpressionMultipleMatchStatementsPropertyIndex) {
   // Test MATCH (n:Label1|Label2) MATCH (n:Label3|Label4) WHERE n.prop = 1 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6415,7 +6522,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionMultipleMatchStatementsPropertyIndex) {
                                    WHERE(EQ(PROPERTY_LOOKUP(dba, "n", property.second), lit_1)),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabelProperties(
       label3_id, std::vector{ms::PropertyPath{property.second}}, std::vector{ExpressionRange::Equal(lit_1)})};
@@ -6433,7 +6540,7 @@ TYPED_TEST(TestPlanner, ORLabelExpressionMultipleMatchStatementsPropertyIndex) {
   DeleteListContent(&right_subquery_part);
 }
 
-TYPED_TEST(TestPlanner, ORLabelsExpressionIndexHints) {
+TEST_F(TestPlanner, ORLabelsExpressionIndexHints) {
   // Test MATCH (n:Label1|Label2) MATCH (n:Label3|Label4) WHERE n.prop < 2 RETURN n
   FakeDbAccessor dba;
   auto label1_id = dba.Label("Label1");
@@ -6449,7 +6556,7 @@ TYPED_TEST(TestPlanner, ORLabelsExpressionIndexHints) {
   // Plan should use label index on Label1 and do a union with the Label2 property index because of the index hint
 
   auto index_hint = memgraph::query::IndexHint{.index_type_ = memgraph::query::IndexHint::IndexType::LABEL,
-                                               .label_ix_ = this->storage.GetLabelIx("Label1")};
+                                               .label_ix_ = storage.GetLabelIx("Label1")};
   auto lit_2 = LITERAL(2);
   Bound upper_bound(lit_2, Bound::Type::EXCLUSIVE);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE_WITH_LABELS("n", {"Label1", "Label2"}))),
@@ -6457,7 +6564,7 @@ TYPED_TEST(TestPlanner, ORLabelsExpressionIndexHints) {
                                    WHERE(LESS(PROPERTY_LOOKUP(dba, "n", property.second), lit_2)),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query, {index_hint});
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query, {index_hint});
 
   std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel(label1_id)};
   std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabelProperties(
@@ -6478,13 +6585,13 @@ TYPED_TEST(TestPlanner, ORLabelsExpressionIndexHints) {
 
 // Each label disjunction over one node is a conjunct of its own, so a group is kept whole: a label two groups
 // share is tested by both. A group implied by an AND label or by a group it contains adds nothing and is dropped.
-TYPED_TEST(TestPlanner, LabelDisjunctionGroupsOverOneNode) {
+TEST_F(TestPlanner, LabelDisjunctionGroupsOverOneNode) {
   FakeDbAccessor dba;
   auto node_identifier = IDENT("n");
   auto match = [&](std::vector<std::string> labels) { return MATCH(PATTERN(NODE_WITH_LABELS("n", labels))); };
   auto where = [&](const char *lhs, const char *rhs) {
-    return WHERE(OR(LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx(lhs)}),
-                    LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx(rhs)})));
+    return WHERE(OR(LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx(lhs)}),
+                    LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx(rhs)})));
   };
 
   using Groups = std::vector<std::set<std::string>>;
@@ -6539,7 +6646,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionGroupsOverOneNode) {
 
   for (auto &[query, groups] : cases) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     // With no index there is nothing to scan by, so all groups land in one Filter as separate conjuncts.
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilterOrLabels(groups), ExpectProduce());
   }
@@ -6547,7 +6654,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionGroupsOverOneNode) {
 
 // An AND label implies every group that names it, in whichever order the two reach the node's filter. A group
 // that arrives first is removed when the label arrives, so no residual filter tests it per row.
-TYPED_TEST(TestPlanner, AndLabelRemovesTheGroupsItImplies) {
+TEST_F(TestPlanner, AndLabelRemovesTheGroupsItImplies) {
   FakeDbAccessor dba;
   auto match = [&](std::vector<std::string> labels) { return MATCH(PATTERN(NODE_WITH_LABELS("n", labels))); };
   using Groups = std::vector<std::set<std::string>>;
@@ -6556,7 +6663,7 @@ TYPED_TEST(TestPlanner, AndLabelRemovesTheGroupsItImplies) {
       {QUERY(SINGLE_QUERY(match({"Label1", "Label2"}), MATCH(PATTERN(NODE("n", "Label1"))), RETURN("n"))), Groups{}},
       // MATCH (n:Label1|Label2) WHERE n:Label1
       {QUERY(SINGLE_QUERY(match({"Label1", "Label2"}),
-                          WHERE(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")})),
+                          WHERE(LABELS_TEST(IDENT("n"), std::vector{storage.GetLabelIx("Label1")})),
                           RETURN("n"))),
        Groups{}},
       // MATCH (n:Label1&(Label1|Label2))
@@ -6572,21 +6679,21 @@ TYPED_TEST(TestPlanner, AndLabelRemovesTheGroupsItImplies) {
   };
   for (auto &[query, groups] : cases) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilterOrLabels(groups), ExpectProduce());
   }
 }
 
 // A disjunction stated twice is one conjunct, so an index scan over its labels leaves no filter behind.
-TYPED_TEST(TestPlanner, RepeatedDisjunctionIsTestedOnce) {
+TEST_F(TestPlanner, RepeatedDisjunctionIsTestedOnce) {
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
   dba.SetIndexCount(dba.Label("Label2"), 1);
   auto node_identifier = IDENT("n");
   auto match = [&](std::vector<std::string> labels) { return MATCH(PATTERN(NODE_WITH_LABELS("n", labels))); };
   auto disjunction = [&] {
-    return OR(LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
-              LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label2")}));
+    return OR(LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label1")}),
+              LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label2")}));
   };
 
   std::vector<memgraph::query::CypherQuery *> cases{
@@ -6597,13 +6704,13 @@ TYPED_TEST(TestPlanner, RepeatedDisjunctionIsTestedOnce) {
       // MATCH (n:Label2|Label1) WHERE n:Label1 OR n:Label2 OR n:Label1: a label stated twice is named once.
       QUERY(SINGLE_QUERY(
           match({"Label2", "Label1"}),
-          WHERE(OR(disjunction(), LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label1")}))),
+          WHERE(OR(disjunction(), LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label1")}))),
           RETURN("n"))),
   };
 
   for (auto *query : cases) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     std::list<BaseOpChecker *> left_subquery_part{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> right_subquery_part{new ExpectScanAllByLabel()};
@@ -6620,10 +6727,10 @@ TYPED_TEST(TestPlanner, RepeatedDisjunctionIsTestedOnce) {
 
 // Only an OR of label tests on one variable is an OR group of that variable. `n:Label1 OR m:Label2` holds when
 // either test holds, and `head([n])` is not a variable, so each OR stays one generic filter over the whole OR.
-TYPED_TEST(TestPlanner, LabelDisjunctionNotOnOneVariableStaysGeneric) {
+TEST_F(TestPlanner, LabelDisjunctionNotOnOneVariableStaysGeneric) {
   FakeDbAccessor dba;
-  auto label1 = this->storage.GetLabelIx("Label1");
-  auto label2 = this->storage.GetLabelIx("Label2");
+  auto label1 = storage.GetLabelIx("Label1");
+  auto label2 = storage.GetLabelIx("Label2");
   using NoGroups = std::vector<std::set<std::string>>;
   {
     // MATCH (n)-[r]->(m) WHERE n:Label1 OR m:Label2 RETURN n
@@ -6631,8 +6738,8 @@ TYPED_TEST(TestPlanner, LabelDisjunctionNotOnOneVariableStaysGeneric) {
         MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))),
         WHERE(OR(LABELS_TEST(IDENT("n"), std::vector{label1}), LABELS_TEST(IDENT("m"), std::vector{label2}))),
         RETURN("n")));
-    CheckPlan<TypeParam>(
-        query, this->storage, ExpectScanAll(), ExpectExpand(), ExpectFilterOrLabels(NoGroups{}), ExpectProduce());
+    CheckPlan<Planner>(
+        query, storage, ExpectScanAll(), ExpectExpand(), ExpectFilterOrLabels(NoGroups{}), ExpectProduce());
   }
   {
     // MATCH (n) WHERE head([n]):Label1 OR head([n]):Label2 RETURN n
@@ -6641,7 +6748,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionNotOnOneVariableStaysGeneric) {
         SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                      WHERE(OR(LABELS_TEST(head(), std::vector{label1}), LABELS_TEST(head(), std::vector{label2}))),
                      RETURN("n")));
-    CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectFilterOrLabels(NoGroups{}), ExpectProduce());
+    CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectFilterOrLabels(NoGroups{}), ExpectProduce());
   }
 }
 
@@ -6650,42 +6757,41 @@ TYPED_TEST(TestPlanner, LabelDisjunctionNotOnOneVariableStaysGeneric) {
 // collection: every path asks the symbol table for its symbol first, and the table has no entry to return. Were
 // one to get through, two unresolved identifiers would compare equal and one variable's labels would be demanded
 // of another's.
-TYPED_TEST(TestPlanner, AnUnresolvedIdentifierCannotReachFilterCollection) {
+TEST_F(TestPlanner, AnUnresolvedIdentifierCannotReachFilterCollection) {
   auto *unresolved = IDENT("n");
-  auto *labels_test = LABELS_TEST(unresolved, std::vector{this->storage.GetLabelIx("Label1")});
+  auto *labels_test = LABELS_TEST(unresolved, std::vector{storage.GetLabelIx("Label1")});
   ASSERT_EQ(unresolved->symbol_pos_, -1) << "an identifier not mapped to a symbol";
   memgraph::query::SymbolTable empty_symbol_table;
 
-  EXPECT_THROW(memgraph::query::plan::Filters::FromExpression(labels_test, empty_symbol_table, this->storage),
+  EXPECT_THROW(memgraph::query::plan::Filters::FromExpression(labels_test, empty_symbol_table, storage),
                std::out_of_range);
   memgraph::query::plan::Filters filters;
-  EXPECT_THROW(filters.AddOperatorFilters(labels_test, empty_symbol_table, this->storage), std::out_of_range);
+  EXPECT_THROW(filters.AddOperatorFilters(labels_test, empty_symbol_table, storage), std::out_of_range);
 
   // The disjunction the comparison is for: two unresolved identifiers of different variables.
-  auto *over_two_variables = OR(LABELS_TEST(IDENT("n"), std::vector{this->storage.GetLabelIx("Label1")}),
-                                LABELS_TEST(IDENT("m"), std::vector{this->storage.GetLabelIx("Label2")}));
-  EXPECT_THROW(memgraph::query::plan::Filters::FromExpression(over_two_variables, empty_symbol_table, this->storage),
+  auto *over_two_variables = OR(LABELS_TEST(IDENT("n"), std::vector{storage.GetLabelIx("Label1")}),
+                                LABELS_TEST(IDENT("m"), std::vector{storage.GetLabelIx("Label2")}));
+  EXPECT_THROW(memgraph::query::plan::Filters::FromExpression(over_two_variables, empty_symbol_table, storage),
                std::out_of_range);
 }
 
 // A query's AST outlives the plan made from it, so planning it again must give the same plan. A label
 // disjunction is the case that tells: it is the only filter whose collection rewrote the tests the parser built.
-TYPED_TEST(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
+TEST_F(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
   FakeDbAccessor dba;
   dba.SetIndexCount(dba.Label("Label1"), 1);
   dba.SetIndexCount(dba.Label("Label2"), 1);
   auto *node_identifier = IDENT("n");
   // MATCH (n) WHERE n:Label1 OR n:Label2 RETURN n
-  auto *query =
-      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                         WHERE(OR(LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
-                                  LABELS_TEST(node_identifier, std::vector{this->storage.GetLabelIx("Label2")}))),
-                         RETURN("n")));
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                   WHERE(OR(LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label1")}),
+                                            LABELS_TEST(node_identifier, std::vector{storage.GetLabelIx("Label2")}))),
+                                   RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
 
   for (int planning = 1; planning <= 2; ++planning) {
     SCOPED_TRACE("planning number " + std::to_string(planning));
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     std::list<BaseOpChecker *> left{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> right{new ExpectScanAllByLabel()};
     CheckPlan(planner.plan(), symbol_table, ExpectUnion(left, right), ExpectDistinct(), ExpectProduce());
@@ -6697,16 +6803,16 @@ TYPED_TEST(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
   // which test it writes into, so both orders have to give the same plan twice over.
   auto *reversed_identifier = IDENT("n");
   // MATCH (n) WHERE n:Label3 AND (n:Label1 OR n:Label2) RETURN n
-  auto *reversed = QUERY(
-      SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                   WHERE(AND(LABELS_TEST(reversed_identifier, std::vector{this->storage.GetLabelIx("Label3")}),
-                             OR(LABELS_TEST(reversed_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
-                                LABELS_TEST(reversed_identifier, std::vector{this->storage.GetLabelIx("Label2")})))),
-                   RETURN("n")));
+  auto *reversed =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         WHERE(AND(LABELS_TEST(reversed_identifier, std::vector{storage.GetLabelIx("Label3")}),
+                                   OR(LABELS_TEST(reversed_identifier, std::vector{storage.GetLabelIx("Label1")}),
+                                      LABELS_TEST(reversed_identifier, std::vector{storage.GetLabelIx("Label2")})))),
+                         RETURN("n")));
   auto reversed_symbol_table = memgraph::query::MakeSymbolTable(reversed);
   for (int planning = 1; planning <= 2; ++planning) {
     SCOPED_TRACE("reversed-conjunct planning number " + std::to_string(planning));
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, reversed_symbol_table, reversed);
+    auto planner = MakePlanner<Planner>(&dba, storage, reversed_symbol_table, reversed);
     std::list<BaseOpChecker *> left{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> right{new ExpectScanAllByLabel()};
     CheckPlan(planner.plan(),
@@ -6723,16 +6829,16 @@ TYPED_TEST(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
   // that wrote its findings into the query's own tests would leave the second collection reading neither.
   auto *conjunct_identifier = IDENT("n");
   // MATCH (n) WHERE (n:Label1 OR n:Label2) AND n:Label3 RETURN n
-  auto *beside_conjunct = QUERY(
-      SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                   WHERE(AND(OR(LABELS_TEST(conjunct_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
-                                LABELS_TEST(conjunct_identifier, std::vector{this->storage.GetLabelIx("Label2")})),
-                             LABELS_TEST(conjunct_identifier, std::vector{this->storage.GetLabelIx("Label3")}))),
-                   RETURN("n")));
+  auto *beside_conjunct =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         WHERE(AND(OR(LABELS_TEST(conjunct_identifier, std::vector{storage.GetLabelIx("Label1")}),
+                                      LABELS_TEST(conjunct_identifier, std::vector{storage.GetLabelIx("Label2")})),
+                                   LABELS_TEST(conjunct_identifier, std::vector{storage.GetLabelIx("Label3")}))),
+                         RETURN("n")));
   auto conjunct_symbol_table = memgraph::query::MakeSymbolTable(beside_conjunct);
   for (int planning = 1; planning <= 2; ++planning) {
     SCOPED_TRACE("beside-conjunct planning number " + std::to_string(planning));
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, conjunct_symbol_table, beside_conjunct);
+    auto planner = MakePlanner<Planner>(&dba, storage, conjunct_symbol_table, beside_conjunct);
     std::list<BaseOpChecker *> left{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> right{new ExpectScanAllByLabel()};
     CheckPlan(planner.plan(),
@@ -6751,13 +6857,13 @@ TYPED_TEST(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
   // MATCH (n:Label3) WHERE n:Label1 OR n:Label2 RETURN n
   auto *with_pattern_label =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label3"))),
-                         WHERE(OR(LABELS_TEST(pattern_identifier, std::vector{this->storage.GetLabelIx("Label1")}),
-                                  LABELS_TEST(pattern_identifier, std::vector{this->storage.GetLabelIx("Label2")}))),
+                         WHERE(OR(LABELS_TEST(pattern_identifier, std::vector{storage.GetLabelIx("Label1")}),
+                                  LABELS_TEST(pattern_identifier, std::vector{storage.GetLabelIx("Label2")}))),
                          RETURN("n")));
   auto pattern_symbol_table = memgraph::query::MakeSymbolTable(with_pattern_label);
   for (int planning = 1; planning <= 2; ++planning) {
     SCOPED_TRACE("pattern-label planning number " + std::to_string(planning));
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, pattern_symbol_table, with_pattern_label);
+    auto planner = MakePlanner<Planner>(&dba, storage, pattern_symbol_table, with_pattern_label);
     std::list<BaseOpChecker *> left{new ExpectScanAllByLabel()};
     std::list<BaseOpChecker *> right{new ExpectScanAllByLabel()};
     CheckPlan(planner.plan(),
@@ -6773,9 +6879,9 @@ TYPED_TEST(TestPlanner, PlanningOneAstTwiceGivesTheSamePlan) {
 
 // What index selection may use of a label filter is what its label test demands, on every path that collects
 // one. The two part company only where a scan absorbs a label, which is not collection.
-TYPED_TEST(TestPlanner, ALabelFilterAgreesWithItsTest) {
+TEST_F(TestPlanner, ALabelFilterAgreesWithItsTest) {
   auto label_test_on = [&](const char *name, const char *label) {
-    return LABELS_TEST(IDENT(name), std::vector{this->storage.GetLabelIx(label)});
+    return LABELS_TEST(IDENT(name), std::vector{storage.GetLabelIx(label)});
   };
   auto disjunction = [&](std::vector<std::string> labels) { return NODE_WITH_LABELS("n", std::move(labels)); };
   std::vector<memgraph::query::CypherQuery *> cases{
@@ -6815,7 +6921,7 @@ TYPED_TEST(TestPlanner, ALabelFilterAgreesWithItsTest) {
 
   for (auto *query : cases) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+    auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
     for (const auto &query_part : query_parts.query_parts) {
       for (const auto &single : query_part.single_query_parts) {
         for (const auto &filter : single.matching.filters) {
@@ -6835,9 +6941,9 @@ TYPED_TEST(TestPlanner, ALabelFilterAgreesWithItsTest) {
 // What one operator's expression requires is added to a collection that may already hold another operator's,
 // so each label test stays a filter of its own and neither test is rewritten. Both are still offered to index
 // selection, which reads the labels of every filter of a symbol.
-TYPED_TEST(TestPlanner, FiltersOfTwoOperatorsAreKeptApart) {
-  auto label1 = this->storage.GetLabelIx("Label1");
-  auto label2 = this->storage.GetLabelIx("Label2");
+TEST_F(TestPlanner, FiltersOfTwoOperatorsAreKeptApart) {
+  auto label1 = storage.GetLabelIx("Label1");
+  auto label2 = storage.GetLabelIx("Label2");
   auto *first = LABELS_TEST(IDENT("n"), std::vector{label1});
   auto *second = LABELS_TEST(IDENT("n"), std::vector{label2});
   // Two operators over `n`, each testing one label.
@@ -6845,8 +6951,8 @@ TYPED_TEST(TestPlanner, FiltersOfTwoOperatorsAreKeptApart) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
 
   memgraph::query::plan::Filters filters;
-  filters.AddOperatorFilters(first, symbol_table, this->storage);
-  filters.AddOperatorFilters(second, symbol_table, this->storage);
+  filters.AddOperatorFilters(first, symbol_table, storage);
+  filters.AddOperatorFilters(second, symbol_table, storage);
 
   const auto &symbol = symbol_table.at(*dynamic_cast<memgraph::query::Identifier *>(first->expression_));
   std::set<std::string> offered;
@@ -6860,14 +6966,14 @@ TYPED_TEST(TestPlanner, FiltersOfTwoOperatorsAreKeptApart) {
 }
 
 // One expression's label tests over one symbol apply to the same rows, so they are collected as one filter.
-TYPED_TEST(TestPlanner, FiltersOfOneExpressionAreCollectedTogether) {
-  auto label1 = this->storage.GetLabelIx("Label1");
-  auto label2 = this->storage.GetLabelIx("Label2");
+TEST_F(TestPlanner, FiltersOfOneExpressionAreCollectedTogether) {
+  auto label1 = storage.GetLabelIx("Label1");
+  auto label2 = storage.GetLabelIx("Label2");
   auto *conjunction = AND(LABELS_TEST(IDENT("n"), std::vector{label1}), LABELS_TEST(IDENT("n"), std::vector{label2}));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(conjunction), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
 
-  auto filters = memgraph::query::plan::Filters::FromExpression(conjunction, symbol_table, this->storage);
+  auto filters = memgraph::query::plan::Filters::FromExpression(conjunction, symbol_table, storage);
 
   auto count = std::count_if(filters.begin(), filters.end(), [](const auto &filter) {
     return filter.type == memgraph::query::plan::FilterInfo::Type::Label;
@@ -6878,12 +6984,12 @@ TYPED_TEST(TestPlanner, FiltersOfOneExpressionAreCollectedTogether) {
 // A node written with a label disjunction must carry one of its labels, so the collected filter names them as a
 // group and demands no label of its own. Naming them as AND labels would make a reader of the matching demand
 // every one of them.
-TYPED_TEST(TestPlanner, ADisjunctionInAPatternIsCollectedAsAGroup) {
+TEST_F(TestPlanner, ADisjunctionInAPatternIsCollectedAsAGroup) {
   auto *node = NODE_WITH_LABELS("n", std::vector<std::string>{"Label1", "Label2"});
   // MATCH (n:Label1|Label2) RETURN n
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   ASSERT_EQ(query_parts.query_parts.size(), 1U);
   ASSERT_EQ(query_parts.query_parts.front().single_query_parts.size(), 1U);
   const auto &filters = query_parts.query_parts.front().single_query_parts.front().matching.filters;
@@ -6899,7 +7005,7 @@ TYPED_TEST(TestPlanner, ADisjunctionInAPatternIsCollectedAsAGroup) {
 
 // Each Filter tests the labels its own clause stated. A pattern filter over the same variable is a test of its
 // own, so it may neither narrow nor widen what the Filter it hangs off tests.
-TYPED_TEST(TestPlanner, LabelDisjunctionInAPatternFilterStaysThere) {
+TEST_F(TestPlanner, LabelDisjunctionInAPatternFilterStaysThere) {
   FakeDbAccessor dba;
   using Groups = std::vector<std::set<std::string>>;
   // MATCH (n:Label1|Label2) WHERE exists((n:Label2|Label3)-[]-()) RETURN n
@@ -6910,7 +7016,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInAPatternFilterStaysThere) {
                                               NODE("node", std::nullopt, false)))),
                          RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -6920,7 +7026,7 @@ TYPED_TEST(TestPlanner, LabelDisjunctionInAPatternFilterStaysThere) {
 
 // A label a pattern filter states is a test of that pattern, not of the row the Filter it hangs off passes on.
 // Under a negation the row need not carry it at all.
-TYPED_TEST(TestPlanner, LabelInAPatternFilterStaysThere) {
+TEST_F(TestPlanner, LabelInAPatternFilterStaysThere) {
   FakeDbAccessor dba;
   auto exists_label2 = [&] {
     return EXISTS(PATTERN(NODE("n", "Label2"),
@@ -6931,7 +7037,7 @@ TYPED_TEST(TestPlanner, LabelInAPatternFilterStaysThere) {
   {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label1"))), WHERE(exists_label2()), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAll(),
@@ -6942,7 +7048,7 @@ TYPED_TEST(TestPlanner, LabelInAPatternFilterStaysThere) {
   {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label1"))), WHERE(NOT(exists_label2())), RETURN("n")));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanAll(),
@@ -6953,15 +7059,15 @@ TYPED_TEST(TestPlanner, LabelInAPatternFilterStaysThere) {
 
 // Planning one AST twice gives the same plan for the label expression shapes too. The fold of a group with a
 // label builds a test of its own, so the query's group keeps the labels it was parsed with.
-TYPED_TEST(TestPlanner, PlanningALabelExpressionTwiceGivesTheSamePlan) {
+TEST_F(TestPlanner, PlanningALabelExpressionTwiceGivesTheSamePlan) {
   FakeDbAccessor dba;
-  auto label = [&](const char *name) { return this->storage.GetLabelIx(name); };
+  auto label = [&](const char *name) { return storage.GetLabelIx(name); };
   using Groups = std::vector<std::set<std::string>>;
   auto plan_twice = [&](memgraph::query::CypherQuery *query, const Groups &groups) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
     for (int planning = 1; planning <= 2; ++planning) {
       SCOPED_TRACE("planning number " + std::to_string(planning));
-      auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+      auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
       CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilterOrLabels(groups), ExpectProduce());
     }
   };
@@ -6992,13 +7098,13 @@ TYPED_TEST(TestPlanner, PlanningALabelExpressionTwiceGivesTheSamePlan) {
   }
 }
 
-TYPED_TEST(TestPlanner, BasicExistsSubquery) {
+TEST_F(TestPlanner, BasicExistsSubquery) {
   FakeDbAccessor dba;
 
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{new ExpectExpand(), new ExpectEvaluatePatternFilter()};
 
@@ -7011,7 +7117,7 @@ TYPED_TEST(TestPlanner, BasicExistsSubquery) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryMatchWhere) {
+TEST_F(TestPlanner, ExistsSubqueryMatchWhere) {
   FakeDbAccessor dba;
 
   auto name = dba.Property("name");
@@ -7020,7 +7126,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryMatchWhere) {
                          WHERE(EQ(PROPERTY_LOOKUP(dba, "n", name), PROPERTY_LOOKUP(dba, "m", name)))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{new ExpectExpand(),
                                          new ExpectPrefetchProperties({{"n", 1}, {"m", 1}}),
@@ -7036,7 +7142,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryMatchWhere) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryMatchWherePlansReturn) {
+TEST_F(TestPlanner, ExistsSubqueryMatchWherePlansReturn) {
   // The body's RETURN is planned, not discarded, so the branch gains its Produce.
   FakeDbAccessor dba;
 
@@ -7047,7 +7153,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryMatchWherePlansReturn) {
                          RETURN("n")));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{new ExpectExpand(),
                                          new ExpectPrefetchProperties({{"n", 1}, {"m", 1}}),
@@ -7064,7 +7170,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryMatchWherePlansReturn) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhere) {
+TEST_F(TestPlanner, ExistsSubqueryWithMatchWhere) {
   FakeDbAccessor dba;
 
   auto name = dba.Property("name");
@@ -7073,7 +7179,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhere) {
                                              WHERE(EQ(PROPERTY_LOOKUP(dba, "n", name), IDENT("ozzyName")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{
       new ExpectProduce(), new ExpectFilter(), new ExpectExpand(), new ExpectEvaluatePatternFilter()};
@@ -7087,7 +7193,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhere) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhereOnVertexPropety) {
+TEST_F(TestPlanner, ExistsSubqueryWithMatchWhereOnVertexPropety) {
   FakeDbAccessor dba;
 
   auto name = dba.Property("name");
@@ -7096,7 +7202,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhereOnVertexPropety) {
                                              WHERE(EQ(PROPERTY_LOOKUP(dba, "m", name), IDENT("ozzyName")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{
       new ExpectProduce(), new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()};
@@ -7110,7 +7216,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithMatchWhereOnVertexPropety) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryNested) {
+TEST_F(TestPlanner, ExistsSubqueryNested) {
   FakeDbAccessor dba;
 
   auto *nested_subquery_body = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"), EDGE("r2"), NODE("o")))));
@@ -7118,7 +7224,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryNested) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))), WHERE(EXISTS_SUBQUERY(nested_subquery_body))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> nested_filter_tree{new ExpectExpand(), new ExpectEvaluatePatternFilter()};
   std::list<BaseOpChecker *> filter_tree{new ExpectExpand(),
@@ -7135,14 +7241,14 @@ TYPED_TEST(TestPlanner, ExistsSubqueryNested) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithUnion) {
+TEST_F(TestPlanner, ExistsSubqueryWithUnion) {
   FakeDbAccessor dba;
 
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r1"), NODE("m1")))),
                                 UNION(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r2"), NODE("m2"))))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_exists_part{new ExpectExpand()};
   std::list<BaseOpChecker *> right_exists_part{new ExpectExpand()};
@@ -7163,7 +7269,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnion) {
 // A RETURN-only branch plans to a Produce over the Once its constructor substitutes, so each side of the UNION has
 // the real output symbols GenUnion dereferences both operands to read.
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodies) {
+TEST_F(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodies) {
   // MATCH (n) WHERE EXISTS { RETURN 1 AS c UNION RETURN 2 AS c } RETURN n
   FakeDbAccessor dba;
 
@@ -7171,7 +7277,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodies) {
       QUERY(SINGLE_QUERY(RETURN(LITERAL(1), AS("c"))), UNION(SINGLE_QUERY(RETURN(LITERAL(2), AS("c")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_exists_part{new ExpectOnce(), new ExpectProduce()};
   std::list<BaseOpChecker *> right_exists_part{new ExpectOnce(), new ExpectProduce()};
@@ -7190,7 +7296,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodies) {
   DeleteListContent(&exists_union_plan);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionAllOfReturnOnlyBodies) {
+TEST_F(TestPlanner, ExistsSubqueryWithUnionAllOfReturnOnlyBodies) {
   // MATCH (n) WHERE EXISTS { RETURN 1 AS c UNION ALL RETURN 2 AS c } RETURN n - UNION ALL drops the Distinct.
   FakeDbAccessor dba;
 
@@ -7198,7 +7304,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionAllOfReturnOnlyBodies) {
       QUERY(SINGLE_QUERY(RETURN(LITERAL(1), AS("c"))), UNION_ALL(SINGLE_QUERY(RETURN(LITERAL(2), AS("c")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EXISTS_SUBQUERY(exists_subquery)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_exists_part{new ExpectOnce(), new ExpectProduce()};
   std::list<BaseOpChecker *> right_exists_part{new ExpectOnce(), new ExpectProduce()};
@@ -7216,7 +7322,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionAllOfReturnOnlyBodies) {
   DeleteListContent(&exists_union_plan);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodiesInReturnProjection) {
+TEST_F(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodiesInReturnProjection) {
   // MATCH (n) RETURN EXISTS { RETURN 1 AS c UNION RETURN 2 AS c } AS h - the projection reaches the same branch
   // through the forced fold, which has no Limit/EvaluatePatternFilter tail to hide a null root.
   auto *exists_subquery =
@@ -7229,8 +7335,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodiesInReturnProject
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectUnion{left_exists_part, right_exists_part}, ExpectDistinct{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 
   DeleteListContent(&left_exists_part);
   DeleteListContent(&right_exists_part);
@@ -7239,7 +7344,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryWithUnionOfReturnOnlyBodiesInReturnProject
 // The forced bool fold: an EXISTS in a WITH/RETURN body is spliced onto the main chain as a RollUpApply, because
 // EvaluatePatternFilter is only usable as a Filter side branch.
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInReturnProjection) {
+TEST_F(TestPlanner, ExistsSubqueryInReturnProjection) {
   // MATCH (n) RETURN EXISTS { MATCH (n)-[r]->(m) } AS h
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(EXISTS_SUBQUERY(exists_subquery), AS("h"))));
@@ -7248,11 +7353,10 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInReturnProjection) {
   // Once, not ScanAll, below the Expand: the branch expands from the bound `n` instead of re-scanning it.
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryBodyIsBoundNode) {
+TEST_F(TestPlanner, ExistsSubqueryBodyIsBoundNode) {
   // MATCH (n) RETURN EXISTS { MATCH (n) } AS h
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(EXISTS_SUBQUERY(exists_subquery), AS("h"))));
@@ -7261,11 +7365,10 @@ TYPED_TEST(TestPlanner, ExistsSubqueryBodyIsBoundNode) {
   // The bare node brings no filter of its own, so the branch is what checks that `n` is bound to a node at all.
   Checkers branch{ExpectOnce{}, ExpectFilter{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CountSubqueryBodyIsNamedPathOverBoundNode) {
+TEST_F(TestPlanner, CountSubqueryBodyIsNamedPathOverBoundNode) {
   // MATCH (n) RETURN COUNT { MATCH p = (n) } AS c
   auto *count_subquery = QUERY(SINGLE_QUERY(MATCH(NAMED_PATTERN("p", NODE("n")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COUNT_SUBQUERY(count_subquery), AS("c"))));
@@ -7274,13 +7377,12 @@ TYPED_TEST(TestPlanner, CountSubqueryBodyIsNamedPathOverBoundNode) {
   // The path is built over the bound `n`, so the branch needs a Once for it to read a row from.
   Checkers branch{ExpectOnce{}, ExpectConstructNamedPath{}, ExpectFilter{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectCountRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectCountRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 }
 
 // COUNT reaches the same branch and splice points as EXISTS, so the fold - not the operator - is the discriminator.
 
-TYPED_TEST(TestPlanner, CountSubqueryInReturnProjection) {
+TEST_F(TestPlanner, CountSubqueryInReturnProjection) {
   // MATCH (n) RETURN COUNT { MATCH (n)-[r]->(m) } AS c
   auto *count_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COUNT_SUBQUERY(count_subquery), AS("c"))));
@@ -7289,11 +7391,10 @@ TYPED_TEST(TestPlanner, CountSubqueryInReturnProjection) {
   // Once, not ScanAll, below the Expand: the branch expands from the bound `n` instead of re-scanning it.
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectCountRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectCountRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CountSubqueryInMatchWhereUsesTheDeferredFold) {
+TEST_F(TestPlanner, CountSubqueryInMatchWhereUsesTheDeferredFold) {
   // MATCH (n) WHERE COUNT { MATCH (n)-[r]->(m) } > 1 RETURN n
   // Deferred, as for EXISTS: an untaken disjunct skips the branch, which for a count is a whole drain.
   FakeDbAccessor dba;
@@ -7302,7 +7403,7 @@ TYPED_TEST(TestPlanner, CountSubqueryInMatchWhereUsesTheDeferredFold) {
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(GREATER(COUNT_SUBQUERY(count_subquery), LITERAL(1))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{new ExpectExpand(), new ExpectCountEvaluatePatternFilter()};
 
@@ -7315,7 +7416,7 @@ TYPED_TEST(TestPlanner, CountSubqueryInMatchWhereUsesTheDeferredFold) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, CountSubqueryInsideAggregateArgument) {
+TEST_F(TestPlanner, CountSubqueryInsideAggregateArgument) {
   // MATCH (n) RETURN sum(COUNT { MATCH (n)-[r]->(m) }) AS c
   // The pre-Aggregate loop is a separate splice site; a fold collapsed there would sum rows, not counts.
   FakeDbAccessor dba;
@@ -7323,7 +7424,7 @@ TYPED_TEST(TestPlanner, CountSubqueryInsideAggregateArgument) {
   auto *count = COUNT_SUBQUERY(count_subquery);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(SUM(count, false), AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
@@ -7344,7 +7445,7 @@ TYPED_TEST(TestPlanner, CountSubqueryInsideAggregateArgument) {
 // COLLECT { ... } is the same node again, folded to a list. Unlike the other two it needs a column, so what these
 // pin is that the column the branch collects is the one its RETURN names.
 
-TYPED_TEST(TestPlanner, CollectSubqueryCollectsTheColumnItsBodyReturns) {
+TEST_F(TestPlanner, CollectSubqueryCollectsTheColumnItsBodyReturns) {
   // MATCH (n) RETURN COLLECT { MATCH (n)-[r]->(m) RETURN m AS out } AS c
   // The list fold is the only one that reads a column, so the symbol it collects is the discriminator - and Once
   // below the Expand says the branch correlates instead of re-scanning.
@@ -7353,7 +7454,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryCollectsTheColumnItsBodyReturns) {
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))), RETURN(IDENT("m"), AS("out"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COLLECT_SUBQUERY(collect_subquery), AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}, ExpectProduce{}};
@@ -7365,7 +7466,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryCollectsTheColumnItsBodyReturns) {
   EXPECT_EQ(roll_up->list_collection_symbol_.name(), "out");
 }
 
-TYPED_TEST(TestPlanner, CollectSubqueryCollectsThroughAnIntermediateWith) {
+TEST_F(TestPlanner, CollectSubqueryCollectsThroughAnIntermediateWith) {
   // MATCH (n) RETURN COLLECT { MATCH (n)-[r]->(m) WITH n, m RETURN m AS out } AS c
   // An intermediate WITH puts a second Produce in the branch, so the column is read off the branch root rather than
   // off the body's first projection.
@@ -7375,7 +7476,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryCollectsThroughAnIntermediateWith) {
                                               RETURN(IDENT("m"), AS("out"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COLLECT_SUBQUERY(collect_subquery), AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *roll_up = FindOpOfType<RollUpApply>(&planner.plan());
   ASSERT_NE(roll_up, nullptr);
@@ -7383,7 +7484,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryCollectsThroughAnIntermediateWith) {
   EXPECT_EQ(roll_up->list_collection_symbol_.name(), "out");
 }
 
-TYPED_TEST(TestPlanner, CollectSubqueryInsideAggregateArgument) {
+TEST_F(TestPlanner, CollectSubqueryInsideAggregateArgument) {
   // MATCH (n) RETURN collect(COLLECT { MATCH (n)-[r]->(m) RETURN m AS out }) AS c
   // The pre-Aggregate loop is the other fold_onto call site, and the one where the list fold is otherwise
   // unexercised. The branch runs per input row, so its result symbol must not be remembered across the Aggregate.
@@ -7393,7 +7494,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryInsideAggregateArgument) {
   auto *collect = COLLECT_SUBQUERY(collect_subquery);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COLLECT_LIST(collect, false), AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}, ExpectProduce{}};
@@ -7411,7 +7512,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryInsideAggregateArgument) {
       << "a COLLECT inside an aggregate argument must not be remembered across the Aggregate";
 }
 
-TYPED_TEST(TestPlanner, CollectSubqueryInMatchWhereUsesTheDeferredFold) {
+TEST_F(TestPlanner, CollectSubqueryInMatchWhereUsesTheDeferredFold) {
   // MATCH (n) WHERE size(COLLECT { MATCH (n)-[r]->(m) RETURN m }) > 1 RETURN n
   //
   // A MATCH's WHERE is the deferred position for every fold, so the list is built by the closure the
@@ -7424,7 +7525,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryInMatchWhereUsesTheDeferredFold) {
                                    WHERE(GREATER(FN("size", COLLECT_SUBQUERY(collect_subquery)), LITERAL(1))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> filter_tree{
       new ExpectExpand(), new ExpectProduce(), new ExpectCollectEvaluatePatternFilter()};
@@ -7445,7 +7546,7 @@ TYPED_TEST(TestPlanner, CollectSubqueryInMatchWhereUsesTheDeferredFold) {
   DeleteListContent(&filter_tree);
 }
 
-TYPED_TEST(TestPlanner, SubqueryConjunctIsJoinedLast) {
+TEST_F(TestPlanner, SubqueryConjunctIsJoinedLast) {
   // BoolJoin is left-associative, so the conjunct sorted last is the outermost AND's right operand. The COUNT is
   // written second on purpose: collection order reverses, so that is the spelling which fails without the fix.
   FakeDbAccessor dba;
@@ -7457,7 +7558,7 @@ TYPED_TEST(TestPlanner, SubqueryConjunctIsJoinedLast) {
       WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1)), GREATER(COUNT_SUBQUERY(count_subquery), LITERAL(1)))),
       RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *filter = FindOpOfType<memgraph::query::plan::Filter>(&planner.plan());
   ASSERT_NE(filter, nullptr);
@@ -7472,16 +7573,16 @@ TYPED_TEST(TestPlanner, SubqueryConjunctIsJoinedLast) {
 }
 
 // `VaryMatchingStart` takes its `Matching` by value, so the fold survives only because `SetCurrentQueryPart` restores
-// it by hand. The only test reaching that code: `PlannerTypes` is `RuleBasedPlanner` alone.
-TYPED_TEST(TestPlanner, CountSubqueryKeepsItsFoldThroughPlanVariation) {
+// it by hand. The only test reaching that code: the suite plans with `RuleBasedPlanner` alone.
+TEST_F(TestPlanner, CountSubqueryKeepsItsFoldThroughPlanVariation) {
   FakeDbAccessor dba;
 
   auto *count_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(GREATER(COUNT_SUBQUERY(count_subquery), LITERAL(1))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planning_context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto planning_context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
 
   auto plans = MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, &planning_context);
   auto plan_it = plans.begin();
@@ -7500,35 +7601,35 @@ TYPED_TEST(TestPlanner, CountSubqueryKeepsItsFoldThroughPlanVariation) {
 
 // The variable-start planner plans the same WHERE once per start node it tries. Splitting a label test builds
 // AST nodes, so a split repeated per plan grows the storage with the number of plans rather than the query.
-TYPED_TEST(TestPlanner, SplittingAWhereLabelTermCostsTheSameForEveryPlan) {
+TEST_F(TestPlanner, SplittingAWhereLabelTermCostsTheSameForEveryPlan) {
   FakeDbAccessor dba;
 
   // `a:A&!B` is held whole -- no CNF expresses the negation -- and splits into the label test an index scan can
   // consume plus the remaining conjunct.
-  auto *where_test = LabelsTest::Make(
-      this->storage, IDENT("a"), LABEL_TERM_AND(LABEL_TERM_LEAF("A"), LABEL_TERM_NOT(LABEL_TERM_LEAF("B"))));
+  auto *where_test =
+      LabelsTest::Make(storage, IDENT("a"), LABEL_TERM_AND(LABEL_TERM_LEAF("A"), LABEL_TERM_NOT(LABEL_TERM_LEAF("B"))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"), EDGE("e1"), NODE("b"), EDGE("e2"), NODE("c"))),
                                    WITH("a"),
                                    WHERE(where_test),
                                    RETURN("a")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planning_context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto planning_context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
 
-  const auto before = this->storage.storage_.size();
+  const auto before = storage.storage_.size();
   size_t plan_count = 0;
   for (auto &&plan : MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, &planning_context)) {
     ASSERT_TRUE(plan);
     ++plan_count;
   }
-  const auto grew_by = this->storage.storage_.size() - before;
+  const auto grew_by = storage.storage_.size() - before;
 
   ASSERT_GT(plan_count, 1U) << "a single plan cannot show a per-plan cost";
   // The two pieces, a cloned subject for each, and the AND joining them: built once however many plans read them.
   EXPECT_LE(grew_by, 5U) << "planning " << plan_count << " plans added " << grew_by << " AST nodes";
 }
 
-TYPED_TEST(TestPlanner, SubqueryConjunctsKeepAuthoringOrderAmongThemselves) {
+TEST_F(TestPlanner, SubqueryConjunctsKeepAuthoringOrderAmongThemselves) {
   // Sorting them last says nothing about their order among themselves, and collection order reverses. The cheap one
   // is written first: the failing spelling.
   FakeDbAccessor dba;
@@ -7540,7 +7641,7 @@ TYPED_TEST(TestPlanner, SubqueryConjunctsKeepAuthoringOrderAmongThemselves) {
       WHERE(AND(GREATER(COUNT_SUBQUERY(cheap), LITERAL(1)), GREATER(COUNT_SUBQUERY(expensive), LITERAL(2)))),
       RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *filter = FindOpOfType<memgraph::query::plan::Filter>(&planner.plan());
   ASSERT_NE(filter, nullptr);
@@ -7559,7 +7660,7 @@ TYPED_TEST(TestPlanner, SubqueryConjunctsKeepAuthoringOrderAmongThemselves) {
   EXPECT_EQ(second_bound->value_.ValueInt(), 2);
 }
 
-TYPED_TEST(TestPlanner, ExistsPatternInReturnProjection) {
+TEST_F(TestPlanner, ExistsPatternInReturnProjection) {
   // MATCH (n) RETURN EXISTS((n)-[r]->(m)) AS h - the pattern form takes the same splice point.
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))),
@@ -7569,11 +7670,10 @@ TYPED_TEST(TestPlanner, ExistsPatternInReturnProjection) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithProjection) {
+TEST_F(TestPlanner, ExistsSubqueryInWithProjection) {
   // MATCH (n) WITH n, EXISTS { MATCH (n)-[r]->(m) } AS h RETURN h
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
@@ -7583,14 +7683,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithProjection) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectProduce(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectProduce(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhere) {
+TEST_F(TestPlanner, ExistsSubqueryInWithWhere) {
   // MATCH (n) WITH n WHERE EXISTS { MATCH (n)-[r]->(m) } RETURN n
   // The WHERE resolves `n` to the symbol the WITH re-declares, so the branch belongs above the WITH's Produce - and
   // above any OrderBy, which restores only its own output symbols.
@@ -7601,14 +7698,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhere) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, ExpectProduce{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhereAboveOrderBy) {
+TEST_F(TestPlanner, ExistsSubqueryInWithWhereAboveOrderBy) {
   // MATCH (n) WITH n ORDER BY n WHERE EXISTS { MATCH (n)-[r]->(m) } RETURN n
   // The half ExistsSubqueryInWithWhere cannot see: with no OrderBy in the chain, "above the OrderBy" and "below it"
   // are the same plan. An OrderBy restores only its own output symbols, so a branch spliced below it would hand the
@@ -7622,14 +7716,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhereAboveOrderBy) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, ExpectProduce{}, ExpectOrderBy{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithOrderBy) {
+TEST_F(TestPlanner, ExistsSubqueryInWithOrderBy) {
   // MATCH (n) WITH n ORDER BY EXISTS { MATCH (n)-[r]->(m) } RETURN n
   // The sort key is read by the OrderBy's collection sweep, so this branch goes below it, not above.
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
@@ -7639,14 +7730,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithOrderBy) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, ExpectProduce{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectOrderBy(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectOrderBy(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInReturnOrderBy) {
+TEST_F(TestPlanner, ExistsSubqueryInReturnOrderBy) {
   // MATCH (n) RETURN n AS n ORDER BY EXISTS { MATCH (n)-[r]->(m) }
   // A RETURN's own ORDER BY takes the same bucket as a WITH's - the branch below the OrderBy that reads it.
   auto *exists_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))));
@@ -7655,11 +7743,10 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInReturnOrderBy) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, ExpectProduce{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(
-      query, this->storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectOrderBy());
+  CheckPlan<Planner>(query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryOnAnOptionalMatchVariable) {
+TEST_F(TestPlanner, ExistsSubqueryOnAnOptionalMatchVariable) {
   // MATCH (n) OPTIONAL MATCH (n)-[e]->(q) RETURN EXISTS { MATCH (q)-[r]->(m) } AS h
   // The branch correlates to a variable the Optional may leave null, so it must sit above that Optional - below it the
   // frame slot is unwritten on the first row and stale from the previous one on every later row.
@@ -7669,7 +7756,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryOnAnOptionalMatchVariable) {
                                    OPTIONAL_MATCH(PATTERN(NODE("n"), EDGE("e"), NODE("q"))),
                                    RETURN(EXISTS_SUBQUERY(exists_subquery), AS("h"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_NE(produce, nullptr);
@@ -7680,7 +7767,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryOnAnOptionalMatchVariable) {
       << "the branch must sit above the Optional that binds what it correlates to";
 }
 
-TYPED_TEST(TestPlanner, TwoExistsInOneProjectionSpliceInVisitOrder) {
+TEST_F(TestPlanner, TwoExistsInOneProjectionSpliceInVisitOrder) {
   // MATCH (n) RETURN EXISTS { MATCH (n)-[r]->(m) } AS a, EXISTS { MATCH (x:l) } AS b
   // Two branches at one splice point are spliced in the order they were visited, so the first named expression's sits
   // lowest. Their bucket is a vector for exactly this reason - as a map it ordered them by symbol hash, which makes
@@ -7692,7 +7779,7 @@ TYPED_TEST(TestPlanner, TwoExistsInOneProjectionSpliceInVisitOrder) {
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                          RETURN(EXISTS_SUBQUERY(expand_subquery), AS("a"), EXISTS_SUBQUERY(scan_subquery), AS("b"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_NE(produce, nullptr);
@@ -7709,7 +7796,7 @@ TYPED_TEST(TestPlanner, TwoExistsInOneProjectionSpliceInVisitOrder) {
   EXPECT_EQ(dynamic_cast<Expand *>(upper->list_collection_branch_.get()), nullptr);
 }
 
-TYPED_TEST(TestPlanner, ExistsInsideAPatternComprehensionWhere) {
+TEST_F(TestPlanner, ExistsInsideAPatternComprehensionWhere) {
   // MATCH (n) RETURN [(n)-[r]->(m) WHERE EXISTS { MATCH (m)-[r2]->(k) } | m] AS l
   // A comprehension's WHERE is a WHERE outside a return body, so the EXISTS in it stays a deferred fold on the
   // comprehension's own Filter - the only allowed position that reaches MakeSubqueryFilter from inside another branch.
@@ -7722,7 +7809,7 @@ TYPED_TEST(TestPlanner, ExistsInsideAPatternComprehensionWhere) {
               nullptr, PATTERN(NODE("n"), EDGE("r"), NODE("m")), WHERE(EXISTS_SUBQUERY(exists_subquery)), IDENT("m")),
           AS("l"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_NE(produce, nullptr);
@@ -7739,7 +7826,7 @@ TYPED_TEST(TestPlanner, ExistsInsideAPatternComprehensionWhere) {
       << "the EXISTS there is a deferred fold, not a RollUpApply on the main chain";
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhereWithAggregation) {
+TEST_F(TestPlanner, ExistsSubqueryInWithWhereWithAggregation) {
   // MATCH (n) WITH n, count(*) AS c WHERE EXISTS { MATCH (n)-[r]->(m) } RETURN n
   // With an aggregation present the WHERE is not visited for group-by collection; the EXISTS there must still be
   // planned, or its frame slot stays unwritten and the expression throws.
@@ -7752,14 +7839,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithWhereWithAggregation) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, OpChecker<Aggregate>{}, ExpectProduce{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectFilter(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithOrderByWithAggregation) {
+TEST_F(TestPlanner, ExistsSubqueryInWithOrderByWithAggregation) {
   // MATCH (n) WITH n, count(*) AS c ORDER BY EXISTS { MATCH (n)-[r]->(m) } RETURN n
   // The aggregating twin of ExistsSubqueryInWithWhereWithAggregation: with an aggregation present ORDER BY is not
   // visited for group-by collection, so the EXISTS there needs the same dedicated planning pass or its frame slot
@@ -7773,14 +7857,11 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithOrderByWithAggregation) {
   Checkers input{ExpectOnce{}, ExpectScanAll{}, OpChecker<Aggregate>{}, ExpectProduce{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
 
-  CheckPlan<TypeParam>(query,
-                       this->storage,
-                       ExpectExistsRollUpApply{std::move(input), std::move(branch)},
-                       ExpectOrderBy(),
-                       ExpectProduce());
+  CheckPlan<Planner>(
+      query, storage, ExpectExistsRollUpApply{std::move(input), std::move(branch)}, ExpectOrderBy(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInsideAggregateArgument) {
+TEST_F(TestPlanner, ExistsSubqueryInsideAggregateArgument) {
   // MATCH (n) RETURN collect(EXISTS { MATCH (n)-[r]->(m) }) AS c
   // The branch is correlated to the input row, so it must run before the Aggregate collapses rows into groups. Its
   // result symbol is consumed by the aggregation itself, so it does not join the Aggregate's remember set.
@@ -7789,7 +7870,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInsideAggregateArgument) {
   auto *exists = EXISTS_SUBQUERY(exists_subquery);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(COLLECT_LIST(exists, false), AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
@@ -7807,7 +7888,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInsideAggregateArgument) {
       << "an EXISTS inside an aggregate argument must not be remembered across the Aggregate";
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryAlongsideAggregation) {
+TEST_F(TestPlanner, ExistsSubqueryAlongsideAggregation) {
   // MATCH (n) RETURN n, count(*) AS c, EXISTS { MATCH (n)-[r]->(m) } AS h
   // The EXISTS is not inside the aggregate, so its value has to survive the Aggregate that sits above the branch.
   FakeDbAccessor dba;
@@ -7817,7 +7898,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryAlongsideAggregation) {
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                          RETURN(NEXPR("n", IDENT("n")), NEXPR("c", COUNT(LITERAL(1), false)), NEXPR("h", exists))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   Checkers input{ExpectOnce{}, ExpectScanAll{}};
   Checkers branch{ExpectOnce{}, ExpectExpand{}};
@@ -7845,7 +7926,7 @@ inline memgraph::query::Symbol FirstMatchNodeSymbol(memgraph::query::CypherQuery
   return symbol_table.at(*atom->identifier_);
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryInWithProjectionAfterWrite) {
+TEST_F(TestPlanner, ExistsSubqueryInWithProjectionAfterWrite) {
   // MATCH (n) SET n.prop = 1 WITH n, EXISTS { MATCH (n)-[r]->(m) } AS e RETURN n
   // Accumulate restores only its remember set, so it must hold `n` for the branch above it to correlate - while the
   // anonymous EXISTS symbol must stay out of it, out of the Produce's outputs, and out of the result row.
@@ -7858,7 +7939,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithProjectionAfterWrite) {
                                    WITH(NEXPR("n", IDENT("n")), NEXPR("e", exists)),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   const auto exists_symbol = symbol_table.at(*exists);
   const auto n_symbol = FirstMatchNodeSymbol(query, symbol_table);
@@ -7888,7 +7969,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryInWithProjectionAfterWrite) {
   }
 }
 
-TYPED_TEST(TestPlanner, ExistsSubqueryCorrelatesToANonProjectedSymbolAfterWrite) {
+TEST_F(TestPlanner, ExistsSubqueryCorrelatesToANonProjectedSymbolAfterWrite) {
   // MATCH (n) SET n.prop = 1 WITH EXISTS { MATCH (x) WHERE x.prop = n.prop } AS e RETURN e
   // `n` is not projected, so nothing else puts it in Accumulate's remember set - only walking the EXISTS body does.
   // And the correlation lives in the body's WHERE, which a pattern-only walk of the body would miss.
@@ -7901,7 +7982,7 @@ TYPED_TEST(TestPlanner, ExistsSubqueryCorrelatesToANonProjectedSymbolAfterWrite)
                                    WITH(NEXPR("e", EXISTS_SUBQUERY(exists_subquery))),
                                    RETURN("e")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   const auto n_symbol = FirstMatchNodeSymbol(query, symbol_table);
 
@@ -7917,27 +7998,25 @@ TYPED_TEST(TestPlanner, ExistsSubqueryCorrelatesToANonProjectedSymbolAfterWrite)
       << "Accumulate must remember the outer name the EXISTS body's WHERE reads";
 }
 
-TYPED_TEST(TestPlanner, MatchKShortest) {
+TEST_F(TestPlanner, MatchKShortest) {
   // Test MATCH (n), (m) WITH n, m MATCH (n) -[r:type *kshortest..10]-> (m) RETURN r
   FakeDbAccessor dba;
-  auto edge_type = this->storage.GetEdgeTypeIx("type");
+  auto edge_type = storage.GetEdgeTypeIx("type");
   auto *kshortest =
-      this->storage.template Create<memgraph::query::EdgeAtom>(IDENT("r"),
-                                                               memgraph::query::EdgeAtom::Type::KSHORTEST,
-                                                               Direction::OUT,
-                                                               std::vector<memgraph::query::QueryEdgeType>{edge_type});
+      storage.template Create<memgraph::query::EdgeAtom>(IDENT("r"),
+                                                         memgraph::query::EdgeAtom::Type::KSHORTEST,
+                                                         Direction::OUT,
+                                                         std::vector<memgraph::query::QueryEdgeType>{edge_type});
   kshortest->upper_bound_ = LITERAL(10);
-  kshortest->filter_lambda_.inner_edge =
-      this->storage.template Create<memgraph::query::Identifier>("anon_inner_e", false);
-  kshortest->filter_lambda_.inner_node =
-      this->storage.template Create<memgraph::query::Identifier>("anon_inner_n", false);
+  kshortest->filter_lambda_.inner_edge = storage.template Create<memgraph::query::Identifier>("anon_inner_e", false);
+  kshortest->filter_lambda_.inner_node = storage.template Create<memgraph::query::Identifier>("anon_inner_n", false);
   auto *as_r = NEXPR("r", IDENT("r"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n")), PATTERN(NODE("m"))),
                                    WITH("n", "m"),
                                    MATCH(PATTERN(NODE("n"), kshortest, NODE("m"))),
                                    RETURN(as_r)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAll()};
   std::list<BaseOpChecker *> right_cartesian_ops{new ExpectScanAll()};
@@ -7953,36 +8032,36 @@ TYPED_TEST(TestPlanner, MatchKShortest) {
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, MatchNodeSetNestedReplace) {
+TEST_F(TestPlanner, MatchNodeSetNestedReplace) {
   // Test MATCH (n) SET n.prop.age = 21
   FakeDbAccessor dba;
   std::vector<memgraph::storage::PropertyId> props = {dba.Property("prop"), dba.Property("age")};
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))),
       SET(PROPERTY_LOOKUP(dba, IDENT("n"), props, memgraph::query::PropertyLookup::LookupMode::APPEND), LITERAL(21))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectSetNestedProperty(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectSetNestedProperty(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchNodeSetNestedAppend) {
+TEST_F(TestPlanner, MatchNodeSetNestedAppend) {
   // Test MATCH (n) SET n.prop.details += {age: 21};
   FakeDbAccessor dba;
   std::vector<memgraph::storage::PropertyId> props = {dba.Property("prop"), dba.Property("age")};
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                    SET(PROPERTY_LOOKUP(dba, IDENT("n"), props, memgraph::query::PropertyLookup::LookupMode::APPEND),
-                       MAP({this->storage.GetPropertyIx("age"), LITERAL(21)}))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectSetNestedProperty(), ExpectEmptyResult());
+                       MAP({storage.GetPropertyIx("age"), LITERAL(21)}))));
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectSetNestedProperty(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchRemoveNested) {
+TEST_F(TestPlanner, MatchRemoveNested) {
   // Test MATCH (n) REMOVE n.prop.details;
   FakeDbAccessor dba;
   std::vector<memgraph::storage::PropertyId> props = {dba.Property("prop"), dba.Property("details")};
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), REMOVE(PROPERTY_LOOKUP(dba, IDENT("n"), props))));
-  CheckPlan<TypeParam>(query, this->storage, ExpectScanAll(), ExpectRemoveNestedProperty(), ExpectEmptyResult());
+  CheckPlan<Planner>(query, storage, ExpectScanAll(), ExpectRemoveNestedProperty(), ExpectEmptyResult());
 }
 
-TYPED_TEST(TestPlanner, MatchGlobalEdgePropertyIndexWithEdgeTypeFilter) {
+TEST_F(TestPlanner, MatchGlobalEdgePropertyIndexWithEdgeTypeFilter) {
   // Test MATCH ()-[e:A {p:1}]->() RETURN e with global edge property index
   // Should produce: Filter [e :A] -> ScanAllByEdgeProperty -> Produce
   FakeDbAccessor dba;
@@ -7991,12 +8070,12 @@ TYPED_TEST(TestPlanner, MatchGlobalEdgePropertyIndexWithEdgeTypeFilter) {
   dba.SetIndexCount(prop, 1);  // Set global edge property index count
 
   const auto lit_1 = LITERAL(1);
-  const auto prop_map = MAP({this->storage.GetPropertyIx("p"), LITERAL(1)});
+  const auto prop_map = MAP({storage.GetPropertyIx("p"), LITERAL(1)});
 
   // Helper to build and check query plan
   auto check_query_plan = [&](auto *query, bool expect_edge_type_filter) {
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
     if (expect_edge_type_filter) {
       CheckPlan(planner.plan(),
@@ -8035,7 +8114,7 @@ TYPED_TEST(TestPlanner, MatchGlobalEdgePropertyIndexWithEdgeTypeFilter) {
   }
 }
 
-TYPED_TEST(TestPlanner, MatchVertexPropertyIndexIsNotNull) {
+TEST_F(TestPlanner, MatchVertexPropertyIndexIsNotNull) {
   // Test MATCH (n) WHERE n.prop IS NOT NULL RETURN n
   // with global vertex property index on prop
   // Should produce: ScanAllByVertexProperty -> Produce
@@ -8047,11 +8126,11 @@ TYPED_TEST(TestPlanner, MatchVertexPropertyIndexIsNotNull) {
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(NOT(IS_NULL(PROPERTY_LOOKUP(dba, "n", prop)))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByVertexProperty(property_pair), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchVertexPropertyIndexEquality) {
+TEST_F(TestPlanner, MatchVertexPropertyIndexEquality) {
   // Test MATCH (n) WHERE n.prop = 1 RETURN n
   // with global vertex property index on prop
   // Should produce: ScanAllByVertexPropertyValue -> Produce
@@ -8064,11 +8143,11 @@ TYPED_TEST(TestPlanner, MatchVertexPropertyIndexEquality) {
   auto *query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(EQ(PROPERTY_LOOKUP(dba, "n", prop), lit_1)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByVertexPropertyValue(property_pair), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchVertexPropertyIndexRange) {
+TEST_F(TestPlanner, MatchVertexPropertyIndexRange) {
   // Test MATCH (n) WHERE n.prop > 1 AND n.prop < 10 RETURN n
   // with global vertex property index on prop
   // Should produce: ScanAllByVertexPropertyRange -> Produce
@@ -8082,11 +8161,11 @@ TYPED_TEST(TestPlanner, MatchVertexPropertyIndexRange) {
                                              LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByVertexPropertyRange(property_pair), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchVertexPropertyIndexFallbackBeatsLabel) {
+TEST_F(TestPlanner, MatchVertexPropertyIndexFallbackBeatsLabel) {
   // MATCH (n:Label) WHERE n.prop = 1 RETURN n
   // vertex-property index on prop (count=100), label index on :Label (count=1000), no label+property index
   // vertex-property should win → ScanAllByVertexPropertyValue + Filter (for label)
@@ -8101,12 +8180,12 @@ TYPED_TEST(TestPlanner, MatchVertexPropertyIndexFallbackBeatsLabel) {
   auto *query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n", "Label"))), WHERE(EQ(PROPERTY_LOOKUP(dba, "n", prop), lit_1)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAllByVertexPropertyValue(property_pair), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchVertexPropertyIndexFallbackLosesToLabel) {
+TEST_F(TestPlanner, MatchVertexPropertyIndexFallbackLosesToLabel) {
   // MATCH (n:Label) WHERE n.prop = 1 RETURN n
   // vertex-property index on prop (count=1000), label index on :Label (count=100), no label+property index
   // label should win → ScanAllByLabel + Filter (for property)
@@ -8119,11 +8198,11 @@ TYPED_TEST(TestPlanner, MatchVertexPropertyIndexFallbackLosesToLabel) {
   auto *query = QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n", "Label"))), WHERE(EQ(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAllByLabel(), ExpectFilter(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionWithNamedPath) {
+TEST_F(TestPlanner, PatternComprehensionWithNamedPath) {
   // Test MATCH (n) RETURN [path = (n)-->() | length(path)] AS lengths
   // This tests that named path variables in pattern comprehensions generate ConstructNamedPath in the plan.
   //
@@ -8151,7 +8230,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionWithNamedPath) {
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(NEXPR("lengths", pattern_comp))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify the plan structure
   // Input branch: ScanAll
@@ -8165,10 +8244,10 @@ TYPED_TEST(TestPlanner, PatternComprehensionWithNamedPath) {
   list_collection_branch_ops.push_back(std::make_unique<ExpectConstructNamedPath>());
   list_collection_branch_ops.push_back(std::make_unique<ExpectProduce>());
 
-  CheckPlan<TypeParam>(query, this->storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
+  CheckPlan<Planner>(query, storage, ExpectRollUpApply(input_ops, list_collection_branch_ops), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyWithExternalReference) {
+TEST_F(TestPlanner, PatternComprehensionInForeachBodyWithExternalReference) {
   // Test FOREACH (x IN [1, 2] | CREATE (n {prop: [(a)-->() WHERE a.id = x | 1]}))
   // This tests that pattern comprehensions in FOREACH body can reference the loop variable.
   // The RollUpApply should be INSIDE the Foreach since the pattern comprehension references x.
@@ -8201,13 +8280,13 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyWithExternalReference) 
 
   // Create node with property containing pattern comprehension
   auto *node_n = NODE("n");
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx("prop")] = pattern_comp;
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx("prop")] = pattern_comp;
 
   auto *foreach_clause = FOREACH(NEXPR("x", LIST(LITERAL(1), LITERAL(2))), {CREATE(PATTERN(node_n))});
 
   auto *query = QUERY(SINGLE_QUERY(foreach_clause));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify the plan structure - RollUpApply should be inside Foreach
   auto &plan = planner.plan();
@@ -8230,7 +8309,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyWithExternalReference) 
   ASSERT_NE(once, nullptr) << "Foreach input should be Once";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionOverSymbolBoundInsideForeachBody) {
+TEST_F(TestPlanner, PatternComprehensionOverSymbolBoundInsideForeachBody) {
   // Test FOREACH (i IN [1] | CREATE (q) SET q.prop = [(q)-->() | 1])
   // `q` is bound by a CREATE inside the body, so the comprehension can only be planned once that CREATE has run.
   // The body is drained after every clause, so the RollUpApply lands between CreateNode and SetProperty. Draining
@@ -8261,7 +8340,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverSymbolBoundInsideForeachBody) {
 
   auto *query = QUERY(SINGLE_QUERY(foreach_clause));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto &plan = planner.plan();
   auto *empty_result = dynamic_cast<EmptyResult *>(&plan);
@@ -8337,7 +8416,7 @@ inline void ExpectComprehensionAboveCall(memgraph::query::plan::LogicalOperator 
 
 }  // namespace
 
-TYPED_TEST(TestPlanner, VariableLengthComprehensionAfterWriteFallsBackToViewOld) {
+TEST_F(TestPlanner, VariableLengthComprehensionAfterWriteFallsBackToViewOld) {
   // Test MATCH (n) SET n.prop = 1 WITH n WHERE [(n)-[*1..2]->(m) | 1] = [] RETURN n
   // The query part has written, so it has reached View::NEW - but `ExpandVariable` can only read View::OLD. `n` comes
   // from the MATCH, so View::OLD does see it and a correct plan exists. Handing the query part's View::NEW straight
@@ -8357,7 +8436,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionAfterWriteFallsBackToViewOld)
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *filter = FindOpOfType<Filter>(&plan);
@@ -8374,7 +8453,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionAfterWriteFallsBackToViewOld)
       << "the expansion must start from the `n` the WITH projected, not re-scan the graph";
 }
 
-TYPED_TEST(TestPlanner, NestedVariableLengthComprehensionReadsViewOldUnderAViewNewParent) {
+TEST_F(TestPlanner, NestedVariableLengthComprehensionReadsViewOldUnderAViewNewParent) {
   // Test MATCH (p) FOREACH (i IN [1] | CREATE (q) SET q.prop = [(q)-->(x) | [(x)-[*1..2]->(y) | 1]])
   // The outer comprehension expands from the just-created `q`, so it needs View::NEW. The nested one holds the
   // variable-length edge and must read View::OLD - its own root `x` is bound by the outer expansion, not by the write.
@@ -8394,7 +8473,7 @@ TYPED_TEST(TestPlanner, NestedVariableLengthComprehensionReadsViewOldUnderAViewN
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"))), foreach_clause));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *foreach_op = FindOpOfType<Foreach>(&planner.plan());
   ASSERT_NE(foreach_op, nullptr) << "expected a Foreach operator";
@@ -8421,7 +8500,7 @@ TYPED_TEST(TestPlanner, NestedVariableLengthComprehensionReadsViewOldUnderAViewN
       << "the nested expansion must start from the `x` its parent bound";
 }
 
-TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejected) {
+TEST_F(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejected) {
   // Test CREATE (a) RETURN [(a)-[*1..2]->(x) | 1]
   // `a` does not exist under View::OLD and `ExpandVariable` cannot read View::NEW, so no plan can serve this. Reject at
   // planning time with a message naming the variable, rather than emit a plan that fails at runtime with
@@ -8437,7 +8516,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejecte
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    MakePlanner<Planner>(&dba, storage, symbol_table, query);
     FAIL() << "expected the query to be rejected";
   } catch (const memgraph::query::QueryException &e) {
     // Naming the variable is what distinguishes this rejection from the `ExpandVariable` backstop, which cannot say
@@ -8446,7 +8525,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionOverANodeAWriteBindsIsRejecte
   }
 }
 
-TYPED_TEST(TestPlanner, VariableLengthComprehensionOverAMatchedNodeAWriteReusesIsAccepted) {
+TEST_F(TestPlanner, VariableLengthComprehensionOverAMatchedNodeAWriteReusesIsAccepted) {
   // Test MATCH (a) CREATE (a)-[:R]->(b) RETURN [(a)-[*1..2]->(x) | 1]
   // The positive control for the rejection above, and it has to use `a` *inside* the CREATE pattern: a write clause
   // re-uses the names it does not declare, so collecting its pattern atoms wholesale marks the MATCH's `a` write-bound
@@ -8464,7 +8543,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionOverAMatchedNodeAWriteReusesI
                          RETURN(pattern_comp, AS("l"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *rollup = FindOpOfType<RollUpApply>(&planner.plan());
   ASSERT_NE(rollup, nullptr) << "the comprehension should still be planned";
@@ -8475,7 +8554,7 @@ TYPED_TEST(TestPlanner, VariableLengthComprehensionOverAMatchedNodeAWriteReusesI
   EXPECT_NE(dynamic_cast<Once *>(expand->input_.get()), nullptr) << "and stay correlated to the matched `a`";
 }
 
-TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInAggregatingWithOrderBy) {
+TEST_F(TestPlanner, CorrelatedPatternComprehensionInAggregatingWithOrderBy) {
   // Test MATCH (n) WITH n, count(*) AS c ORDER BY [(n)--(m) | 1] RETURN n
   // The aggregating path discovers ORDER BY comprehensions separately, so the ORDER BY bucket needs its own coverage
   // here: the behave scenario for this shape can only discriminate through Aggregate's unordered group emission.
@@ -8488,7 +8567,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInAggregatingWithOrderBy) 
                                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto &plan = planner.plan();
 
   auto *order_by = FindOpOfType<OrderBy>(&plan);
@@ -8499,7 +8578,7 @@ TYPED_TEST(TestPlanner, CorrelatedPatternComprehensionInAggregatingWithOrderBy) 
   ExpectCorrelatedBranch<Expand>(rollup);
 }
 
-TYPED_TEST(TestPlanner, QueryPartSymbolsSurviveASubquery) {
+TEST_F(TestPlanner, QueryPartSymbolsSurviveASubquery) {
   // Test CREATE (a) CALL { MATCH (z) RETURN count(z) AS c } RETURN [(a)-[*1..2]->(m) | 1]
   // A CALL subquery is not a query-part boundary, so the write and the comprehension are in the same part - but
   // planning the subquery re-enters PlanQueryPart on this same planner. Without the save/restore around
@@ -8519,14 +8598,14 @@ TYPED_TEST(TestPlanner, QueryPartSymbolsSurviveASubquery) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    MakePlanner<Planner>(&dba, storage, symbol_table, query);
     FAIL() << "expected the query to be rejected";
   } catch (const memgraph::query::QueryException &e) {
     EXPECT_THAT(e.what(), ::testing::HasSubstr("'a'")) << "the caller's write-bound symbols must survive the subquery";
   }
 }
 
-TYPED_TEST(TestPlanner, MergeOnMatchPlansAVariableLengthComprehensionWithViewOld) {
+TEST_F(TestPlanner, MergeOnMatchPlansAVariableLengthComprehensionWithViewOld) {
   // Test MERGE (a) ON MATCH SET a.prop = [(a)-[*1..2]->(x) | 1]
   // ON MATCH runs only when the pattern was found, so View::OLD does see `a` and the comprehension is plannable.
   // Treating every MERGE symbol as write-bound rejected this outright.
@@ -8542,7 +8621,7 @@ TYPED_TEST(TestPlanner, MergeOnMatchPlansAVariableLengthComprehensionWithViewOld
       QUERY(SINGLE_QUERY(MERGE(PATTERN(NODE("a")), ON_MATCH(SET(PROPERTY_LOOKUP(dba, "a", prop), pattern_comp)))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *merge = FindOpOfType<Merge>(&planner.plan());
   ASSERT_NE(merge, nullptr);
@@ -8553,7 +8632,7 @@ TYPED_TEST(TestPlanner, MergeOnMatchPlansAVariableLengthComprehensionWithViewOld
   ExpectCorrelatedBranch<ExpandVariable>(rollup);
 }
 
-TYPED_TEST(TestPlanner, MergeOnMatchAfterAWriteStillRejectsAVariableLengthComprehension) {
+TEST_F(TestPlanner, MergeOnMatchAfterAWriteStillRejectsAVariableLengthComprehension) {
   // Test CREATE (x) MERGE (b) ON MATCH SET b.prop = [(b)-[*1..2]->(m) | 1]
   // MERGE's match branch reads View::NEW, so with a write earlier in the query part it can match a node that write
   // created - which View::OLD cannot see. Narrowing unconditionally turned the rejection into a runtime failure.
@@ -8571,14 +8650,14 @@ TYPED_TEST(TestPlanner, MergeOnMatchAfterAWriteStillRejectsAVariableLengthCompre
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    MakePlanner<Planner>(&dba, storage, symbol_table, query);
     FAIL() << "expected the query to be rejected";
   } catch (const memgraph::query::QueryException &e) {
     EXPECT_THAT(e.what(), ::testing::HasSubstr("'b'"));
   }
 }
 
-TYPED_TEST(TestPlanner, MergeRestoresTheWriteBoundSymbolsItNarrowed) {
+TEST_F(TestPlanner, MergeRestoresTheWriteBoundSymbolsItNarrowed) {
   // Test MERGE (b) ON MATCH SET b.prop = 1 RETURN [(b)-[*1..2]->(m) | 1]
   // The ON MATCH narrowing is scoped to that branch. If it leaked, `b` would no longer look write-bound and the
   // RETURN's comprehension would be planned instead of rejected.
@@ -8596,14 +8675,14 @@ TYPED_TEST(TestPlanner, MergeRestoresTheWriteBoundSymbolsItNarrowed) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   try {
-    MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    MakePlanner<Planner>(&dba, storage, symbol_table, query);
     FAIL() << "expected the query to be rejected";
   } catch (const memgraph::query::QueryException &e) {
     EXPECT_THAT(e.what(), ::testing::HasSubstr("'b'"));
   }
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnCreateIsPlannedInsideBranch) {
+TEST_F(TestPlanner, PatternComprehensionInMergeOnCreateIsPlannedInsideBranch) {
   // Test MERGE (q) ON CREATE SET q.prop = [(q)-->() | 1]
   // `q` is bound by the MERGE pattern, and the SET runs inside the Merge's create branch, so the comprehension must
   // be spliced into that branch - between CreateNode and SetProperty. Splicing it onto the chain the MERGE sits on
@@ -8619,7 +8698,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnCreateIsPlannedInsideBranch
   auto *query =
       QUERY(SINGLE_QUERY(MERGE(PATTERN(NODE("q")), ON_CREATE(SET(PROPERTY_LOOKUP(dba, "q", prop), pattern_comp)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *merge = FindOpOfType<Merge>(&planner.plan());
   ASSERT_NE(merge, nullptr) << "expected a Merge operator";
@@ -8642,7 +8721,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnCreateIsPlannedInsideBranch
   EXPECT_NE(dynamic_cast<CreateNode *>(rollup->input_.get()), nullptr) << "CreateNode belongs below the RollUpApply";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnMatchCorrelatesToMatchedNode) {
+TEST_F(TestPlanner, PatternComprehensionInMergeOnMatchCorrelatesToMatchedNode) {
   // Test MERGE (q) ON MATCH SET q.prop = [(q)-->() | 1]
   // ON MATCH binds the pattern into a *copy* of the bound symbol set that the planning context does not share, so the
   // branch's symbols have to be handed to the comprehension planner explicitly. Without that the branch is planned
@@ -8656,7 +8735,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnMatchCorrelatesToMatchedNod
   auto *query =
       QUERY(SINGLE_QUERY(MERGE(PATTERN(NODE("q")), ON_MATCH(SET(PROPERTY_LOOKUP(dba, "q", prop), pattern_comp)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *merge = FindOpOfType<Merge>(&planner.plan());
   ASSERT_NE(merge, nullptr) << "expected a Merge operator";
@@ -8675,7 +8754,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergeOnMatchCorrelatesToMatchedNod
       << "the expansion must start from the `q` the branch already has on the frame";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionAfterWriteStaysAboveAccumulate) {
+TEST_F(TestPlanner, PatternComprehensionAfterWriteStaysAboveAccumulate) {
   // Test MATCH (p) SET p.prop = 1 WITH [(p)-[e]->(m) | m] AS lst RETURN lst
   // The comprehension belongs to the WITH, so the drain at the SET must not take it: Accumulate's remember set never
   // holds a comprehension *result* symbol, so a RollUpApply spliced below it hands every replayed row the last input
@@ -8693,7 +8772,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionAfterWriteStaysAboveAccumulate) {
                                    WITH(NEXPR("lst", pattern_comp)),
                                    RETURN("lst")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *rollup = FindOpOfType<RollUpApply>(&planner.plan());
   ASSERT_NE(rollup, nullptr) << "expected a RollUpApply for the comprehension";
@@ -8702,7 +8781,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionAfterWriteStaysAboveAccumulate) {
          "because Accumulate's remember set never holds a comprehension result symbol";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInReturnStaysAboveSameClauseCreate) {
+TEST_F(TestPlanner, PatternComprehensionInReturnStaysAboveSameClauseCreate) {
   // Test CREATE (x)-[r:R]->(y) RETURN [(a)-[e]->(b) | b] AS lst   (issue #4134)
   // The comprehension belongs to the RETURN, so it must be evaluated after the CREATE it follows - the drain at the
   // CREATE clause used to take it merely because its dependencies happened to be satisfiable, stacking the write
@@ -8717,7 +8796,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInReturnStaysAboveSameClauseCreate) 
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("x"), EDGE("r", EdgeAtom::Direction::OUT, {"R"}), NODE("y"))),
                                    RETURN(NEXPR("lst", pattern_comp))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_NE(produce, nullptr) << "expected Produce at the root";
@@ -8732,7 +8811,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInReturnStaysAboveSameClauseCreate) 
   ExpectUncorrelatedBranchReadsView(rollup, memgraph::storage::View::NEW);
 }
 
-TYPED_TEST(TestPlanner, MergeBranchComprehensionOverOuterSymbolStaysInBranch) {
+TEST_F(TestPlanner, MergeBranchComprehensionOverOuterSymbolStaysInBranch) {
   // Test MATCH (p) MERGE (q) ON CREATE SET q.prop = [(p)-[e]->(m) | m]
   // `p` is already bound, so the pre-GenMerge drain found the comprehension satisfiable and took it onto the main
   // chain - as the Merge's *input*, so the slot was written, but computed before the MERGE created anything, and
@@ -8748,7 +8827,7 @@ TYPED_TEST(TestPlanner, MergeBranchComprehensionOverOuterSymbolStaysInBranch) {
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"))),
                          MERGE(PATTERN(NODE("q")), ON_CREATE(SET(PROPERTY_LOOKUP(dba, "q", prop), pattern_comp)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *merge = FindOpOfType<Merge>(&planner.plan());
   ASSERT_NE(merge, nullptr) << "expected a Merge operator";
@@ -8764,7 +8843,7 @@ TYPED_TEST(TestPlanner, MergeBranchComprehensionOverOuterSymbolStaysInBranch) {
   ExpectCorrelatedBranch<Expand>(rollup);
 }
 
-TYPED_TEST(TestPlanner, UncorrelatedPatternComprehensionAfterWriteReadsViewNew) {
+TEST_F(TestPlanner, UncorrelatedPatternComprehensionAfterWriteReadsViewNew) {
   // Test CREATE (x)-[r:R]->(y) SET x.prop = [(a)-[e]->(b) | b]
   // The SET's own comprehension drains at that clause, and must see the CREATE's edge even though it correlates to
   // nothing - the view rule keys off the write history, not off whether the branch reads an outer symbol.
@@ -8777,7 +8856,7 @@ TYPED_TEST(TestPlanner, UncorrelatedPatternComprehensionAfterWriteReadsViewNew) 
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("x"), EDGE("r", EdgeAtom::Direction::OUT, {"R"}), NODE("y"))),
                                    SET(PROPERTY_LOOKUP(dba, "x", prop), pattern_comp)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *rollup = FindOpOfType<RollUpApply>(&planner.plan());
   ASSERT_NE(rollup, nullptr) << "expected a RollUpApply for the comprehension";
@@ -8785,7 +8864,7 @@ TYPED_TEST(TestPlanner, UncorrelatedPatternComprehensionAfterWriteReadsViewNew) 
   ExpectUncorrelatedBranchReadsView(rollup, memgraph::storage::View::NEW);
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolStaysAboveCallProcedure) {
+TEST_F(TestPlanner, PatternComprehensionOverYieldedSymbolStaysAboveCallProcedure) {
   // Test CALL proc() YIELD field WHERE size([(a)-[e]->(b) WHERE b.prop = field | b]) > 0 RETURN field
   // The comprehension reads `field`, which the CallProcedure itself binds, so it cannot be spliced below that
   // operator: there the frame slot is unwritten when the branch runs, so the branch filter silently matches nothing. It
@@ -8799,7 +8878,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolStaysAboveCallProce
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->result_fields_ = {"field"};
   ast_call->result_identifiers_ = {IDENT("field")};
@@ -8811,14 +8890,14 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolStaysAboveCallProce
 
   auto *query = QUERY(SINGLE_QUERY(ast_call, RETURN("field")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   ExpectComprehensionAboveCall(planner.plan(),
                                "the RollUpApply must sit between the CallProcedure and the Filter - it reads `field`, "
                                "which the CallProcedure writes, and the Filter reads its result");
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInPatternPropertyStaysAboveCallProcedure) {
+TEST_F(TestPlanner, PatternComprehensionOverYieldedSymbolInPatternPropertyStaysAboveCallProcedure) {
   // Test CALL proc() YIELD field WHERE size([(a {prop: field})-[e]->(b) | b]) > 0 RETURN field
   // Same defect as the test above, reached from the comprehension's own pattern instead of its WHERE. The two symbol
   // sets the splice decision reads are built from the comprehension's filter and result expression, so a correlation
@@ -8828,11 +8907,11 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInPatternPropertySt
   FakeDbAccessor dba;
 
   auto *inner_node = NODE("a");
-  std::get<0>(inner_node->properties_)[this->storage.GetPropertyIx("prop")] = IDENT("field");
+  std::get<0>(inner_node->properties_)[storage.GetPropertyIx("prop")] = IDENT("field");
   auto *pattern_comp = PATTERN_COMPREHENSION(
       nullptr, PATTERN(inner_node, EDGE("e", EdgeAtom::Direction::OUT), NODE("b")), nullptr, IDENT("b"));
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->result_fields_ = {"field"};
   ast_call->result_identifiers_ = {IDENT("field")};
@@ -8840,14 +8919,14 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInPatternPropertySt
 
   auto *query = QUERY(SINGLE_QUERY(ast_call, RETURN("field")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   ExpectComprehensionAboveCall(planner.plan(),
                                "a correlation in the comprehension's pattern properties must place the RollUpApply "
                                "above the CallProcedure, exactly as one in its WHERE does");
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInNestedComprehensionStaysAboveCallProcedure) {
+TEST_F(TestPlanner, PatternComprehensionOverYieldedSymbolInNestedComprehensionStaysAboveCallProcedure) {
   // Test CALL proc() YIELD field WHERE size([(a)-[e]->(b) | size([(c)-[e2]->(d) WHERE d.prop = field | d])]) > 0 ...
   // The third position: the correlation is in a *nested* comprehension's WHERE. The symbol collector stops at a nested
   // comprehension's pattern and never walks its filter or result expression, so `field` never surfaced on the outer
@@ -8863,7 +8942,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInNestedComprehensi
   auto *outer_comp = PATTERN_COMPREHENSION(
       nullptr, PATTERN(NODE("a"), EDGE("e", EdgeAtom::Direction::OUT), NODE("b")), nullptr, FN("size", nested_comp));
 
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->result_fields_ = {"field"};
   ast_call->result_identifiers_ = {IDENT("field")};
@@ -8871,14 +8950,14 @@ TYPED_TEST(TestPlanner, PatternComprehensionOverYieldedSymbolInNestedComprehensi
 
   auto *query = QUERY(SINGLE_QUERY(ast_call, RETURN("field")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   ExpectComprehensionAboveCall(planner.plan(),
                                "a correlation reachable only through a nested comprehension must still place the "
                                "outer RollUpApply above the CallProcedure");
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInCallProcedureArgumentStaysBelow) {
+TEST_F(TestPlanner, PatternComprehensionInCallProcedureArgumentStaysBelow) {
   // Test MATCH (n) CALL proc([(n)-[e]->(m) | m]) YIELD field RETURN field
   // The mirror of the test above: an argument comprehension reads only what is already on the frame, and the procedure
   // evaluates its arguments once per *input* row, so this one must stay below the CallProcedure.
@@ -8888,7 +8967,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInCallProcedureArgumentStaysBelow) {
 
   auto *pattern_comp = PATTERN_COMPREHENSION(
       nullptr, PATTERN(NODE("n"), EDGE("e", EdgeAtom::Direction::OUT), NODE("m")), nullptr, IDENT("m"));
-  auto *ast_call = this->storage.template Create<memgraph::query::CallProcedure>();
+  auto *ast_call = storage.template Create<memgraph::query::CallProcedure>();
   ast_call->procedure_name_ = "proc";
   ast_call->arguments_ = {pattern_comp};
   ast_call->result_fields_ = {"field"};
@@ -8896,7 +8975,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInCallProcedureArgumentStaysBelow) {
 
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ast_call, RETURN("field")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = dynamic_cast<Produce *>(&planner.plan());
   ASSERT_NE(produce, nullptr) << "expected Produce at the root";
@@ -8907,7 +8986,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInCallProcedureArgumentStaysBelow) {
   EXPECT_NE(FindOpOfType<ScanAll>(rollup->input_.get()), nullptr) << "the MATCH belongs below";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyAfterWriteReadsViewNew) {
+TEST_F(TestPlanner, PatternComprehensionInForeachBodyAfterWriteReadsViewNew) {
   // Test MATCH (p) CREATE (:A)-[r:R]->(:B) FOREACH (i IN [1] | SET p.prop = size([(x)-[e]->(y) WHERE y.prop <> i | y]))
   // The comprehension correlates to the FOREACH variable, so the main-chain drain must refuse it and the body chain
   // takes it. The body must still read View::NEW: a FOREACH is a write clause, and the CREATE before it wrote. Before
@@ -8926,7 +9005,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyAfterWriteReadsViewNew)
                          CREATE(PATTERN(NODE("anon_a"), EDGE("r", EdgeAtom::Direction::OUT, {"R"}), NODE("anon_b"))),
                          FOREACH(NEXPR("i", LIST(LITERAL(1))), {SET(PROPERTY_LOOKUP(dba, "p", prop), pattern_comp)})));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *foreach_op = FindOpOfType<memgraph::query::plan::Foreach>(&planner.plan());
   ASSERT_NE(foreach_op, nullptr) << "expected a Foreach operator";
@@ -8940,7 +9019,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInForeachBodyAfterWriteReadsViewNew)
   ExpectUncorrelatedBranchReadsView(rollup, memgraph::storage::View::NEW);
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInMergePatternReadsViewNew) {
+TEST_F(TestPlanner, PatternComprehensionInMergePatternReadsViewNew) {
   // Test MERGE (n:A {prop: size([()-[]->() | 1])})
   // A MERGE is a write clause, so the comprehension in its own pattern reads View::NEW - on a later row the MERGE's
   // own earlier writes have to be visible, exactly as they are for CREATE. The MERGE used to mark itself a write only
@@ -8959,11 +9038,11 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergePatternReadsViewNew) {
                                              LITERAL(1));
 
   auto *node_n = NODE("n", "A");
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx("prop")] = pattern_comp;
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx("prop")] = pattern_comp;
 
   auto *query = QUERY(SINGLE_QUERY(MERGE(PATTERN(node_n))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *rollup = FindOpOfType<RollUpApply>(&planner.plan());
   ASSERT_NE(rollup, nullptr) << "expected a RollUpApply for the comprehension in the MERGE pattern";
@@ -8971,7 +9050,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInMergePatternReadsViewNew) {
   ExpectUncorrelatedBranchReadsView(rollup, memgraph::storage::View::NEW);
 }
 
-TYPED_TEST(TestPlanner, MergeBranchComprehensionInForeachBodyStaysInBranch) {
+TEST_F(TestPlanner, MergeBranchComprehensionInForeachBodyStaysInBranch) {
   // Test MATCH (p) FOREACH (i IN [1] | MERGE (q) ON CREATE SET q.prop = [(p)-[e]->(m) | m])
   // The nested MERGE's branch set is subtracted from the FOREACH's own drain too, so the comprehension reaches the
   // create branch that reads it instead of being hoisted out of the loop. Only a top-level MERGE used to subtract.
@@ -8986,7 +9065,7 @@ TYPED_TEST(TestPlanner, MergeBranchComprehensionInForeachBodyStaysInBranch) {
       FOREACH(NEXPR("i", LIST(LITERAL(1))),
               {MERGE(PATTERN(NODE("q")), ON_CREATE(SET(PROPERTY_LOOKUP(dba, "q", prop), pattern_comp)))})));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *foreach_op = FindOpOfType<memgraph::query::plan::Foreach>(&planner.plan());
   ASSERT_NE(foreach_op, nullptr) << "expected a Foreach operator";
@@ -9003,7 +9082,7 @@ TYPED_TEST(TestPlanner, MergeBranchComprehensionInForeachBodyStaysInBranch) {
       << "RollUpApply belongs inside the create branch, below the SetProperty that reads it";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInsideCountAggregate) {
+TEST_F(TestPlanner, PatternComprehensionInsideCountAggregate) {
   // Test MATCH (n) RETURN count([(n)-[e]->(m) | m]) AS c
   // The pattern comprehension is inside count(), so RollUpApply must come BEFORE Aggregate.
   //
@@ -9026,7 +9105,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInsideCountAggregate) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   FakeDbAccessor dba;
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify plan structure: Produce -> Aggregate -> RollUpApply -> ScanAll
   auto &plan = planner.plan();
@@ -9043,7 +9122,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInsideCountAggregate) {
   ASSERT_NE(scan, nullptr) << "Input to RollUpApply should be ScanAll";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionInsideSumSizeAggregate) {
+TEST_F(TestPlanner, PatternComprehensionInsideSumSizeAggregate) {
   // Test MATCH (n) RETURN sum(size([(n)-[e]->(m) | 1])) AS total
   // The pattern comprehension is inside sum(size(...)), so RollUpApply must come BEFORE Aggregate.
 
@@ -9056,7 +9135,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInsideSumSizeAggregate) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   FakeDbAccessor dba;
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify plan structure: Produce -> Aggregate -> RollUpApply -> ScanAll
   auto &plan = planner.plan();
@@ -9070,7 +9149,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionInsideSumSizeAggregate) {
   ASSERT_NE(rollup, nullptr) << "RollUpApply should come BEFORE Aggregate when PC is inside aggregate expression";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionNotInsideAggregate) {
+TEST_F(TestPlanner, PatternComprehensionNotInsideAggregate) {
   // Test MATCH (n) RETURN [(n)-[e]->(m) | m] AS items, count(*) AS c
   // The pattern comprehension is NOT inside an aggregate, but there is an aggregation.
   // RollUpApply should still come BEFORE Aggregate because PC references 'n' which
@@ -9084,7 +9163,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionNotInsideAggregate) {
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   FakeDbAccessor dba;
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify plan structure: Produce -> Aggregate -> RollUpApply -> ScanAll
   auto &plan = planner.plan();
@@ -9099,7 +9178,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionNotInsideAggregate) {
       << "RollUpApply should come BEFORE Aggregate when PC references symbols consumed by aggregation";
 }
 
-TYPED_TEST(TestPlanner, PatternComprehensionNoExternalRefsStillGoesBeforeAggregate) {
+TEST_F(TestPlanner, PatternComprehensionNoExternalRefsStillGoesBeforeAggregate) {
   // Test MATCH (n) RETURN count(*) AS c, [()--() | 1] AS edges
   // Even though the pattern comprehension has no external references,
   // it still goes BEFORE Aggregate for correctness (all PCs go before aggregate).
@@ -9112,7 +9191,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionNoExternalRefsStillGoesBeforeAggrega
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   FakeDbAccessor dba;
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Verify plan structure: Produce -> Aggregate -> RollUpApply -> ScanAll
   // RollUpApply comes BEFORE Aggregate (all PCs go before aggregate when aggregations exist)
@@ -9129,7 +9208,7 @@ TYPED_TEST(TestPlanner, PatternComprehensionNoExternalRefsStillGoesBeforeAggrega
 
 // Test that composite index is preferred over single-property indices when filtering on multiple properties
 // This tests the fix for issue where "less composite" was incorrectly preferred over higher filter coverage
-TYPED_TEST(TestPlanner, PreferCompositeIndexOverSinglePropertyIndex) {
+TEST_F(TestPlanner, PreferCompositeIndexOverSinglePropertyIndex) {
   // Test MATCH (n :label) WHERE n.prop1 = 1 AND n.prop2 = 2 RETURN n
   // With indices on: (prop1), (prop2), and (prop1, prop2)
   // The composite index (prop1, prop2) should be preferred as it covers both filters
@@ -9154,7 +9233,7 @@ TYPED_TEST(TestPlanner, PreferCompositeIndexOverSinglePropertyIndex) {
                    RETURN("n")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Composite index should be chosen because it satisfies MORE filters (2 vs 1)
   CheckPlan(planner.plan(),
@@ -9176,6 +9255,17 @@ struct Reads {
   size_t on_every_row;
 };
 
+auto GatheredFor(memgraph::query::Symbol::Type type, std::vector<Reads> const &per_property) -> Rewriter::Gathered {
+  auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true, type}, .properties = {}};
+  for (auto property = size_t{0}; property < per_property.size(); ++property) {
+    auto const index = Rewriter::AstPropertyIndex{
+        memgraph::query::PropertyIx{.name = "p" + std::to_string(property), .ix = static_cast<int64_t>(property)}};
+    auto const &reads = per_property[property];
+    for (auto lookup = size_t{0}; lookup < reads.lookups; ++lookup) gathered.Note(index, lookup < reads.on_every_row);
+  }
+  return gathered;
+}
+
 auto GatheredWith(std::vector<Reads> const &per_property) -> Rewriter::Gathered {
   auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true}, .properties = {}};
   for (auto property = size_t{0}; property < per_property.size(); ++property) {
@@ -9192,37 +9282,83 @@ auto GatheredWith(std::vector<Reads> const &per_property) -> Rewriter::Gathered 
 TEST(PrefetchPropertiesDecision, ARepeatedPropertyPaysWhateverTheOperatorKeeps) {
   // One property two lookups name, both of which every row reaches: a pass reads it once and
   // removes the second read.
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass().has_value());
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass().has_value());
 }
 
 TEST(PrefetchPropertiesDecision, OneLookupPaysNeither) {
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
 }
 
-TEST(PrefetchPropertiesDecision, TwoPropertiesReadOnceEachPayOnlyAKeptValue) {
-  // Two reads either way, so the only thing a pass offers is reading them together, which is worth
-  // a slot to an operator that was going to hold the value and not to one that discards it.
-  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
-  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
+TEST(PrefetchPropertiesDecision, TwoPropertiesReadOnceEachShareOneRead) {
+  // Two reads of the record without a pass and one with it. The saving is that read, and the slots
+  // the values go to cost none of their own.
+  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass().has_value());
+}
 
-  // A property no row is certain to read is not one a pass may read, so the second property here
-  // leaves the first on its own and there is nothing to batch it with.
-  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
+TEST(PrefetchPropertiesDecision, APropertyReadOnEveryRowCarriesTheRestIntoItsRead) {
+  // The record is read on every row for the first property, so the second joins that read rather
+  // than making one of its own. That holds however rarely a row asks for the second, and whatever
+  // the operator does with the values: one read is saved and a slot costs no read.
+  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass().has_value());
+  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass().has_value());
+
+  // Both properties are in the pass, since reading the one the rows may miss is what the saving is.
+  auto const pass = GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass();
+  ASSERT_TRUE(pass.has_value());
+  EXPECT_EQ(pass->properties.size(), 2U);
+
+  // One property on its own has no second to share with and no read to remove.
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
+}
+
+TEST(PrefetchPropertiesDecision, ARelationshipTakesOnlyThePropertiesEveryRowReads) {
+  // A relationship's property permissions are decided from its type alone, so a lookup the user may
+  // not read answers Null without ever reaching the record. A row whose only read of this record is
+  // such a lookup therefore touches nothing, and a property behind a condition joining the pass
+  // would have it read a relationship that row never asked about.
+  auto const unconditional_and_conditional = std::vector<Reads>{{2, 2}, {2, 0}};
+  using Type = memgraph::query::Symbol::Type;
+
+  auto const on_a_node = GatheredFor(Type::VERTEX, unconditional_and_conditional).PropertiesWorthOnePass();
+  ASSERT_TRUE(on_a_node.has_value());
+  EXPECT_EQ(on_a_node->properties.size(), 2U) << "a node's pass reads labels first, so it may carry both";
+
+  auto const on_a_relationship = GatheredFor(Type::EDGE, unconditional_and_conditional).PropertiesWorthOnePass();
+  ASSERT_TRUE(on_a_relationship.has_value());
+  EXPECT_EQ(on_a_relationship->properties.size(), 1U) << "the property behind a condition was read ahead anyway";
+
+  // With nothing left once the conditional one is dropped, the remaining read pays for nothing.
+  EXPECT_FALSE(GatheredFor(Type::EDGE, {{1, 1}, {2, 0}}).PropertiesWorthOnePass().has_value());
+}
+
+TEST(PrefetchPropertiesDecision, NoLookupEveryRowMakesPaysNothing) {
+  // Nothing here says the record is touched at all, so reading ahead could reach one the query
+  // never asked about. Two lookups of one property behind a condition still answer no, however
+  // much a pass would save on the rows that do reach them.
+  EXPECT_FALSE(GatheredWith({{2, 0}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{1, 0}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{3, 0}, {2, 0}}).PropertiesWorthOnePass().has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
-  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded).has_value());
-  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(Rewriter::ValueUse::kKept).has_value());
+  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass().has_value());
 }
 
 // Every shape of up to three properties, each read up to three times with every number of those
-// reads a row is certain to make, against what a pass would actually save: only a property some
-// lookup reads on every row may be read ahead, a record is read once per lookup without a pass and
-// once per such property with one, and a slot an operator does not keep the value in has to be
-// paid for by a read removed.
-TEST(PrefetchPropertiesDecision, PaysWhenAReadIsRemovedOrAKeptValueSharesAPass) {
+// reads a row is certain to make, against what a pass would save and what it would touch. The
+// answer is worked out here by counting reads of the record rather than by asking the same
+// questions the decision asks, so a decision narrowed or widened in any one of these shapes shows
+// up as a count that no longer matches.
+//
+// Counting a row that makes every lookup it could: without a pass that row reads the record once
+// per lookup, and with one it reads it once for the pass plus once per lookup of a property the
+// pass left behind. So a pass pays exactly where the properties it carries hold two lookups or
+// more between them. That saving is only available to spend where some lookup reads the record on
+// every row, since otherwise there are rows that read nothing and a pass would reach a record the
+// query never asked about.
+TEST(PrefetchPropertiesDecision, PaysWhereTheReadsItCarriesOutnumberTheOneItMakes) {
   auto variants = std::vector<Reads>{};
   for (auto lookups = size_t{1}; lookups <= 3; ++lookups) {
     for (auto on_every_row = size_t{0}; on_every_row <= lookups; ++on_every_row) {
@@ -9245,33 +9381,46 @@ TEST(PrefetchPropertiesDecision, PaysWhenAReadIsRemovedOrAKeptValueSharesAPass) 
   }
   ASSERT_EQ(shapes.size(), 1U + 9U + 81U + 729U);
 
-  for (auto const &shape : shapes) {
-    auto readable = std::vector<size_t>{};
-    auto removed = size_t{0};
-    for (auto property = size_t{0}; property < shape.size(); ++property) {
-      if (shape[property].on_every_row == 0) continue;
-      readable.push_back(property);
-      removed += shape[property].lookups - 1;
-    }
+  using Type = memgraph::query::Symbol::Type;
+  for (auto const type : {Type::VERTEX, Type::EDGE}) {
+    // A relationship's property permissions are settled by its type, so a denied lookup answers
+    // Null without reaching the record and says nothing about the record being touched. Only a
+    // property some lookup reads on every row can ride a relationship's pass. A node's permissions
+    // come from its labels, which the pass reads first, so a node's pass carries whatever it
+    // gathered.
+    auto const carried = [type](Reads const &reads) { return type != Type::EDGE || reads.on_every_row > 0; };
 
-    auto const gathered = GatheredWith(shape);
-    auto const discarded = gathered.PropertiesWorthOnePass(Rewriter::ValueUse::kDiscarded);
-    auto const kept = gathered.PropertiesWorthOnePass(Rewriter::ValueUse::kKept);
+    for (auto const &shape : shapes) {
+      auto read_anyway = false;
+      auto lookups_carried = size_t{0};
+      auto expected = std::vector<size_t>{};
+      for (auto property = size_t{0}; property < shape.size(); ++property) {
+        if (shape[property].on_every_row > 0) read_anyway = true;
+        if (!carried(shape[property])) continue;
+        lookups_carried += shape[property].lookups;
+        expected.push_back(property);
+      }
 
-    EXPECT_EQ(discarded.has_value(), removed >= 1) << "a discarded value pays for its slot only with a read removed";
-    EXPECT_EQ(kept.has_value(), removed >= 1 || readable.size() >= 2) << "a kept value was going to a slot anyway";
+      auto const pass = GatheredFor(type, shape).PropertiesWorthOnePass();
+      EXPECT_EQ(pass.has_value(), read_anyway && lookups_carried >= 2)
+          << "a pass pays where the lookups it carries outnumber the one read it makes";
 
-    // What a pass is given to read is what a row is certain to ask for, and nothing else.
-    for (auto const &pass : {discarded, kept}) {
       if (!pass) continue;
       auto read_ahead = std::vector<size_t>{};
       for (auto const &property : pass->properties) read_ahead.push_back(property.Position());
-      EXPECT_EQ(read_ahead, readable);
+      EXPECT_EQ(read_ahead, expected);
+
+      // The soundness the counting above rests on, asserted rather than inferred: nothing a pass
+      // reads ahead on a relationship may be a property the rows can miss.
+      if (type != Type::EDGE) continue;
+      for (auto const position : read_ahead) {
+        EXPECT_GT(shape[position].on_every_row, 0U) << "a relationship was read ahead for a lookup the rows may miss";
+      }
     }
   }
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesDisabledByFlag) {
+TEST_F(TestPlanner, PrefetchPropertiesDisabledByFlag) {
   PrefetchPropertiesFlagGuard guard{false};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9280,11 +9429,11 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesDisabledByFlag) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                    RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("a"), PROPERTY_LOOKUP(dba, "n", prop_b), AS("b"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesTwoLookupsOnOneSymbol) {
+TEST_F(TestPlanner, PrefetchPropertiesTwoLookupsOnOneSymbol) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9293,14 +9442,14 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesTwoLookupsOnOneSymbol) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                    RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("a"), PROPERTY_LOOKUP(dba, "n", prop_b), AS("b"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectProduce());
 }
 
 // A clause projecting the node carries forward what it was known to hold, so the projection above
 // still reads properties of one record and earns a pass. The pass below cannot serve it: the clause
 // binds a new symbol, and a slot is held under the symbol whose record filled it.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionAboveAProjectedNode) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionAboveAProjectedNode) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto first = PROPERTY_PAIR(dba, "a");
@@ -9310,7 +9459,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionAboveAProjectedNode) {
                    WITH("n"),
                    RETURN(PROPERTY_LOOKUP(dba, "n", first), AS("x"), PROPERTY_LOOKUP(dba, "n", second), AS("y"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -9319,18 +9468,18 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionAboveAProjectedNode) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesSingleLookupDoesNotFire) {
+TEST_F(TestPlanner, PrefetchPropertiesSingleLookupDoesNotFire) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("a"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce());
 }
 
 // The group holds one property however many lookups asked for it.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadingOnePropertyTwice) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionReadingOnePropertyTwice) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9338,13 +9487,13 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadingOnePropertyTwice) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
                    RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("x"), PROPERTY_LOOKUP(dba, "n", prop_a), AS("y"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectProduce());
 }
 
 // As above where a repeat sits beside a distinct property: the pass reads two properties, not the
 // three lookups that asked for them.
-TYPED_TEST(TestPlanner, PrefetchPropertiesReadsEachDistinctPropertyOnce) {
+TEST_F(TestPlanner, PrefetchPropertiesReadsEachDistinctPropertyOnce) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9357,14 +9506,14 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesReadsEachDistinctPropertyOnce) {
                                           PROPERTY_LOOKUP(dba, "n", prop_b),
                                           AS("z"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectProduce());
 }
 
 // A rewritten expression needs a copy of its own, because the candidate plans for one query share
 // the expressions they were planned from. One the rewrite leaves alone needs none, and copying it
 // would duplicate everything it holds, down to a whole subquery.
-TYPED_TEST(TestPlanner, PrefetchPropertiesCopiesOnlyWhatItRewrites) {
+TEST_F(TestPlanner, PrefetchPropertiesCopiesOnlyWhatItRewrites) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9374,7 +9523,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesCopiesOnlyWhatItRewrites) {
   auto *as_z = NEXPR("z", LITERAL(1));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(as_x, as_y, as_z)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   auto *produce = FindOpOfType<memgraph::query::plan::Produce>(&planner.plan());
   ASSERT_NE(produce, nullptr);
@@ -9395,7 +9544,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesCopiesOnlyWhatItRewrites) {
 // of its own, and where it does not, the projection reads the slot that pass filled. The two
 // rewrite one expression into different slots, so a rewrite one candidate made is the wrong answer
 // for the other, and a plan would read a slot nothing in it fills.
-TYPED_TEST(TestPlanner, PrefetchPropertiesACandidateReadsOnlyTheSlotsItFills) {
+TEST_F(TestPlanner, PrefetchPropertiesACandidateReadsOnlyTheSlotsItFills) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9409,8 +9558,8 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesACandidateReadsOnlyTheSlotsItFills) {
                                           AS("y"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   memgraph::query::Parameters parameters;
   PostProcessor post_processor{parameters, std::vector<memgraph::query::IndexHint>{}, &dba};
 
@@ -9436,7 +9585,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesACandidateReadsOnlyTheSlotsItFills) {
   ASSERT_GT(candidates, 1) << "the pattern must offer the planner a choice for this to prove anything";
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesRewritesAnExpressionOncePerQuery) {
+TEST_F(TestPlanner, PrefetchPropertiesRewritesAnExpressionOncePerQuery) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "a");
@@ -9445,8 +9594,8 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesRewritesAnExpressionOncePerQuery) {
                          RETURN(ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)), AS("x"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   memgraph::query::Parameters parameters;
   PostProcessor post_processor{parameters, std::vector<memgraph::query::IndexHint>{}, &dba};
 
@@ -9481,7 +9630,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesRewritesAnExpressionOncePerQuery) {
       << "the right operand still reads the record";
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesSlotsAreNotPaidForPerCandidatePlan) {
+TEST_F(TestPlanner, PrefetchPropertiesSlotsAreNotPaidForPerCandidatePlan) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9491,8 +9640,8 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesSlotsAreNotPaidForPerCandidatePlan) {
                    RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("x"), PROPERTY_LOOKUP(dba, "n", prop_b), AS("y"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto context = MakePlanningContext(&this->storage, &symbol_table, query, &dba);
-  auto query_parts = CollectQueryParts(symbol_table, this->storage, query, false);
+  auto context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+  auto query_parts = CollectQueryParts(symbol_table, storage, query, false);
   memgraph::query::Parameters parameters;
   PostProcessor post_processor{parameters, std::vector<memgraph::query::IndexHint>{}, &dba};
 
@@ -9508,7 +9657,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesSlotsAreNotPaidForPerCandidatePlan) {
   EXPECT_EQ(symbol_table.max_position(), width_after_first);
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesTwoSymbolsDoNotFire) {
+TEST_F(TestPlanner, PrefetchPropertiesTwoSymbolsDoNotFire) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = PROPERTY_PAIR(dba, "a");
@@ -9516,11 +9665,11 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesTwoSymbolsDoNotFire) {
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))),
                    RETURN(PROPERTY_LOOKUP(dba, "n", prop_a), AS("a"), PROPERTY_LOOKUP(dba, "m", prop_a), AS("b"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectExpand(), ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadingOnePropertySeveralTimes) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationReadingOnePropertySeveralTimes) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = dba.Property("value");
@@ -9532,7 +9681,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadingOnePropertySeveral
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("s"), avg, AS("a"), min, AS("lo"), max, AS("hi"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({sum, avg, min, max}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), aggr, ExpectProduce());
 
   // What each aggregation reads is checked here rather than through the plan checker, which
@@ -9546,7 +9695,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadingOnePropertySeveral
   }
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesEarnNoPass) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesShareOneRead) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = dba.Property("a");
@@ -9556,18 +9705,18 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesEarnNo
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("s"), count, AS("c"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({sum, count}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
 }
 
 // The property sits in the branches rather than in the condition, which is the part a CASE
 // evaluates for every row.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationsConditionalLookupsEarnNoPass) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsConditionalLookupsEarnNoPass) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = dba.Property("value");
   auto conditional = [&] {
-    return this->storage.template Create<memgraph::query::IfOperator>(
+    return storage.template Create<memgraph::query::IfOperator>(
         LESS(LITERAL(1), LITERAL(2)), PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop));
   };
   auto first = SUM(conditional(), false);
@@ -9575,11 +9724,11 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationsConditionalLookupsEarnNo
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(first, AS("a"), second, AS("b"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({first, second}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesAFilterReadingOnePropertyTwice) {
+TEST_F(TestPlanner, PrefetchPropertiesAFilterReadingOnePropertyTwice) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "a");
@@ -9588,19 +9737,18 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAFilterReadingOnePropertyTwice) {
                                              LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
 }
 
-// A pass reads the properties every row asks for and leaves out the one only some rows reach, so
-// the lookup behind the short circuit keeps reading the record while the other two read slots.
+// The record is read on every row for the first two properties, so the third rides that read
+// rather than keeping a lookup of its own, however few rows reach it.
 //
-// Both properties the pass reads are named inside the disjunction, one in each operand. A pass that
-// declined to look inside one would therefore find a single lookup and be worth nothing, which is
-// what makes the pass here evidence that the operand a row always reaches was told apart from the
-// one it may not.
-TYPED_TEST(TestPlanner, PrefetchPropertiesLeavesOutAPropertyBehindAShortCircuit) {
+// Two of the three are named inside the disjunction, one in each operand. A pass that declined to
+// look inside one would find a single lookup and be worth nothing, so a pass reading all three is
+// evidence that both operands were reached and told apart.
+TEST_F(TestPlanner, PrefetchPropertiesTakesAPropertyBehindAShortCircuitIntoAReadItMakesAnyway) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto reached = PROPERTY_PAIR(dba, "a");
@@ -9613,17 +9761,17 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesLeavesOutAPropertyBehindAShortCircuit)
                           OR(LESS(PROPERTY_LOOKUP(dba, "n", reached), LITERAL(0)), PROPERTY_LOOKUP(dba, "n", behind)),
                           AS("z"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
-            ExpectPrefetchProperties("n", {reached.second, also_reached.second}),
+            ExpectPrefetchProperties("n", {reached.second, also_reached.second, behind.second}),
             ExpectProduce());
 }
 
 // The filter's pass leaves the property in a slot that every row reaching the projection has
 // filled, so the projection reads that slot rather than the record a second time.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAFilterAlreadyFilled) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAFilterAlreadyFilled) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "a");
@@ -9633,14 +9781,97 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAFilterAlreadyFil
                                    LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
                          RETURN(ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)), AS("x"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
 }
 
+// A periodic commit ends the transaction the pass below it read in, so the projection above makes a
+// pass of its own rather than reading those slots. What holds that here is the view rather than the
+// walk: a subquery committing part way through may write anything, so a slot filled for the
+// predicate at one view is never offered to a projection reading at the other. That the walk also
+// stops at the commit is not something this can show on its own.
+TEST_F(TestPlanner, PrefetchPropertiesASlotIsNotOfferedAcrossAPeriodicCommit) {
+  PrefetchPropertiesFlagGuard guard{true};
+  FakeDbAccessor dba;
+  auto first = PROPERTY_PAIR(dba, "a");
+  auto second = PROPERTY_PAIR(dba, "b");
+  auto nexpr_i = NEXPR("i", IDENT("i"));
+  auto *subquery =
+      SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                   WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", first), LITERAL(0)),
+                             GREATER(PROPERTY_LOOKUP(dba, "n", second), LITERAL(0)))),
+                   RETURN(PROPERTY_LOOKUP(dba, "n", first), AS("x"), PROPERTY_LOOKUP(dba, "n", second), AS("y")));
+  auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1), LITERAL(2)), nexpr_i),
+                                   CALL_PERIODIC_SUBQUERY(subquery, COMMIT_FREQUENCY(LITERAL(1))),
+                                   RETURN("x", "y")));
+
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  std::list<BaseOpChecker *> subquery_plan{new ExpectProduce(),
+                                           new ExpectScanAll(),
+                                           new ExpectPrefetchProperties("n", 2),
+                                           new ExpectFilter(),
+                                           new ExpectPeriodicCommit(),
+                                           new ExpectPrefetchProperties("n", 2),
+                                           new ExpectProduce()};
+
+  CheckPlan(planner.plan(), symbol_table, ExpectUnwind(), ExpectPeriodicSubquery(subquery_plan), ExpectProduce());
+
+  DeleteListContent(&subquery_plan);
+}
+
+// An expansion stands between the filter and the projection here. It binds its own edge and node
+// and leaves the rest of the row alone, so the slot still holds the read the projection was going
+// to make of the node the expansion started from.
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAcrossAnExpansion) {
+  PrefetchPropertiesFlagGuard guard{true};
+  FakeDbAccessor dba;
+  auto prop = PROPERTY_PAIR(dba, "a");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("e"), NODE("m"))),
+                         WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(0)),
+                                   LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
+                         RETURN(ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)), AS("x"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectPrefetchProperties("n", 1),
+            ExpectFilter(),
+            ExpectExpand(),
+            ExpectProduce());
+}
+
+// Two expansions need the check that keeps a row's relationships distinct, which rejects rows and
+// writes none, so the slot holds across it as it does across an expansion.
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionReadsASlotAcrossAUniquenessCheck) {
+  PrefetchPropertiesFlagGuard guard{true};
+  FakeDbAccessor dba;
+  auto prop = PROPERTY_PAIR(dba, "a");
+  auto *query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("e"), NODE("m"), EDGE("f"), NODE("o"))),
+                         WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(0)),
+                                   LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
+                         RETURN(ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)), AS("x"))));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAll(),
+            ExpectPrefetchProperties("n", 1),
+            ExpectFilter(),
+            ExpectExpand(),
+            ExpectExpand(),
+            ExpectEdgeUniquenessFilter(),
+            ExpectProduce());
+}
+
 // A property a slot below holds counts towards nothing, so what the projection's own pass reads is
 // the other property alone, and the lookup that found a slot still answers from it.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyHolds) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyHolds) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto filtered = PROPERTY_PAIR(dba, "a");
@@ -9654,7 +9885,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyH
                                 ADD(PROPERTY_LOOKUP(dba, "n", projected), PROPERTY_LOOKUP(dba, "n", projected)),
                                 AS("y"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -9673,7 +9904,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionPassesOverWhatASlotAlreadyH
 // A write names one property, so a slot holding another still holds what a read above the write
 // would have found, whichever view each reads at. Nothing in the plan's shape shows it, so what the
 // projection reads is the assertion.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionTakesASlotWhenAWriteNamesAnotherProperty) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionTakesASlotWhenAWriteNamesAnotherProperty) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto filtered = PROPERTY_PAIR(dba, "a");
@@ -9685,7 +9916,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionTakesASlotWhenAWriteNamesAn
                                    SET(PROPERTY_LOOKUP(dba, "n", written), LITERAL(1)),
                                    RETURN("x")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // The projection that reads the property is the one the write stands above.
   auto *write = FindOpOfType<SetProperty>(&planner.plan());
@@ -9700,7 +9931,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionTakesASlotWhenAWriteNamesAn
       << "the projection read the record again for a property the write does not name";
 }
 
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadsASlotAFilterAlreadyFilled) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationReadsASlotAFilterAlreadyFilled) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "a");
@@ -9711,7 +9942,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadsASlotAFilterAlreadyF
                                    RETURN(sum, AS("s"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({sum}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectScanAll(),
@@ -9729,7 +9960,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadsASlotAFilterAlreadyF
 }
 
 // Nothing in the plan's shape shows this saving, so what the projection reads is the assertion.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReturnsASlotWithoutAPassOfItsOwn) {
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionReturnsASlotWithoutAPassOfItsOwn) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = PROPERTY_PAIR(dba, "a");
@@ -9738,7 +9969,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReturnsASlotWithoutAPassOfI
                                              LESS(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(10)))),
                                    RETURN(PROPERTY_LOOKUP(dba, "n", prop), AS("x"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(
       planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectFilter(), ExpectProduce());
 
@@ -9749,9 +9980,9 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionReturnsASlotWithoutAPassOfI
       << "the projection still reads the record";
 }
 
-// Two properties earn a projection a pass, counting only the ones every row reads. The second
-// here sits behind a short circuit, leaving one for the pass to read and no read for it to remove.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionNeedsTwoPropertiesEveryRowReads) {
+// The first property is read on every row, so the record is read whatever the row goes on to do
+// and the second rides that read even though only some rows reach it.
+TEST_F(TestPlanner, PrefetchPropertiesAProjectionSharesOneReadWithAPropertyBehindAShortCircuit) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto reached = PROPERTY_PAIR(dba, "a");
@@ -9762,12 +9993,13 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAProjectionNeedsTwoPropertiesEveryRowR
                                           OR(LESS(LITERAL(1), LITERAL(2)), PROPERTY_LOOKUP(dba, "n", behind)),
                                           AS("y"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectProduce());
 }
 
-// Two reads either way, so a pass would add a slot and remove nothing.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesEarnNoPass) {
+// Two reads of the record without a pass and one with it, so the two properties share that read
+// whether or not the predicate keeps either value.
+TEST_F(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesShareOneRead) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto first = PROPERTY_PAIR(dba, "a");
@@ -9777,13 +10009,15 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesEarnNoPass) 
                                              LESS(PROPERTY_LOOKUP(dba, "n", second), LITERAL(10)))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(
+      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectFilter(), ExpectProduce());
 }
 
-// Both lookups sit in the second operand of the disjunction, which a row reaches only when the
-// first answers false, so neither is a read every row makes.
-TYPED_TEST(TestPlanner, PrefetchPropertiesARepeatAFilterMayNotReachEarnsNoPass) {
+// Both lookups of the repeated property sit in the second operand of the disjunction, which a row
+// reaches only when the first answers false. The first operand reads the record on every row even
+// so, which is what lets the pass read the repeated property and remove one of its reads.
+TEST_F(TestPlanner, PrefetchPropertiesARepeatBehindAShortCircuitRidesAReadEveryRowMakes) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto reached = PROPERTY_PAIR(dba, "a");
@@ -9794,19 +10028,20 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesARepeatAFilterMayNotReachEarnsNoPass) 
                                                 LESS(PROPERTY_LOOKUP(dba, "n", repeated), LITERAL(2))))),
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(
+      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectFilter(), ExpectProduce());
 }
 
 // A body run once per element runs no times for an empty list, so no lookup inside one is a read
 // every row makes.
-TYPED_TEST(TestPlanner, PrefetchPropertiesALookupOnlyInsideADeferredBodyEarnsNoPass) {
+TEST_F(TestPlanner, PrefetchPropertiesALookupOnlyInsideADeferredBodyEarnsNoPass) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = dba.Property("value");
   // Two lookups of one property, which is what a projection takes a pass for when it can reach them.
   auto repeated = [&] { return ADD(PROPERTY_LOOKUP(dba, "n", prop), PROPERTY_LOOKUP(dba, "n", prop)); };
-  auto variable = [&](char const *name) { return this->storage.template Create<memgraph::query::Identifier>(name); };
+  auto variable = [&](char const *name) { return storage.template Create<memgraph::query::Identifier>(name); };
   auto one_element = [&] { return LIST(LITERAL(1)); };
 
   auto deferred = std::vector<memgraph::query::Expression *>{
@@ -9814,12 +10049,9 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesALookupOnlyInsideADeferredBodyEarnsNoP
       EXTRACT("x", one_element(), repeated()),
       ALL("x", one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
       SINGLE("x", one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
-      this->storage.template Create<memgraph::query::Any>(
-          variable("x"), one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
-      this->storage.template Create<memgraph::query::None>(
-          variable("x"), one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
-      this->storage.template Create<memgraph::query::ListComprehension>(
-          variable("x"), one_element(), nullptr, repeated()),
+      storage.template Create<memgraph::query::Any>(variable("x"), one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
+      storage.template Create<memgraph::query::None>(variable("x"), one_element(), WHERE(EQ(repeated(), LITERAL(1)))),
+      storage.template Create<memgraph::query::ListComprehension>(variable("x"), one_element(), nullptr, repeated()),
       COALESCE(LITERAL(1), repeated()),
       AND(LITERAL(true), EQ(repeated(), LITERAL(1))),
   };
@@ -9829,37 +10061,37 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesALookupOnlyInsideADeferredBodyEarnsNoP
   {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(repeated(), AS("r"))));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), ExpectProduce());
   }
 
   for (auto *expression : deferred) {
     auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(expression, AS("r"))));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectProduce());
   }
 }
 
 // A map collection reaches its key only once the row's value is accepted.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationsSecondArgumentEarnsNoPass) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsSecondArgumentEarnsNoPass) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = dba.Property("a");
   auto collect_map =
-      this->storage.template Create<memgraph::query::Aggregation>(PROPERTY_LOOKUP(dba, "n", prop),
-                                                                  PROPERTY_LOOKUP(dba, "n", prop),
-                                                                  memgraph::query::Aggregation::Op::COLLECT_MAP,
-                                                                  false);
+      storage.template Create<memgraph::query::Aggregation>(PROPERTY_LOOKUP(dba, "n", prop),
+                                                            PROPERTY_LOOKUP(dba, "n", prop),
+                                                            memgraph::query::Aggregation::Op::COLLECT_MAP,
+                                                            false);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(collect_map, AS("m"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({collect_map}, {});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
 // A grouping key is evaluated per input row, as what is aggregated is.
-TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadingItsGroupingKeyAgain) {
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationReadingItsGroupingKeyAgain) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop = dba.Property("b");
@@ -9871,7 +10103,7 @@ TYPED_TEST(TestPlanner, PrefetchPropertiesAnAggregationReadingItsGroupingKeyAgai
   // a slot. That the answer is unchanged is pinned by the execution tests.
   auto reads_the_pass = IDENT("read_by_the_pass");
   auto aggr = ExpectAggregate({count}, {reads_the_pass});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 1), aggr, ExpectProduce());
 }
 

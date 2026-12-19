@@ -31,12 +31,11 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/storage.hpp"
 
-/// Runs whole queries against a database of the given storage type, which is what it takes to test
-/// behaviour that no single operator owns.
+/// Runs whole queries against a database, which is what it takes to test behaviour that no single
+/// operator owns.
 ///
 /// Abstract because the storage directories are named after the suite: two binaries built on this
 /// run at the same time, and sharing a directory would make each one's results depend on the other.
-template <typename StorageType>
 class QueryExecutionFixture : public testing::Test {
  protected:
   virtual std::string SuiteName() const = 0;
@@ -107,9 +106,23 @@ class QueryExecutionFixture : public testing::Test {
    * Return the query results.
    */
   auto Execute(const std::string &query) {
-    ResultStreamFaker stream(this->db_acc_->get()->storage());
+    ResultStreamFaker stream(db_acc_->get()->storage());
 
     auto [header, _1, qid, _2] = interpreter_->Prepare(query, memgraph::query::no_params_fn, {});
+    stream.Header(header);
+    auto summary = interpreter_->PullAll(&stream);
+    stream.Summary(summary);
+
+    return stream.GetResults();
+  }
+
+  /// The same, for a query whose behaviour turns on a parameter. A label test naming a parameter is
+  /// the one that answers without reading the record it names.
+  auto Execute(const std::string &query, memgraph::query::UserParameters params) {
+    ResultStreamFaker stream(this->db_acc_->get()->storage());
+
+    auto [header, _1, qid, _2] =
+        interpreter_->Prepare(query, [&params](memgraph::storage::Storage const *) { return params; }, {});
     stream.Header(header);
     auto summary = interpreter_->PullAll(&stream);
     stream.Summary(summary);
@@ -138,8 +151,8 @@ class QueryExecutionFixture : public testing::Test {
   /// Three nodes, two of them pointing at the third, which is what lets one record be reached twice
   /// in a query and so be read after that query has written it.
   void PlantGraph() {
-    this->Execute("MATCH (n) DETACH DELETE n");
-    this->Execute(
+    Execute("MATCH (n) DETACH DELETE n");
+    Execute(
         "CREATE (a1 {id: 1, p: 3, q: 7}), (a2 {id: 2, p: 3, q: 7}), (b {id: 3, p: 3, q: 7}) "
         "CREATE (a1)-[:E]->(b) CREATE (a2)-[:E]->(b)");
   }
@@ -157,15 +170,13 @@ class QueryExecutionFixture : public testing::Test {
 
     auto outcome = Outcome{};
     try {
-      outcome.rows = Spell(this->Execute(query));
+      outcome.rows = Spell(Execute(query));
     } catch (const std::exception &refused) {
       // The slots a plan takes are named for where they sit, so a refusal naming one would differ
       // between the arms for saying so rather than for what it refused.
       outcome.refusal = std::regex_replace(std::string{refused.what()}, std::regex{"anon[0-9]+"}, "slot");
     }
-    outcome.graph = Spell(this->Execute("MATCH (n) RETURN n.id AS id, n.p AS p, n.q AS q ORDER BY id"));
+    outcome.graph = Spell(Execute("MATCH (n) RETURN n.id AS id, n.p AS p, n.q AS q ORDER BY id"));
     return outcome;
   }
 };
-
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;

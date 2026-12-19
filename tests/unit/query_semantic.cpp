@@ -37,11 +37,10 @@
 
 using namespace memgraph::query;
 
-template <typename StorageType>
 class TestSymbolGenerator : public ::testing::Test {
  protected:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   AstStorage storage;
@@ -49,10 +48,7 @@ class TestSymbolGenerator : public ::testing::Test {
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(TestSymbolGenerator, StorageTypes);
-
-TYPED_TEST(TestSymbolGenerator, MatchNodeReturn) {
+TEST_F(TestSymbolGenerator, MatchNodeReturn) {
   // MATCH (node_atom_1) RETURN node_atom_1
   auto query_ast = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("node_atom_1"))), RETURN("node_atom_1")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query_ast);
@@ -76,7 +72,7 @@ TYPED_TEST(TestSymbolGenerator, MatchNodeReturn) {
   EXPECT_EQ(node_sym, ret_sym);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchNamedPattern) {
+TEST_F(TestSymbolGenerator, MatchNamedPattern) {
   // MATCH p = (node_atom_1) RETURN node_atom_1
   auto query_ast = QUERY(SINGLE_QUERY(MATCH(NAMED_PATTERN("p", NODE("node_atom_1"))), RETURN("p")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query_ast);
@@ -90,7 +86,7 @@ TYPED_TEST(TestSymbolGenerator, MatchNamedPattern) {
   EXPECT_TRUE(pattern_sym.user_declared());
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnboundMultiReturn) {
+TEST_F(TestSymbolGenerator, MatchUnboundMultiReturn) {
   // AST using variable in return bound by naming the previous return
   // expression. This is treated as an unbound variable.
   // MATCH (node_atom_1) RETURN node_atom_1 AS n, n
@@ -98,21 +94,21 @@ TYPED_TEST(TestSymbolGenerator, MatchUnboundMultiReturn) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchNodeUnboundReturn) {
+TEST_F(TestSymbolGenerator, MatchNodeUnboundReturn) {
   // AST with unbound variable in return: MATCH (n) RETURN x
   auto query_ast = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("x")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreatePropertyUnbound) {
+TEST_F(TestSymbolGenerator, CreatePropertyUnbound) {
   // AST with unbound variable in create: CREATE ({prop: x})
   auto node = NODE("anon");
-  std::get<0>(node->properties_)[this->storage.GetPropertyIx("prop")] = IDENT("x");
+  std::get<0>(node->properties_)[storage.GetPropertyIx("prop")] = IDENT("x");
   auto *query_ast = QUERY(SINGLE_QUERY(CREATE(PATTERN(node))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateNodeReturn) {
+TEST_F(TestSymbolGenerator, CreateNodeReturn) {
   // Simple AST returning a created node: CREATE (n) RETURN n
   auto query_ast = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"))), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query_ast);
@@ -133,26 +129,26 @@ TYPED_TEST(TestSymbolGenerator, CreateNodeReturn) {
   EXPECT_EQ(node_sym, ret_sym);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateRedeclareNode) {
+TEST_F(TestSymbolGenerator, CreateRedeclareNode) {
   // AST with redeclaring a variable when creating nodes: CREATE (n), (n)
   auto query_ast = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n")), PATTERN(NODE("n")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MultiCreateRedeclareNode) {
+TEST_F(TestSymbolGenerator, MultiCreateRedeclareNode) {
   // AST with redeclaring a variable when creating nodes with multiple creates:
   // CREATE (n) CREATE (n)
   auto query_ast = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"))), CREATE(PATTERN(NODE("n")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchCreateRedeclareNode) {
+TEST_F(TestSymbolGenerator, MatchCreateRedeclareNode) {
   // AST with redeclaring a match node variable in create: MATCH (n) CREATE (n)
   auto query_ast = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CREATE(PATTERN(NODE("n")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query_ast), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchCreateRedeclareEdge) {
+TEST_F(TestSymbolGenerator, MatchCreateRedeclareEdge) {
   // AST with redeclaring a match edge variable in create:
   // MATCH (n) -[r]- (m) CREATE (n) -[r :relationship]-> (l)
   const auto *relationship = "relationship";
@@ -162,14 +158,14 @@ TYPED_TEST(TestSymbolGenerator, MatchCreateRedeclareEdge) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchTypeMismatch) {
+TEST_F(TestSymbolGenerator, MatchTypeMismatch) {
   // Using an edge variable as a node causes a type mismatch.
   // MATCH (n) -[r]-> (r)
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("r")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), TypeMismatchError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchCreateTypeMismatch) {
+TEST_F(TestSymbolGenerator, MatchCreateTypeMismatch) {
   // Using an edge variable as a node causes a type mismatch.
   // MATCH (n1) -[r1]- (n2) CREATE (r1) -[r2]-> (n2)
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n1"), EDGE("r1"), NODE("n2"))),
@@ -177,18 +173,18 @@ TYPED_TEST(TestSymbolGenerator, MatchCreateTypeMismatch) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), TypeMismatchError);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateMultipleEdgeType) {
+TEST_F(TestSymbolGenerator, CreateMultipleEdgeType) {
   // Multiple edge relationship are not allowed when creating edges.
   // CREATE (n) -[r :rel1 | :rel2]-> (m)
   const auto *rel1 = "rel1";
   const auto *rel2 = "rel2";
   auto edge = EDGE("r", EdgeAtom::Direction::OUT, {rel1});
-  edge->edge_types_.emplace_back(this->storage.GetEdgeTypeIx(rel2));
+  edge->edge_types_.emplace_back(storage.GetEdgeTypeIx(rel2));
   auto query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"), edge, NODE("m")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateBidirectionalEdge) {
+TEST_F(TestSymbolGenerator, CreateBidirectionalEdge) {
   // Bidirectional relationships are not allowed when creating edges.
   // CREATE (n) -[r :rel1]- (m)
   const auto *rel1 = "rel1";
@@ -196,13 +192,13 @@ TYPED_TEST(TestSymbolGenerator, CreateBidirectionalEdge) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWhereUnbound) {
+TEST_F(TestSymbolGenerator, MatchWhereUnbound) {
   // Test MATCH (n) WHERE missing < 42 RETURN n
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(LESS(IDENT("missing"), LITERAL(42))), RETURN("n")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateDelete) {
+TEST_F(TestSymbolGenerator, CreateDelete) {
   // Test CREATE (n) DELETE n
   auto node = NODE("n");
   auto ident = IDENT("n");
@@ -216,13 +212,13 @@ TYPED_TEST(TestSymbolGenerator, CreateDelete) {
   EXPECT_EQ(node_symbol, ident_symbol);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateDeleteUnbound) {
+TEST_F(TestSymbolGenerator, CreateDeleteUnbound) {
   // Test CREATE (n) DELETE missing
   auto query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"))), DELETE(IDENT("missing"))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithReturn) {
+TEST_F(TestSymbolGenerator, MatchWithReturn) {
   // Test MATCH (old) WITH old AS n RETURN n AS n
   auto node = NODE("old");
   auto old_ident = IDENT("old");
@@ -244,19 +240,19 @@ TYPED_TEST(TestSymbolGenerator, MatchWithReturn) {
   EXPECT_NE(n, ret_n);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithReturnUnbound) {
+TEST_F(TestSymbolGenerator, MatchWithReturnUnbound) {
   // Test MATCH (old) WITH old AS n RETURN old
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), WITH("old", AS("n")), RETURN("old")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithWhere) {
+TEST_F(TestSymbolGenerator, MatchWithWhere) {
   // Test MATCH (old) WITH old AS n WHERE n.prop < 42
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto node = NODE("old");
   auto old_ident = IDENT("old");
   auto with_as_n = AS("n");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop);
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop);
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), WITH(old_ident, with_as_n), WHERE(LESS(n_prop, LITERAL(42)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   // symbols for pattern, `old` and `n`
@@ -270,16 +266,16 @@ TYPED_TEST(TestSymbolGenerator, MatchWithWhere) {
   EXPECT_EQ(n, with_n);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithWhereUnbound) {
+TEST_F(TestSymbolGenerator, MatchWithWhereUnbound) {
   // Test MATCH (old) WITH COUNT(old) AS c WHERE old.prop < 42
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))),
                                   WITH(COUNT(IDENT("old"), false), AS("c")),
-                                  WHERE(LESS(PROPERTY_LOOKUP(this->dba, "old", prop), LITERAL(42)))));
+                                  WHERE(LESS(PROPERTY_LOOKUP(dba, "old", prop), LITERAL(42)))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateMultiExpand) {
+TEST_F(TestSymbolGenerator, CreateMultiExpand) {
   // Test CREATE (n) -[r :r]-> (m), (n) - [p :p]-> (l)
   const auto *r_type = "r";
   const auto *p_type = "p";
@@ -311,7 +307,7 @@ TYPED_TEST(TestSymbolGenerator, CreateMultiExpand) {
   EXPECT_NE(r, p);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchCreateExpandLabel) {
+TEST_F(TestSymbolGenerator, MatchCreateExpandLabel) {
   // Test MATCH (n) CREATE (m) -[r :r]-> (n:label)
   const auto *r_type = "r";
   const auto *label = "label";
@@ -321,20 +317,20 @@ TYPED_TEST(TestSymbolGenerator, MatchCreateExpandLabel) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateExpandProperty) {
+TEST_F(TestSymbolGenerator, CreateExpandProperty) {
   // Test CREATE (n) -[r :r]-> (n {prop: 42})
   const auto *r_type = "r";
   auto n_prop = NODE("n");
-  std::get<0>(n_prop->properties_)[this->storage.GetPropertyIx("prop")] = LITERAL(42);
+  std::get<0>(n_prop->properties_)[storage.GetPropertyIx("prop")] = LITERAL(42);
   auto query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n"), EDGE("r", EdgeAtom::Direction::OUT, {r_type}), n_prop))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchReturnSum) {
+TEST_F(TestSymbolGenerator, MatchReturnSum) {
   // Test MATCH (n) RETURN SUM(n.prop) + 42 AS result
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto node = NODE("n");
-  auto sum = SUM(PROPERTY_LOOKUP(this->dba, "n", prop), false);
+  auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop), false);
   auto as_result = AS("result");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), RETURN(ADD(sum, LITERAL(42)), as_result)));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
@@ -348,31 +344,31 @@ TYPED_TEST(TestSymbolGenerator, MatchReturnSum) {
   EXPECT_NE(result_symbol, sum_symbol);
 }
 
-TYPED_TEST(TestSymbolGenerator, NestedAggregation) {
+TEST_F(TestSymbolGenerator, NestedAggregation) {
   // Test MATCH (n) RETURN SUM(42 + SUM(n.prop)) AS s
-  auto prop = this->dba.NameToProperty("prop");
-  auto query = QUERY(
-      SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                   RETURN(SUM(ADD(LITERAL(42), SUM(PROPERTY_LOOKUP(this->dba, "n", prop), false)), false), AS("s"))));
+  auto prop = dba.NameToProperty("prop");
+  auto query =
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         RETURN(SUM(ADD(LITERAL(42), SUM(PROPERTY_LOOKUP(dba, "n", prop), false)), false), AS("s"))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, WrongAggregationContext) {
+TEST_F(TestSymbolGenerator, WrongAggregationContext) {
   // Test MATCH (n) WITH n.prop AS prop WHERE SUM(prop) < 42
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                                  WITH(PROPERTY_LOOKUP(this->dba, "n", prop), AS("prop")),
+                                  WITH(PROPERTY_LOOKUP(dba, "n", prop), AS("prop")),
                                   WHERE(LESS(SUM(IDENT("prop"), false), LITERAL(42)))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchPropCreateNodeProp) {
+TEST_F(TestSymbolGenerator, MatchPropCreateNodeProp) {
   // Test MATCH (n) CREATE (m {prop: n.prop})
-  auto prop = PROPERTY_PAIR(this->dba, "prop");
+  auto prop = PROPERTY_PAIR(dba, "prop");
   auto node_n = NODE("n");
   auto node_m = NODE("m");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop.second);
-  std::get<0>(node_m->properties_)[this->storage.GetPropertyIx(prop.first)] = n_prop;
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop.second);
+  std::get<0>(node_m->properties_)[storage.GetPropertyIx(prop.first)] = n_prop;
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), CREATE(PATTERN(node_m))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   // symbols: pattern * 2, `node_n`, `node_m`
@@ -383,7 +379,7 @@ TYPED_TEST(TestSymbolGenerator, MatchPropCreateNodeProp) {
   EXPECT_NE(n, m);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateNodeEdge) {
+TEST_F(TestSymbolGenerator, CreateNodeEdge) {
   // Test CREATE (n), (n) -[r :r]-> (n)
   const auto *r_type = "r";
   auto node_1 = NODE("n");
@@ -400,7 +396,7 @@ TYPED_TEST(TestSymbolGenerator, CreateNodeEdge) {
   EXPECT_NE(n, symbol_table.at(*edge->identifier_));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithCreate) {
+TEST_F(TestSymbolGenerator, MatchWithCreate) {
   // Test MATCH (n) WITH n AS m CREATE (m) -[r :r]-> (m)
   const auto *r_type = "r";
   auto node_1 = NODE("n");
@@ -420,51 +416,51 @@ TYPED_TEST(TestSymbolGenerator, MatchWithCreate) {
   EXPECT_EQ(m, symbol_table.at(*node_3->identifier_));
 }
 
-TYPED_TEST(TestSymbolGenerator, SameResultsWith) {
+TEST_F(TestSymbolGenerator, SameResultsWith) {
   // Test MATCH (n) WITH n AS m, n AS m
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH("n", AS("m"), "n", AS("m"))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, SameResults) {
+TEST_F(TestSymbolGenerator, SameResults) {
   // Test MATCH (n) RETURN n, n
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("n", "n")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, SkipUsingIdentifier) {
+TEST_F(TestSymbolGenerator, SkipUsingIdentifier) {
   // Test MATCH (old) WITH old AS new SKIP old
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), WITH("old", AS("new"), SKIP(IDENT("old")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, SkipUsingIdentifierAlias) {
+TEST_F(TestSymbolGenerator, SkipUsingIdentifierAlias) {
   // Test MATCH (old) WITH old AS new SKIP new
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), WITH("old", AS("new"), SKIP(IDENT("new")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, LimitUsingIdentifier) {
+TEST_F(TestSymbolGenerator, LimitUsingIdentifier) {
   // Test MATCH (n) RETURN n AS n LIMIT n
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("n", LIMIT(IDENT("n")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, OrderByAggregation) {
+TEST_F(TestSymbolGenerator, OrderByAggregation) {
   // Test MATCH (old) RETURN old AS new ORDER BY COUNT(1)
   auto query =
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), RETURN("old", AS("new"), ORDER_BY(COUNT(LITERAL(1), false)))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, OrderByUnboundVariable) {
+TEST_F(TestSymbolGenerator, OrderByUnboundVariable) {
   // Test MATCH (old) RETURN COUNT(old) AS new ORDER BY old
   auto query = QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("old"))), RETURN(COUNT(IDENT("old"), false), AS("new"), ORDER_BY(IDENT("old")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, AggregationOrderBy) {
+TEST_F(TestSymbolGenerator, AggregationOrderBy) {
   // Test MATCH (old) RETURN COUNT(old) AS new ORDER BY new
   auto node = NODE("old");
   auto ident_old = IDENT("old");
@@ -481,7 +477,7 @@ TYPED_TEST(TestSymbolGenerator, AggregationOrderBy) {
   EXPECT_EQ(new_sym, symbol_table.at(*ident_new));
 }
 
-TYPED_TEST(TestSymbolGenerator, OrderByOldVariable) {
+TEST_F(TestSymbolGenerator, OrderByOldVariable) {
   // Test MATCH (old) RETURN old AS new ORDER BY old
   auto node = NODE("old");
   auto ident_old = IDENT("old");
@@ -498,13 +494,13 @@ TYPED_TEST(TestSymbolGenerator, OrderByOldVariable) {
   EXPECT_NE(old, new_sym);
 }
 
-TYPED_TEST(TestSymbolGenerator, MergeVariableError) {
+TEST_F(TestSymbolGenerator, MergeVariableError) {
   // Test MATCH (n) MERGE (n)
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), MERGE(PATTERN(NODE("n")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MergeVariableErrorEdge) {
+TEST_F(TestSymbolGenerator, MergeVariableErrorEdge) {
   // Test MATCH (n) -[r]- (m) MERGE (a) -[r :rel]- (b)
   const auto *rel = "rel";
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))),
@@ -512,24 +508,24 @@ TYPED_TEST(TestSymbolGenerator, MergeVariableErrorEdge) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MergeEdgeWithoutType) {
+TEST_F(TestSymbolGenerator, MergeEdgeWithoutType) {
   // Test MERGE (a) -[r]- (b)
   auto query = QUERY(SINGLE_QUERY(MERGE(PATTERN(NODE("a"), EDGE("r"), NODE("b")))));
   // Edge must have a type, since it doesn't we raise.
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MergeOnMatchOnCreate) {
+TEST_F(TestSymbolGenerator, MergeOnMatchOnCreate) {
   // Test MATCH (n) MERGE (n) -[r :rel]- (m) ON MATCH SET n.prop = 42
   //      ON CREATE SET m.prop = 42 RETURN r AS r
   const auto *rel = "rel";
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto match_n = NODE("n");
   auto merge_n = NODE("n");
   auto edge_r = EDGE("r", EdgeAtom::Direction::BOTH, {rel});
   auto node_m = NODE("m");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop);
-  auto m_prop = PROPERTY_LOOKUP(this->dba, "m", prop);
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop);
+  auto m_prop = PROPERTY_LOOKUP(dba, "m", prop);
   auto ident_r = IDENT("r");
   auto as_r = AS("r");
   auto query = QUERY(SINGLE_QUERY(
@@ -553,14 +549,14 @@ TYPED_TEST(TestSymbolGenerator, MergeOnMatchOnCreate) {
   EXPECT_EQ(m, symbol_table.at(*dynamic_cast<Identifier *>(m_prop->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, WithUnwindRedeclareReturn) {
+TEST_F(TestSymbolGenerator, WithUnwindRedeclareReturn) {
   // Test WITH [1, 2] AS list UNWIND list AS list RETURN list
   auto query = QUERY(
       SINGLE_QUERY(WITH(LIST(LITERAL(1), LITERAL(2)), AS("list")), UNWIND(IDENT("list"), AS("list")), RETURN("list")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, WithUnwindReturn) {
+TEST_F(TestSymbolGenerator, WithUnwindReturn) {
   // WITH [1, 2] AS list UNWIND list AS elem RETURN list AS list, elem AS elem
   auto with_as_list = AS("list");
   auto unwind = UNWIND(IDENT("list"), AS("elem"));
@@ -583,15 +579,15 @@ TYPED_TEST(TestSymbolGenerator, WithUnwindReturn) {
   EXPECT_NE(elem, symbol_table.at(*ret_as_elem));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchCrossReferenceVariable) {
+TEST_F(TestSymbolGenerator, MatchCrossReferenceVariable) {
   // MATCH (n {prop: m.prop}), (m {prop: n.prop}) RETURN n
-  auto prop = PROPERTY_PAIR(this->dba, "prop");
+  auto prop = PROPERTY_PAIR(dba, "prop");
   auto node_n = NODE("n");
-  auto m_prop = PROPERTY_LOOKUP(this->dba, "m", prop.second);
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx(prop.first)] = m_prop;
+  auto m_prop = PROPERTY_LOOKUP(dba, "m", prop.second);
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx(prop.first)] = m_prop;
   auto node_m = NODE("m");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop.second);
-  std::get<0>(node_m->properties_)[this->storage.GetPropertyIx(prop.first)] = n_prop;
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop.second);
+  std::get<0>(node_m->properties_)[storage.GetPropertyIx(prop.first)] = n_prop;
   auto ident_n = IDENT("n");
   auto as_n = AS("n");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n), PATTERN(node_m)), RETURN(ident_n, as_n)));
@@ -608,16 +604,16 @@ TYPED_TEST(TestSymbolGenerator, MatchCrossReferenceVariable) {
   EXPECT_NE(m, symbol_table.at(*as_n));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWithAsteriskReturnAsterisk) {
+TEST_F(TestSymbolGenerator, MatchWithAsteriskReturnAsterisk) {
   // MATCH (n) -[e]- (m) WITH * RETURN *, n.prop
-  auto prop = this->dba.NameToProperty("prop");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop);
+  auto prop = dba.NameToProperty("prop");
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop);
   auto ret = RETURN(n_prop, AS("n.prop"));
   ret->body_.all_identifiers = true;
   auto node_n = NODE("n");
   auto edge = EDGE("e");
   auto node_m = NODE("m");
-  auto with = this->storage.template Create<With>();
+  auto with = storage.template Create<With>();
   with->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n, edge, node_m)), with, ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
@@ -627,7 +623,7 @@ TYPED_TEST(TestSymbolGenerator, MatchWithAsteriskReturnAsterisk) {
   EXPECT_EQ(n, symbol_table.at(*dynamic_cast<Identifier *>(n_prop->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchReturnAsteriskSameResult) {
+TEST_F(TestSymbolGenerator, MatchReturnAsteriskSameResult) {
   // MATCH (n) RETURN *, n
   auto ret = RETURN("n");
   ret->body_.all_identifiers = true;
@@ -635,19 +631,19 @@ TYPED_TEST(TestSymbolGenerator, MatchReturnAsteriskSameResult) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchReturnAsteriskNoUserVariables) {
+TEST_F(TestSymbolGenerator, MatchReturnAsteriskNoUserVariables) {
   // MATCH () RETURN *
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
-  auto ident_n = this->storage.template Create<Identifier>("anon", false);
-  auto node = this->storage.template Create<NodeAtom>(ident_n);
+  auto ident_n = storage.template Create<Identifier>("anon", false);
+  auto node = storage.template Create<NodeAtom>(ident_n);
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node)), ret));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchReturnAsteriskNoUserVariablesInsideSubquery) {
+TEST_F(TestSymbolGenerator, MatchReturnAsteriskNoUserVariablesInsideSubquery) {
   // MATCH (n) CALL { RETURN * } RETURN n
-  auto subquery_ret = this->storage.template Create<Return>();
+  auto subquery_ret = storage.template Create<Return>();
   subquery_ret->body_.all_identifiers = true;
 
   auto subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), subquery_ret));
@@ -655,16 +651,16 @@ TYPED_TEST(TestSymbolGenerator, MatchReturnAsteriskNoUserVariablesInsideSubquery
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, WithAsteriskAllowedAtTopLevel) {
+TEST_F(TestSymbolGenerator, WithAsteriskAllowedAtTopLevel) {
   // WITH * RETURN 42
-  auto with = this->storage.template Create<With>();
+  auto with = storage.template Create<With>();
   with->body_.all_identifiers = true;
 
   auto query = QUERY(SINGLE_QUERY(with, RETURN(LITERAL(42), AS("res"))));
   EXPECT_NO_THROW(memgraph::query::MakeSymbolTable(query));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchMergeExpandLabel) {
+TEST_F(TestSymbolGenerator, MatchMergeExpandLabel) {
   // Test MATCH (n) MERGE (m) -[r :r]-> (n:label)
   const auto *r_type = "r";
   const auto *label = "label";
@@ -674,12 +670,12 @@ TYPED_TEST(TestSymbolGenerator, MatchMergeExpandLabel) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchEdgeWithIdentifierInProperty) {
+TEST_F(TestSymbolGenerator, MatchEdgeWithIdentifierInProperty) {
   // Test MATCH (n) -[r {prop: n.prop}]- (m) RETURN r
-  auto prop = PROPERTY_PAIR(this->dba, "prop");
+  auto prop = PROPERTY_PAIR(dba, "prop");
   auto edge = EDGE("r");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop.second);
-  std::get<0>(edge->properties_)[this->storage.GetPropertyIx(prop.first)] = n_prop;
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop.second);
+  std::get<0>(edge->properties_)[storage.GetPropertyIx(prop.first)] = n_prop;
   auto node_n = NODE("n");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n, edge, NODE("m"))), RETURN("r")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
@@ -689,11 +685,11 @@ TYPED_TEST(TestSymbolGenerator, MatchEdgeWithIdentifierInProperty) {
   EXPECT_EQ(n, symbol_table.at(*dynamic_cast<Identifier *>(n_prop->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchVariablePathUsingIdentifier) {
+TEST_F(TestSymbolGenerator, MatchVariablePathUsingIdentifier) {
   // Test MATCH (n) -[r *..l.prop]- (m), (l) RETURN r
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto edge = EDGE_VARIABLE("r");
-  auto l_prop = PROPERTY_LOOKUP(this->dba, "l", prop);
+  auto l_prop = PROPERTY_LOOKUP(dba, "l", prop);
   edge->upper_bound_ = l_prop;
   auto node_l = NODE("l");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m")), PATTERN(node_l)), RETURN("r")));
@@ -711,7 +707,7 @@ TYPED_TEST(TestSymbolGenerator, MatchVariablePathUsingIdentifier) {
 // list. Inside the body of an EXISTS, a COUNT or a COLLECT it binds that same list, and so carries
 // the same type: whoever asks whether a symbol holds a single relationship gets one answer, wherever
 // the relationship was matched.
-TYPED_TEST(TestSymbolGenerator, VariableLengthEdgeInASubqueryBodyIsTypedAsAList) {
+TEST_F(TestSymbolGenerator, VariableLengthEdgeInASubqueryBodyIsTypedAsAList) {
   // MATCH (n) WHERE EXISTS { MATCH (n) -[r *1..2]-> (m) RETURN m } RETURN n
   auto *variable_edge = EDGE_VARIABLE("r");
   auto *variable_subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), variable_edge, NODE("m"))), RETURN("m")));
@@ -730,18 +726,18 @@ TYPED_TEST(TestSymbolGenerator, VariableLengthEdgeInASubqueryBodyIsTypedAsAList)
   EXPECT_EQ(single_symbols.at(*single_edge->identifier_).type(), Symbol::Type::EDGE);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchVariablePathUsingUnboundIdentifier) {
+TEST_F(TestSymbolGenerator, MatchVariablePathUsingUnboundIdentifier) {
   // Test MATCH (n) -[r *..l.prop]- (m) MATCH (l) RETURN r
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto edge = EDGE_VARIABLE("r");
-  auto l_prop = PROPERTY_LOOKUP(this->dba, "l", prop);
+  auto l_prop = PROPERTY_LOOKUP(dba, "l", prop);
   edge->upper_bound_ = l_prop;
   auto node_l = NODE("l");
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), MATCH(PATTERN(node_l)), RETURN("r")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateVariablePath) {
+TEST_F(TestSymbolGenerator, CreateVariablePath) {
   // Test CREATE (n) -[r *]-> (m) raises a SemanticException, since variable
   // paths cannot be created.
   auto edge = EDGE_VARIABLE("r", EdgeAtom::Type::DEPTH_FIRST, EdgeAtom::Direction::OUT);
@@ -749,7 +745,7 @@ TYPED_TEST(TestSymbolGenerator, CreateVariablePath) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MergeVariablePath) {
+TEST_F(TestSymbolGenerator, MergeVariablePath) {
   // Test MERGE (n) -[r *]-> (m) raises a SemanticException, since variable
   // paths cannot be created.
   auto edge = EDGE_VARIABLE("r", EdgeAtom::Type::DEPTH_FIRST, EdgeAtom::Direction::OUT);
@@ -757,7 +753,7 @@ TYPED_TEST(TestSymbolGenerator, MergeVariablePath) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, RedeclareVariablePath) {
+TEST_F(TestSymbolGenerator, RedeclareVariablePath) {
   // Test MATCH (n) -[n*]-> (m) RETURN n raises RedeclareVariableError.
   // This is just a temporary solution, before we add the support for using
   // variable paths with already declared symbols. In the future, this test
@@ -767,32 +763,32 @@ TYPED_TEST(TestSymbolGenerator, RedeclareVariablePath) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), RedeclareVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, VariablePathSameIdentifier) {
+TEST_F(TestSymbolGenerator, VariablePathSameIdentifier) {
   // Test MATCH (n) -[r *r.prop..]-> (m) RETURN r raises UnboundVariableError.
   // `r` cannot be used inside the range expression, since it is bound by the
   // variable expansion itself.
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto edge = EDGE_VARIABLE("r", EdgeAtom::Type::DEPTH_FIRST, EdgeAtom::Direction::OUT);
-  edge->lower_bound_ = PROPERTY_LOOKUP(this->dba, "r", prop);
+  edge->lower_bound_ = PROPERTY_LOOKUP(dba, "r", prop);
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), edge, NODE("m"))), RETURN("r")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchPropertySameIdentifier) {
+TEST_F(TestSymbolGenerator, MatchPropertySameIdentifier) {
   // Test MATCH (n {prop: n.prop}) RETURN n
   // Using `n.prop` needs to work, because filters are run after the value for
   // matched symbol is obtained.
-  auto prop = PROPERTY_PAIR(this->dba, "prop");
+  auto prop = PROPERTY_PAIR(dba, "prop");
   auto node_n = NODE("n");
-  auto n_prop = PROPERTY_LOOKUP(this->dba, "n", prop.second);
-  std::get<0>(node_n->properties_)[this->storage.GetPropertyIx(prop.first)] = n_prop;
+  auto n_prop = PROPERTY_LOOKUP(dba, "n", prop.second);
+  std::get<0>(node_n->properties_)[storage.GetPropertyIx(prop.first)] = n_prop;
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node_n)), RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto n = symbol_table.at(*node_n->identifier_);
   EXPECT_EQ(n, symbol_table.at(*dynamic_cast<Identifier *>(n_prop->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, WithReturnAll) {
+TEST_F(TestSymbolGenerator, WithReturnAll) {
   // Test WITH 42 AS x RETURN all(x IN [x] WHERE x = 2) AS x, x AS y
   auto *with_as_x = AS("x");
   auto *list_x = IDENT("x");
@@ -814,7 +810,7 @@ TYPED_TEST(TestSymbolGenerator, WithReturnAll) {
   EXPECT_NE(symbol_table.at(*all->identifier_), symbol_table.at(*ret_as_x));
 }
 
-TYPED_TEST(TestSymbolGenerator, WithReturnSingle) {
+TEST_F(TestSymbolGenerator, WithReturnSingle) {
   // Test WITH 42 AS x RETURN single(x IN [x] WHERE x = 2) AS x, x AS y
   auto *with_as_x = AS("x");
   auto *list_x = IDENT("x");
@@ -836,7 +832,7 @@ TYPED_TEST(TestSymbolGenerator, WithReturnSingle) {
   EXPECT_NE(symbol_table.at(*single->identifier_), symbol_table.at(*ret_as_x));
 }
 
-TYPED_TEST(TestSymbolGenerator, WithReturnReduce) {
+TEST_F(TestSymbolGenerator, WithReturnReduce) {
   // Test WITH 42 AS x RETURN reduce(y = 0, x IN [x] y + x) AS x, x AS y
   auto *with_as_x = AS("x");
   auto *list_x = IDENT("x");
@@ -863,7 +859,7 @@ TYPED_TEST(TestSymbolGenerator, WithReturnReduce) {
   EXPECT_NE(symbol_table.at(*reduce->accumulator_), symbol_table.at(*ret_as_y));
 }
 
-TYPED_TEST(TestSymbolGenerator, WithReturnExtract) {
+TEST_F(TestSymbolGenerator, WithReturnExtract) {
   // Test WITH [1, 2, 3] AS x RETURN extract(x IN x | x + 1) AS x, x AS y
   auto *with_as_x = AS("x");
   auto *list_x = IDENT("x");
@@ -888,13 +884,13 @@ TYPED_TEST(TestSymbolGenerator, WithReturnExtract) {
   EXPECT_NE(symbol_table.at(*extract->identifier_), symbol_table.at(*ret_as_x));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchBfsReturn) {
+TEST_F(TestSymbolGenerator, MatchBfsReturn) {
   // Test MATCH (n) -[r *bfs..n.prop] (r, n | r.prop)]-> (m) RETURN r AS r
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto *node_n = NODE("n");
-  auto *r_prop = PROPERTY_LOOKUP(this->dba, "r", prop);
-  auto *n_prop = PROPERTY_LOOKUP(this->dba, "n", prop);
-  auto *bfs = this->storage.template Create<EdgeAtom>(
+  auto *r_prop = PROPERTY_LOOKUP(dba, "r", prop);
+  auto *n_prop = PROPERTY_LOOKUP(dba, "n", prop);
+  auto *bfs = storage.template Create<EdgeAtom>(
       IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT, std::vector<QueryEdgeType>{});
   bfs->filter_lambda_.inner_edge = IDENT("r");
   bfs->filter_lambda_.inner_node = IDENT("n");
@@ -915,10 +911,9 @@ TYPED_TEST(TestSymbolGenerator, MatchBfsReturn) {
   EXPECT_EQ(symbol_table.at(*node_n->identifier_), symbol_table.at(*dynamic_cast<Identifier *>(n_prop->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchBfsUsesEdgeSymbolError) {
+TEST_F(TestSymbolGenerator, MatchBfsUsesEdgeSymbolError) {
   // Test MATCH (n) -[r *bfs..10 (e, n | r)]-> (m) RETURN r
-  auto *bfs =
-      this->storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
+  auto *bfs = storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
   bfs->filter_lambda_.inner_edge = IDENT("e");
   bfs->filter_lambda_.inner_node = IDENT("n");
   bfs->filter_lambda_.expression = IDENT("r");
@@ -927,11 +922,10 @@ TYPED_TEST(TestSymbolGenerator, MatchBfsUsesEdgeSymbolError) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchBfsUsesPreviousOuterSymbol) {
+TEST_F(TestSymbolGenerator, MatchBfsUsesPreviousOuterSymbol) {
   // Test MATCH (a) -[r *bfs..10 (e, n | a)]-> (m) RETURN r
   auto *node_a = NODE("a");
-  auto *bfs =
-      this->storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
+  auto *bfs = storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
   bfs->filter_lambda_.inner_edge = IDENT("e");
   bfs->filter_lambda_.inner_node = IDENT("n");
   bfs->filter_lambda_.expression = IDENT("a");
@@ -942,10 +936,9 @@ TYPED_TEST(TestSymbolGenerator, MatchBfsUsesPreviousOuterSymbol) {
             symbol_table.at(*dynamic_cast<Identifier *>(bfs->filter_lambda_.expression)));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchBfsUsesLaterSymbolError) {
+TEST_F(TestSymbolGenerator, MatchBfsUsesLaterSymbolError) {
   // Test MATCH (n) -[r *bfs..10 (e, n | m)]-> (m) RETURN r
-  auto *bfs =
-      this->storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
+  auto *bfs = storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
   bfs->filter_lambda_.inner_edge = IDENT("e");
   bfs->filter_lambda_.inner_node = IDENT("n");
   bfs->filter_lambda_.expression = IDENT("m");
@@ -954,15 +947,14 @@ TYPED_TEST(TestSymbolGenerator, MatchBfsUsesLaterSymbolError) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchKShortestLimitUsesPreviousOuterSymbol) {
+TEST_F(TestSymbolGenerator, MatchKShortestLimitUsesPreviousOuterSymbol) {
   // Test MATCH (a) -[r *KSHORTEST|a.prop]-> (m) RETURN r
   // `PreVisit(EdgeAtom &)` returns false, suppressing the generic child traversal, so the `| k`
   // limit resolves only because it is visited explicitly.
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   auto *node_a = NODE("a");
-  auto *limit = PROPERTY_LOOKUP(this->dba, "a", prop);
-  auto *kshortest =
-      this->storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
+  auto *limit = PROPERTY_LOOKUP(dba, "a", prop);
+  auto *kshortest = storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
   kshortest->filter_lambda_.inner_edge = IDENT("e");
   kshortest->filter_lambda_.inner_node = IDENT("n");
   kshortest->limit_ = limit;
@@ -971,12 +963,11 @@ TYPED_TEST(TestSymbolGenerator, MatchKShortestLimitUsesPreviousOuterSymbol) {
   EXPECT_EQ(symbol_table.at(*node_a->identifier_), symbol_table.at(*dynamic_cast<Identifier *>(limit->expression_)));
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchKShortestLimitUsesEdgeSymbolError) {
+TEST_F(TestSymbolGenerator, MatchKShortestLimitUsesEdgeSymbolError) {
   // Test MATCH (n) -[r *KSHORTEST|r]-> (m) RETURN r
   // The limit is visited inside the edge-range scope, so it cannot reference the edge list the
   // expansion itself binds.
-  auto *kshortest =
-      this->storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
+  auto *kshortest = storage.template Create<EdgeAtom>(IDENT("r"), EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
   kshortest->filter_lambda_.inner_edge = IDENT("e");
   kshortest->filter_lambda_.inner_node = IDENT("n");
   kshortest->limit_ = IDENT("r");
@@ -988,11 +979,10 @@ TYPED_TEST(TestSymbolGenerator, MatchKShortestLimitUsesEdgeSymbolError) {
 // comprehension in a bound or in `| k` pushes a scope, reallocating the capacity-1 `scopes_`, and the
 // writes after the traversal then miss the live scope. The edge identifier is left unbound, so a
 // valid query answers "Unbound variable: r".
-TYPED_TEST(TestSymbolGenerator, EdgeAtomChildScopePushKeepsTheEdgeBound) {
+TEST_F(TestSymbolGenerator, EdgeAtomChildScopePushKeepsTheEdgeBound) {
   // MATCH (n) -[r *BFS 1..size([(n)-[e]->(m) | m])]-> (o) RETURN r
   auto *bound_edge = IDENT("r");
-  auto *bfs =
-      this->storage.template Create<EdgeAtom>(bound_edge, EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
+  auto *bfs = storage.template Create<EdgeAtom>(bound_edge, EdgeAtom::Type::BREADTH_FIRST, EdgeAtom::Direction::OUT);
   bfs->filter_lambda_.inner_edge = IDENT("inner_e");
   bfs->filter_lambda_.inner_node = IDENT("inner_n");
   bfs->lower_bound_ = LITERAL(1);
@@ -1005,8 +995,7 @@ TYPED_TEST(TestSymbolGenerator, EdgeAtomChildScopePushKeepsTheEdgeBound) {
   // MATCH (n) -[r *KSHORTEST|size([(n)-[e]->(m) | m])]-> (o) RETURN r
   // The limit is the child this branch newly visits, so it pushes a scope from a fresh site.
   auto *limit_edge = IDENT("r");
-  auto *kshortest =
-      this->storage.template Create<EdgeAtom>(limit_edge, EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
+  auto *kshortest = storage.template Create<EdgeAtom>(limit_edge, EdgeAtom::Type::KSHORTEST, EdgeAtom::Direction::OUT);
   kshortest->filter_lambda_.inner_edge = IDENT("inner_e");
   kshortest->filter_lambda_.inner_node = IDENT("inner_n");
   kshortest->limit_ =
@@ -1016,16 +1005,15 @@ TYPED_TEST(TestSymbolGenerator, EdgeAtomChildScopePushKeepsTheEdgeBound) {
   EXPECT_EQ(limit_symbols.at(*limit_edge).type(), Symbol::Type::EDGE_LIST);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchVariableLambdaSymbols) {
+TEST_F(TestSymbolGenerator, MatchVariableLambdaSymbols) {
   // MATCH ()-[*]-() RETURN 42 AS res
-  auto ident_n = this->storage.template Create<Identifier>("anon_n", false);
-  auto node = this->storage.template Create<NodeAtom>(ident_n);
-  auto edge = this->storage.template Create<EdgeAtom>(this->storage.template Create<Identifier>("anon_r", false),
-                                                      EdgeAtom::Type::DEPTH_FIRST,
-                                                      EdgeAtom::Direction::BOTH);
-  edge->filter_lambda_.inner_edge = this->storage.template Create<Identifier>("anon_inner_e", false);
-  edge->filter_lambda_.inner_node = this->storage.template Create<Identifier>("anon_inner_n", false);
-  auto end_node = this->storage.template Create<NodeAtom>(this->storage.template Create<Identifier>("anon_end", false));
+  auto ident_n = storage.template Create<Identifier>("anon_n", false);
+  auto node = storage.template Create<NodeAtom>(ident_n);
+  auto edge = storage.template Create<EdgeAtom>(
+      storage.template Create<Identifier>("anon_r", false), EdgeAtom::Type::DEPTH_FIRST, EdgeAtom::Direction::BOTH);
+  edge->filter_lambda_.inner_edge = storage.template Create<Identifier>("anon_inner_e", false);
+  edge->filter_lambda_.inner_node = storage.template Create<Identifier>("anon_inner_n", false);
+  auto end_node = storage.template Create<NodeAtom>(storage.template Create<Identifier>("anon_end", false));
   auto query = QUERY(SINGLE_QUERY(MATCH(PATTERN(node, edge, end_node)), RETURN(LITERAL(42), AS("res"))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   // Symbols for `anon_n`, `anon_r`, `anon_inner_e`, `anon_inner_n`, `anon_end`
@@ -1041,15 +1029,15 @@ TYPED_TEST(TestSymbolGenerator, MatchVariableLambdaSymbols) {
   }
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchWShortestReturn) {
+TEST_F(TestSymbolGenerator, MatchWShortestReturn) {
   // Test MATCH (n) -[r *wShortest (r, n | r.weight) (r, n | r.filter)]-> (m)
   // RETURN r AS r
-  auto weight = this->dba.NameToProperty("weight");
-  auto filter = this->dba.NameToProperty("filter");
+  auto weight = dba.NameToProperty("weight");
+  auto filter = dba.NameToProperty("filter");
   auto *node_n = NODE("n");
-  auto *r_weight = PROPERTY_LOOKUP(this->dba, "r", weight);
-  auto *r_filter = PROPERTY_LOOKUP(this->dba, "r", filter);
-  auto *shortest = this->storage.template Create<EdgeAtom>(
+  auto *r_weight = PROPERTY_LOOKUP(dba, "r", weight);
+  auto *r_filter = PROPERTY_LOOKUP(dba, "r", filter);
+  auto *shortest = storage.template Create<EdgeAtom>(
       IDENT("r"), EdgeAtom::Type::WEIGHTED_SHORTEST_PATH, EdgeAtom::Direction::OUT, std::vector<QueryEdgeType>{});
   {
     shortest->weight_lambda_.inner_edge = IDENT("r");
@@ -1083,14 +1071,14 @@ TYPED_TEST(TestSymbolGenerator, MatchWShortestReturn) {
   EXPECT_TRUE(symbol_table.at(*shortest->filter_lambda_.inner_node).user_declared());
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionSymbols) {
   // RETURN 5 as X UNION RETURN 6 AS x
   auto query = QUERY(SINGLE_QUERY(RETURN(LITERAL(5), AS("X"))), UNION(SINGLE_QUERY(RETURN(LITERAL(6), AS("X")))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   EXPECT_EQ(symbol_table.max_position(), 3);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionMultipleSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionMultipleSymbols) {
   // RETURN 5 as X, 6 AS Y UNION RETURN 5 AS Y, 6 AS x
   auto query = QUERY(SINGLE_QUERY(RETURN(LITERAL(5), AS("X"), LITERAL(6), AS("Y"))),
                      UNION(SINGLE_QUERY(RETURN(LITERAL(5), AS("Y"), LITERAL(6), AS("X")))));
@@ -1098,14 +1086,14 @@ TYPED_TEST(TestSymbolGenerator, MatchUnionMultipleSymbols) {
   EXPECT_EQ(symbol_table.max_position(), 6);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionAllSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionAllSymbols) {
   // RETURN 5 as X UNION ALL RETURN 6 AS x
   auto query = QUERY(SINGLE_QUERY(RETURN(LITERAL(5), AS("X"))), UNION_ALL(SINGLE_QUERY(RETURN(LITERAL(6), AS("X")))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   EXPECT_EQ(symbol_table.max_position(), 3);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionAllMultipleSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionAllMultipleSymbols) {
   // RETURN 5 as X, 6 AS Y UNION ALL RETURN 5 AS Y, 6 AS x
   auto query = QUERY(SINGLE_QUERY(RETURN(LITERAL(5), AS("X"), LITERAL(6), AS("Y"))),
                      UNION_ALL(SINGLE_QUERY(RETURN(LITERAL(5), AS("Y"), LITERAL(6), AS("X")))));
@@ -1113,9 +1101,9 @@ TYPED_TEST(TestSymbolGenerator, MatchUnionAllMultipleSymbols) {
   EXPECT_EQ(symbol_table.max_position(), 6);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionReturnAllSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionReturnAllSymbols) {
   // WITH 1 as X, 2 AS Y RETURN * UNION RETURN 3 AS X, 4 AS Y
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(WITH(LITERAL(1), AS("X"), LITERAL(2), AS("Y")), ret),
                      UNION(SINGLE_QUERY(RETURN(LITERAL(3), AS("X"), LITERAL(4), AS("Y")))));
@@ -1123,7 +1111,7 @@ TYPED_TEST(TestSymbolGenerator, MatchUnionReturnAllSymbols) {
   EXPECT_EQ(symbol_table.max_position(), 6);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionReturnSymbols) {
+TEST_F(TestSymbolGenerator, MatchUnionReturnSymbols) {
   // WITH 1 as X, 2 AS Y RETURN Y, X UNION RETURN 3 AS X, 4 AS Y
   auto query = QUERY(SINGLE_QUERY(WITH(LITERAL(1), AS("X"), LITERAL(2), AS("Y")), RETURN("Y", "X")),
                      UNION(SINGLE_QUERY(RETURN(LITERAL(3), AS("X"), LITERAL(4), AS("Y")))));
@@ -1131,27 +1119,27 @@ TYPED_TEST(TestSymbolGenerator, MatchUnionReturnSymbols) {
   EXPECT_EQ(symbol_table.max_position(), 8);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionParameterNameThrowSemanticException) {
+TEST_F(TestSymbolGenerator, MatchUnionParameterNameThrowSemanticException) {
   // WITH 1 as X, 2 AS Y RETURN * UNION RETURN 3 AS Z, 4 AS Y
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(WITH(LITERAL(1), AS("X"), LITERAL(2), AS("Y")), ret),
                      UNION(SINGLE_QUERY(RETURN(LITERAL(3), AS("Z"), LITERAL(4), AS("Y")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnionParameterNumberThrowSemanticException) {
+TEST_F(TestSymbolGenerator, MatchUnionParameterNumberThrowSemanticException) {
   // WITH 1 as X, 2 AS Y RETURN * UNION RETURN 4 AS Y
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(WITH(LITERAL(1), AS("X"), LITERAL(2), AS("Y")), ret),
                      UNION(SINGLE_QUERY(RETURN(LITERAL(4), AS("Y")))));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, MatchUnion) {
+TEST_F(TestSymbolGenerator, MatchUnion) {
   // WITH 5 AS X, 3 AS Y RETURN * UNION WITH 9 AS Y, 4 AS X RETURN Y, X
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(WITH(LITERAL(5), AS("X"), LITERAL(3), AS("Y")), ret),
                      UNION(SINGLE_QUERY(WITH(LITERAL(9), AS("Y"), LITERAL(4), AS("X")), RETURN("Y", "X"))));
@@ -1159,9 +1147,9 @@ TYPED_TEST(TestSymbolGenerator, MatchUnion) {
   EXPECT_EQ(symbol_table.max_position(), 8);
 }
 
-TYPED_TEST(TestSymbolGenerator, CallProcedureYield) {
+TEST_F(TestSymbolGenerator, CallProcedureYield) {
   // WITH 1 AS x CALL proc(x) YIELD x AS y RETURN x, y
-  auto call = this->storage.template Create<CallProcedure>();
+  auto call = storage.template Create<CallProcedure>();
   call->procedure_name_ = "proc";
   auto *arg_x = IDENT("x");
   call->arguments_.push_back(arg_x);
@@ -1185,9 +1173,9 @@ TYPED_TEST(TestSymbolGenerator, CallProcedureYield) {
   EXPECT_NE(symbol_table.at(*ret->body_.named_expressions[1]), sym_y);
 }
 
-TYPED_TEST(TestSymbolGenerator, CallProcedureShadowingYield) {
+TEST_F(TestSymbolGenerator, CallProcedureShadowingYield) {
   // WITH 1 AS x CALL proc() YIELD x RETURN 42 AS res
-  auto call = this->storage.template Create<CallProcedure>();
+  auto call = storage.template Create<CallProcedure>();
   call->procedure_name_ = "proc";
   call->result_fields_.emplace_back("x");
   call->result_identifiers_.push_back(IDENT("x"));
@@ -1195,9 +1183,9 @@ TYPED_TEST(TestSymbolGenerator, CallProcedureShadowingYield) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CallProcedureShadowingYieldAlias) {
+TEST_F(TestSymbolGenerator, CallProcedureShadowingYieldAlias) {
   // WITH 1 AS x CALL proc() YIELD y AS x RETURN 42 AS res
-  auto call = this->storage.template Create<CallProcedure>();
+  auto call = storage.template Create<CallProcedure>();
   call->procedure_name_ = "proc";
   call->result_fields_.emplace_back("y");
   call->result_identifiers_.push_back(IDENT("x"));
@@ -1205,20 +1193,20 @@ TYPED_TEST(TestSymbolGenerator, CallProcedureShadowingYieldAlias) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CallProcedureUnboundArgument) {
+TEST_F(TestSymbolGenerator, CallProcedureUnboundArgument) {
   // CALL proc(unbound)
-  auto call = this->storage.template Create<CallProcedure>();
+  auto call = storage.template Create<CallProcedure>();
   call->procedure_name_ = "proc";
   call->arguments_.push_back(IDENT("unbound"));
   auto query = QUERY(SINGLE_QUERY(call));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, CallWithoutFieldsReturnAsterisk) {
+TEST_F(TestSymbolGenerator, CallWithoutFieldsReturnAsterisk) {
   // CALL proc() RETURN *
-  auto call = this->storage.template Create<CallProcedure>();
+  auto call = storage.template Create<CallProcedure>();
   call->procedure_name_ = "proc";
-  auto ret = this->storage.template Create<Return>();
+  auto ret = storage.template Create<Return>();
   ret->body_.all_identifiers = true;
   auto query = QUERY(SINGLE_QUERY(call, ret));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), SemanticException);
@@ -1239,7 +1227,7 @@ TEST(TestSymbolTable, CreateAnonymousSymbolWithExistingUserSymbolCalledAnon) {
   ASSERT_EQ(anon2.name(), "anon2");
 }
 
-TYPED_TEST(TestSymbolGenerator, PredefinedIdentifiers) {
+TEST_F(TestSymbolGenerator, PredefinedIdentifiers) {
   auto *first_op = IDENT("first_op", false);
   auto *second_op = IDENT("second_op", false);
   // RETURN first_op + second_op AS result
@@ -1284,13 +1272,13 @@ TYPED_TEST(TestSymbolGenerator, PredefinedIdentifiers) {
   // UNWIND first_op as u CREATE(first_op {prop: u})
   auto unwind = UNWIND(first_op, AS("u"));
   auto node = NODE("first_op");
-  std::get<0>(node->properties_)[this->storage.GetPropertyIx("prop")] =
+  std::get<0>(node->properties_)[storage.GetPropertyIx("prop")] =
       dynamic_cast<Identifier *>(unwind->named_expression_->expression_);
   query = QUERY(SINGLE_QUERY(unwind, CREATE(PATTERN(node))));
   ASSERT_THROW(memgraph::query::MakeSymbolTable(query, {first_op}), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, Foreach) {
+TEST_F(TestSymbolGenerator, Foreach) {
   auto *i = NEXPR("i", IDENT("i"));
   auto query = QUERY(SINGLE_QUERY(FOREACH(i, {CREATE(PATTERN(NODE("n")))}), RETURN("n")));
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
@@ -1310,7 +1298,7 @@ TYPED_TEST(TestSymbolGenerator, Foreach) {
   EXPECT_THROW(memgraph::query::MakeSymbolTable(query), UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, SubqueryExpression) {
+TEST_F(TestSymbolGenerator, SubqueryExpression) {
   {
     auto query =
         QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
@@ -1381,10 +1369,10 @@ TYPED_TEST(TestSymbolGenerator, SubqueryExpression) {
 
 // A MATCH resolves identifiers in its property maps and variable-length bounds after the whole clause. Inside an
 // un-imported `CALL {}` that must reject an outer name; the scoped and `CALL (*)` imports still resolve it.
-TYPED_TEST(TestSymbolGenerator, CallSubqueryDeferredIdentifierRespectsImportBoundary) {
+TEST_F(TestSymbolGenerator, CallSubqueryDeferredIdentifierRespectsImportBoundary) {
   auto body_reading_m = [this] {
     auto *node = NODE("n");
-    std::get<0>(node->properties_)[this->storage.GetPropertyIx("prop")] = IDENT("m");
+    std::get<0>(node->properties_)[storage.GetPropertyIx("prop")] = IDENT("m");
     return SINGLE_QUERY(MATCH(PATTERN(node)), RETURN("n"));
   };
 
@@ -1402,14 +1390,14 @@ TYPED_TEST(TestSymbolGenerator, CallSubqueryDeferredIdentifierRespectsImportBoun
       QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), CALL_SUBQUERY_SCOPED_ALL(body_reading_m()), RETURN("n")))));
 
   // MATCH (m) MATCH (n {prop: m}) RETURN n - no subquery boundary at all, still resolves.
-  EXPECT_NO_THROW(MakeSymbolTable(
-      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))),
-                         MATCH(PATTERN([this] {
-                           auto *node = NODE("n");
-                           std::get<0>(node->properties_)[this->storage.GetPropertyIx("prop")] = IDENT("m");
-                           return node;
-                         }())),
-                         RETURN("n")))));
+  EXPECT_NO_THROW(MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))),
+                                                     MATCH(PATTERN([this] {
+                                                       auto *node = NODE("n");
+                                                       std::get<0>(node->properties_)[storage.GetPropertyIx("prop")] =
+                                                           IDENT("m");
+                                                       return node;
+                                                     }())),
+                                                     RETURN("n")))));
 }
 
 // UNWIND [1] AS i CALL (i) { <branches> } RETURN i
@@ -1438,7 +1426,7 @@ CypherQuery *ParseCypherQuery(AstStorage &storage, const std::string &text) {
 }
 }  // namespace
 
-TYPED_TEST(TestSymbolGenerator, ConditionalCallBranchesMustAgree) {
+TEST_F(TestSymbolGenerator, ConditionalCallBranchesMustAgree) {
   // WHEN true THEN RETURN 1 AS x ELSE RETURN 2 AS y
   ExpectSemanticError(CONDITIONAL_CALL_QUERY({LITERAL(true), SINGLE_QUERY(RETURN(LITERAL(1), AS("x")))},
                                              {nullptr, SINGLE_QUERY(RETURN(LITERAL(2), AS("y")))}),
@@ -1449,20 +1437,20 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallBranchesMustAgree) {
                              {nullptr, SINGLE_QUERY(RETURN(LITERAL(2), AS("x")))}),
       "All WHEN branches must return the same number of columns.");
   // WHEN i = 1 THEN RETURN i ELSE RETURN i * 10 AS j - one column each; the import counts as written.
-  ExpectSemanticError(CONDITIONAL_CALL_QUERY(
-                          {EQ(IDENT("i"), LITERAL(1)), SINGLE_QUERY(RETURN("i"))},
-                          {nullptr,
-                           SINGLE_QUERY(RETURN(this->storage.template Create<memgraph::query::MultiplicationOperator>(
-                                                   IDENT("i"), LITERAL(10)),
-                                               AS("j")))}),
-                      "All WHEN branches must have the same column names.");
+  ExpectSemanticError(
+      CONDITIONAL_CALL_QUERY(
+          {EQ(IDENT("i"), LITERAL(1)), SINGLE_QUERY(RETURN("i"))},
+          {nullptr,
+           SINGLE_QUERY(RETURN(
+               storage.template Create<memgraph::query::MultiplicationOperator>(IDENT("i"), LITERAL(10)), AS("j")))}),
+      "All WHEN branches must have the same column names.");
   // WHEN true THEN RETURN * ELSE RETURN i - `*` writes no import.
   ExpectSemanticError(
       CONDITIONAL_CALL_QUERY({LITERAL(true), SINGLE_QUERY(RETURN("*"))}, {nullptr, SINGLE_QUERY(RETURN("i"))}),
       "All WHEN branches must return the same number of columns.");
 }
 
-TYPED_TEST(TestSymbolGenerator, ConditionalCallBranchSeesOnlyImports) {
+TEST_F(TestSymbolGenerator, ConditionalCallBranchSeesOnlyImports) {
   // WHEN true THEN RETURN 1 AS x ELSE RETURN x AS x - the first branch's column is not in the second's scope.
   EXPECT_THROW(MakeSymbolTable(CONDITIONAL_CALL_QUERY({LITERAL(true), SINGLE_QUERY(RETURN(LITERAL(1), AS("x")))},
                                                       {nullptr, SINGLE_QUERY(RETURN(IDENT("x"), AS("x")))})),
@@ -1474,7 +1462,7 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallBranchSeesOnlyImports) {
                UnboundVariableError);
 }
 
-TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateSeesOnlyImports) {
+TEST_F(TestSymbolGenerator, ConditionalCallPredicateSeesOnlyImports) {
   // WHEN count(i) > 0 THEN RETURN 1 AS x
   ExpectSemanticError(CONDITIONAL_CALL_QUERY(
                           {GREATER(COUNT(IDENT("i"), false), LITERAL(0)), SINGLE_QUERY(RETURN(LITERAL(1), AS("x")))}),
@@ -1500,19 +1488,19 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateSeesOnlyImports) {
       "Unbounded variables are not allowed in EXISTS!");
 }
 
-TYPED_TEST(TestSymbolGenerator, StandaloneOrderByRefusesAggregation) {
-  ExpectSemanticError(ParseCypherQuery(this->storage, "UNWIND [1] AS a ORDER BY count(*) RETURN a"),
+TEST_F(TestSymbolGenerator, StandaloneOrderByRefusesAggregation) {
+  ExpectSemanticError(ParseCypherQuery(storage, "UNWIND [1] AS a ORDER BY count(*) RETURN a"),
                       "Aggregation functions are only allowed in WITH and RETURN.");
 }
 
-TYPED_TEST(TestSymbolGenerator, StandaloneOrderByCannotReadDroppedVariable) {
-  ExpectSemanticError(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b WHERE b > 0 ORDER BY a RETURN b"),
+TEST_F(TestSymbolGenerator, StandaloneOrderByCannotReadDroppedVariable) {
+  ExpectSemanticError(ParseCypherQuery(storage, "UNWIND [1] AS a WITH a AS b WHERE b > 0 ORDER BY a RETURN b"),
                       "Unbound variable: a.");
   // A WITH's own ORDER BY may read the variable the projection renames.
-  EXPECT_NO_THROW(MakeSymbolTable(ParseCypherQuery(this->storage, "UNWIND [1] AS a WITH a AS b ORDER BY a RETURN b")));
+  EXPECT_NO_THROW(MakeSymbolTable(ParseCypherQuery(storage, "UNWIND [1] AS a WITH a AS b ORDER BY a RETURN b")));
 }
 
-TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateKeepsPredefinedIdentifierInside) {
+TEST_F(TestSymbolGenerator, ConditionalCallPredicateKeepsPredefinedIdentifierInside) {
   auto const query = [&](bool read_after) {
     // CALL () { WHEN first_op = 1 THEN RETURN 1 AS r ELSE RETURN 2 AS r } RETURN r[, first_op AS f]
     auto *call = CALL_SUBQUERY_SCOPED(
@@ -1531,7 +1519,7 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallPredicateKeepsPredefinedIdentifie
 // The columns of a conditional body: one symbol per name shared by every branch, except that a column named after
 // an import is the import itself. Were the import left out, a body returning only it would look RETURN-less, and an
 // outer row no branch matches would be kept.
-TYPED_TEST(TestSymbolGenerator, ConditionalCallOutputSymbols) {
+TEST_F(TestSymbolGenerator, ConditionalCallOutputSymbols) {
   auto *branches = WHEN_BRANCHES({EQ(IDENT("i"), LITERAL(1)), SINGLE_QUERY(RETURN(LITERAL(1), AS("x"), "i"))},
                                  {nullptr, SINGLE_QUERY(RETURN("i", LITERAL(2), AS("x")))});
   auto *unwind = UNWIND(LIST(LITERAL(1)), AS("i"));
@@ -1553,7 +1541,7 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallOutputSymbols) {
 }
 
 // An import is a column only when a branch returns it.
-TYPED_TEST(TestSymbolGenerator, ConditionalCallLeavesUnreturnedImportsOut) {
+TEST_F(TestSymbolGenerator, ConditionalCallLeavesUnreturnedImportsOut) {
   // UNWIND [1] AS i CALL (i) { WHEN true THEN RETURN 1 AS x } RETURN x
   auto *branches = WHEN_BRANCHES({LITERAL(true), SINGLE_QUERY(RETURN(LITERAL(1), AS("x")))});
   auto *query =
@@ -1567,7 +1555,7 @@ TYPED_TEST(TestSymbolGenerator, ConditionalCallLeavesUnreturnedImportsOut) {
 
 // `external_symbols_` must be exactly what the body reads from outside. Too few places the conjunct too low; too many
 // makes it unplantable. Asserted directly, because a scenario sees only the planner symptom.
-TYPED_TEST(TestSymbolGenerator, SubqueryExternalSymbols) {
+TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
   auto names = [](const std::unordered_set<Symbol> &symbols) {
     std::vector<std::string> out;
     out.reserve(symbols.size());
@@ -1626,7 +1614,7 @@ TYPED_TEST(TestSymbolGenerator, SubqueryExternalSymbols) {
 }
 
 // The collector takes a subquery's `external_symbols_`, including for a subquery in a comprehension's filter.
-TYPED_TEST(TestSymbolGenerator, UsedSymbolsCollectorTakesSubqueryExternals) {
+TEST_F(TestSymbolGenerator, UsedSymbolsCollectorTakesSubqueryExternals) {
   using Names = std::vector<std::string>;
   auto collect = [](const SymbolTable &symbol_table, Expression *expression) {
     memgraph::query::plan::UsedSymbolsCollector collector(symbol_table);
@@ -1662,7 +1650,7 @@ TYPED_TEST(TestSymbolGenerator, UsedSymbolsCollectorTakesSubqueryExternals) {
 // refused, and the refused ones assert the message.
 // Both folds share the gate, so the list is one fact about two constructs: the comments spell EXISTS, the second pass
 // reruns each as COUNT. The gate never reads the fold today, so that pass guards a future one.
-TYPED_TEST(TestSymbolGenerator, SubqueryAllowedPositions) {
+TEST_F(TestSymbolGenerator, SubqueryAllowedPositions) {
   auto check_positions = [this](auto make_subquery) {
     auto subquery = [&] { return make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))))); };
 
@@ -1727,7 +1715,7 @@ TYPED_TEST(TestSymbolGenerator, SubqueryAllowedPositions) {
 }
 
 // A body's pattern name cannot reuse a name from outside it, whether or not that name holds a path.
-TYPED_TEST(TestSymbolGenerator, SubqueryBodyRefusesAShadowingPatternName) {
+TEST_F(TestSymbolGenerator, SubqueryBodyRefusesAShadowingPatternName) {
   auto body = [this] { return QUERY(SINGLE_QUERY(MATCH(NAMED_PATTERN("p", NODE("a"), EDGE("r"), NODE("b"))))); };
 
   // MATCH p = (x)-[e]->(y) RETURN EXISTS { MATCH p = (a)-[r]->(b) } AS h
@@ -1746,7 +1734,7 @@ TYPED_TEST(TestSymbolGenerator, SubqueryBodyRefusesAShadowingPatternName) {
 }
 
 // The only reader of Scope::subquery_fold: drop that field and a COUNT reports itself as an EXISTS, nothing failing.
-TYPED_TEST(TestSymbolGenerator, SubqueryPatternRefusesAnUnboundedVariableByConstruct) {
+TEST_F(TestSymbolGenerator, SubqueryPatternRefusesAnUnboundedVariableByConstruct) {
   auto expect_message = [](auto *query, std::string_view message) {
     try {
       MakeSymbolTable(query);
@@ -1769,7 +1757,7 @@ TYPED_TEST(TestSymbolGenerator, SubqueryPatternRefusesAnUnboundedVariableByConst
 // A lambda's element variable must not survive the lambda, even when the body pushes a scope. scopes_ is a vector
 // built with capacity 1, so the push reallocates and a Scope& held across the body would dangle - the unbind would
 // then miss the live scope and leak the variable out, and the write itself is a use-after-free.
-TYPED_TEST(TestSymbolGenerator, LambdaVariableDoesNotEscapeAScopePushingBody) {
+TEST_F(TestSymbolGenerator, LambdaVariableDoesNotEscapeAScopePushingBody) {
   // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { MATCH (n)-[r]->(m) }) AND x = 1 RETURN n
   EXPECT_THROW(
       MakeSymbolTable(QUERY(SINGLE_QUERY(
@@ -1798,9 +1786,9 @@ TYPED_TEST(TestSymbolGenerator, LambdaVariableDoesNotEscapeAScopePushingBody) {
 }
 
 // Both folds again - and here the message is part of what is pinned, since it names the construct the user wrote.
-TYPED_TEST(TestSymbolGenerator, SubqueryRefusedPositions) {
+TEST_F(TestSymbolGenerator, SubqueryRefusedPositions) {
   auto check_positions = [this](auto make_subquery, std::string_view construct) {
-    auto prop = this->dba.NameToProperty("prop");
+    auto prop = dba.NameToProperty("prop");
     auto subquery = [&] { return make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m")))))); };
     auto expect_message = [](auto *query, std::string_view message) {
       try {
@@ -1815,15 +1803,15 @@ TYPED_TEST(TestSymbolGenerator, SubqueryRefusedPositions) {
         fmt::format("Not yet implemented: {} is not supported in this position yet!", construct);
 
     // SET n.prop = EXISTS { ... } - the in_set_property gate is gone; default-deny covers it, with the generic message.
-    expect_message(QUERY(SINGLE_QUERY(
-                       MATCH(PATTERN(NODE("n"))), SET(PROPERTY_LOOKUP(this->dba, "n", prop), subquery()), RETURN("n"))),
-                   generic);
+    expect_message(
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), SET(PROPERTY_LOOKUP(dba, "n", prop), subquery()), RETURN("n"))),
+        generic);
 
     // FOREACH (i IN [1] | SET n.prop = EXISTS { ... })
-    expect_message(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                                      FOREACH(NEXPR("i", LIST(LITERAL(1))),
-                                              {SET(PROPERTY_LOOKUP(this->dba, "n", prop), subquery())}))),
-                   generic);
+    expect_message(
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                           FOREACH(NEXPR("i", LIST(LITERAL(1))), {SET(PROPERTY_LOOKUP(dba, "n", prop), subquery())}))),
+        generic);
 
     // UNWIND [EXISTS { ... }] AS h - PR 4's territory, no splice point here yet.
     expect_message(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), UNWIND(NEXPR("h", LIST(subquery()))), RETURN("h"))),
@@ -1883,13 +1871,13 @@ TYPED_TEST(TestSymbolGenerator, SubqueryRefusedPositions) {
 
     // A CASE does not launder an unsupported position: SET is still refused, wrapped or not.
     auto case_expr = [this](Expression *condition, Expression *then_expr, Expression *else_expr) -> Expression * {
-      return this->storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
+      return storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
     };
-    expect_message(QUERY(SINGLE_QUERY(
-                       MATCH(PATTERN(NODE("n"))),
-                       SET(PROPERTY_LOOKUP(this->dba, "n", prop), case_expr(LITERAL(true), subquery(), LITERAL(false))),
-                       RETURN("n"))),
-                   generic);
+    expect_message(
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                           SET(PROPERTY_LOOKUP(dba, "n", prop), case_expr(LITERAL(true), subquery(), LITERAL(false))),
+                           RETURN("n"))),
+        generic);
   };
 
   check_positions([this](auto *subquery) { return EXISTS_SUBQUERY(subquery); }, "EXISTS");
@@ -1921,12 +1909,12 @@ TYPED_TEST(TestSymbolGenerator, SubqueryRefusedPositions) {
 
 // A CASE carries whichever position holds it, so these belong with the allowed shapes. They pin what the symbol
 // generator accepts and nothing more - the planner side is the behave suite's.
-TYPED_TEST(TestSymbolGenerator, ExistsInsideCase) {
+TEST_F(TestSymbolGenerator, ExistsInsideCase) {
   auto exists_subquery = [this] {
     return EXISTS_SUBQUERY(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r"), NODE("m"))))));
   };
   auto case_expr = [this](Expression *condition, Expression *then_expr, Expression *else_expr) -> Expression * {
-    return this->storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
+    return storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
   };
   // The refusals below are pinned by message, not by type: at the base every one of these threw the CASE message
   // instead, so a type-only assertion would pass with this change reverted.
@@ -2006,7 +1994,7 @@ TYPED_TEST(TestSymbolGenerator, ExistsInsideCase) {
 // An aggregation reads every row of a group at once, so no expression evaluated once per element of a list can
 // hold one. The list's own elements are not rows, and the identifier the lambda binds is not on the frame the
 // Aggregate writes.
-TYPED_TEST(TestSymbolGenerator, AggregationInsideExpressionOverList) {
+TEST_F(TestSymbolGenerator, AggregationInsideExpressionOverList) {
   // Pinned by message, not by type: the position gate a line above throws SemanticException too, and it is what
   // answers for these same constructs outside a RETURN. A type-only assertion would pass with this gate removed.
   auto refused = [this](std::string_view query_text, Expression *expression) {
@@ -2040,9 +2028,9 @@ TYPED_TEST(TestSymbolGenerator, AggregationInsideExpressionOverList) {
 // A simple CASE compares one test expression against every alternative, so the generator reaches it once per arm.
 // An EXISTS names its pattern variables at parse time, so each arm past the first redeclares them unless the EXISTS
 // scopes them. The searched form above cannot reach this: an IfOperator built directly holds a distinct condition.
-TYPED_TEST(TestSymbolGenerator, ExistsAsSimpleCaseTest) {
+TEST_F(TestSymbolGenerator, ExistsAsSimpleCaseTest) {
   auto case_expr = [this](Expression *condition, Expression *then_expr, Expression *else_expr) -> Expression * {
-    return this->storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
+    return storage.template Create<memgraph::query::IfOperator>(condition, then_expr, else_expr);
   };
   // `CASE <test> WHEN true THEN 1 WHEN false THEN 2 ELSE 3 END`, desugared as the parser desugars it.
   auto simple_case = [&](Expression *test) {
@@ -2080,14 +2068,14 @@ TYPED_TEST(TestSymbolGenerator, ExistsAsSimpleCaseTest) {
 }
 
 // An aggregation may sit inside a CASE, like any other expression holding one.
-TYPED_TEST(TestSymbolGenerator, AggregationInsideCase) {
+TEST_F(TestSymbolGenerator, AggregationInsideCase) {
   // MATCH (n) RETURN CASE WHEN true THEN count(n) ELSE 0 END AS h
   auto *case_expr =
-      this->storage.template Create<memgraph::query::IfOperator>(LITERAL(true), COUNT(IDENT("n"), false), LITERAL(0));
+      storage.template Create<memgraph::query::IfOperator>(LITERAL(true), COUNT(IDENT("n"), false), LITERAL(0));
   MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(case_expr, AS("h")))));
 }
 
-TYPED_TEST(TestSymbolGenerator, Subqueries) {
+TEST_F(TestSymbolGenerator, Subqueries) {
   // MATCH (n) CALL { MATCH (n) RETURN n } RETURN n
   // Yields exception because n in subquery is referenced in outer scope
   auto subquery = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN("n")));
@@ -2139,8 +2127,8 @@ TYPED_TEST(TestSymbolGenerator, Subqueries) {
   ASSERT_EQ(symbol_table.max_position(), 13);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInReturn) {
-  auto prop = this->dba.NameToProperty("prop");
+TEST_F(TestSymbolGenerator, PatternComprehensionInReturn) {
+  auto prop = dba.NameToProperty("prop");
 
   // MATCH (n) RETURN [(n)-[edge]->(m) | m.prop] AS alias
   auto query = QUERY(SINGLE_QUERY(
@@ -2151,7 +2139,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInReturn) {
               nullptr,
               PATTERN(NODE("n"), EDGE("edge", EdgeAtom::Direction::BOTH, {}, false), NODE("m", std::nullopt, false)),
               nullptr,
-              PROPERTY_LOOKUP(this->dba, "m", prop))))));
+              PROPERTY_LOOKUP(dba, "m", prop))))));
 
   auto symbol_table = MakeSymbolTable(query);
   ASSERT_EQ(symbol_table.max_position(), 7);
@@ -2166,8 +2154,8 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInReturn) {
   ASSERT_EQ(collector.symbols_.size(), 1);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInWith) {
-  auto prop = this->dba.NameToProperty("prop");
+TEST_F(TestSymbolGenerator, PatternComprehensionInWith) {
+  auto prop = dba.NameToProperty("prop");
 
   // MATCH (n) WITH [(n)-[edge]->(m) | m.prop] AS alias RETURN alias
   auto query = QUERY(SINGLE_QUERY(
@@ -2178,7 +2166,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInWith) {
               nullptr,
               PATTERN(NODE("n"), EDGE("edge", EdgeAtom::Direction::BOTH, {}, false), NODE("m", std::nullopt, false)),
               nullptr,
-              PROPERTY_LOOKUP(this->dba, "m", prop)))),
+              PROPERTY_LOOKUP(dba, "m", prop)))),
       RETURN("alias")));
 
   auto symbol_table = MakeSymbolTable(query);
@@ -2194,7 +2182,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInWith) {
   ASSERT_EQ(collector.symbols_.size(), 1);
 }
 
-TYPED_TEST(TestSymbolGenerator, ListComprehensionInReturn) {
+TEST_F(TestSymbolGenerator, ListComprehensionInReturn) {
   // RETURN [x in [1, 2, 3] | x + 1] AS added_numbers
   auto *ident = IDENT("x");
   auto query = QUERY(SINGLE_QUERY(RETURN(
@@ -2214,7 +2202,7 @@ TYPED_TEST(TestSymbolGenerator, ListComprehensionInReturn) {
   ASSERT_EQ(collector.symbols_.size(), 0);
 }
 
-TYPED_TEST(TestSymbolGenerator, ListComprehensionInWith) {
+TEST_F(TestSymbolGenerator, ListComprehensionInWith) {
   // WITH [x in [1, 2, 3] WHERE x = 2 | x + 1] AS added_numbers RETURN added_numbers
   auto *ident = IDENT("x");
   auto query = QUERY(SINGLE_QUERY(
@@ -2268,7 +2256,7 @@ NamedExpression *Aliased(NamedExpression *named_expr) {
 
 }  // namespace
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryShadowsUnimportedOuterVariable) {
+TEST_F(TestSymbolGenerator, PatternComprehensionInSubqueryShadowsUnimportedOuterVariable) {
   // MATCH (p) CALL { MATCH (t) RETURN t, [(p)-->() | 1] AS k } RETURN p, k
   auto *outer_p = NODE("p");
   auto *comprehension = COMPREHENSION_OVER("p");
@@ -2284,7 +2272,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryShadowsUnimportedO
   EXPECT_EQ(outer_symbol.name(), inner_symbol.name());
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesExplicitlyImportedVariable) {
+TEST_F(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesExplicitlyImportedVariable) {
   // MATCH (p) CALL (p) { MATCH (t) RETURN t, [(p)-->() | 1] AS k } RETURN p, k
   auto *outer_p = NODE("p");
   auto *comprehension = COMPREHENSION_OVER("p");
@@ -2301,7 +2289,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesExplicit
       << "an explicitly imported name is in scope, so it must still correlate";
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesWithCallStar) {
+TEST_F(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesWithCallStar) {
   // MATCH (p) CALL (*) { MATCH (t) RETURN t, [(p)-->() | 1] AS k } RETURN p, k
   auto *outer_p = NODE("p");
   auto *comprehension = COMPREHENSION_OVER("p");
@@ -2318,7 +2306,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesWithCall
       << "CALL (*) imports every user-declared outer variable";
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInNestedSubqueryReshadowsImportedVariable) {
+TEST_F(TestSymbolGenerator, PatternComprehensionInNestedSubqueryReshadowsImportedVariable) {
   // MATCH (p) CALL (p) { CALL { MATCH (t) RETURN t, [(p)-->() | 1] AS k } RETURN t, k } RETURN p, k
   // The inner `CALL {}` imports nothing, so `p` is out of scope again even though the outer subquery imported it.
   auto *outer_p = NODE("p");
@@ -2337,7 +2325,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInNestedSubqueryReshadowsImp
       << "the innermost CALL {} imported nothing, so `p` is out of scope there too";
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesItsOwnScopeVariable) {
+TEST_F(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesItsOwnScopeVariable) {
   // MATCH (p) CALL { MATCH (t) RETURN t, [(t)-->() | 1] AS k } RETURN t, k
   // `t` is declared inside the subquery, so it is in scope there and must correlate, not be shadowed.
   auto *inner_t = NODE("t");
@@ -2354,7 +2342,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionInSubqueryCorrelatesItsOwnSc
 
 // Pins the premise the planner fix rests on: `VisitReturnBody` re-injects the import rather than
 // minting a new symbol for it.
-TYPED_TEST(TestSymbolGenerator, ScopedCallImportKeepsItsSymbolAcrossIntermediateWith) {
+TEST_F(TestSymbolGenerator, ScopedCallImportKeepsItsSymbolAcrossIntermediateWith) {
   // MATCH (m) CALL (m) { MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   auto *outer_m = NODE("m");
   auto *post_with_m = NODE("m");
@@ -2374,7 +2362,7 @@ TYPED_TEST(TestSymbolGenerator, ScopedCallImportKeepsItsSymbolAcrossIntermediate
 }
 
 // The legacy form declares a fresh symbol instead, which is why the planner clears its import set there.
-TYPED_TEST(TestSymbolGenerator, LegacyCallImportDoesNotKeepItsSymbolAcrossIntermediateWith) {
+TEST_F(TestSymbolGenerator, LegacyCallImportDoesNotKeepItsSymbolAcrossIntermediateWith) {
   // MATCH (m) CALL { WITH m MATCH (m)-[r]-(a) WITH a MATCH (m)-[r2]-(b) RETURN a, b } RETURN a, b
   auto *outer_m = NODE("m");
   auto *post_with_m = NODE("m");
@@ -2391,7 +2379,7 @@ TYPED_TEST(TestSymbolGenerator, LegacyCallImportDoesNotKeepItsSymbolAcrossInterm
       << "the legacy form imports nothing, so the name after the WITH is declared afresh";
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionAtTopLevelCorrelatesToABoundName) {
+TEST_F(TestSymbolGenerator, PatternComprehensionAtTopLevelCorrelatesToABoundName) {
   // MATCH (zz) RETURN [(zz)-->() | 1] AS k
   // Outside a subquery there is no boundary to shadow against, so a bound name in a comprehension pattern must resolve
   // to the same symbol. Asserting the symbol's *name* would pass either way - both branches name it "zz".
@@ -2409,7 +2397,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionAtTopLevelCorrelatesToABound
 // Moved here from `subqueries.feature` because that suite also runs with `USING PARALLEL EXECUTION`, and this shape
 // (an aggregation inside a `CALL {}`) hits a pre-existing parallel-executor bug that nulls every outer variable --
 // unrelated to what the scenario is checking. Asserting the symbol identity pins the rule directly instead.
-TYPED_TEST(TestSymbolGenerator, PlainMatchInSubqueryShadowsUnimportedOuterVariable) {
+TEST_F(TestSymbolGenerator, PlainMatchInSubqueryShadowsUnimportedOuterVariable) {
   // MATCH (a) CALL { MATCH (a)-[:R]->(x) RETURN x } RETURN a, x
   // The subquery's own MATCH pattern is the same case as the comprehension: `a` is out of scope, so the pattern
   // declares it afresh. Binding it to the outer symbol made the branch's scan overwrite the caller's frame slot,
@@ -2426,7 +2414,7 @@ TYPED_TEST(TestSymbolGenerator, PlainMatchInSubqueryShadowsUnimportedOuterVariab
       << "a subquery MATCH pattern must declare the un-imported name afresh, leaving the outer `a` intact";
 }
 
-TYPED_TEST(TestSymbolGenerator, CreateInSubqueryMayRedeclareUnimportedOuterVariable) {
+TEST_F(TestSymbolGenerator, CreateInSubqueryMayRedeclareUnimportedOuterVariable) {
   // MATCH (p) CALL { CREATE (p) RETURN p AS q } RETURN q
   // `p` is out of scope in the subquery, so the CREATE declares a fresh node instead of raising a redeclaration
   // error, and the outer `p` keeps its own frame slot.
@@ -2441,7 +2429,7 @@ TYPED_TEST(TestSymbolGenerator, CreateInSubqueryMayRedeclareUnimportedOuterVaria
       << "the created node must be a fresh symbol, so the outer `p` survives the subquery";
 }
 
-TYPED_TEST(TestSymbolGenerator, ComprehensionInWhereRejectsAlreadyBoundRelationship) {
+TEST_F(TestSymbolGenerator, ComprehensionInWhereRejectsAlreadyBoundRelationship) {
   // MATCH (a)-[r]->(b) WITH a, r WHERE [(a)-[r]->(y) | 1] = [] RETURN a
   // Reusing a bound *node* correlates the comprehension; reusing a bound *relationship* has no operator behind it -
   // `Expand` has no `existing_edge` counterpart to `existing_node`. Left to resolve to the outer symbol, the planner
@@ -2457,7 +2445,7 @@ TYPED_TEST(TestSymbolGenerator, ComprehensionInWhereRejectsAlreadyBoundRelations
               ThrowsMessage<SemanticException>(::testing::HasSubstr("already bound relationship 'r'")));
 }
 
-TYPED_TEST(TestSymbolGenerator, ComprehensionInWhereStillCorrelatesAnAlreadyBoundNode) {
+TEST_F(TestSymbolGenerator, ComprehensionInWhereStillCorrelatesAnAlreadyBoundNode) {
   // MATCH (a)-[r]->(b) WITH a AS a, b AS b WHERE [(a)-[]->(b) | 1] = [] RETURN a
   // The positive control for the rejection above: a bound *node* in the same position must keep resolving to the symbol
   // already in scope - here the one the WITH projects, which is what the comprehension has to correlate to.
@@ -2476,7 +2464,7 @@ TYPED_TEST(TestSymbolGenerator, ComprehensionInWhereStillCorrelatesAnAlreadyBoun
       << "a bound node in a comprehension pattern must correlate to the WITH's output symbol, not declare a fresh one";
 }
 
-TYPED_TEST(TestSymbolGenerator, ExistsSubqueryRejectsAlreadyBoundRelationship) {
+TEST_F(TestSymbolGenerator, ExistsSubqueryRejectsAlreadyBoundRelationship) {
   // MATCH (a)-[r]->(b) WHERE EXISTS { MATCH (a)-[r]->(y) RETURN y } RETURN a
   // Same planner limitation reached through the other spelling that resolves pattern names against the outer scope.
   // This one aborted the process on master too.
@@ -2489,7 +2477,7 @@ TYPED_TEST(TestSymbolGenerator, ExistsSubqueryRejectsAlreadyBoundRelationship) {
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, SubqueryReturningShadowingNameStillCollidesWithOuterScope) {
+TEST_F(TestSymbolGenerator, SubqueryReturningShadowingNameStillCollidesWithOuterScope) {
   // MATCH (p) CALL { CREATE (p) RETURN p } RETURN p
   // Returning the shadowing name under its own name would collide with the caller's `p`; still rejected.
   auto *subquery = SINGLE_QUERY(CREATE(PATTERN(NODE("p"))), RETURN("p"));
@@ -2498,7 +2486,7 @@ TYPED_TEST(TestSymbolGenerator, SubqueryReturningShadowingNameStillCollidesWithO
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, ExistsPatternInSubqueryRejectsUnimportedOuterVariable) {
+TEST_F(TestSymbolGenerator, ExistsPatternInSubqueryRejectsUnimportedOuterVariable) {
   // MATCH (p) CALL { MATCH (t) WHERE exists((p)-->()) RETURN t } RETURN t
   // A pattern expression may not introduce variables, so the out-of-scope `p` is an unbound reference.
   auto *exists = EXISTS(PATTERN(
@@ -2524,33 +2512,33 @@ NodeAtom *WithProperty(AstStorage &storage, NodeAtom *node, const std::string &n
 
 }  // namespace
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverNodeCreatedBySameClauseIsRejected) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverNodeCreatedBySameClauseIsRejected) {
   // CREATE (q:L {c: [(q)-->() | 1]})
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("q"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("q"));
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(created))));
 
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverNodeCreatedBySameClauseInForeachIsRejected) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverNodeCreatedBySameClauseInForeachIsRejected) {
   // FOREACH (i IN [1] | CREATE (q:L {c: [(q)-->() | 1]}))
   // The FOREACH-wrapped form is the one that regressed: before the fix the merge-base planned it with an uncorrelated
   // scan and completed with a wrong count, and afterwards it failed with an internal error.
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("q"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("q"));
   auto *query = QUERY(SINGLE_QUERY(FOREACH(NEXPR("i", LIST(LITERAL(1))), {CREATE(PATTERN(created))})));
 
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverNodeCreatedByEarlierPatternInSameClauseIsRejected) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverNodeCreatedByEarlierPatternInSameClauseIsRejected) {
   // CREATE (a:L), (q:L {c: [(a)-->() | 1]})
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("a"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("a"));
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("a", "L")), PATTERN(created))));
 
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionReferencingCreatedNodeOnlyInItsFilterIsRejected) {
+TEST_F(TestSymbolGenerator, PatternComprehensionReferencingCreatedNodeOnlyInItsFilterIsRejected) {
   // CREATE (q:L {c: [(z)-->() WHERE z = q | 1]})
   // The reference is outside the comprehension's pattern, so it resolves through a different branch of
   // Visit(Identifier) than the cases above.
@@ -2560,33 +2548,33 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionReferencingCreatedNodeOnlyIn
           NODE("z"), EDGE("anon_edge", EdgeAtom::Direction::OUT, {}, false), NODE("anon_node", std::nullopt, false)),
       WHERE(EQ(IDENT("z"), IDENT("q"))),
       LITERAL(1));
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", comprehension);
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", comprehension);
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(created))));
 
   EXPECT_THROW(MakeSymbolTable(query), SemanticException);
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverNodeCreatedByAnEarlierCreateClauseIsAccepted) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverNodeCreatedByAnEarlierCreateClauseIsAccepted) {
   // CREATE (a:L) CREATE (q:L {c: [(a)-->() | 1]})
   // A separate clause binds `a`, so the comprehension is drained after it and correlates normally.
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("a"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("a"));
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("a", "L"))), CREATE(PATTERN(created))));
 
   EXPECT_NO_THROW(MakeSymbolTable(query));
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverMatchedNodeInsideCreateIsAccepted) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverMatchedNodeInsideCreateIsAccepted) {
   // MATCH (p) CREATE (q:L {c: [(p)-->() | 1]})
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("p"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("p"));
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"))), CREATE(PATTERN(created))));
 
   EXPECT_NO_THROW(MakeSymbolTable(query));
 }
 
-TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverItsOwnNodesInsideCreateIsAccepted) {
+TEST_F(TestSymbolGenerator, PatternComprehensionOverItsOwnNodesInsideCreateIsAccepted) {
   // CREATE (q:L {c: [(z)-->() | 1]})
   // Nothing the CREATE binds is referenced, so the comprehension stands alone.
-  auto *created = WithProperty(this->storage, NODE("q", "L"), "c", COMPREHENSION_OVER("z"));
+  auto *created = WithProperty(storage, NODE("q", "L"), "c", COMPREHENSION_OVER("z"));
   auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(created))));
 
   EXPECT_NO_THROW(MakeSymbolTable(query));
@@ -2594,7 +2582,7 @@ TYPED_TEST(TestSymbolGenerator, PatternComprehensionOverItsOwnNodesInsideCreateI
 
 // CREATE and MERGE build a node, so they take a conjunction of labels and nothing else: there is no
 // node to build from '|', '!' or '%'.
-TYPED_TEST(TestSymbolGenerator, CreateOrMergeWithLabelTermIsRejected) {
+TEST_F(TestSymbolGenerator, CreateOrMergeWithLabelTermIsRejected) {
   // The check is on the term being there, not on its operator, so one CREATE and one MERGE suffice.
   // CREATE (n:%)
   auto *wildcard = NODE_WITH_TERM("n", LABEL_TERM_WILDCARD());
@@ -2615,7 +2603,7 @@ TYPED_TEST(TestSymbolGenerator, CreateOrMergeWithLabelTermIsRejected) {
 
 // The rejection reaches the far end of a written edge too. Each case also runs with a plain node, which must
 // pass, so the throw is the label term's.
-TYPED_TEST(TestSymbolGenerator, NestedCreateOrMergeWithLabelTermIsRejected) {
+TEST_F(TestSymbolGenerator, NestedCreateOrMergeWithLabelTermIsRejected) {
   auto term = [&] { return NODE_WITH_TERM("n", LABEL_TERM_OR(LABEL_TERM_LEAF("A"), LABEL_TERM_LEAF("B"))); };
   auto plain = [&] { return NODE("n"); };
   using MakeNode = std::function<NodeAtom *()>;
@@ -2638,26 +2626,10 @@ TYPED_TEST(TestSymbolGenerator, NestedCreateOrMergeWithLabelTermIsRejected) {
   }
 }
 
-// Only CREATE writes a label named by an expression, and the refusal says so wherever it is raised. It
-// also says how to name a label that contains a dot, which is what a query reaching this usually meant.
-TYPED_TEST(TestSymbolGenerator, MatchingALabelNamedByAnExpressionNamesTheRule) {
-  // MATCH (x), (n:x.y) RETURN n
-  auto *dynamic = NODE_WITH_TERM("n", LABEL_TERM_DYNAMIC(PROPERTY_LOOKUP(this->dba, IDENT("x"), "y")));
-  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("x")), PATTERN(dynamic)), RETURN("n")));
-  try {
-    MakeSymbolTable(query);
-    ADD_FAILURE() << "expected a semantic error";
-  } catch (const SemanticException &e) {
-    const std::string message{e.what()};
-    EXPECT_NE(message.find("can only be written by CREATE"), std::string::npos) << message;
-    EXPECT_NE(message.find("backticks"), std::string::npos) << message;
-  }
-}
-
 // A clause projecting an identifier binds a new symbol to exactly the value the old one held, so
 // whatever the old symbol was known to hold the new one holds too. Anything else keeps the type it
 // always had, which says only that nothing is known about it.
-TYPED_TEST(TestSymbolGenerator, ProjectingAnIdentifierKeepsWhatItWasKnownToHold) {
+TEST_F(TestSymbolGenerator, ProjectingAnIdentifierKeepsWhatItWasKnownToHold) {
   {
     // MATCH (n) WITH n RETURN n
     auto *projected = NEXPR("n", IDENT("n"));

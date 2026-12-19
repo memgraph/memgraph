@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -13,34 +13,34 @@
 
 namespace memgraph::storage {
 
-EdgesChunkedIterable::EdgesChunkedIterable(InMemoryEdgeTypeIndex::ChunkedIterable edges)
+EdgesChunkedIterable::EdgesChunkedIterable(EdgeTypeIndex::ChunkedIterable edges)
     : type_(Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED) {
-  new (&in_memory_chunked_edges_by_type_) InMemoryEdgeTypeIndex::ChunkedIterable(std::move(edges));
+  new (&in_memory_chunked_edges_by_type_) EdgeTypeIndex::ChunkedIterable(std::move(edges));
 }
 
-EdgesChunkedIterable::EdgesChunkedIterable(InMemoryEdgeTypePropertyIndex::ChunkedIterable edges)
+EdgesChunkedIterable::EdgesChunkedIterable(EdgeTypePropertyIndex::ChunkedIterable edges)
     : type_(Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED) {
-  new (&in_memory_chunked_edges_by_type_property_) InMemoryEdgeTypePropertyIndex::ChunkedIterable(std::move(edges));
+  new (&in_memory_chunked_edges_by_type_property_) EdgeTypePropertyIndex::ChunkedIterable(std::move(edges));
 }
 
-EdgesChunkedIterable::EdgesChunkedIterable(InMemoryEdgePropertyIndex::ChunkedIterable edges)
+EdgesChunkedIterable::EdgesChunkedIterable(EdgePropertyIndex::ChunkedIterable edges)
     : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED) {
-  new (&in_memory_chunked_edges_by_property_) InMemoryEdgePropertyIndex::ChunkedIterable(std::move(edges));
+  new (&in_memory_chunked_edges_by_property_) EdgePropertyIndex::ChunkedIterable(std::move(edges));
 }
 
 EdgesChunkedIterable::EdgesChunkedIterable(EdgesChunkedIterable &&other) noexcept : type_(other.type_) {
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_type_)
-          InMemoryEdgeTypeIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_));
+          EdgeTypeIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_type_property_)
-          InMemoryEdgeTypePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_property_));
+          EdgeTypePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_property_)
-          InMemoryEdgePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_property_));
+          EdgePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_property_));
       break;
   }
 }
@@ -48,13 +48,13 @@ EdgesChunkedIterable::EdgesChunkedIterable(EdgesChunkedIterable &&other) noexcep
 void EdgesChunkedIterable::Destroy() noexcept {
   switch (type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_type_.InMemoryEdgeTypeIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_type_.EdgeTypeIndex::ChunkedIterable::~ChunkedIterable();
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_type_property_.InMemoryEdgeTypePropertyIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_type_property_.EdgeTypePropertyIndex::ChunkedIterable::~ChunkedIterable();
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_property_.InMemoryEdgePropertyIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_property_.EdgePropertyIndex::ChunkedIterable::~ChunkedIterable();
       break;
   }
 }
@@ -65,15 +65,15 @@ EdgesChunkedIterable &EdgesChunkedIterable::operator=(EdgesChunkedIterable &&oth
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_type_)
-          InMemoryEdgeTypeIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_));
+          EdgeTypeIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_type_property_)
-          InMemoryEdgeTypePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_property_));
+          EdgeTypePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_edges_by_property_)
-          InMemoryEdgePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_property_));
+          EdgePropertyIndex::ChunkedIterable(std::move(other.in_memory_chunked_edges_by_property_));
       break;
   }
   return *this;
@@ -82,13 +82,13 @@ EdgesChunkedIterable &EdgesChunkedIterable::operator=(EdgesChunkedIterable &&oth
 EdgesChunkedIterable::~EdgesChunkedIterable() {
   switch (type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_type_.InMemoryEdgeTypeIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_type_.EdgeTypeIndex::ChunkedIterable::~ChunkedIterable();
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_type_property_.InMemoryEdgeTypePropertyIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_type_property_.EdgeTypePropertyIndex::ChunkedIterable::~ChunkedIterable();
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_edges_by_property_.InMemoryEdgePropertyIndex::ChunkedIterable::~ChunkedIterable();
+      in_memory_chunked_edges_by_property_.EdgePropertyIndex::ChunkedIterable::~ChunkedIterable();
       break;
   }
 }
@@ -115,37 +115,37 @@ size_t EdgesChunkedIterable::size() const {
   }
 }
 
-EdgesChunkedIterable::Iterator::Iterator(InMemoryEdgeTypeIndex::ChunkedIterable::Iterator it)
+EdgesChunkedIterable::Iterator::Iterator(EdgeTypeIndex::ChunkedIterable::Iterator it)
     : type_(Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_chunked_by_type_it_) InMemoryEdgeTypeIndex::ChunkedIterable::Iterator(std::move(it));
+  new (&in_memory_chunked_by_type_it_) EdgeTypeIndex::ChunkedIterable::Iterator(std::move(it));
 }
 
-EdgesChunkedIterable::Iterator::Iterator(InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator it)
+EdgesChunkedIterable::Iterator::Iterator(EdgeTypePropertyIndex::ChunkedIterable::Iterator it)
     : type_(Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_chunked_by_type_property_it_) InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator(std::move(it));
+  new (&in_memory_chunked_by_type_property_it_) EdgeTypePropertyIndex::ChunkedIterable::Iterator(std::move(it));
 }
 
-EdgesChunkedIterable::Iterator::Iterator(InMemoryEdgePropertyIndex::ChunkedIterable::Iterator it)
+EdgesChunkedIterable::Iterator::Iterator(EdgePropertyIndex::ChunkedIterable::Iterator it)
     : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_chunked_by_property_it_) InMemoryEdgePropertyIndex::ChunkedIterable::Iterator(std::move(it));
+  new (&in_memory_chunked_by_property_it_) EdgePropertyIndex::ChunkedIterable::Iterator(std::move(it));
 }
 
 EdgesChunkedIterable::Iterator::Iterator(const EdgesChunkedIterable::Iterator &other) : type_(other.type_) {
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_type_it_)
-          InMemoryEdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
+          EdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_type_property_it_)
-          InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
+          EdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_property_it_)
-          InMemoryEdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
+          EdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
       break;
   }
 }
@@ -158,15 +158,15 @@ EdgesChunkedIterable::Iterator &EdgesChunkedIterable::Iterator::operator=(const 
     switch (other.type_) {
       case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_type_it_)
-            InMemoryEdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
+            EdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
         break;
       case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_type_property_it_)
-            InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
+            EdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
         break;
       case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_property_it_)
-            InMemoryEdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
+            EdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
         break;
     }
   }
@@ -177,15 +177,15 @@ EdgesChunkedIterable::Iterator::Iterator(EdgesChunkedIterable::Iterator &&other)
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_type_it_)
-          InMemoryEdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
+          EdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_type_property_it_)
-          InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
+          EdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
       new (&in_memory_chunked_by_property_it_)
-          InMemoryEdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
+          EdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
       break;
   }
 }
@@ -199,15 +199,15 @@ EdgesChunkedIterable::Iterator &EdgesChunkedIterable::Iterator::operator=(
     switch (other.type_) {
       case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_type_it_)
-            InMemoryEdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
+            EdgeTypeIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_it_);
         break;
       case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_type_property_it_)
-            InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
+            EdgeTypePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_type_property_it_);
         break;
       case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
         new (&in_memory_chunked_by_property_it_)
-            InMemoryEdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
+            EdgePropertyIndex::ChunkedIterable::Iterator(other.in_memory_chunked_by_property_it_);
         break;
     }
   }
@@ -219,13 +219,13 @@ EdgesChunkedIterable::Iterator::~Iterator() { Destroy(); }
 void EdgesChunkedIterable::Iterator::Destroy() noexcept {
   switch (type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY_CHUNKED:
-      in_memory_chunked_by_type_it_.InMemoryEdgeTypeIndex::ChunkedIterable::Iterator::~Iterator();
+      in_memory_chunked_by_type_it_.EdgeTypeIndex::ChunkedIterable::Iterator::~Iterator();
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_by_type_property_it_.InMemoryEdgeTypePropertyIndex::ChunkedIterable::Iterator::~Iterator();
+      in_memory_chunked_by_type_property_it_.EdgeTypePropertyIndex::ChunkedIterable::Iterator::~Iterator();
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY_CHUNKED:
-      in_memory_chunked_by_property_it_.InMemoryEdgePropertyIndex::ChunkedIterable::Iterator::~Iterator();
+      in_memory_chunked_by_property_it_.EdgePropertyIndex::ChunkedIterable::Iterator::~Iterator();
       break;
   }
 }

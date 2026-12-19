@@ -36,7 +36,14 @@
 
 namespace memgraph::storage {
 
-class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
+class EdgePropertyIndex {
+ public:
+  using AbortableInfo = EdgePropertyIndexAbortableInfo;
+  using AbortProcessor = EdgePropertyIndexAbortProcessor;
+  using ActiveIndices = EdgePropertyIndexActiveIndices;
+
+  friend struct EdgePropertyIndexActiveIndices;
+
  private:
   struct Entry {
     PropertyValue value;
@@ -63,7 +70,7 @@ class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
   };
 
  public:
-  explicit InMemoryEdgePropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
+  explicit EdgePropertyIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
 
   struct IndividualIndex {
     explicit IndividualIndex() : skip_list_{} {}
@@ -226,54 +233,7 @@ class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
     Gid max_gid_;
   };
 
-  struct ActiveIndices : EdgePropertyIndex::ActiveIndices {
-    explicit ActiveIndices(std::shared_ptr<IndicesContainer const> indices = std::make_shared<IndicesContainer>())
-        : index_container_{std::move(indices)} {}
-
-    void UpdateOnSetProperty(Vertex *from_vertex, Vertex *to_vertex, Edge *edge, EdgeTypeId edge_type,
-                             PropertyId property, PropertyValue value, uint64_t timestamp) override;
-
-    uint64_t ApproximateEdgeCount(PropertyId property) const override;
-
-    uint64_t ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const override;
-
-    uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
-                                  const std::optional<utils::Bound<PropertyValue>> &upper) const override;
-
-    bool IndexExists(PropertyId property) const override;
-
-    bool IndexReady(PropertyId property) const override;
-
-    std::vector<PropertyId> ListIndices(uint64_t start_timestamp) const override;
-
-    Iterable Edges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                   const std::optional<utils::Bound<PropertyValue>> &lower_bound,
-                   const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
-                   Transaction *transaction);
-
-    Iterable Edges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                   PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction);
-
-    ChunkedIterable ChunkedEdges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                                 const std::optional<utils::Bound<PropertyValue>> &lower_bound,
-                                 const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view,
-                                 Storage *storage, Transaction *transaction, size_t num_chunks);
-
-    ChunkedIterable ChunkedEdges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                                 PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction,
-                                 size_t num_chunks);
-
-    auto GetAbortProcessor() const -> AbortProcessor override;
-    void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp) override;
-
-   private:
-    std::shared_ptr<IndicesContainer const> index_container_;
-    // Built from index_container_, which never changes here, so concurrent aborts share one build.
-    mutable std::once_flag indexed_built_;
-    mutable std::vector<PropertyId> indexed_;
-  };
-
-  InMemoryEdgePropertyIndex() = default;
+  EdgePropertyIndex() = default;
 
   /// @throw std::bad_alloc
   bool CreateIndexOnePass(PropertyId property, utils::SkipListDb<Vertex>::Accessor vertices,
@@ -294,11 +254,11 @@ class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
   uint64_t RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp, std::stop_token token,
                                  IndexArming const &arming);
 
-  void DropGraphClearIndices() override;
+  void DropGraphClearIndices();
 
   void RunGC();
 
-  auto GetActiveIndices() const -> std::shared_ptr<EdgePropertyIndex::ActiveIndices> override;
+  auto GetActiveIndices() const -> std::shared_ptr<EdgePropertyIndex::ActiveIndices>;
 
  private:
   auto GetIndividualIndex(PropertyId property) const -> std::shared_ptr<IndividualIndex>;
@@ -315,6 +275,64 @@ class InMemoryEdgePropertyIndex : public EdgePropertyIndex {
   using AllIndicesEntry = std::pair<PropertyId, std::shared_ptr<IndividualIndex>>;
   utils::Synchronized<std::shared_ptr<std::vector<AllIndicesEntry> const>, utils::WritePrioritizedRWLock> all_indices_{
       std::make_shared<std::vector<AllIndicesEntry> const>()};
+};
+
+/// One transaction's view of these indexes, fixed when it started.
+struct EdgePropertyIndexActiveIndices {
+  using AbortableInfo = EdgePropertyIndexAbortableInfo;
+  using AbortProcessor = EdgePropertyIndexAbortProcessor;
+  using AllIndicesEntry = EdgePropertyIndex::AllIndicesEntry;
+  using ChunkedIterable = EdgePropertyIndex::ChunkedIterable;
+  using Entry = EdgePropertyIndex::Entry;
+  using IndicesContainer = EdgePropertyIndex::IndicesContainer;
+  using IndividualIndex = EdgePropertyIndex::IndividualIndex;
+  using Iterable = EdgePropertyIndex::Iterable;
+
+  explicit EdgePropertyIndexActiveIndices(
+      std::shared_ptr<IndicesContainer const> indices = std::make_shared<IndicesContainer>())
+      : index_container_{std::move(indices)} {}
+
+  void UpdateOnSetProperty(Vertex *from_vertex, Vertex *to_vertex, Edge *edge, EdgeTypeId edge_type,
+                           PropertyId property, PropertyValue value, uint64_t timestamp);
+
+  uint64_t ApproximateEdgeCount(PropertyId property) const;
+
+  uint64_t ApproximateEdgeCount(PropertyId property, const PropertyValue &value) const;
+
+  uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
+                                const std::optional<utils::Bound<PropertyValue>> &upper) const;
+
+  bool IndexExists(PropertyId property) const;
+
+  bool IndexReady(PropertyId property) const;
+
+  std::vector<PropertyId> ListIndices(uint64_t start_timestamp) const;
+
+  Iterable Edges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                 const std::optional<utils::Bound<PropertyValue>> &lower_bound,
+                 const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, Storage *storage,
+                 Transaction *transaction);
+
+  Iterable Edges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                 PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction);
+
+  ChunkedIterable ChunkedEdges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                               const std::optional<utils::Bound<PropertyValue>> &lower_bound,
+                               const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view,
+                               Storage *storage, Transaction *transaction, size_t num_chunks);
+
+  ChunkedIterable ChunkedEdges(PropertyId property, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                               PropertyValueRange const &range, View view, Storage *storage, Transaction *transaction,
+                               size_t num_chunks);
+
+  auto GetAbortProcessor() const -> AbortProcessor;
+  void AbortEntries(AbortableInfo const &info, uint64_t start_timestamp);
+
+ private:
+  std::shared_ptr<IndicesContainer const> index_container_;
+  // Built from index_container_, which never changes here, so concurrent aborts share one build.
+  mutable std::once_flag indexed_built_;
+  mutable std::vector<PropertyId> indexed_;
 };
 
 }  // namespace memgraph::storage

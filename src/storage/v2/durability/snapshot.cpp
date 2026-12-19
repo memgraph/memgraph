@@ -14124,12 +14124,11 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
 
     // Write label indices statistics.
     {
-      // NOTE: On-disk does not support snapshots
       auto labels = transaction->active_indices_->label_->ListIndices(transaction->SnapshotVisibilityBound());
       const auto size_pos = snapshot.GetPosition();
       snapshot.WriteUint(0);  // Just a place holder
       unsigned i = 0;
-      auto *inmem_index = static_cast<InMemoryLabelIndex *>(storage->indices_.label_index_.get());
+      auto *inmem_index = storage->indices_.label_index_.get();
       for (const auto &item : labels) {
         auto stats = inmem_index->GetIndexStats(item);
         if (stats) {
@@ -14150,8 +14149,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       }
     }
 
-    auto *inmem_active_indices =
-        static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction->active_indices_->label_properties_.get());
+    auto *inmem_active_indices = transaction->active_indices_->label_properties_.get();
 
     auto const write_label_property_indices = [&](auto const &label_property) {
       snapshot.WriteUint(label_property.size());
@@ -14168,7 +14166,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
     };
 
     auto const write_label_property_stats = [&](auto const &asc, auto const &desc) {
-      auto *inmem_index = static_cast<InMemoryLabelPropertyIndex *>(storage->indices_.label_property_index_.get());
+      auto *inmem_index = storage->indices_.label_property_index_.get();
       const auto size_pos = snapshot.GetPosition();
       snapshot.WriteUint(0);  // placeholder — not every index has stats
       unsigned i = 0;
@@ -14320,7 +14318,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       // Text indices on nodes
       {
         spdlog::trace("snapshot writing text node indices");
-        const auto text_indices = storage->indices_.text_index_.ListIndices();
+        const auto text_indices = transaction->active_indices_->text_->ListIndices();
         snapshot.WriteUint(text_indices.size());
         for (const auto &[index_name, label, properties] : text_indices) {
           snapshot.WriteString(index_name);
@@ -14337,7 +14335,7 @@ std::expected<std::filesystem::path, SnapshotCreationError> CreateSnapshot(
       // Text indices on edges
       {
         spdlog::trace("snapshot writing text edge indices");
-        const auto text_edge_indices = storage->indices_.text_edge_index_.ListIndices();
+        const auto text_edge_indices = transaction->active_indices_->text_edge_->ListIndices();
         snapshot.WriteUint(text_edge_indices.size());
         for (const auto &[index_name, edge_type, properties] : text_edge_indices) {
           snapshot.WriteString(index_name);

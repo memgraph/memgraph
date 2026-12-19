@@ -120,7 +120,7 @@ def memgraph_instances(test_name, mode="IN_MEMORY_TRANSACTIONAL", file=FILE):
 def number_of_snapshots(dir):
     try:
         entries = (os.path.join(dir, entry) for entry in os.listdir(dir))
-        files = [f for f in entries if os.path.isfile(f)]
+        files = [f for f in entries if os.path.isfile(f) and not f.endswith(".tmp")]
         print(files)
         return len(files)
     except:

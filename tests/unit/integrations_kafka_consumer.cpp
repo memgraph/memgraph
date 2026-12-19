@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <latch>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 #include "integrations/kafka/consumer.hpp"
@@ -27,6 +29,8 @@
 #include "utils/string.hpp"
 
 using namespace memgraph::integrations::kafka;
+
+DECLARE_string(kafka_additional_allowed_configs);
 
 namespace {
 const auto kDummyConsumerFunction = [](const auto & /*messages*/) {};
@@ -379,6 +383,80 @@ TEST_F(ConsumerTest, InvalidBatchSize) {
 
   info.batch_size = 1;
   EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
+}
+
+TEST_F(ConsumerTest, ForbiddenCustomConfigs) {
+  static constexpr std::array kForbiddenConfigs{
+      "bootstrap.servers",
+      "enable.auto.commit",
+      "enable.partition.eof",
+      "group.id",
+      "internal.termination.signal",
+      "metadata.broker.list",
+      "offset.store.path",
+      "plugin.library.paths",
+      "sasl.jaas.config",
+      "sasl.kerberos.keytab",
+      "sasl.kerberos.kinit.cmd",
+      "sasl.kerberos.min.time.before.relogin",
+      "sasl.kerberos.principal",
+      "ssl.engine.id",
+      "ssl.engine.location",
+      "ssl.providers",
+  };
+  gflags::FlagSaver flag_saver;
+
+  for (const auto *config : kForbiddenConfigs) {
+    SCOPED_TRACE(config);
+    EXPECT_TRUE(gflags::SetCommandLineOption("kafka_additional_allowed_configs", config).empty());
+    // Assigning skips the validator, which leaves the consumer as the only thing refusing the config.
+    FLAGS_kafka_additional_allowed_configs = config;
+
+    auto info = CreateDefaultConsumerInfo();
+    info.public_configs.emplace(config, "value");
+    EXPECT_THROW(Consumer(info, kDummyConsumerFunction), CustomConfigNotAllowed);
+
+    info = CreateDefaultConsumerInfo();
+    info.private_configs.emplace(config, "value");
+    EXPECT_THROW(Consumer(info, kDummyConsumerFunction), CustomConfigNotAllowed);
+  }
+}
+
+TEST_F(ConsumerTest, CustomConfigsOutsideOfAllowList) {
+  gflags::FlagSaver flag_saver;
+  auto info = CreateDefaultConsumerInfo();
+  // Neither file is opened, because the consumer doesn't use TLS.
+  info.public_configs.emplace("ssl.ca.location", "/path/to/ca.pem");
+  info.private_configs.emplace("ssl.key.location", "/path/to/key.pem");
+
+  EXPECT_THROW(Consumer(info, kDummyConsumerFunction), CustomConfigNotAllowed);
+
+  FLAGS_kafka_additional_allowed_configs = "ssl.ca.location";
+  EXPECT_THROW(Consumer(info, kDummyConsumerFunction), CustomConfigNotAllowed);
+
+  FLAGS_kafka_additional_allowed_configs = "ssl.ca.location, ssl.key.location";
+  EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
+}
+
+// A stream already names the broker it connects to, so how carefully that connection is verified is its own
+// business and takes no operator involvement.
+TEST_F(ConsumerTest, TlsVerificationConfigsNeedNoOperator) {
+  auto info = CreateDefaultConsumerInfo();
+  info.public_configs.emplace("enable.ssl.certificate.verification", "false");
+  info.public_configs.emplace("ssl.endpoint.identification.algorithm", "none");
+
+  EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
+}
+
+TEST_F(ConsumerTest, AllowedCustomConfigs) {
+  auto info = CreateDefaultConsumerInfo();
+  info.public_configs = {
+      {"auto.offset.reset", "earliest"}, {"sasl.username", "username"}, {"session.timeout.ms", "10000"}};
+  info.private_configs = {{"sasl.password", "password"}};
+  EXPECT_NO_THROW(Consumer(info, kDummyConsumerFunction));
+
+  info.public_configs["session.timeout.ms"] = "not a number";
+  EXPECT_THROW(Consumer(info, kDummyConsumerFunction), SettingCustomConfigFailed);
 }
 
 TEST_F(ConsumerTest, DISABLED_StartsFromPreviousOffset) {

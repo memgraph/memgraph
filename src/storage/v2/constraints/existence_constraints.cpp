@@ -79,11 +79,6 @@ auto ExistenceConstraints::GetActiveConstraints() const -> std::shared_ptr<Activ
 
 // --- ExistenceConstraints methods ---
 
-bool ExistenceConstraints::ConstraintExists(LabelId label, PropertyId property) const {
-  auto constraints = constraints_.ReadCopy();
-  return constraints->contains({label, property});
-}
-
 auto ExistenceConstraints::GetIndividualConstraint(LabelId label, PropertyId property) const
     -> IndividualConstraintPtr {
   return constraints_.WithReadLock([&](ContainerPtr const &constraints) -> IndividualConstraintPtr {
@@ -163,40 +158,6 @@ void ExistenceConstraints::RestoreConstraint(LabelId label, PropertyId property,
     }
   }
   return {};
-}
-
-[[nodiscard]] std::expected<void, ConstraintViolation> ExistenceConstraints::PerVertexValidate(
-    Vertex const &vertex) const {
-  auto constraints = constraints_.ReadCopy();
-  for (const auto &[key, constraint] : *constraints) {
-    // Only validate against ready (committed) constraints - with copy-on-write, dropped constraints are erased
-    if (!constraint->status.IsReady()) {
-      continue;
-    }
-    if (auto validation_result = ValidateVertexOnConstraint(vertex, key.label, key.property);
-        !validation_result.has_value()) [[unlikely]] {
-      return validation_result;
-    }
-  }
-  return {};
-}
-
-// only used for on disk
-void ExistenceConstraints::LoadExistenceConstraints(const std::vector<std::string> &keys) {
-  constraints_.WithLock([&](ContainerPtr &constraints) {
-    auto new_constraints = std::make_shared<Container>(*constraints);
-    for (const auto &key : keys) {
-      const std::vector<std::string> parts = utils::Split(key, ",");
-      auto constraint_key =
-          ConstraintKey{.label = LabelId::FromString(parts[0]), .property = PropertyId::FromString(parts[1])};
-      auto [it, inserted] = new_constraints->emplace(constraint_key, std::make_shared<IndividualConstraint>());
-      if (inserted) {
-        // Immediately commit with timestamp 0 so constraint is visible to all transactions
-        it->second->status.Commit(kTimestampInitialId);
-      }
-    }
-    constraints = std::move(new_constraints);
-  });
 }
 
 std::variant<ExistenceConstraints::MultipleThreadsConstraintValidation,

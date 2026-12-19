@@ -721,8 +721,11 @@ class Accessor {
   virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                                           std::span<PropertyValue const> values) const = 0;
 
-  virtual uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                          std::span<PropertyValueRange const> bounds) const = 0;
+  /// Rows the scan will yield, and entries it will step over to yield them. The two differ whenever the bounds
+  /// reject entries inside the range, and a caller costing the scan wants the second. Both count index entries;
+  /// see IndexScanEstimate for what that means for a vertex written more than once.
+  virtual IndexScanEstimate EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
+                                              std::span<PropertyValueRange const> bounds) const = 0;
 
   virtual uint64_t ApproximateVertexCount(PropertyId property) const = 0;
 
@@ -804,8 +807,6 @@ class Accessor {
   virtual bool EdgePropertyIndexExists(PropertyId property) const = 0;
 
   virtual bool VertexPropertyIndexReady(PropertyId property) const = 0;
-
-  virtual bool VertexPropertyIndexExists(PropertyId property) const = 0;
 
   bool TextIndexExists(const std::string &index_name) const {
     return transaction_.active_indices_->text_->IndexExists(index_name);

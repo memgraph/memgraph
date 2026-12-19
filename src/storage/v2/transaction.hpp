@@ -41,17 +41,12 @@
 #include "storage/v2/indices/point_index_change_collector.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "storage/v2/metadata_delta.hpp"
-#include "storage/v2/modified_edge.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/schema_info_types.hpp"
 #include "storage/v2/storage_mode.hpp"
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_info_cache.hpp"
 #include "utils/pmr/list.hpp"
-
-namespace rocksdb {
-class Transaction;
-}  // namespace rocksdb
 
 namespace memgraph::storage {
 
@@ -189,12 +184,6 @@ struct Transaction {
     commit_info = std::make_unique<CommitInfo>(transaction_id);
   }
 
-  bool AddModifiedEdge(Gid gid, ModifiedEdgeInfo modified_edge) {
-    return modified_edges_.emplace(gid, modified_edge).second;
-  }
-
-  bool RemoveModifiedEdge(const Gid &gid) { return modified_edges_.erase(gid) > 0U; }
-
   struct EdgeSetPropertyInfo {
     Gid in_vertex_gid = kInvalidGid;
     EdgeTypeId edge_type_id = kInvalidEdgeTypeId;
@@ -309,22 +298,7 @@ struct Transaction {
   mutable VertexInfoCache manyDeltasCache{};
   mutable std::optional<ConstraintVerificationInfo> constraint_verification_info{};
 
-  // Store modified edges GID mapped to changed Delta and serialized edge key
-  // Only for disk storage
-  ModifiedEdgesMap modified_edges_{};
   std::unordered_map<Gid, EdgeSetPropertyInfo> edge_set_property_info_{};
-  rocksdb::Transaction *disk_transaction_{};
-  /// Main storage
-  std::optional<utils::SkipListDb<Vertex>> vertices_{};
-  std::vector<std::unique_ptr<utils::SkipListDb<Vertex>>> index_storage_{};
-
-  /// We need them because query context for indexed reading is cleared after the query is done not after the
-  /// transaction is done
-  std::vector<delta_container> index_deltas_storage_{};
-  std::optional<utils::SkipListDb<Edge>> edges_{};
-  std::map<std::string, std::pair<std::string, std::string>, std::less<>> edges_to_delete_{};
-  std::map<std::string, std::string, std::less<>> vertices_to_delete_{};
-  bool scanned_all_vertices_ = false;
   /// Hold point index relevant to this txn+command
   PointIndexContext point_index_ctx_;
   /// Tracks changes relevant to point index (used during Commit/AdvanceCommand)

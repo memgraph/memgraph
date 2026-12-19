@@ -26,28 +26,11 @@ struct Transaction;
 struct Vertex;
 
 struct VertexPropertyIndexActiveIndices;
+
+// Defined beside the skip lists it is made of, so a caller naming it here takes on none of them.
+class VertexPropertyIndex;
 struct VertexPropertyIndexAbortProcessor;
 using VertexPropertyIndexAbortableInfo = std::map<PropertyId, std::vector<std::pair<PropertyValue, Vertex *>>>;
-
-class VertexPropertyIndex {
- public:
-  using AbortableInfo = VertexPropertyIndexAbortableInfo;
-  using AbortProcessor = VertexPropertyIndexAbortProcessor;
-  using ActiveIndices = VertexPropertyIndexActiveIndices;
-
-  VertexPropertyIndex() = default;
-
-  VertexPropertyIndex(VertexPropertyIndex const &) = delete;
-  VertexPropertyIndex(VertexPropertyIndex &&) = delete;
-  VertexPropertyIndex &operator=(VertexPropertyIndex const &) = delete;
-  VertexPropertyIndex &operator=(VertexPropertyIndex &&) = delete;
-
-  virtual ~VertexPropertyIndex() = default;
-
-  virtual void DropGraphClearIndices() = 0;
-
-  virtual auto GetActiveIndices() const -> std::shared_ptr<ActiveIndices> = 0;
-};
 
 struct VertexPropertyIndexAbortProcessor {
   VertexPropertyIndexAbortProcessor() = default;
@@ -61,29 +44,6 @@ struct VertexPropertyIndexAbortProcessor {
   /// Borrowed; see EdgeTypeIndexAbortProcessor::indexed_.
   std::span<PropertyId const> indexed_;
   VertexPropertyIndexAbortableInfo cleanup_collection_;
-};
-
-struct VertexPropertyIndexActiveIndices {
-  virtual ~VertexPropertyIndexActiveIndices() = default;
-
-  virtual void UpdateOnSetProperty(PropertyId property, PropertyValue value, Vertex *vertex, uint64_t timestamp) = 0;
-
-  virtual uint64_t ApproximateVertexCount(PropertyId property) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const = 0;
-
-  virtual uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
-                                          std::optional<utils::Bound<PropertyValue>> const &upper) const = 0;
-
-  virtual bool IndexExists(PropertyId property) const = 0;
-
-  virtual bool IndexReady(PropertyId property) const = 0;
-
-  virtual std::vector<PropertyId> ListIndices(uint64_t start_timestamp) const = 0;
-
-  virtual auto GetAbortProcessor() const -> VertexPropertyIndexAbortProcessor = 0;
-
-  virtual void AbortEntries(VertexPropertyIndexAbortableInfo const &info, uint64_t start_timestamp) = 0;
 };
 
 }  // namespace memgraph::storage
