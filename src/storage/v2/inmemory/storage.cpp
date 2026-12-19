@@ -267,8 +267,7 @@ void UnlinkDeltasAndCollectDeleted(delta_container &deltas, BatchedList<Edge *> 
         break;
       case PreviousPtr::Type::VERTEX: {
         auto &vertex = *prev.vertex;
-        vertex.SetDelta(nullptr);
-        vertex.set_has_uncommitted_non_sequential_deltas(false);
+        vertex.ClearDeltaUnlocked();
         if (vertex.deleted()) {
           DMG_ASSERT(delta.action == Delta::Action::RECREATE_OBJECT);
           current_deleted_vertices.push_back(vertex.gid);
@@ -277,7 +276,7 @@ void UnlinkDeltasAndCollectDeleted(delta_container &deltas, BatchedList<Edge *> 
       }
       case PreviousPtr::Type::EDGE: {
         auto &edge = *prev.edge;
-        edge.SetDelta(nullptr);
+        edge.ClearDeltaUnlocked();
         if (edge.deleted()) {
           DMG_ASSERT(delta.action == Delta::Action::RECREATE_OBJECT);
           current_deleted_edges.push_back(prev.edge);
@@ -3091,6 +3090,44 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
       config_.experimental_commit_lock_narrowing && isolation_level == IsolationLevel::SNAPSHOT_ISOLATION;
   return transaction;
 }
+
+#ifdef MG_ENTERPRISE
+uint64_t InMemoryStorage::RegisterForkPin() {
+  uint64_t fork_ts = 0;
+  {
+    // Under narrowing a committer holds commit_mutex_ from minting its commit ts to publishing it, so with it held
+    // every commit below the fork is published and the fork's view is exactly its timestamp.
+    auto const commit_guard = LockCommitMutexIfNarrowing();
+    auto const engine_guard = std::scoped_lock{engine_lock_};
+    // A start timestamp like a transaction begin's; it stays unfinished in the commit log until the last
+    // ReleaseForkPin, so OldestActive (GC horizon, fast discard) never passes it.
+    fork_ts = timestamp_++;
+  }
+  // No one else knows fork_ts yet, so taking the reference needs only the pin lock.
+  try {
+    auto const pin_guard = std::scoped_lock{version_fork_pin_lock_};
+    version_fork_pins_.insert(fork_ts);
+  } catch (...) {
+    // Unreferenced, the unfinished id would hold GC back forever.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    commit_log_->MarkFinished(fork_ts);
+    throw;
+  }
+  return fork_ts;
+}
+
+void InMemoryStorage::ReleaseForkPin(uint64_t fork_ts) {
+  auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  auto it = version_fork_pins_.find(fork_ts);
+  MG_ASSERT(it != version_fork_pins_.end(), "ReleaseForkPin called for an unregistered fork_ts");
+  version_fork_pins_.erase(it);
+  if (!version_fork_pins_.contains(fork_ts)) {
+    // Reached from noexcept destructors: a tracker OOM throw here would leave the fork's id unfinished forever.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    commit_log_->MarkFinished(fork_ts);
+  }
+}
+#endif
 
 void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
   // Drain before UNIQUE: worker holds AsyncIndexer::mutex_ while waiting on

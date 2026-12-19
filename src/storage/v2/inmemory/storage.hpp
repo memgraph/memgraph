@@ -20,6 +20,10 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#ifdef MG_ENTERPRISE
+#include <limits>
+#include <set>
+#endif
 #include <string_view>
 #include <utility>
 #include "memory/db_arena_fwd.hpp"
@@ -861,6 +865,15 @@ class InMemoryStorage final : public Storage {
                                          std::optional<IsolationLevel> override_isolation_level) override;
 
  public:
+#ifdef MG_ENTERPRISE
+  // Mints a fork timestamp (commits below it are visible) left unfinished in the commit log until released.
+  // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
+  uint64_t RegisterForkPin();
+
+  // Call exactly once per RegisterForkPin (unregistered fork_ts MG_ASSERTs); the last release of a fork_ts finishes it.
+  void ReleaseForkPin(uint64_t fork_ts);
+#endif
+
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
   utils::FileRetainer::FileLockerAccessor::ret_type LockPath();
   utils::FileRetainer::FileLockerAccessor::ret_type UnlockPath();
@@ -1250,6 +1263,13 @@ class InMemoryStorage final : public Storage {
   uint64_t last_processed_commit_ts_{0};
 
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
+
+#ifdef MG_ENTERPRISE
+  // Live fork timestamps, each unfinished in the commit log while present (multiset: pins may share a fork_ts).
+  // Guarded by version_fork_pin_lock_, never taken with engine_lock_ held.
+  utils::SpinLock version_fork_pin_lock_;
+  std::multiset<uint64_t> version_fork_pins_;
+#endif
 };
 
 class ReplicationAccessor final : public InMemoryStorage::InMemoryAccessor {
