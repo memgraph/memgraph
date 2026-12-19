@@ -77,8 +77,9 @@ utils::ResourceLockGuard AcquireGuardOrThrow(Storage *storage, StorageAccessType
 Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr invalidator,
                  metrics::DatabaseMetricHandles metric_handles, memory::ArenaPool *db_arena_pool,
                  utils::MemoryTracker *db_embedding_memory_tracker,
-                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory)
-    : name_id_mapper_(std::make_unique<NameIdMapper>()),
+                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory,
+                 std::shared_ptr<NameIdMapper> shared_name_id_mapper)
+    : name_id_mapper_(shared_name_id_mapper ? std::move(shared_name_id_mapper) : std::make_shared<NameIdMapper>()),
       config_(config),
       isolation_level_(config.transaction.isolation_level),
       storage_mode_(storage_mode),
