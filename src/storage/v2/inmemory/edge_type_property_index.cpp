@@ -305,8 +305,10 @@ std::vector<std::pair<EdgeTypeId, PropertyId>> EdgeTypePropertyIndexActiveIndice
     uint64_t start_timestamp) const {
   std::vector<std::pair<EdgeTypeId, PropertyId>> ret;
   ret.reserve(index_container_->size());
-  for (const auto &item : *index_container_) {
-    ret.emplace_back(item.first);
+  for (const auto &[key, index] : *index_container_) {
+    if (index->status.IsVisible(start_timestamp)) {
+      ret.emplace_back(key);
+    }
   }
   return ret;
 }

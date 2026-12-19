@@ -193,6 +193,11 @@ class InMemoryStorage final : public Storage {
     /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
     explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
                               utils::ResourceLockGuard guard);
+#ifdef MG_ENTERPRISE
+    explicit InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                              std::function<Transaction()> build_transaction,
+                              std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+#endif
 
     /// A borrower; see Storage::Accessor::BorrowHold.
     InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
@@ -870,8 +875,23 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
-  // Call exactly once per RegisterForkPin (unregistered fork_ts MG_ASSERTs); the last release of a fork_ts finishes it.
+  // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
+  // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
+
+  enum class HistoricalAccessError : uint8_t {
+    // `fork_ts` is not a live pin: never registered, or already released.
+    ForkTimestampNotPinned,
+    // Only IN_MEMORY_TRANSACTIONAL keeps the MVCC history a past snapshot is rebuilt from.
+    StorageModeNotTransactional,
+  };
+
+  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned). Holds a pin reference until its
+  // transaction ends, keeping fork_ts unfinished in the commit log so GC keeps what the reader may still walk.
+  // SNAPSHOT_ISOLATION; callers never write through it. Usable indexes are those ListIndices(fork_ts) lists.
+  // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
+  std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
+      uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
@@ -916,6 +936,13 @@ class InMemoryStorage final : public Storage {
 
   Transaction CreateTransaction(IsolationLevel isolation_level, StorageMode storage_mode) override;
 
+#ifdef MG_ENTERPRISE
+ private:
+  // Only called via `build_transaction`, i.e. with the accessor's `guard_` already held.
+  Transaction CreateHistoricalTransaction(uint64_t fork_ts);
+
+ public:
+#endif
   void SetStorageMode(StorageMode storage_mode);
 
   const durability::Recovery &GetRecovery() const noexcept { return recovery_; }
@@ -1265,8 +1292,8 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
-  // Live fork timestamps, each unfinished in the commit log while present (multiset: pins may share a fork_ts).
-  // Guarded by version_fork_pin_lock_, never taken with engine_lock_ held.
+  // Live fork pins (branches, historical readers) as a multiset: they may share a fork_ts. Each fork_ts stays
+  // unfinished in the commit log while present. Guarded by version_fork_pin_lock_ (never with engine_lock_).
   utils::SpinLock version_fork_pin_lock_;
   std::multiset<uint64_t> version_fork_pins_;
 #endif

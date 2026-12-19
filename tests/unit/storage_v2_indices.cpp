@@ -3862,6 +3862,25 @@ TYPED_TEST(IndexTest, EdgeTypePropertyIndexDrop) {
   }
 }
 
+// A reader that started while the index was still populating holds it in its snapshot, but must not
+// list it: it was published after the reader's start timestamp.
+TYPED_TEST(IndexTest, EdgeTypePropertyIndexListedOnlyToReadersStartedAfterItsCommit) {
+  if constexpr (!(std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>)) {
+    return;
+  }
+  auto creator = this->CreateIndexAccessor();
+  ASSERT_NO_ERROR(creator->CreateIndex(this->edge_type_id1, this->edge_prop_id1));
+  auto older = this->storage->Access(memgraph::storage::READ);
+  ASSERT_NO_ERROR(creator->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+
+  EXPECT_THAT(older->ListAllIndices().edge_type_property, IsEmpty());
+  older->Abort();
+
+  auto newer = this->storage->Access(memgraph::storage::READ);
+  EXPECT_THAT(newer->ListAllIndices().edge_type_property,
+              UnorderedElementsAre(std::make_pair(this->edge_type_id1, this->edge_prop_id1)));
+}
+
 // NOLINTNEXTLINE(hicpp-special-member-functions)
 TYPED_TEST(IndexTest, EdgeTypePropertyIndexBasic) {
   // The following steps are performed and index correctness is validated after

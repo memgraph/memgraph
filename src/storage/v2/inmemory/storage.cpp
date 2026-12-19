@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <system_error>
@@ -660,9 +661,16 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
     : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
   TakeHold(hold);
 }
+#ifdef MG_ENTERPRISE
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                                                    std::function<Transaction()> build_transaction,
+                                                    std::optional<std::chrono::milliseconds> timeout)
+    : Accessor(tag, storage, std::move(build_transaction), timeout), config_(storage->config_.salient.items) {}
+#endif
 
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
-    : Accessor(std::move(other)), config_(other.config_) {}
+    : Accessor(std::move(other)), config_(other.config_) {  // NOLINT(bugprone-use-after-move)
+}
 
 // What may throw here is what aborting a transaction could always throw from this destructor.
 // NOLINTNEXTLINE(bugprone-exception-escape)
@@ -1119,6 +1127,15 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   const bool narrowing = mem_storage->config_.experimental_commit_lock_narrowing;
 
   PublishIndexArming();
+
+#ifdef MG_ENTERPRISE
+  if (transaction_.is_historical_) [[unlikely]] {
+    DMG_ASSERT(transaction_.deltas.empty() && transaction_.md_deltas.empty(), "Historical accessor wrote.");
+    mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    is_transaction_active_ = false;
+    return {};
+  }
+#endif
 
   // TODO: duplicated transaction finalization in md_deltas and deltas processing cases
   if (transaction_.deltas.empty() && transaction_.md_deltas.empty()) {
@@ -1956,6 +1973,13 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
 
   transaction_.abort_callbacks_.RunAll();
 
+#ifdef MG_ENTERPRISE
+  if (transaction_.is_historical_) [[unlikely]] {
+    mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    is_transaction_active_ = false;
+    return;
+  }
+#endif
   mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
   is_transaction_active_ = false;
 }
@@ -3126,6 +3150,70 @@ void InMemoryStorage::ReleaseForkPin(uint64_t fork_ts) {
     utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
     commit_log_->MarkFinished(fork_ts);
   }
+}
+
+namespace {
+// Never issued by transaction_id_: no main writer holds it, so a delta stamped with it is the reader's own.
+constexpr uint64_t kHistoricalTransactionId = std::numeric_limits<uint64_t>::max();
+}  // namespace
+
+Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
+  uint64_t last_durable_ts = 0;
+  uint64_t last_durable_num_committed_txns = 0;
+  std::optional<PointIndexContext> point_index_context;
+  ActiveIndicesPtr active_indices;
+  ActiveConstraintsPtr active_constraints;
+  {
+    auto guard = std::scoped_lock{engine_lock_};
+    // Current (not fork-era) index snapshot: scans re-check MVCC visibility at fork_ts, so results stay correct.
+    point_index_context = indices_.point_index_.CreatePointIndexContext();
+    auto commit_ts_info = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire);
+    last_durable_ts = commit_ts_info.ldt_;
+    last_durable_num_committed_txns = commit_ts_info.num_committed_txns_;
+    active_indices = GetActiveIndices();
+    active_constraints = GetActiveConstraints();
+  }
+
+  auto async_index_helper = AsyncIndexHelper{config_, *active_indices, fork_ts};
+
+  DMG_ASSERT(point_index_context.has_value(), "Expected a value, even if got 0 point indexes");
+  Transaction transaction{kHistoricalTransactionId,
+                          fork_ts,
+                          IsolationLevel::SNAPSHOT_ISOLATION,
+                          storage_mode_,
+                          *std::move(point_index_context),
+                          std::move(active_indices),
+                          std::move(active_constraints),
+                          std::move(async_index_helper),
+                          last_durable_ts,
+                          last_durable_num_committed_txns,
+                          metric_handles_.unreleased_delta_objects};
+  // commit_lock_narrowing stays false: RegisterForkPin minted fork_ts under commit_mutex_, so every commit below it is
+  // published and every later one is minted above it; plain `ts < start_timestamp` visibility is exact.
+  transaction.is_historical_ = true;
+  return transaction;
+}
+
+std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
+InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
+  {
+    // Check and take the reader's reference in one critical section: a concurrent DROP BRANCH must not finish fork_ts
+    // in between.
+    auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+    if (!version_fork_pins_.contains(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
+    version_fork_pins_.insert(fork_ts);
+  }
+  // Until the accessor exists; from then on its commit or abort releases the reference.
+  utils::OnScopeExit release_on_throw{[this, fork_ts] { ReleaseForkPin(fork_ts); }};
+  auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
+  std::unique_ptr<Storage::Accessor> accessor{
+      new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), timeout}};
+  release_on_throw.Disable();
+  // Read under the accessor's guard, so SetStorageMode (UNIQUE) cannot change it while the accessor lives.
+  if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
+    return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};  // ~accessor aborts, releasing the pin
+  }
+  return accessor;
 }
 #endif
 
