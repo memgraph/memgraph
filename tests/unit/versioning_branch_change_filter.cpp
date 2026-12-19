@@ -1,0 +1,326 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cstdint>
+#include <functional>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "storage/v2/lazy_gid_filter.hpp"
+#include "versioning/branch_change_filter.hpp"
+
+namespace ms = memgraph::storage;
+using memgraph::versioning::BranchChangeFilters;
+
+namespace {
+
+ms::Gid G(uint64_t gid) { return ms::Gid::FromUint(gid); }
+
+ms::PropertyId P(uint64_t pid) { return ms::PropertyId::FromUint(pid); }
+
+// One bool per kind, so a record into one kind can be checked against every other.
+std::vector<bool> Probe(const BranchChangeFilters &f, ms::Gid gid, ms::PropertyId pid) {
+  return {f.MayHavePropertyChange(gid),
+          f.MayHaveLabelChange(gid),
+          f.MayHaveVertexDeleted(gid),
+          f.MayHavePropertyFieldChange(gid, pid)};
+}
+
+}  // namespace
+
+TEST(VersioningBranchChangeFilter, EachRecordHitsOnlyItsOwnKind) {
+  using Record = void (*)(BranchChangeFilters &, ms::Gid, ms::PropertyId);
+  const std::vector<std::pair<Record, std::vector<bool>>> cases = {
+      {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, {1, 0, 0, 0}},
+      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, {0, 1, 0, 0}},
+      {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, {0, 0, 1, 0}},
+      {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, {0, 0, 0, 1}},
+  };
+  for (size_t i = 0; i < cases.size(); ++i) {
+    BranchChangeFilters filters{0};
+    EXPECT_EQ(Probe(filters, G(1), P(7)), std::vector<bool>(4, false)) << i;
+    cases[i].first(filters, G(1), P(7));
+    EXPECT_EQ(Probe(filters, G(1), P(7)), cases[i].second) << i;
+    EXPECT_EQ(Probe(filters, G(1'000'000), P(8)), std::vector<bool>(4, false)) << "unrecorded gid and pid, case " << i;
+  }
+}
+
+TEST(VersioningBranchChangeFilter, LabelGateNeverMissesARecordedLabel) {
+  BranchChangeFilters filters{0};
+  const auto l = [](uint64_t id) { return ms::LabelId::FromUint(id); };
+  EXPECT_FALSE(filters.MayHaveLabelTouched(l(3)));
+  filters.RecordLabelTouched(l(3));
+  EXPECT_TRUE(filters.MayHaveLabelTouched(l(3)));
+  EXPECT_FALSE(filters.MayHaveLabelTouched(l(4)));
+}
+
+TEST(VersioningBranchChangeFilter, PidGateNeverHitsForAnUnwrittenPid) {
+  BranchChangeFilters filters{0};
+  for (uint64_t gid = 0; gid < 100'000; ++gid) {
+    filters.RecordPropertyField(G(gid), P(7));
+  }
+  EXPECT_TRUE(filters.MayHavePropertyTouched(P(7)));
+  EXPECT_FALSE(filters.MayHavePropertyTouched(P(8)));
+  for (uint64_t gid = 0; gid < 10'000; ++gid) {
+    ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(gid), P(7)));
+    ASSERT_FALSE(filters.MayHavePropertyFieldChange(G(gid), P(8)));
+  }
+}
+
+// Gids that agree modulo the filter size must not all share one word and bit pair.
+TEST(VersioningBranchChangeFilter, MultiplesOfTheFilterSizeDoNotAllCollide) {
+  BranchChangeFilters filters{0};
+  constexpr uint64_t kStride = BranchChangeFilters::kFilterWords;
+  for (uint64_t i = 1; i <= 64; ++i) filters.RecordLabelChange(G(i * kStride));
+  int hits = 0;
+  for (uint64_t i = 65; i <= 128; ++i) hits += filters.MayHaveLabelChange(G(i * kStride)) ? 1 : 0;
+  EXPECT_LT(hits, 8);
+}
+
+TEST(VersioningBranchChangeFilter, ConcurrentRecordsAreNeverMissedByReaders) {
+  constexpr int kWriters = 4;
+  constexpr uint64_t kPerWriter = 20'000;  // loads the filters heavily: false positives allowed, negatives not
+  BranchChangeFilters filters{0};
+  std::vector<std::atomic<uint64_t>> published(kWriters);
+  std::atomic<bool> done{false};
+  std::atomic<int> missed{0};
+
+  auto gid_of = [](int w, uint64_t i) { return G(i * kWriters + w); };
+  auto expect_all = [&](ms::Gid gid) {
+    const auto pid = P(gid.AsUint() % 300);
+    const auto hits = Probe(filters, gid, pid);
+    return std::ranges::all_of(hits, std::identity{}) && filters.MayHaveAnyVertexDeleted();
+  };
+
+  std::vector<std::thread> readers;
+  for (int r = 0; r < 2; ++r) {
+    readers.emplace_back([&] {
+      while (!done.load(std::memory_order_acquire)) {
+        for (int w = 0; w < kWriters; ++w) {
+          const uint64_t n = published[w].load(std::memory_order_acquire);
+          for (uint64_t i = n > 64 ? n - 64 : 0; i < n; ++i) {
+            if (!expect_all(gid_of(w, i))) missed.fetch_add(1);
+          }
+        }
+      }
+    });
+  }
+  std::vector<std::thread> writers;
+  for (int w = 0; w < kWriters; ++w) {
+    writers.emplace_back([&, w] {
+      for (uint64_t i = 0; i < kPerWriter; ++i) {
+        const auto gid = gid_of(w, i);
+        const auto pid = P(gid.AsUint() % 300);
+        filters.RecordPropertyChange(gid);
+        filters.RecordLabelChange(gid);
+        filters.RecordPropertyField(gid, pid);
+        filters.RecordVertexDeleted(gid);
+        published[w].store(i + 1, std::memory_order_release);
+      }
+    });
+  }
+  for (auto &t : writers) t.join();
+  done.store(true, std::memory_order_release);
+  for (auto &t : readers) t.join();
+  EXPECT_EQ(missed.load(), 0);
+
+  for (int w = 0; w < kWriters; ++w) {
+    for (uint64_t i = 0; i < kPerWriter; ++i) ASSERT_TRUE(expect_all(gid_of(w, i))) << gid_of(w, i).AsUint();
+  }
+}
+
+namespace {
+
+// pids {1,2,3} over every gid, pid 4 on every fourth gid.
+template <typename F>
+void ForEachWrittenPair(uint64_t gids, F &&f) {
+  for (uint64_t g = 0; g < gids; ++g) {
+    for (uint64_t pid = 1; pid <= 3; ++pid) f(g, pid);
+    if (g % 4 == 0) f(g, 4);
+  }
+}
+
+}  // namespace
+
+TEST(VersioningBranchChangeFilter, SizedPropertyFieldStaysSelectiveAtHighLoad) {
+  constexpr uint64_t kGids = 68'000;
+  BranchChangeFilters filters(100'000);
+  uint64_t inserted = 0;
+  ForEachWrittenPair(kGids, [&](uint64_t g, uint64_t pid) {
+    filters.RecordPropertyField(G(g), P(pid));
+    ++inserted;
+  });
+  EXPECT_GE(inserted, 200'000U);
+
+  ForEachWrittenPair(kGids, [&](uint64_t g, uint64_t pid) {
+    ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(pid))) << g << " " << pid;
+  });
+
+  // Never-inserted pairs: gated pids on gids that did not write them, and gids beyond the written range.
+  uint64_t probes = 0;
+  uint64_t false_positives = 0;
+  for (uint64_t g = 0; g < kGids; ++g) {
+    if (g % 4 != 0) {
+      ++probes;
+      false_positives += filters.MayHavePropertyFieldChange(G(g), P(4));
+    }
+  }
+  for (uint64_t g = kGids; g < kGids + 70'000; ++g) {
+    for (uint64_t pid = 1; pid <= 3; ++pid) {
+      ++probes;
+      false_positives += filters.MayHavePropertyFieldChange(G(g), P(pid));
+    }
+  }
+  EXPECT_GE(probes, 200'000U);
+  EXPECT_LT(static_cast<double>(false_positives) / static_cast<double>(probes), 0.08);
+}
+
+TEST(VersioningBranchChangeFilter, LazyPropertyFieldConcurrentFirstRecord) {
+  constexpr int kWriters = 4;
+  constexpr uint64_t kPerWriter = 5'000;
+  BranchChangeFilters filters(100'000);
+  std::atomic<bool> go{false};
+  std::vector<std::thread> writers;
+  for (int w = 0; w < kWriters; ++w) {
+    writers.emplace_back([&, w] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      for (uint64_t i = 0; i < kPerWriter; ++i) filters.RecordPropertyField(G(w * kPerWriter + i), P(5));
+    });
+  }
+  go.store(true, std::memory_order_release);
+  for (auto &t : writers) t.join();
+  for (uint64_t g = 0; g < kWriters * kPerWriter; ++g) {
+    ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(5))) << g;
+  }
+}
+
+TEST(VersioningBranchChangeFilter, LazyFilterReadsAbsentBeforeAllocationAndNeverMissesAfter) {
+  ms::LazyGidFilter filter(BranchChangeFilters::kFilterWords);
+  for (uint64_t g = 0; g < 1'000; ++g) ASSERT_FALSE(filter.MayContain(G(g))) << g;
+  for (uint64_t g = 0; g < 1'000; ++g) {
+    filter.Insert(G(g));
+    for (uint64_t seen = 0; seen <= g; ++seen) ASSERT_TRUE(filter.MayContain(G(seen))) << g << " " << seen;
+  }
+}
+
+// Every kind allocates on its own first record; threads race on each kind's first insert, one allocation wins and no
+// insert is lost.
+TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisible) {
+  constexpr int kWriters = 8;
+  constexpr uint64_t kPerWriter = 2'000;
+  BranchChangeFilters filters{0};
+  std::atomic<int> ready{0};
+  std::atomic<bool> go{false};
+  std::vector<std::thread> writers;
+  for (int w = 0; w < kWriters; ++w) {
+    writers.emplace_back([&, w] {
+      ready.fetch_add(1, std::memory_order_acq_rel);
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      for (uint64_t i = 0; i < kPerWriter; ++i) {
+        auto const g = G(w * kPerWriter + i);
+        filters.RecordPropertyChange(g);
+        filters.RecordLabelChange(g);
+        filters.RecordPropertyField(g, P(3));
+        if (i % 2 == 0) filters.RecordVertexDeleted(g);
+      }
+    });
+  }
+  while (ready.load(std::memory_order_acquire) != kWriters) std::this_thread::yield();
+  go.store(true, std::memory_order_release);
+  for (auto &t : writers) t.join();
+  for (uint64_t g = 0; g < kWriters * kPerWriter; ++g) {
+    ASSERT_TRUE(filters.MayHavePropertyChange(G(g))) << g;
+    ASSERT_TRUE(filters.MayHaveLabelChange(G(g))) << g;
+    ASSERT_TRUE(filters.MayHavePropertyFieldChange(G(g), P(3))) << g;
+    if (g % kPerWriter % 2 == 0) ASSERT_TRUE(filters.MayHaveVertexDeleted(G(g))) << g;
+  }
+}
+
+namespace {
+
+uint64_t SplitMix(uint64_t x) {
+  x += 0x9E3779B97F4A7C15ULL;
+  x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+  return x ^ (x >> 31U);
+}
+
+// Scans `words * kHitsPerWord` gids; the bit patterns of the gids landing in one fixed word must stay varied, i.e. the
+// bit positions must not be pinned by the word index.
+template <typename GidOf>
+void CheckBitsIndependentOfWord(size_t words, GidOf &&gid_of) {
+  constexpr uint64_t kHitsPerWord = 128;
+  unsigned const shift = ms::GidBloomProbe::IndexShift(words);
+  size_t const target = words / 3;
+  uint64_t const total = words * kHitsPerWord;
+  std::vector<uint64_t> hits;
+  uint64_t collapsed = 0;
+  for (uint64_t i = 0; i < total; ++i) {
+    auto const [idx, bits] = ms::GidBloomProbe::Locate(gid_of(i), shift);
+    ASSERT_LT(idx, words);
+    if (std::popcount(bits) == 1) ++collapsed;
+    if (idx == target) hits.push_back(bits);
+  }
+  ASSERT_GE(hits.size(), 64U) << words;
+  uint64_t seen = 0;
+  for (auto b : hits) seen |= b;
+  std::ranges::sort(hits);
+  auto const distinct = static_cast<size_t>(std::ranges::unique(hits).begin() - hits.begin());
+  EXPECT_GE(distinct * 10, hits.size() * 8) << "word " << words << ": bit pairs repeat inside one word";
+  EXPECT_GE(std::popcount(seen), 56) << "word " << words << ": bit positions pinned by the word index";
+  EXPECT_LE(collapsed * 1000, total * 25) << "word " << words << ": bit_a == bit_b too often";
+}
+
+}  // namespace
+
+TEST(VersioningBranchChangeFilter, BloomBitPositionsAreIndependentOfTheWordIndex) {
+  for (unsigned log2_words : {12U, 14U, 16U, 18U, 20U}) {
+    size_t const words = size_t{1} << log2_words;
+    CheckBitsIndependentOfWord(words, [](uint64_t i) { return i; });
+    CheckBitsIndependentOfWord(words, [](uint64_t i) { return SplitMix(i); });
+  }
+}
+
+namespace {
+
+double BloomFalsePositiveRate(size_t words, uint64_t inserted, uint64_t probed) {
+  std::vector<std::atomic<uint64_t>> table(words);
+  unsigned const shift = ms::GidBloomProbe::IndexShift(words);
+  for (uint64_t i = 0; i < inserted; ++i) {
+    auto const [idx, bits] = ms::GidBloomProbe::Locate(SplitMix(i), shift);
+    table[idx].fetch_or(bits, std::memory_order_relaxed);
+  }
+  ms::GidBloomProbe const probe{.words = table.data(), .index_shift = shift};
+  for (uint64_t i = 0; i < inserted; ++i) {
+    EXPECT_TRUE(probe.MayContain(G(SplitMix(i)))) << i;
+  }
+  uint64_t fp = 0;
+  for (uint64_t i = 0; i < probed; ++i) {
+    if (probe.MayContain(G(SplitMix((uint64_t{1} << 40U) + i)))) ++fp;
+  }
+  return static_cast<double>(fp) / static_cast<double>(probed);
+}
+
+}  // namespace
+
+TEST(VersioningBranchChangeFilter, BloomFalsePositiveRateStaysLowAtLargeSize) {
+  EXPECT_LT(BloomFalsePositiveRate(size_t{1} << 16U, 200'000, 1'000'000), 0.03);
+}
+
+TEST(VersioningBranchChangeFilter, BloomFalsePositiveRateStaysLowAtDefaultSize) {
+  EXPECT_LT(BloomFalsePositiveRate(size_t{1} << 12U, 10'000, 1'000'000), 0.03);
+}
