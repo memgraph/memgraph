@@ -60,6 +60,7 @@ static_assert(sizeof(BaseVertexOverlay) == 96, "the 96 B jemalloc class");
 class OverlayIndex : private GidTable<BaseVertexOverlay> {
  public:
   using BaseVertexOverlay = versioning::BaseVertexOverlay;
+  using GidTable<BaseVertexOverlay>::Floor;
 
   // `gid_floor`: every overlay's gid is below it.
   explicit OverlayIndex(uint64_t gid_floor) : GidTable(gid_floor) {}

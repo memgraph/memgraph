@@ -25,8 +25,10 @@
 #include <latch>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -36,10 +38,12 @@
 #include "storage/v2/durability/retention_floor.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/branch_engine.hpp"
 #include "versioning/branch_ledger.hpp"
 #include "versioning/version_store.hpp"
 
 using memgraph::versioning::Branch;
+using memgraph::versioning::BranchCore;
 using memgraph::versioning::BranchInfo;
 using memgraph::versioning::DropResult;
 using memgraph::versioning::ForkPoint;
@@ -275,6 +279,7 @@ TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDe
   EXPECT_TRUE(store->List().empty());
   EXPECT_EQ(h1->info().id, a->id);
   EXPECT_EQ(h1->name(), "a");
+  EXPECT_EQ(h1->core(), nullptr) << "created without a core factory";
 
   h1.reset();
   EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last holder";
@@ -344,6 +349,50 @@ TEST_F(VersionStoreTest, ListIsInCreationOrder) {
   ASSERT_EQ(listed.size(), 2);
   EXPECT_EQ(listed[0].name, "b") << "creation order, not name order";
   EXPECT_EQ(listed[1].name, "a");
+}
+
+TEST_F(VersionStoreTest, FailedCoreBuildRegistersNothingAndReleasesPinAndDirectory) {
+  auto store = MakeStore();
+  std::optional<uint64_t> seen_ts;
+  auto res = store->CreateBranch("a", [&](const ForkPoint &fork, uint64_t fork_ts) {
+    seen_ts = fork_ts;
+    EXPECT_EQ(fork.durable_fork_ts, fork_ts);
+    EXPECT_EQ(live_, std::vector<uint64_t>{fork_ts}) << "the pin is held while the core is built";
+    EXPECT_TRUE(std::filesystem::is_directory(BranchDir(2))) << "the directory exists while the core is built";
+    return std::expected<std::unique_ptr<BranchCore>, std::string>{std::unexpected(std::string{"boom"})};
+  });
+  ASSERT_FALSE(res);
+  EXPECT_EQ(res.error(), "boom");
+  ASSERT_TRUE(seen_ts);
+  EXPECT_TRUE(store->Empty());
+  EXPECT_TRUE(live_.empty());
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
+  EXPECT_EQ(floors_.back(), kNoRetentionFloor);
+  auto read = Ledger().Read();
+  EXPECT_TRUE(!read || !*read || (*read)->branches.empty()) << "nothing was persisted";
+
+  auto retry = store->CreateBranch("a");
+  ASSERT_TRUE(retry);
+  EXPECT_EQ(retry->id, 2) << "a failed build does not burn the id";
+}
+
+TEST_F(VersionStoreTest, ThrowingCoreFactoryPropagatesAndLeavesNoState) {
+  auto store = MakeStore();
+  EXPECT_THROW(
+      store->CreateBranch("a",
+                          [](const ForkPoint &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
+                            throw std::runtime_error("factory threw");
+                          }),
+      std::runtime_error);
+  EXPECT_TRUE(store->Empty());
+  EXPECT_TRUE(live_.empty());
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
+}
+
+TEST_F(VersionStoreTest, SetCoreOnAnUnknownBranchIsANoOp) {
+  auto store = MakeStore();
+  store->SetCore(99, nullptr);
+  EXPECT_TRUE(store->Empty());
 }
 
 TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {

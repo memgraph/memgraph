@@ -85,7 +85,8 @@ using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex 
 
 #ifdef MG_ENTERPRISE
 // A branch storage only: gids below a floor are overlays (owned outside the engine's vertices_/edges_) that a
-// collection pass unlinks the deltas of but never retires. 0 retains nothing, as on main.
+// collection pass unlinks the deltas of but never retires. They also seed vertex_id_/edge_id_, so the storage's own
+// gids start at the floors. 0 retains nothing, as on main.
 struct RetainedGidFloors {
   uint64_t vertex{0};
   uint64_t edge{0};
@@ -181,6 +182,7 @@ class InMemoryStorage final : public Storage {
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
                            utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper = nullptr,
                            durability::HistoryFloor history_floor = {}
 #ifdef MG_ENTERPRISE
                            ,
@@ -901,6 +903,8 @@ class InMemoryStorage final : public Storage {
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
 
+  const RetainedGidFloors &retained_gid_floors() const { return retained_gid_floors_; }
+
   enum class HistoricalAccessError : uint8_t {
     // `fork_ts` is not a live pin: never registered, or already released.
     ForkTimestampNotPinned,
@@ -915,6 +919,7 @@ class InMemoryStorage final : public Storage {
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
       uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
