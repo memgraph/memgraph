@@ -40,11 +40,32 @@
 #include "utils/uuid.hpp"
 #ifdef MG_ENTERPRISE
 #include "versioning/branch_ledger.hpp"
+#include "versioning/gate.hpp"
+#include "versioning/version_store.hpp"
 #endif
 
 #include <mutex>
 
 namespace memgraph::dbms {
+
+#ifdef MG_ENTERPRISE
+std::vector<std::string> DbmsHandler::DatabasesWithBranches() {
+  if (!versioning::Enabled(default_config_)) return {};
+  auto const rd = std::shared_lock{lock_};
+  std::vector<std::string> names;
+  ForEachLocked_([&names](DatabaseAccess db_acc) {
+    if (auto *const store = db_acc->version_store(); store && !store->Empty()) names.push_back(db_acc->name());
+  });
+  for (auto const &[name, entry] : suspended_) {
+    auto const ledger = versioning::BranchLedger{*durability_, entry.rel_dir}.Read();
+    if (!ledger || !ledger->branches.empty()) names.push_back(name);
+  }
+  // A database mid-suspend is both HOT and COLD for a moment.
+  std::ranges::sort(names);
+  names.erase(std::ranges::unique(names).begin(), names.end());
+  return names;
+}
+#endif
 
 namespace {
 #ifdef MG_ENTERPRISE

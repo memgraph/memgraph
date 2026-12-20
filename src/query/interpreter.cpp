@@ -584,6 +584,13 @@ class ReplQueryHandler {
             name);
       }
 
+      if (error.error() == RegisterReplicaError::BRANCHES_EXIST) {
+        throw QueryRuntimeException(
+            "Couldn't register replica {} because branches exist: Graph Versioning branches are not supported with "
+            "replication in v1. Drop all branches with DROP BRANCH and retry.",
+            name);
+      }
+
       throw QueryRuntimeException("Couldn't register replica {}. Error: {}", name, static_cast<uint8_t>(error.error()));
     }
   }

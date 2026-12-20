@@ -815,6 +815,12 @@ class DbmsHandler {
     ForEachLocked_(std::move(f));
   }
 
+#ifdef MG_ENTERPRISE
+  /// Sorted names of the databases holding Graph Versioning branches, HOT (live store) and COLD (durable ledger) alike.
+  /// A COLD database whose ledger is unreadable counts as holding branches. Empty when versioning is off.
+  std::vector<std::string> DatabasesWithBranches();
+#endif
+
   /**
    * @brief Set the check each database's TTL runs before deleting, and apply it to every database. Databases
    *        created or resumed later get it too. Called once at startup, before any database is resumed, so
