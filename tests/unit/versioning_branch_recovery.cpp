@@ -1,0 +1,947 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+// A branch comes back after a restart by replaying its branch-storage WAL: a record on a base object is written again
+// through the BranchContext write resolver, a native one is the branch storage's stock operation. Each case runs a
+// workload, restarts, replays, and compares what a session reads and the branch's bookkeeping.
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "dbms/database.hpp"
+#include "kvstore/kvstore.hpp"
+#include "memory/db_arena.hpp"
+#include "storage/v2/durability/serialization.hpp"
+#include "storage/v2/durability/version.hpp"
+#include "storage/v2/durability/wal.hpp"
+#include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/property_value.hpp"
+#include "storage/v2/view.hpp"
+#include "tests/test_commit_args_helper.hpp"
+#include "utils/scheduler.hpp"
+#include "utils/uuid.hpp"
+#include "versioning/branch_engine.hpp"
+#include "versioning/branch_recovery.hpp"
+#include "versioning/version_store.hpp"
+#include "versioning_recovery_support.hpp"
+
+import memgraph.storage.property_value;
+
+namespace ms = memgraph::storage;
+namespace mv = memgraph::versioning;
+
+namespace {
+using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+using ::testing::Not;
+using ::testing::UnorderedElementsAre;
+using namespace memgraph::tests::versioning_recovery;  // NOLINT(google-build-using-namespace)
+
+class VersioningBranchRecoveryTest : public RecoveryTest {};
+
+std::string Joined(const std::set<std::string> &names) {
+  std::string joined;
+  for (const auto &name : names) joined += name + ",";
+  return joined;
+}
+}  // namespace
+
+// Removing, overwriting and re-setting a base property, over one and several transactions; v2 lacks "a" in the base.
+TEST_F(VersioningBranchRecoveryTest, BasePropertyWritesReplay) {
+  auto const r = RunRoundTrip([](Env &e) {
+    e.Txn([&](mv::BranchContext &c) {
+      auto v1 = e.BaseVertex(e.base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue()).has_value());
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("q"), ms::PropertyValue()).has_value());
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("q"), ms::PropertyValue(7)).has_value());
+      auto v2 = e.BaseVertex(e.base.v2);
+      ASSERT_TRUE(c.SetProperty(v2, e.Prop("a"), ms::PropertyValue(1)).has_value());
+      ASSERT_TRUE(c.SetProperty(v2, e.Prop("a"), ms::PropertyValue()).has_value());
+    });
+    e.Txn([&](mv::BranchContext &c) {
+      auto v1 = e.BaseVertex(e.base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(9)).has_value());
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("q"), ms::PropertyValue(6)).has_value());
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("q"), ms::PropertyValue()).has_value());
+    });
+  });
+  EXPECT_EQ(r.replayed.At(r.base.v1).props.at("p"), "9");
+  EXPECT_EQ(r.replayed.At(r.base.v1).props.count("q"), 0u);
+  EXPECT_TRUE(r.replayed.At(r.base.v2).props.empty());
+}
+
+// Removing, re-adding and adding labels of a base vertex, over one and several transactions.
+TEST_F(VersioningBranchRecoveryTest, BaseLabelWritesReplay) {
+  auto const r = RunRoundTrip([](Env &e) {
+    e.Txn([&](mv::BranchContext &c) {
+      auto v1 = e.BaseVertex(e.base.v1);
+      ASSERT_TRUE(*c.RemoveLabel(v1, e.Label("L")));
+      ASSERT_TRUE(*c.AddLabel(v1, e.Label("L")));
+      ASSERT_TRUE(*c.RemoveLabel(v1, e.Label("M")));
+      ASSERT_TRUE(*c.AddLabel(v1, e.Label("NewL")));
+      ASSERT_TRUE(*c.RemoveLabel(v1, e.Label("NewL")));
+    });
+    e.Txn([&](mv::BranchContext &c) {
+      auto v1 = e.BaseVertex(e.base.v1);
+      ASSERT_TRUE(*c.AddLabel(v1, e.Label("M")));
+      ASSERT_TRUE(*c.AddLabel(v1, e.Label("X")));
+    });
+  });
+  EXPECT_EQ(Joined(r.replayed.At(r.base.v1).labels), "L,M,X,");
+}
+
+namespace {
+struct DeleteCase {
+  std::string_view name;
+  Options options;
+  std::function<void(Env &)> workload;
+  std::function<void(const RoundTrip &)> check;
+};
+
+std::string EdgeOverlayLine(const RoundTrip &r) {
+  return "filter e" + std::to_string(r.base.e1.AsUint()) + " overlay=1";
+}
+
+void DeleteE1(Env &e) {
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+}
+
+void ExpectE1Deleted(const RoundTrip &r) {
+  EXPECT_TRUE(r.replayed.At(r.base.v1).out.empty());
+  EXPECT_THAT(r.replayed.bookkeeping, HasSubstr(EdgeOverlayLine(r)));
+}
+}  // namespace
+
+TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
+  const std::vector<DeleteCase> cases{
+      {"a base edge", {}, DeleteE1, ExpectE1Deleted},
+      {"a base edge, no edge properties", {.properties_on_edges = false}, DeleteE1, ExpectE1Deleted},
+      {"a base edge, then its endpoint, after a write",
+       {},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) {
+           auto v1 = e.BaseVertex(e.base.v1);
+           ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(3)).has_value());
+           ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1)));
+           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true));
+         });
+       },
+       [](const RoundTrip &r) {
+         EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
+         EXPECT_THAT(r.replayed.bookkeeping, HasSubstr(EdgeOverlayLine(r)))
+             << "the edge's own overlay must exist, not only the vertex's";
+       }},
+      {"a base vertex with its edges",
+       {},
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); }); },
+       [](const RoundTrip &r) {
+         EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
+         EXPECT_TRUE(r.replayed.At(r.base.v3).out.empty()) << "e2 is deleted with its endpoint";
+       }},
+      // Native edges to a native and to a base vertex, one made and deleted in its transaction, the others in the next.
+      {"a base vertex with native edges",
+       {},
+       [](Env &e) {
+         ms::Gid to_native, to_base;
+         e.Txn([&](mv::BranchContext &c) {
+           auto a = e.Overlay(e.base.v2);
+           auto b = e.Overlay(e.base.v3);
+           auto native = c.CreateVertex();
+           auto first = c.CreateEdge(&a, &native, e.EdgeType("N"));
+           auto second = c.CreateEdge(&b, &a, e.EdgeType("N"));
+           auto transient = c.CreateEdge(&a, &native, e.EdgeType("N"));
+           ASSERT_TRUE(first.has_value() && second.has_value() && transient.has_value());
+           ASSERT_TRUE(c.DeleteEdge(&*transient).has_value());
+           to_native = first->Gid();
+           to_base = second->Gid();
+         });
+         e.Txn([&](mv::BranchContext &c) {
+           auto first = c.FindCreatedEdge(to_native, e.base.v2, ms::View::NEW);
+           auto second = c.FindCreatedEdge(to_base, e.base.v3, ms::View::NEW);
+           ASSERT_TRUE(first.has_value() && second.has_value());
+           ASSERT_TRUE(c.DeleteEdge(&*first).has_value());
+           ASSERT_TRUE(c.DeleteEdge(&*second).has_value());
+           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v2, true));
+         });
+       },
+       [](const RoundTrip &r) {
+         EXPECT_EQ(r.replayed.Find(r.base.v2), nullptr);
+         ASSERT_EQ(r.replayed.At(r.base.v3).out.size(), 1u);
+         EXPECT_EQ(r.replayed.At(r.base.v3).out[0].gid, r.base.e2.AsUint());
+       }},
+      {"a base self-loop",
+       {},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) {
+           auto loop = e.BaseEdge(e.base.e3, e.base.v4);
+           ASSERT_TRUE(c.SetProperty(loop, e.Prop("w"), ms::PropertyValue(8)).has_value());
+           ASSERT_TRUE(*c.DeleteBaseEdge(loop));
+         });
+       },
+       [](const RoundTrip &r) { EXPECT_TRUE(r.replayed.At(r.base.v4).out.empty()); }},
+      {"a base vertex with a self-loop",
+       {},
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); },
+       [](const RoundTrip &r) { EXPECT_EQ(r.replayed.Find(r.base.v4), nullptr); }},
+  };
+  for (const auto &[name, options, workload, check] : cases) {
+    SCOPED_TRACE(name);
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    check(RunRoundTrip(workload, options));
+  }
+}
+
+TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesReplay) {
+  auto const r = RunRoundTrip([](Env &e) {
+    e.Txn([&](mv::BranchContext &c) {
+      auto e1 = e.BaseEdge(e.base.e1, e.base.v1);
+      ASSERT_TRUE(c.SetProperty(e1, e.Prop("w"), ms::PropertyValue(5)).has_value());
+      auto e2 = e.BaseEdge(e.base.e2, e.base.v3);
+      ASSERT_TRUE(c.SetProperty(e2, e.Prop("a"), ms::PropertyValue(3)).has_value());
+      auto e3 = e.BaseEdge(e.base.e3, e.base.v4);
+      ASSERT_TRUE(c.SetProperty(e3, e.Prop("w"), ms::PropertyValue()).has_value());
+    });
+    e.Txn([&](mv::BranchContext &c) {
+      auto e2 = e.BaseEdge(e.base.e2, e.base.v3);
+      ASSERT_TRUE(c.SetProperty(e2, e.Prop("w"), ms::PropertyValue()).has_value());
+    });
+  });
+  const auto &e1 = r.replayed.At(r.base.v1).out.at(0);
+  EXPECT_EQ(e1.props.at("w"), "5");
+  const auto &e2 = r.replayed.At(r.base.v3).out.at(0);
+  EXPECT_EQ(e2.props.count("w"), 0u);
+  EXPECT_EQ(e2.props.at("a"), "3");
+  EXPECT_EQ(r.replayed.At(r.base.v4).out.at(0).props.count("w"), 0u);
+}
+
+// A branch build mirrors main's enums with a commit that stays out of the WAL; one in it would make the replay refuse.
+TEST_F(VersioningBranchRecoveryTest, AnEnumInMainDoesNotBreakTheReplay) {
+  auto const r = RunRoundTrip(
+      [](Env &e) {
+        e.Txn([&](mv::BranchContext &c) {
+          auto v1 = e.BaseVertex(e.base.v1);
+          ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(2)).has_value());
+        });
+      },
+      {.main_enum = true});
+  EXPECT_EQ(r.replayed.At(r.base.v1).props.at("p"), "2");
+}
+
+// ---- Native objects
+
+namespace {
+struct NativeWorkload {
+  ms::Gid n1;
+  ms::Gid n2;
+};
+
+// Every native record kind across two transactions, with base-object writes around them.
+NativeWorkload RunNativeWorkload(Env &e) {
+  NativeWorkload out{};
+  ms::Gid n3;
+  ms::Gid n1_to_n2;
+  ms::Gid between_overlays;
+
+  e.Txn([&](mv::BranchContext &c) {
+    auto n1 = c.CreateVertex();
+    auto n2 = c.CreateVertex();
+    n3 = c.CreateVertex().Gid();
+    out = {n1.Gid(), n2.Gid()};
+    ASSERT_TRUE(*c.AddLabel(n1, e.Label("N")));
+    ASSERT_TRUE(*c.AddLabel(n1, e.Label("X")));
+    ASSERT_TRUE(c.SetProperty(n1, e.Prop("a"), ms::PropertyValue(1)).has_value());
+
+    auto s4 = e.Overlay(e.base.v4);
+    auto s3 = e.Overlay(e.base.v3);
+    auto native = c.CreateEdge(&n1, &n2, e.EdgeType("T"));
+    ASSERT_TRUE(native.has_value());
+    n1_to_n2 = native->Gid();
+    auto from_overlay = c.CreateEdge(&s4, &n1, e.EdgeType("T"));
+    ASSERT_TRUE(from_overlay.has_value());
+    ASSERT_TRUE(c.SetProperty(*from_overlay, e.Prop("w"), ms::PropertyValue(33)).has_value());
+    ASSERT_TRUE(c.CreateEdge(&n2, &s3, e.EdgeType("T")).has_value());
+    auto overlays = c.CreateEdge(&s4, &s3, e.EdgeType("T"));
+    ASSERT_TRUE(overlays.has_value());
+    between_overlays = overlays->Gid();
+  });
+
+  e.Txn([&](mv::BranchContext &c) {
+    auto edge = c.FindCreatedEdge(n1_to_n2, ms::View::NEW);
+    ASSERT_TRUE(edge.has_value());
+    ASSERT_TRUE(c.SetProperty(*edge, e.Prop("w"), ms::PropertyValue(7)).has_value());
+    auto n1 = c.FindVertex(out.n1, ms::View::NEW);
+    ASSERT_TRUE(n1.has_value());
+    ASSERT_TRUE(*c.RemoveLabel(*n1, e.Label("X")));
+    auto overlays = c.FindCreatedEdge(between_overlays, e.base.v4, ms::View::NEW);
+    ASSERT_TRUE(overlays.has_value());
+    ASSERT_TRUE(c.DeleteEdge(&*overlays).has_value());
+    auto vertex = c.FindVertex(n3, ms::View::NEW);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_TRUE(c.DeleteVertex(&*vertex).has_value());
+
+    auto v1 = e.BaseVertex(e.base.v1);
+    ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(9)).has_value());
+    ASSERT_TRUE(*c.RemoveLabel(v1, e.Label("L")));
+  });
+  return out;
+}
+
+// Changes a replayed native vertex without allocating a gid, and a base vertex.
+void WriteAfterRestart(Env &e, ms::Gid native, int64_t value) {
+  e.Txn([&](mv::BranchContext &c) {
+    auto vertex = c.FindVertex(native, ms::View::NEW);
+    ASSERT_TRUE(vertex.has_value());
+    ASSERT_TRUE(c.SetProperty(*vertex, e.Prop("a"), ms::PropertyValue(value)).has_value());
+    auto v2 = e.BaseVertex(e.base.v2);
+    ASSERT_TRUE(c.SetProperty(v2, e.Prop("q"), ms::PropertyValue(value)).has_value());
+  });
+}
+}  // namespace
+
+TEST_F(VersioningBranchRecoveryTest, WritesAcrossTwoRestartsReplayTheWholeChain) {
+  Base base{};
+  NativeWorkload workload{};
+  uint64_t id = 0;
+  Captured after_first;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    auto info = db.version_store()->CreateBranch("b");
+    ASSERT_TRUE(info.has_value());
+    id = info->id;
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    // Timestamps the branch storage hands out without a WAL record: after the restart its clock must still move past
+    // the logged commits, or the next run's file sorts before this one.
+    for (int i = 0; i < 50; ++i) ctx->core()->branch_storage().Access(ms::READ)->Abort();
+    Env env{db, ctx, base};
+    workload = RunNativeWorkload(env);
+    after_first = Capture(db, ctx, base);
+  }
+  const auto first_run_files = WalFiles(id).size();
+  ASSERT_GE(first_run_files, 1u);
+
+  Captured after_second;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    ASSERT_TRUE(Recover(db, "b").has_value());
+    bool built = false;
+    auto ctx = Checkout(db, "b", &built);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_FALSE(built);
+    const auto replayed = Capture(db, ctx, base);
+    EXPECT_EQ(replayed.Render(), after_first.Render());
+    EXPECT_EQ(replayed.vertices.size(), 6u) << "4 base vertices, 3 native, one of them deleted";
+    EXPECT_EQ(Joined(replayed.At(workload.n1).labels), "N,");
+    EXPECT_EQ(Joined(replayed.At(base.v1).labels), "M,");
+    EXPECT_EQ(replayed.At(base.v1).props.at("p"), "9");
+
+    Env env{db, ctx, base};
+    WriteAfterRestart(env, workload.n2, 5);
+    after_second = Capture(db, ctx, base);
+    ASSERT_NE(after_second.Render(), after_first.Render());
+  }
+  EXPECT_GT(WalFiles(id).size(), first_run_files) << "the second run continues the WAL in a new file";
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  ASSERT_TRUE(Recover(db, "b").has_value());
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(Capture(db, ctx, base).Render(), after_second.Render());
+}
+
+TEST_F(VersioningBranchRecoveryTest, TwoBranchesRecoverIndependently) {
+  Base base{};
+  Captured b_before;
+  Captured c_before;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    ASSERT_TRUE(db.version_store()->CreateBranch("c").has_value());
+    auto b = Checkout(db, "b");
+    auto c = Checkout(db, "c");
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(c, nullptr);
+    Env env_b{db, b, base};
+    Env env_c{db, c, base};
+    RunNativeWorkload(env_b);
+    env_c.Txn([&](mv::BranchContext &ctx) {
+      auto native = ctx.CreateVertex();
+      ASSERT_TRUE(ctx.SetProperty(native, env_c.Prop("p"), ms::PropertyValue(100)).has_value());
+      auto overlay = env_c.Overlay(base.v2);
+      ASSERT_TRUE(ctx.CreateEdge(&overlay, &native, env_c.EdgeType("T")).has_value());
+      auto v1 = env_c.BaseVertex(base.v1);
+      ASSERT_TRUE(ctx.SetProperty(v1, env_c.Prop("p"), ms::PropertyValue(2)).has_value());
+    });
+    b_before = Capture(db, b, base);
+    c_before = Capture(db, c, base);
+  }
+  ASSERT_NE(b_before.Render(), c_before.Render());
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  ASSERT_EQ(db.version_store()->List().size(), 2u);
+  ASSERT_TRUE(Recover(db, "b").has_value());
+  ASSERT_TRUE(Recover(db, "c").has_value());
+  auto b = Checkout(db, "b");
+  auto c = Checkout(db, "c");
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+  EXPECT_EQ(Capture(db, b, base).Render(), b_before.Render());
+  EXPECT_EQ(Capture(db, c, base).Render(), c_before.Render());
+}
+
+// With auto index creation on, a branch write using a new label or edge type must not make the branch storage create an
+// index of its own: that index is a metadata delta in the branch WAL, which the replay refuses.
+TEST_F(VersioningBranchRecoveryTest, BranchWritesWithAutoIndexCreationOnReplayAfterARestart) {
+  const auto r = RunRoundTrip(
+      [](Env &e) {
+        Mem(e.db)->GetAsyncIndexer().CompleteRemaining();
+        e.Txn([&](mv::BranchContext &c) {
+          auto from = c.CreateVertex();
+          auto to = c.CreateVertex();
+          ASSERT_TRUE(*c.AddLabel(from, e.Label("Fresh")));
+          ASSERT_TRUE(c.CreateEdge(&from, &to, e.EdgeType("FRESH_T")).has_value());
+          auto v1 = e.BaseVertex(e.base.v1);
+          ASSERT_TRUE(*c.AddLabel(v1, e.Label("FreshFork")));
+        });
+        e.branch->core()->branch_storage().GetAsyncIndexer().CompleteRemaining();
+      },
+      {.auto_index = true});
+  EXPECT_TRUE(r.replayed.At(r.base.v1).labels.contains("FreshFork"));
+}
+
+// A build with a branch id owns that directory's files: nothing may move them aside into main's backup directory.
+TEST_F(VersioningBranchRecoveryTest, ABuildOverAnExistingBranchDirectoryKeepsItsFiles) {
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  CreateBase(db);
+  const auto info = db.version_store()->CreateBranch("b");
+  ASSERT_TRUE(info.has_value());
+  const auto stray = BranchWalDir(info->id) / "stray";
+  std::filesystem::create_directories(stray.parent_path());
+  std::ofstream{stray} << "kept";
+
+  auto built = mv::BranchCore::Build(*Mem(db), info->fork, db.version_store()->Get("b")->fork_ts, info->id);
+  ASSERT_TRUE(built.has_value());
+  EXPECT_TRUE(std::filesystem::exists(stray));
+  EXPECT_FALSE(std::filesystem::exists(kStorageDirectory / "branches" / std::to_string(info->id) / ".backup"));
+}
+
+// ---- Refusals
+
+TEST_F(VersioningBranchRecoveryTest, AMissingWalFileFailsTheReplayAndKeepsTheOtherFiles) {
+  uint64_t id = 0;
+  Base base{};
+  NativeWorkload workload{};
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    auto info = db.version_store()->CreateBranch("b");
+    ASSERT_TRUE(info.has_value());
+    id = info->id;
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    workload = RunNativeWorkload(env);
+  }
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    ASSERT_TRUE(Recover(db, "b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    WriteAfterRestart(env, workload.n1, 2);
+  }
+
+  auto files = WalFiles(id);
+  ASSERT_EQ(files.size(), 2u);
+  const auto first = std::ranges::find_if(
+      files, [](const auto &path) { return memgraph::storage::durability::ReadWalInfo(path).seq_num == 0; });
+  ASSERT_NE(first, files.end());
+  std::filesystem::remove(*first);
+  files.erase(first);
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto recovered = Recover(db, "b");
+  ASSERT_FALSE(recovered.has_value());
+  EXPECT_THAT(recovered.error(), HasSubstr("missing prefix WAL files"));
+  EXPECT_THAT(recovered.error(), HasSubstr(files.front().string()));
+  EXPECT_THAT(recovered.error(), Not(HasSubstr("!")));
+  EXPECT_EQ(WalFiles(id), files) << "a failed replay leaves the branch's files as they are";
+}
+
+namespace {
+// Runs `workload` on a fresh durable branch "b" and closes the database, leaving the branch's WAL behind.
+void WriteBranch(const std::function<void(Env &)> &workload, Options options = {}) {
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/false, options)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto base = CreateBase(db, options.properties_on_edges);
+  ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  Env env{db, ctx, base};
+  workload(env);
+}
+
+// Overwrites the byte at `offset` of `file` and returns what was there.
+char OverwriteByte(const std::filesystem::path &file, uint64_t offset, char value) {
+  std::fstream stream{file, std::ios::in | std::ios::out | std::ios::binary};
+  char old{};
+  stream.seekg(static_cast<std::streamoff>(offset));
+  stream.get(old);
+  stream.seekp(static_cast<std::streamoff>(offset));
+  stream.put(value);
+  EXPECT_TRUE(stream.good()) << file;
+  return old;
+}
+
+// A workload and the substrings of the error its log must replay with, after the gid floors are shifted.
+struct RefusalCase {
+  std::vector<std::string_view> expected;
+  std::function<void(Env &)> workload;
+  int64_t floor_shift{0};
+};
+}  // namespace
+
+// Records are routed by the gid floors: floors above the log's make a create record land on the base side, floors
+// below it make a base vertex's record look native, and so find nothing.
+TEST_F(VersioningBranchRecoveryTest, RecordsTheRecordedFloorsMisrouteAreRefused) {
+  const std::vector<RefusalCase> cases{
+      {{"creates vertex ", "a gid of the base state"},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) {
+           auto n1 = c.CreateVertex();
+           auto n2 = c.CreateVertex();
+           ASSERT_TRUE(c.CreateEdge(&n1, &n2, e.EdgeType("T")).has_value());
+         });
+       },
+       1000},
+      // An edge between two base vertices' overlays: the log's only create record is the edge's.
+      {{"creates edge ", "a gid of the base state"},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) {
+           auto s4 = e.Overlay(e.base.v4);
+           auto s3 = e.Overlay(e.base.v3);
+           ASSERT_TRUE(c.CreateEdge(&s4, &s3, e.EdgeType("T")).has_value());
+         });
+       },
+       1000},
+      {{"is not in the branch"},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) {
+           auto v4 = e.BaseVertex(e.base.v4);
+           ASSERT_TRUE(*c.AddLabel(v4, e.Label("X")));
+         });
+       },
+       -1},
+  };
+  for (const auto &[expected, workload, floor_shift] : cases) {
+    SCOPED_TRACE(expected.front());
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    WriteBranch(workload);
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto recovered = Recover(db, "b", floor_shift);
+    ASSERT_FALSE(recovered.has_value());
+    for (const auto substring : expected) EXPECT_THAT(recovered.error(), HasSubstr(std::string{substring}));
+  }
+}
+
+// A record the branch already holds does not apply again: replaying a log over its own result is refused.
+TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
+  const std::vector<RefusalCase> cases{
+      {{"Edge 0 is not in the branch"},
+       [](Env &e) {
+         e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+       }},
+      {{"already exists in the branch"}, [](Env &e) { e.Txn([&](mv::BranchContext &c) { c.CreateVertex(); }); }},
+      // The deleted edge's gid is still in the branch storage, so the second replay's create is a collision.
+      {{"already exists in the branch"},
+       [](Env &e) {
+         ms::Gid edge;
+         e.Txn([&](mv::BranchContext &c) {
+           auto s4 = e.Overlay(e.base.v4);
+           auto s3 = e.Overlay(e.base.v3);
+           auto created = c.CreateEdge(&s4, &s3, e.EdgeType("T"));
+           ASSERT_TRUE(created.has_value());
+           edge = created->Gid();
+         });
+         e.Txn([&](mv::BranchContext &c) {
+           auto created = c.FindCreatedEdge(edge, e.base.v4, ms::View::NEW);
+           ASSERT_TRUE(created.has_value());
+           ASSERT_TRUE(c.DeleteEdge(&*created).has_value());
+         });
+       }},
+  };
+  for (const auto &[expected, workload, floor_shift] : cases) {
+    SCOPED_TRACE(expected.front());
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    WriteBranch(workload);
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    auto branch = db.version_store()->Checkout("b");
+    ASSERT_TRUE(branch.has_value());
+    const auto id = (*branch)->info().id;
+    auto core = BuildCore(db, **branch);
+    ASSERT_TRUE(core.has_value());
+    (*branch)->AttachCore(std::move(*core));
+    ASSERT_TRUE(mv::ReplayBranchWal(*branch, BranchWalDir(id)).has_value());
+    const auto again = mv::ReplayBranchWal(*branch, BranchWalDir(id));
+    ASSERT_FALSE(again.has_value());
+    EXPECT_THAT(again.error(), HasSubstr(std::string{expected.front()}));
+  }
+}
+
+namespace {
+// The branch's only WAL file, finalized at close, after a transaction that sets a base vertex's property.
+std::filesystem::path WriteOneFinalizedFile() {
+  std::filesystem::path file;
+  WriteBranch([](Env &e) {
+    e.Txn([&](mv::BranchContext &c) {
+      auto v1 = e.BaseVertex(e.base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(7)).has_value());
+    });
+  });
+  for (const auto &entry : std::filesystem::directory_iterator(kStorageDirectory / "branches")) {
+    if (!entry.is_directory()) continue;
+    const auto files = WalFiles(std::stoull(entry.path().filename().string()));
+    EXPECT_EQ(files.size(), 1u);
+    if (files.size() == 1) file = files.front();
+  }
+  if (!file.empty()) {
+    EXPECT_TRUE(memgraph::storage::durability::ReadWalHeader(file).summary.has_value()) << "the file is finalized";
+  }
+  return file;
+}
+}  // namespace
+
+// As main's GetWalFiles does, an unreadable file still being written ("_current") is warned about and skipped: the
+// branch starts as forked.
+TEST_F(VersioningBranchRecoveryTest, AnUnreadableCurrentWalFileIsSkipped) {
+  auto file = WriteOneFinalizedFile();
+  ASSERT_FALSE(file.empty());
+  const auto name = file.filename().string();
+  const auto current = file.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
+  std::filesystem::rename(file, current);
+  std::filesystem::resize_file(current, 0);
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto recovered = Recover(db, "b");
+  EXPECT_TRUE(recovered.has_value()) << recovered.error();
+}
+
+// A finalized file held committed transactions: skipping it would silently lose them, so the branch cannot be
+// recovered, and the reason names the file.
+TEST_F(VersioningBranchRecoveryTest, AnUnreadableFinalizedWalFileFailsTheReplayNamingTheFile) {
+  for (const bool empty : {true, false}) {
+    SCOPED_TRACE(empty);
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    const auto file = WriteOneFinalizedFile();
+    ASSERT_FALSE(file.empty());
+    if (empty) {
+      std::filesystem::resize_file(file, 0);
+    } else {
+      for (uint64_t offset = 10; offset < 16; ++offset) OverwriteByte(file, offset, 'x');
+    }
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto recovered = Recover(db, "b");
+    ASSERT_FALSE(recovered.has_value());
+    EXPECT_THAT(recovered.error(), HasSubstr("The finalized branch WAL file '" + file.string() + "' is damaged: "));
+    EXPECT_THAT(recovered.error(), Not(HasSubstr("!")));
+    EXPECT_TRUE(std::filesystem::exists(file)) << "a failed replay leaves the branch's files as they are";
+  }
+}
+
+// Main verifies every transaction's CRC, an uncommitted one's too: a commit flag damaged to "not committed" would
+// otherwise skip a committed transaction. The file is finalized, so nothing scans it before the replay.
+TEST_F(VersioningBranchRecoveryTest, ACommitFlagThatFailsItsTransactionCrcFailsTheReplay) {
+  namespace dur = memgraph::storage::durability;
+  const auto file = WriteOneFinalizedFile();
+  ASSERT_FALSE(file.empty());
+  // The first transaction opens the deltas: SECTION_DELTA, its timestamp, DELTA_TRANSACTION_START, TYPE_BOOL, the flag.
+  constexpr uint64_t kTimestamp = sizeof(dur::Marker) + sizeof(uint64_t);
+  constexpr uint64_t kFlagValue = sizeof(dur::Marker) + kTimestamp + 2 * sizeof(dur::Marker);
+  const auto offset = dur::ReadWalHeader(file).offset_deltas + kFlagValue;
+  ASSERT_EQ(OverwriteByte(file, offset, static_cast<char>(dur::Marker::VALUE_FALSE)),
+            static_cast<char>(dur::Marker::VALUE_TRUE));
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto recovered = Recover(db, "b");
+  ASSERT_FALSE(recovered.has_value());
+  EXPECT_THAT(recovered.error(), HasSubstr("CRC"));
+}
+
+// ---- Native edge lookup by source vertex
+
+namespace {
+using EdgeRow = std::tuple<uint64_t, std::string, uint64_t, std::map<std::string, std::string>>;
+
+std::vector<EdgeRow> EdgeRows(const VertexDump &vertex) {
+  std::vector<EdgeRow> rows;
+  for (const auto &edge : vertex.out) rows.emplace_back(edge.gid, edge.type, edge.to, edge.props);
+  return rows;
+}
+
+EdgeRow Row(ms::Gid gid, std::string type, ms::Gid to, std::string w) {
+  return {gid.AsUint(), std::move(type), to.AsUint(), {{"w", std::move(w)}}};
+}
+}  // namespace
+
+// Replay finds an edge through its source vertex: with parallel edges, other types, a self-loop, an edge whose source
+// is a base vertex and one whose target is, only the edges the log names may change.
+TEST_F(VersioningBranchRecoveryTest, ReplayChangesOnlyTheNativeEdgesTheLogNames) {
+  for (const bool edges_metadata : {false, true}) {
+    SCOPED_TRACE(edges_metadata ? "edges metadata index" : "no edges metadata index");
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    ms::Gid n1, n2, parallel_a, parallel_b, other_type, loop, back, from_base, to_base;
+    auto const r = RunRoundTrip(
+        [&](Env &e) {
+          e.Txn([&](mv::BranchContext &c) {
+            auto v1 = e.Overlay(e.base.v1);
+            auto v2 = e.Overlay(e.base.v2);
+            auto a = c.CreateVertex();
+            auto b = c.CreateVertex();
+            n1 = a.Gid();
+            n2 = b.Gid();
+            auto create = [&](ms::VertexAccessor &from, ms::VertexAccessor &to, std::string_view type, int64_t w) {
+              auto edge = c.CreateEdge(&from, &to, e.EdgeType(type));
+              EXPECT_TRUE(edge.has_value());
+              EXPECT_TRUE(c.SetProperty(*edge, e.Prop("w"), ms::PropertyValue(w)).has_value());
+              return edge->Gid();
+            };
+            parallel_a = create(a, b, "T", 1);
+            parallel_b = create(a, b, "T", 2);
+            other_type = create(a, b, "U", 3);
+            loop = create(a, a, "T", 4);
+            back = create(b, a, "T", 5);
+            from_base = create(v1, a, "T", 6);
+            to_base = create(a, v2, "T", 7);
+          });
+          e.Txn([&](mv::BranchContext &c) {
+            auto change = [&](ms::Gid edge, ms::Gid from, std::optional<int64_t> w) {
+              auto found = c.FindCreatedEdge(edge, from, ms::View::NEW);
+              ASSERT_TRUE(found.has_value());
+              if (w) {
+                ASSERT_TRUE(c.SetProperty(*found, e.Prop("w"), ms::PropertyValue(*w)).has_value());
+              } else {
+                ASSERT_TRUE(c.DeleteEdge(&*found).has_value());
+              }
+            };
+            change(parallel_b, n1, std::nullopt);
+            change(loop, n1, 40);
+            change(from_base, e.base.v1, 60);
+            change(to_base, n1, std::nullopt);
+            change(back, n2, 50);
+          });
+        },
+        {.edges_metadata = edges_metadata});
+    EXPECT_EQ(
+        EdgeRows(r.replayed.At(n1)),
+        (std::vector<EdgeRow>{Row(parallel_a, "T", n2, "1"), Row(other_type, "U", n2, "3"), Row(loop, "T", n1, "40")}));
+    EXPECT_EQ(EdgeRows(r.replayed.At(n2)), (std::vector<EdgeRow>{Row(back, "T", n1, "50")}));
+    auto const &v1_edges = EdgeRows(r.replayed.At(r.base.v1));
+    ASSERT_EQ(v1_edges.size(), 2U);
+    EXPECT_EQ(v1_edges.back(), Row(from_base, "T", n1, "60"));
+    EXPECT_EQ(std::get<0>(v1_edges.front()), r.base.e1.AsUint()) << "the base edge is untouched";
+  }
+}
+
+// An edge is found only through the vertex that owns it, whatever the edges metadata index does with the source.
+TEST_F(VersioningBranchRecoveryTest, ANativeEdgeIsNotFoundThroughAVertexThatDoesNotOwnIt) {
+  for (const bool edges_metadata : {false, true}) {
+    SCOPED_TRACE(edges_metadata ? "edges metadata index" : "no edges metadata index");
+    ledger_kv.Reset();
+    std::filesystem::remove_all(kStorageDirectory);
+    WriteBranch(
+        [](Env &e) {
+          ms::Gid n1, n2, native, from_base;
+          e.Txn([&](mv::BranchContext &c) {
+            auto a = c.CreateVertex();
+            auto b = c.CreateVertex();
+            auto v1 = e.Overlay(e.base.v1);
+            n1 = a.Gid();
+            n2 = b.Gid();
+            native = c.CreateEdge(&a, &b, e.EdgeType("T"))->Gid();
+            from_base = c.CreateEdge(&v1, &a, e.EdgeType("T"))->Gid();
+          });
+          e.Txn([&](mv::BranchContext &c) {
+            auto const find = [&](ms::Gid edge, ms::Gid from) { return c.FindCreatedEdge(edge, from, ms::View::NEW); };
+            auto const missing = ms::Gid::FromUint(n2.AsUint() + 1000);
+            ASSERT_TRUE(find(native, n1).has_value());
+            EXPECT_EQ(find(native, n1)->FromVertex().Gid(), n1);
+            ASSERT_TRUE(find(from_base, e.base.v1).has_value());
+            EXPECT_FALSE(find(native, n2).has_value());
+            EXPECT_FALSE(find(native, e.base.v1).has_value());
+            EXPECT_FALSE(find(native, missing).has_value());
+            EXPECT_FALSE(find(from_base, n1).has_value());
+            EXPECT_FALSE(find(from_base, e.base.v2).has_value());
+            EXPECT_FALSE(find(e.base.e1, e.base.v1).has_value()) << "a base edge is not a created one";
+          });
+        },
+        {.edges_metadata = edges_metadata});
+  }
+}
+
+// ---- The records a branch writes: its WAL is the stock one, so only what replay does not force is pinned here
+
+namespace {
+namespace dur = memgraph::storage::durability;
+
+std::string Gs(ms::Gid gid) { return std::to_string(gid.AsUint()); }
+
+// "delete_vertex:<gid>", "delete_edge:<gid>:<type>:<from>-><to>",
+// "set_edge_prop:<gid>:<name>=<value>:<from>-><to>:<type>".
+std::string Render(const dur::WalDeltaData &delta) {
+  const auto value = [](const ms::ExternalPropertyValue &v) {
+    return v.IsNull() ? "null" : std::to_string(v.ValueInt());
+  };
+  return std::visit(
+      [&](const auto &d) -> std::string {
+        using T = std::decay_t<decltype(d)>;
+        if constexpr (std::is_same_v<T, dur::WalVertexDelete>) return "delete_vertex:" + Gs(d.gid);
+        if constexpr (std::is_same_v<T, dur::WalEdgeDelete>) {
+          return "delete_edge:" + Gs(d.gid) + ":" + d.edge_type + ":" + Gs(d.from_vertex) + "->" + Gs(d.to_vertex);
+        }
+        if constexpr (std::is_same_v<T, dur::WalEdgeSetProperty>) {
+          return "set_edge_prop:" + Gs(d.gid) + ":" + d.property + "=" + value(d.value) + ":" + Gs(*d.from_gid) + "->" +
+                 Gs(*d.to_gid) + ":" + *d.edge_type;
+        }
+        return "other";
+      },
+      delta.data_);
+}
+
+struct WalContents {
+  std::vector<std::vector<std::string>> txns;  // the records of each transaction, oldest first
+  uint64_t decoded_deltas{0};
+  uint64_t summarized_deltas{0};  // what the files' headers state
+};
+
+// Decodes the finalized WAL files in `wal_dir`, oldest first.
+WalContents ReadWal(const std::filesystem::path &wal_dir) {
+  WalContents out;
+  std::vector<std::pair<uint64_t, std::filesystem::path>> ordered;
+  for (const auto &entry : std::filesystem::directory_iterator(wal_dir)) {
+    ordered.emplace_back(dur::ReadWalInfo(entry.path()).from_timestamp, entry.path());
+  }
+  std::ranges::sort(ordered);
+  for (const auto &[from_ts, file] : ordered) {
+    const auto header = dur::ReadWalHeader(file);
+    EXPECT_TRUE(header.summary.has_value()) << file << " is not finalized";
+    if (header.summary) out.summarized_deltas += header.summary->num_deltas;
+    dur::Decoder wal;
+    wal.Initialize(file, dur::kWalMagic);
+    wal.SetPosition(header.offset_deltas);
+    while (wal.GetPosition() < wal.GetSize()) {
+      dur::ReadWalDeltaHeader(&wal);
+      const auto delta = dur::ReadWalDeltaData(&wal);
+      ++out.decoded_deltas;
+      if (std::holds_alternative<dur::WalTransactionStart>(delta.data_)) {
+        out.txns.emplace_back();
+      } else if (!std::holds_alternative<dur::WalTransactionEnd>(delta.data_)) {
+        out.txns.back().push_back(Render(delta));
+      }
+    }
+  }
+  return out;
+}
+
+// Runs `workload` on a fresh durable branch, closes the database, and decodes the branch WAL. The header's delta count
+// must equal the records.
+WalContents RunBranch(const std::function<void(Env &)> &workload, Base &base) {
+  uint64_t id = 0;
+  WriteBranch([&](Env &e) {
+    base = e.base;
+    id = e.branch->info().id;
+    workload(e);
+  });
+  auto wal = ReadWal(BranchWalDir(id));
+  EXPECT_EQ(wal.summarized_deltas, wal.decoded_deltas);
+  return wal;
+}
+}  // namespace
+
+// A base edge is one DELETE_EDGE, whether it goes alone or with its endpoint, and a detach logs the edges before the
+// vertex, as the replay needs.
+TEST_F(VersioningBranchRecoveryTest, BaseEdgeDeleteIsExactlyOneDeleteEdge) {
+  Base base{};
+  const auto wal = RunBranch(
+      [](Env &e) {
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); });
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e3, e.base.v4))); });
+      },
+      base);
+  ASSERT_EQ(wal.txns.size(), 2u);
+  ASSERT_EQ(wal.txns[0].size(), 3u);
+  EXPECT_THAT(std::vector(wal.txns[0].begin(), wal.txns[0].begin() + 2),
+              UnorderedElementsAre("delete_edge:" + Gs(base.e1) + ":T:" + Gs(base.v1) + "->" + Gs(base.v2),
+                                   "delete_edge:" + Gs(base.e2) + ":T:" + Gs(base.v3) + "->" + Gs(base.v1)));
+  EXPECT_EQ(wal.txns[0][2], "delete_vertex:" + Gs(base.v1));
+  EXPECT_THAT(wal.txns[1], ElementsAre("delete_edge:" + Gs(base.e3) + ":T:" + Gs(base.v4) + "->" + Gs(base.v4)));
+}
+
+TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesCarryEndpointsAndTypeAndPrecedeTheEdgeDelete) {
+  Base base{};
+  const auto wal = RunBranch(
+      [](Env &e) {
+        e.Txn([&](mv::BranchContext &c) {
+          auto edge = e.BaseEdge(e.base.e1, e.base.v1);
+          ASSERT_TRUE(c.SetProperty(edge, e.Prop("w"), ms::PropertyValue()).has_value());
+        });
+        e.Txn([&](mv::BranchContext &c) {
+          auto edge = e.BaseEdge(e.base.e1, e.base.v1);
+          ASSERT_TRUE(c.SetProperty(edge, e.Prop("w"), ms::PropertyValue(5)).has_value());
+          ASSERT_TRUE(*c.DeleteBaseEdge(edge));
+        });
+      },
+      base);
+  ASSERT_EQ(wal.txns.size(), 2u);
+  const auto e1 = Gs(base.e1);
+  const auto tail = Gs(base.v1) + "->" + Gs(base.v2);
+  EXPECT_THAT(wal.txns[0], ElementsAre("set_edge_prop:" + e1 + ":w=null:" + tail + ":T"));
+  EXPECT_THAT(wal.txns[1],
+              ElementsAre("set_edge_prop:" + e1 + ":w=5:" + tail + ":T", "delete_edge:" + e1 + ":T:" + tail))
+      << "a replay must set the property before it deletes the edge";
+}
