@@ -109,6 +109,11 @@ class BranchCore {
 
   void BumpVertexIndexEpoch() noexcept { vertex_index_epoch_.fetch_add(1, std::memory_order_release); }
 
+  // The same for the branch storage's edge indexes, bumped by index-adding edge property writes.
+  uint64_t edge_index_epoch() const noexcept { return edge_index_epoch_.load(std::memory_order_acquire); }
+
+  void BumpEdgeIndexEpoch() noexcept { edge_index_epoch_.fetch_add(1, std::memory_order_release); }
+
   // The fork's counts (main's, uncollected deleted vertices and open transactions' objects included) plus the branch
   // storage's. A base vertex the branch deleted is not subtracted; a base edge it deleted is, through the branch
   // storage's signed edge count, so the edge sum is floored at zero.
@@ -123,6 +128,13 @@ class BranchCore {
   }
 
   bool HasIndexedVertexProperties() const noexcept { return !indexed_properties_.empty(); }
+
+  // Whether a branch-storage edge index (edge-type+property or global) keys on `property`; fixed for the branch's life.
+  bool IndexesEdgeProperty(storage::PropertyId property) const {
+    return std::ranges::contains(indexed_edge_properties_, property);
+  }
+
+  bool HasIndexedEdgeProperties() const noexcept { return !indexed_edge_properties_.empty(); }
 
   OverlayIndex &overlay_index() { return overlay_index_; }
 
@@ -149,6 +161,7 @@ class BranchCore {
   // Set once by Build, before the core is shared.
   IndexKeyParts key_parts_;
   std::vector<storage::PropertyId> indexed_properties_;
+  std::vector<storage::PropertyId> indexed_edge_properties_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
   ObjectCounts fork_counts_;
 
@@ -159,8 +172,9 @@ class BranchCore {
   OverlayIndex overlay_index_;
   EdgeOverlayIndex edge_overlay_index_;
 
-  // Read per row by scans, bumped by index-adding vertex writes: alone on its cache line.
+  // Read per row by scans, bumped by index-adding writes: each alone on its cache line.
   alignas(64) std::atomic<uint64_t> vertex_index_epoch_{0};
+  alignas(64) std::atomic<uint64_t> edge_index_epoch_{0};
 };
 
 // Keeps a BranchContext's Branch, and so its core, alive. A base listed before the accessor so that
@@ -335,6 +349,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
   storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
 
+  // The base edge `overlay` (an edge overlay) stands for, O(1) from the edge overlay index's creation-time record;
+  // nullopt if an endpoint overlay has no base vertex.
+  std::optional<storage::EdgeAccessor> BaseEdgeOf(const storage::EdgeAccessor &overlay);
+
   // Base-state vertex (View::OLD). Null for a native gid, or a candidate main lacks at fork_ts.
   std::optional<storage::VertexAccessor> FindBaseVertex(storage::Gid gid);
 
@@ -388,6 +406,9 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   bool ForkLabelPropertyIndex(storage::LabelId label, std::span<storage::PropertyPath const> properties,
                               storage::IndexOrder order) const;
   bool ForkVertexPropertyIndex(storage::PropertyId property) const;
+  bool ForkEdgeTypeIndex(storage::EdgeTypeId edge_type) const;
+  bool ForkEdgeTypePropertyIndex(storage::EdgeTypeId edge_type, storage::PropertyId property) const;
+  bool ForkEdgePropertyIndex(storage::PropertyId property) const;
 
   // The branch's edges of `vertex` as storage's In/OutEdges return them: `edge_types` and `destination` (compared by
   // gid) filter, `hops_limit` is charged per candidate edge before the filters, and branch-native edges on a base

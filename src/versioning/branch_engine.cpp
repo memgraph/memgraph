@@ -52,23 +52,27 @@ namespace memgraph::versioning {
 
 namespace {
 
-// Bumps the vertex index epoch on leaving a write that can add an entry to a branch storage vertex index (`adds`),
-// whether it returned or threw.
-class VertexIndexWrite {
+// Bumps an index epoch (`Bump`) on leaving a write that can add an entry to a branch storage index (`adds`), whether it
+// returned or threw.
+template <void (BranchCore::*Bump)() noexcept>
+class IndexWrite {
  public:
-  VertexIndexWrite(BranchCore &core, bool adds) noexcept : core_(core), adds_(adds) {}
+  IndexWrite(BranchCore &core, bool adds) noexcept : core_(core), adds_(adds) {}
 
-  VertexIndexWrite(const VertexIndexWrite &) = delete;
-  VertexIndexWrite &operator=(const VertexIndexWrite &) = delete;
+  IndexWrite(const IndexWrite &) = delete;
+  IndexWrite &operator=(const IndexWrite &) = delete;
 
-  ~VertexIndexWrite() {
-    if (adds_) core_.BumpVertexIndexEpoch();
+  ~IndexWrite() {
+    if (adds_) (core_.*Bump)();
   }
 
  private:
   BranchCore &core_;
   bool adds_;
 };
+
+using VertexIndexWrite = IndexWrite<&BranchCore::BumpVertexIndexEpoch>;
+using EdgeIndexWrite = IndexWrite<&BranchCore::BumpEdgeIndexEpoch>;
 
 // Mirrors rather than shares main's EnumStore (separate Storage instances, separate locks); in-order registration
 // reproduces the positional enum ids (RegisterEnum: id = insertion position).
@@ -131,6 +135,15 @@ void MirrorMainIndexDefinitionsIntoBranchStorage(storage::InMemoryStorage &branc
   }
   for (const auto &property : main_indices.vertex_property) {
     mirror([&](storage::Storage::Accessor &acc) { return acc.CreateGlobalVertexIndex(property); });
+  }
+  for (const auto &edge_type : main_indices.edge_type) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateIndex(edge_type); });
+  }
+  for (const auto &[edge_type, property] : main_indices.edge_type_property) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateIndex(edge_type, property); });
+  }
+  for (const auto &property : main_indices.edge_property) {
+    mirror([&](storage::Storage::Accessor &acc) { return acc.CreateGlobalEdgeIndex(property); });
   }
 }
 
@@ -223,6 +236,12 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
       if (!path.empty() && !std::ranges::contains(core->indexed_properties_, path.front())) {
         core->indexed_properties_.push_back(path.front());
       }
+    }
+  }
+  core->indexed_edge_properties_ = main_indices.edge_property;
+  for (auto const &entry : main_indices.edge_type_property) {
+    if (!std::ranges::contains(core->indexed_edge_properties_, entry.second)) {
+      core->indexed_edge_properties_.push_back(entry.second);
     }
   }
   return core;
@@ -362,6 +381,17 @@ std::optional<storage::EdgeAccessor> BranchContext::FindBaseEdge(storage::Gid ed
   auto const found = std::ranges::find_if(out->edges, [&](const auto &edge) { return edge.Gid() == edge_gid; });
   if (found == out->edges.end()) return std::nullopt;
   return *found;
+}
+
+std::optional<storage::EdgeAccessor> BranchContext::BaseEdgeOf(const storage::EdgeAccessor &overlay) {
+  auto const base_edge = edge_overlays().FindBase(overlay.Gid());
+  DMG_ASSERT(base_edge.has_value(), "a base-candidate branch-storage edge is not an edge overlay");
+  if (!base_edge) return std::nullopt;
+  // The overlay's endpoints are the endpoint overlays; the base edge names the base vertices.
+  auto *const from = overlays().Find(overlay.from_vertex_->gid).base_vertex;
+  auto *const to = overlays().Find(overlay.to_vertex_->gid).base_vertex;
+  if (from == nullptr || to == nullptr) return std::nullopt;
+  return storage::EdgeAccessor{*base_edge, overlay.EdgeType(), from, to, &main(), historical_->GetTransaction()};
 }
 
 std::optional<storage::VertexAccessor> BranchContext::ResolveVertex(storage::Gid gid, storage::View view) {
@@ -732,6 +762,10 @@ bool AnyIndexedKey(const BranchCore &core, const PropertyMap &properties) {
   return std::ranges::any_of(properties, [&](auto const &entry) { return core.IndexesVertexProperty(entry.first); });
 }
 
+bool AnyIndexedEdgeKey(const BranchCore &core, const PropertyMap &properties) {
+  return std::ranges::any_of(properties, [&](auto const &entry) { return core.IndexesEdgeProperty(entry.first); });
+}
+
 using PropertyChange = std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>;
 
 // Main's `branched()` bit is a monotonic hint, so marking an object the branch then does not change is safe.
@@ -1084,19 +1118,23 @@ storage::Result<PropertyMap> BranchContext::ClearProperties(storage::VertexAcces
 
 storage::Result<storage::PropertyValue> BranchContext::SetProperty(storage::EdgeAccessor &edge, storage::PropertyId key,
                                                                    const storage::PropertyValue &value) {
+  auto const write = EdgeIndexWrite{core(), core().IndexesEdgeProperty(key)};
   return SetPropertyAt(edge, key, value);
 }
 
 storage::Result<bool> BranchContext::InitProperties(storage::EdgeAccessor &edge, PropertyMap &properties) {
+  auto const write = EdgeIndexWrite{core(), AnyIndexedEdgeKey(core(), properties)};
   return InitPropertiesAt(edge, properties);
 }
 
 storage::Result<std::vector<PropertyChange>> BranchContext::UpdateProperties(const storage::EdgeAccessor &edge,
                                                                              PropertyMap &properties) {
+  auto const write = EdgeIndexWrite{core(), AnyIndexedEdgeKey(core(), properties)};
   return UpdatePropertiesAt(edge, properties);
 }
 
 storage::Result<PropertyMap> BranchContext::ClearProperties(storage::EdgeAccessor &edge) {
+  auto const write = EdgeIndexWrite{core(), core().HasIndexedEdgeProperties()};
   return ClearPropertiesAt(edge);
 }
 
@@ -1431,6 +1469,25 @@ bool BranchContext::ForkVertexPropertyIndex(storage::PropertyId property) const 
   auto const *transaction = historical_->GetTransaction();
   return std::ranges::contains(
       transaction->active_indices_->vertex_property_->ListIndices(transaction->start_timestamp), property);
+}
+
+bool BranchContext::ForkEdgeTypeIndex(storage::EdgeTypeId edge_type) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::contains(transaction->active_indices_->edge_type_->ListIndices(transaction->start_timestamp),
+                               edge_type);
+}
+
+bool BranchContext::ForkEdgeTypePropertyIndex(storage::EdgeTypeId edge_type, storage::PropertyId property) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::contains(
+      transaction->active_indices_->edge_type_properties_->ListIndices(transaction->start_timestamp),
+      std::pair{edge_type, property});
+}
+
+bool BranchContext::ForkEdgePropertyIndex(storage::PropertyId property) const {
+  auto const *transaction = historical_->GetTransaction();
+  return std::ranges::contains(transaction->active_indices_->edge_property_->ListIndices(transaction->start_timestamp),
+                               property);
 }
 
 }  // namespace memgraph::versioning

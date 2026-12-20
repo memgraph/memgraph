@@ -32,6 +32,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/property_value.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
 #include "versioning/version_store.hpp"
 #include "versioning_delete_base.hpp"
 #include "versioning_recovery_support.hpp"
@@ -514,6 +515,54 @@ BranchKeys KeysOfBranchIndex(memgraph::dbms::Database &db, const std::shared_ptr
     for (auto const id : ids) key.push_back(*v.GetProperty(id, ms::View::NEW));
   }
   return keys;
+}
+
+// An edge index scan finds the base edge of an overlay's index hit through the overlay's creation-time record, which
+// WAL replay must set as well.
+TEST_F(VersioningRecoveryEquivalenceTest, EdgeIndexScanReadsTheSameBranchLiveAndRecovered) {
+  Base base{};
+  using EdgeRows = std::vector<std::pair<uint64_t, ms::PropertyValue>>;
+  const auto scan = [](memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch) {
+    auto ctx = branch->Access(ms::READ);
+    const auto w = db.storage()->NameToProperty("w");
+    EdgeRows rows;
+    const auto edges = mv::ScanBranchEdges(*ctx, ms::View::NEW, w, ms::PropertyValueRange::IsNotNull());
+    for (auto const &edge : *edges) {
+      rows.emplace_back(edge.Gid().AsUint(), *ctx->GetProperty(edge, w, ms::View::NEW));
+    }
+    return rows;
+  };
+  EdgeRows live_rows;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    {
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateGlobalEdgeIndex(db.storage()->NameToProperty("w")).has_value());
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    env.Txn([&](mv::BranchContext &c) {
+      auto e1 = env.BaseEdge(base.e1, base.v1);
+      ASSERT_TRUE(c.SetProperty(e1, env.Prop("w"), ms::PropertyValue(5)).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto e2 = env.BaseEdge(base.e2, base.v3);
+      ASSERT_TRUE(*DeleteBaseEdgeOn(c, e2));
+    });
+    live_rows = scan(db, ctx);
+    ASSERT_EQ(live_rows,
+              (EdgeRows{{base.e3.AsUint(), ms::PropertyValue(3)}, {base.e1.AsUint(), ms::PropertyValue(5)}}));
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(scan(db, ctx), live_rows);
 }
 
 // A map update moving two keys, and a base label re-added around a key change, leave the same index live and replayed.

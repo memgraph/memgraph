@@ -1575,3 +1575,662 @@ TEST_F(VersioningOpenScanTest, FullScanUnderReadCommittedDropsRowsAnotherSession
       },
       true);
 }
+
+// An edge index main drops after the fork is not visible at it: the planner still picks the mirrored index and the
+// branch answers, in order, from a scan.
+TEST_F(VersioningIndexTest, BranchOrderedEdgePropertyScanSurvivesMainDroppingIndex) {
+  struct Case {
+    const char *ddl;
+    const char *drop;
+    const char *match;
+    const char *op;
+  };
+
+  static constexpr Case kCases[] = {
+      {"CREATE EDGE INDEX ON :T(p)", "DROP EDGE INDEX ON :T(p)", "()-[r:T]->()", "ScanAllByEdgeTypeProperty"},
+      {"CREATE GLOBAL EDGE INDEX ON :(p)", "DROP GLOBAL EDGE INDEX ON :(p)", "()-[r]->()", "ScanAllByEdgeProperty"},
+  };
+  int branch = 0;
+  for (const auto &c : kCases) {
+    SCOPED_TRACE(c.ddl);
+    UseMain();
+    faker.Interpret("MATCH (n) DETACH DELETE n");
+    faker.Interpret(c.ddl);
+    // Creation order differs from p order.
+    faker.Interpret("CREATE (:V)-[:T {p: 3}]->(:V), (:V)-[:T {p: 1}]->(:V), (:V)-[:T {p: 2}]->(:V)");
+    const auto name = "d" + std::to_string(branch++);
+    Fork(name);
+    UseMain();
+    faker.Interpret(c.drop);
+    Use(faker, name);
+
+    const std::string presence = std::string{"MATCH "} + c.match + " WHERE r.p IS NOT NULL RETURN r.p ORDER BY r.p";
+    const std::string range = std::string{"MATCH "} + c.match + " WHERE r.p > 1 RETURN r.p ORDER BY r.p";
+    ExpectPlanUses(faker, range, c.op);
+    ExpectNoOrderBy(faker, range);
+    EXPECT_EQ(IntRows(faker, presence), (Rows{{1}, {2}, {3}}));
+    EXPECT_EQ(IntRows(faker, range), (Rows{{2}, {3}}));
+  }
+}
+
+namespace {
+constexpr auto kSeedEdges =
+    "CREATE (a:N {n:'a'}), (b:N {n:'b'}), (c:N {n:'c'}),"
+    " (a)-[:R {w:1, t:'e1'}]->(b), (b)-[:R {w:2, t:'e2'}]->(c), (a)-[:Q {w:3, t:'e3'}]->(c)";
+constexpr auto kEdgeMainDrift =
+    "MATCH ()-[e {t:'e1'}]->() DELETE e;"
+    "MATCH ()-[e {t:'e2'}]->() SET e.w = 20;"
+    "MATCH (a:N {n:'a'}), (c:N {n:'c'}) CREATE (a)-[:R {w:4, t:'e4'}]->(c);"
+    "MATCH ()-[e {t:'e3'}]->() DELETE e";
+constexpr auto kEdgeBranchWrites =
+    "MATCH (c:N {n:'c'}), (a:N {n:'a'}) CREATE (c)-[:R {w:7, t:'bn'}]->(a);"
+    "MATCH ()-[e {t:'e1'}]->() SET e.w = 10";
+
+struct LateEdgeIndexCase {
+  const char *name;
+  bool rebuilt;
+  bool branch_writes_before;
+  TagP expected_r;
+  std::vector<int64_t> probe_w;
+};
+
+const std::vector<LateEdgeIndexCase> kLateEdgeIndexCases = {
+    {"LateMainDrift", false, false, {{"e1", 1}, {"e2", 2}}, {1, 2, 4, 20}},
+    {"LateMainDriftAndBranchWritesBefore", false, true, {{"bn", 7}, {"e1", 10}, {"e2", 2}}, {1, 2, 4, 7, 10, 20}},
+    {"RebuiltMainDrift", true, false, {{"e1", 1}, {"e2", 2}}, {1, 2, 4, 20}},
+};
+
+class VersioningLateEdgeIndexTest : public VersioningIndexTest,
+                                    public ::testing::WithParamInterface<LateEdgeIndexCase> {};
+}  // namespace
+
+TEST_P(VersioningLateEdgeIndexTest, BranchReadsBaseStateAndOwnWrites) {
+  const auto &c = GetParam();
+  if (c.rebuilt) {
+    faker.Interpret("CREATE EDGE INDEX ON :R");
+    faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+    faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  }
+  faker.Interpret(kSeedEdges);
+  Fork();
+  if (c.branch_writes_before) RunStatements(faker, kEdgeBranchWrites);
+  UseMain();
+  RunStatements(faker, kEdgeMainDrift);
+  if (c.rebuilt) {
+    faker.Interpret("DROP EDGE INDEX ON :R");
+    faker.Interpret("DROP EDGE INDEX ON :R(w)");
+    faker.Interpret("DROP GLOBAL EDGE INDEX ON :(w)");
+  }
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  Use(faker, "b");
+
+  const std::string type_idx = "MATCH ()-[e:R]->() RETURN e.t AS t ORDER BY t";
+  const std::string type_scan = "MATCH ()-[e]->() WHERE type(e) = 'R' RETURN e.t AS t ORDER BY t";
+  const std::string prop_idx = "MATCH ()-[e:R]->() WHERE e.w > 0 RETURN e.t AS t ORDER BY t";
+  EXPECT_EQ(PlanHasOperator(ExplainText(faker, type_idx), "ScanAllByEdgeType"), c.rebuilt);
+  EXPECT_EQ(PlanHasOperator(ExplainText(faker, prop_idx), "ScanAllByEdgeTypeProperty"), c.rebuilt);
+  const std::string global_idx = "MATCH ()-[e]->() WHERE e.w > 0 RETURN e.t AS t ORDER BY t";
+  EXPECT_EQ(PlanHasOperator(ExplainText(faker, global_idx), "ScanAllByEdgeProperty"), c.rebuilt);
+
+  const auto want = Tags(c.expected_r);
+  EXPECT_EQ(StringRows(faker, type_scan), want) << "the scan disagrees with the hand-derived state";
+  EXPECT_EQ(StringRows(faker, type_idx), want);
+  EXPECT_EQ(StringRows(faker, prop_idx), want);
+  auto with_q = c.expected_r;  // the global index also holds the Q edge
+  with_q.emplace_back("e3", 3);
+  EXPECT_EQ(StringRows(faker, global_idx), Tags(with_q));
+  for (auto w : c.probe_w) {
+    EXPECT_EQ(StringRows(faker, "MATCH ()-[e:R]->() WHERE e.w = " + std::to_string(w) + " RETURN e.t AS t ORDER BY t"),
+              Tags(c.expected_r, w))
+        << "w = " << w;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Cases, VersioningLateEdgeIndexTest, ::testing::ValuesIn(kLateEdgeIndexCases),
+                         [](const ::testing::TestParamInfo<LateEdgeIndexCase> &info) {
+                           return std::string{info.param.name};
+                         });
+
+// Edge index scans merge only for an edge with an overlay, so the first write of each kind to a base edge must create
+// it: on a fresh branch each write is the only one, and every scan must show it.
+TEST_F(VersioningIndexTest, EdgeIndexScansNeverHideTheFirstOverlayWriteOfAKind) {
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(0, 3) AS i CREATE (:N {id: i})-[:R {id: i, w: i}]->(:M {id: i})");
+
+  struct Case {
+    std::string write;
+    Rows type_rows;
+    Rows typed_rows;
+    Rows global_rows;
+  };
+
+  std::vector<Case> const cases{
+      {"MATCH ()-[r {id: 1}]->() SET r.w = -5", {{0}, {1}, {2}, {3}}, {{0}, {2}, {3}}, {{0}, {2}, {3}}},
+      {"MATCH ()-[r {id: 2}]->() REMOVE r.w", {{0}, {1}, {2}, {3}}, {{0}, {1}, {3}}, {{0}, {1}, {3}}},
+      {"MATCH ()-[r {id: 3}]->() DELETE r", {{0}, {1}, {2}}, {{0}, {1}, {2}}, {{0}, {1}, {2}}},
+      {"MATCH (m:M {id: 3}) DETACH DELETE m", {{0}, {1}, {2}}, {{0}, {1}, {2}}, {{0}, {1}, {2}}},
+      {"MATCH (n:N {id: 0}) DETACH DELETE n", {{1}, {2}, {3}}, {{1}, {2}, {3}}, {{1}, {2}, {3}}},
+      {"MATCH (a:N {id: 0}), (b:M {id: 1}) CREATE (a)-[:R {id: 9, w: 9}]->(b)",
+       {{0}, {1}, {2}, {3}, {9}},
+       {{0}, {1}, {2}, {3}, {9}},
+       {{0}, {1}, {2}, {3}, {9}}},
+  };
+  for (size_t i = 0; i < cases.size(); ++i) {
+    auto const &c = cases[i];
+    Fork("b" + std::to_string(i));
+    if (i == 0) {
+      ExpectPlanUses(faker, "MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id", "ScanAllByEdgeType");
+      ExpectPlanUses(faker, "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.id", "ScanAllByEdgeTypeProperty");
+      ExpectPlanUses(faker, "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.id", "ScanAllByEdgeProperty");
+    }
+    faker.Interpret(c.write);
+    EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id"), c.type_rows) << c.write;
+    EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.id"), c.typed_rows) << c.write;
+    EXPECT_EQ(IntRows(faker, "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.id"), c.global_rows) << c.write;
+  }
+}
+
+// A base edge set to another value and back is yielded once, at its fork position, by every scan.
+TEST_F(VersioningIndexTest, StreamedEdgeScansYieldAKeySetBackToTheBaseValueOnce) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 5) AS i CREATE (:N)-[:R {id: i, w: i * 10}]->(:M)");
+  Fork();
+  faker.Interpret("MATCH ()-[r:R {id: 3}]->() SET r.w = 99");
+  faker.Interpret("MATCH ()-[r:R {id: 3}]->() SET r.w = 30");
+
+  auto const typed = "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  auto const global = "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  ExpectPlanUses(faker, typed, "ScanAllByEdgeTypeProperty");
+  ExpectPlanUses(faker, global, "ScanAllByEdgeProperty");
+  EXPECT_EQ(IntRows(faker, typed), (Rows{{1}, {2}, {3}, {4}, {5}}));
+  EXPECT_EQ(IntRows(faker, global), (Rows{{1}, {2}, {3}, {4}, {5}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() WHERE r.w = 30 RETURN r.id"), (Rows{{3}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() WHERE r.w = 99 RETURN r.id"), (Rows{}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r]->() WHERE r.w = 99 RETURN r.id"), (Rows{}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id"), (Rows{{1}, {2}, {3}, {4}, {5}}));
+}
+
+// The branch storage's index still lists a deleted edge's overlay, and an endpoint's DETACH DELETE flags each edge's
+// overlay as deleted: the scans must not yield the edge, and must keep its neighbours.
+TEST_F(VersioningIndexTest, StreamedEdgeScansDropAnEdgeDeletedItselfOrWithAnEndpoint) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 6) AS i CREATE (:N {id: i})-[:R {id: i, w: i}]->(:M {id: i})");
+  Fork();
+  faker.Interpret("MATCH ()-[r:R {id: 2}]->() SET r.w = 20");
+  faker.Interpret("MATCH ()-[r:R {id: 2}]->() DELETE r");
+  faker.Interpret("MATCH ()-[r:R {id: 4}]->() SET r.w = 40");
+  faker.Interpret("MATCH (n:N {id: 4}) DETACH DELETE n");  // deletes an edge that already has an overlay in the
+                                                           // branch-storage index
+  faker.Interpret("MATCH (m:M {id: 5}) DETACH DELETE m");  // deletes an edge nothing else touched
+
+  auto const typed = "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  auto const global = "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  auto const by_type = "MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id";
+  ExpectPlanUses(faker, typed, "ScanAllByEdgeTypeProperty");
+  ExpectPlanUses(faker, global, "ScanAllByEdgeProperty");
+  ExpectPlanUses(faker, by_type, "ScanAllByEdgeType");
+  EXPECT_EQ(IntRows(faker, typed), (Rows{{1}, {3}, {6}}));
+  EXPECT_EQ(IntRows(faker, global), (Rows{{1}, {3}, {6}}));
+  EXPECT_EQ(IntRows(faker, by_type), (Rows{{1}, {3}, {6}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN count(r)"), (Rows{{3}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() WHERE r.w = 40 RETURN count(r)"), (Rows{{0}}));
+  UseMain();
+  EXPECT_EQ(IntRows(faker, typed).size(), 6U);
+}
+
+// Branch-native edges below, between and above the base's values, and one whose value changes after its creation, sit
+// among the base rows in key order.
+TEST_F(VersioningIndexTest, StreamedEdgeScansMergeNativeEdgesAmongBaseRows) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 5) AS i CREATE (:N {id: i})-[:R {id: i, w: i * 10}]->(:M {id: i})");
+  Fork();
+  faker.Interpret("MATCH (a:N {id: 1}), (b:M {id: 1}) CREATE (a)-[:R {id: 100, w: 5}]->(b)");
+  faker.Interpret("MATCH (a:N {id: 2}), (b:M {id: 3}) CREATE (a)-[:R {id: 101, w: 25}]->(b)");
+  faker.Interpret("MATCH (a:N {id: 3}), (b:M {id: 4}) CREATE (a)-[:R {id: 102, w: 70}]->(b)");
+  faker.Interpret("MATCH (a:N {id: 4}), (b:M {id: 5}) CREATE (a)-[:R {id: 103, w: 1}]->(b)");
+  faker.Interpret("MATCH ()-[r:R {id: 103}]->() SET r.w = 35");
+  faker.Interpret("MATCH (a:N {id: 5}), (b:M {id: 5}) CREATE (a)-[:Q {id: 104, w: 3}]->(b)");
+
+  auto const typed = "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  auto const global = "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  ExpectPlanUses(faker, typed, "ScanAllByEdgeTypeProperty");
+  ExpectPlanUses(faker, global, "ScanAllByEdgeProperty");
+  ExpectNoOrderBy(faker, typed);
+  EXPECT_EQ(IntRows(faker, typed), (Rows{{100}, {1}, {2}, {101}, {3}, {103}, {4}, {5}, {102}}));
+  EXPECT_EQ(IntRows(faker, global), (Rows{{104}, {100}, {1}, {2}, {101}, {3}, {103}, {4}, {5}, {102}}));
+  EXPECT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN count(r)"), (Rows{{9}}));
+}
+
+// A base edge of another type that gains the property on the branch is an overlay in the branch storage's global edge
+// property index: the edge-type scan must not yield it, the global one must.
+TEST_F(VersioningIndexTest, StreamedEdgeTypePropertyScanSkipsAnOverlayOfAnotherEdgeType) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 3) AS i CREATE (:N)-[:R {id: i, w: i * 10}]->(:M)");
+  faker.Interpret("CREATE (:N)-[:Q {id: 20}]->(:M)");
+  Fork();
+  faker.Interpret("MATCH ()-[r:Q {id: 20}]->() SET r.w = 15");
+
+  auto const typed = "MATCH ()-[r:R]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  auto const global = "MATCH ()-[r]->() WHERE r.w >= 0 RETURN r.id ORDER BY r.w";
+  ExpectPlanUses(faker, typed, "ScanAllByEdgeTypeProperty");
+  ExpectPlanUses(faker, global, "ScanAllByEdgeProperty");
+  EXPECT_EQ(IntRows(faker, typed), (Rows{{1}, {2}, {3}}));
+  EXPECT_EQ(IntRows(faker, global), (Rows{{1}, {20}, {2}, {3}}));
+}
+
+// Under snapshot isolation an edge scan already under way sees the rows of its start, whatever other sessions commit
+// while it steps: each row once, none lost to a key that moves ahead of or behind the cursor.
+TEST_F(VersioningIndexTest, StreamedEdgeScanInFlightIsStableWhileAnotherSessionCommitsKeyChanges) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 12) AS i CREATE (:N {id: i})-[:R {id: i, w: i}]->(:M)");
+  Fork();
+  auto writers = SessionsOnBranch(1);
+  auto &writer = *writers[0];
+  writer.Interpret("MATCH ()-[r:R {id: 4}]->() SET r.w = 40");  // before the scan opens: a D row
+
+  faker.Interpret("BEGIN");
+  faker.Interpret("RETURN 1");
+  StreamProbe probe(faker, "R", "w");
+  auto dba = probe.Dba();
+  auto const range = memgraph::storage::PropertyValueRange::IsNotNull();
+  auto const view = memgraph::storage::View::OLD;
+
+  auto reference = dba.Edges(view, probe.edge_type(), probe.property(), range);
+  auto const expected = probe.Ids(reference);
+  ASSERT_EQ(expected, (std::vector<int64_t>{1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 4}));
+
+  auto typed = dba.Edges(view, probe.edge_type(), probe.property(), range);
+  auto const seen = probe.Ids(typed, std::numeric_limits<size_t>::max(), 2, [&] {
+    // 11 is ahead of the cursor and moves to the front; 1 is behind it and moves to the back.
+    writer.Interpret("MATCH ()-[r:R {id: 11}]->() SET r.w = -1");
+    writer.Interpret("MATCH ()-[r:R {id: 1}]->() SET r.w = 500");
+    writer.Interpret("MATCH ()-[r:R {id: 5}]->() DELETE r");
+    writer.Interpret("MATCH (n:N {id: 6}) DETACH DELETE n");
+    writer.Interpret("MATCH ()-[r:R {id: 4}]->() SET r.w = 4");
+  });
+  EXPECT_EQ(seen, expected);
+
+  faker.Interpret("ROLLBACK");
+}
+
+TEST_F(VersioningIndexTest, StreamedEdgeScansEqualFullScansAfterRandomWrites) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  // Every fifth R edge starts without w, so a write can give a base edge the property.
+  faker.Interpret(
+      "UNWIND range(0, 15) AS i CREATE (:N {id: i})-[r:R {id: i}]->(:M {id: i}) "
+      "SET r.w = CASE WHEN i % 5 = 4 THEN null ELSE i % 6 END");
+  faker.Interpret("UNWIND range(16, 21) AS i CREATE (:N {id: i})-[:Q {id: i, w: i % 6}]->(:M {id: i})");
+
+  struct Check {
+    std::string indexed;
+    std::string reference;
+    std::string_view op;
+  };
+
+  std::vector<Check> const checks{
+      {"MATCH ()-[r:R]->() WHERE r.w >= 2 AND r.w <= 4 RETURN r.w ORDER BY r.w",
+       "MATCH ()-[r]->() WHERE type(r) = 'R' AND r.w + 0 >= 2 AND r.w + 0 <= 4 RETURN r.w ORDER BY r.w",
+       "ScanAllByEdgeTypeProperty"},
+      {"MATCH ()-[r:R]->() WHERE r.w = 3 RETURN r.id ORDER BY r.id",
+       "MATCH ()-[r]->() WHERE type(r) = 'R' AND r.w + 0 = 3 RETURN r.id ORDER BY r.id",
+       "ScanAllByEdgeTypeProperty"},
+      {"MATCH ()-[r]->() WHERE r.w >= 1 RETURN r.w ORDER BY r.w",
+       "MATCH ()-[r]->() WHERE r.w + 0 >= 1 RETURN r.w ORDER BY r.w",
+       "ScanAllByEdgeProperty"},
+      {"MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id",
+       "MATCH ()-[r]->() WHERE type(r) = 'R' RETURN r.id ORDER BY r.id",
+       "ScanAllByEdgeType"},
+  };
+  auto const expect_equal = [&](std::string const &where) {
+    for (auto const &check : checks) {
+      EXPECT_EQ(IntRows(faker, check.indexed), IntRows(faker, check.reference)) << where << ": " << check.indexed;
+    }
+  };
+
+  for (uint32_t seed = 1; seed <= 6; ++seed) {
+    Fork("s" + std::to_string(seed));
+    if (seed == 1) {
+      for (auto const &check : checks) ExpectPlanUses(faker, check.indexed, check.op);
+    }
+    expect_equal("seed " + std::to_string(seed) + " at the fork");
+    std::mt19937 rng(seed);
+    std::vector<int> targets(22);  // the fork's edges, then the branch-native ones as they are created
+    std::iota(targets.begin(), targets.end(), 0);
+    for (int step = 0; step < 12; ++step) {
+      auto const pick = [&](int bound) { return static_cast<int>(rng() % static_cast<uint32_t>(bound)); };
+      auto const id = std::to_string(targets[static_cast<size_t>(pick(static_cast<int>(targets.size())))]);
+      auto const match = "MATCH ()-[r {id: " + id + "}]->() ";
+      std::string statement;
+      switch (pick(9)) {
+        case 0:
+          statement = match + "SET r.w = " + std::to_string(pick(7));
+          break;
+        case 1:
+          statement = match + "REMOVE r.w";
+          break;
+        case 2:
+          statement = match + "DELETE r";
+          break;
+        case 3:
+          statement = "MATCH (n:N {id: " + id + "}) DETACH DELETE n";
+          break;
+        case 4:
+          statement = "MATCH (m:M {id: " + id + "}) DETACH DELETE m";
+          break;
+        case 5: {
+          auto const native = static_cast<int>(100 + seed * 20 + step);
+          targets.push_back(native);
+          auto const type = pick(2) == 0 ? "R" : "Q";
+          auto const w = pick(3) == 0 ? std::string{} : ", w: " + std::to_string(pick(7));
+          statement = "MATCH (a:N {id: " + std::to_string(pick(22)) + "}), (b:M {id: " + std::to_string(pick(22)) +
+                      "}) CREATE (a)-[:" + type + " {id: " + std::to_string(native) + w + "}]->(b)";
+          break;
+        }
+        case 6:
+          statement = match + "SET r += {w: " + std::to_string(pick(7)) + "}";
+          break;
+        case 7:
+          statement = match + "SET r.z = 1";  // another property: no scan on `w` changes
+          break;
+        default:
+          statement = match + "SET r.w = r.w";
+          break;
+      }
+      if (pick(5) == 0) {
+        faker.Interpret("BEGIN");
+        faker.Interpret(statement);
+        faker.Interpret("ROLLBACK");
+      } else {
+        faker.Interpret(statement);
+      }
+      expect_equal("seed " + std::to_string(seed) + " after `" + statement + "`");
+    }
+    faker.Interpret("BEGIN");
+    expect_equal("seed " + std::to_string(seed) + " inside one transaction");
+    faker.Interpret("COMMIT");
+  }
+}
+
+// Main is the oracle for edge-property scans over values of every kind: a one-sided range covers only its bound's
+// stretch of the order (a string is not > 0, nor a NaN), and null or missing values are never indexed.
+TEST_F(VersioningIndexTest, BranchEdgePropertyScansOverValuesOfEveryKindAnswerLikeMain) {
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 12) AS i CREATE (:N)-[:R {id: i, w: 0}]->(:M)");
+  faker.Interpret("CREATE (:N)-[:R {id: 31, w: 'z'}]->(:M), (:N)-[:R {id: 32, w: 3}]->(:M)");
+  faker.Interpret("CREATE (:N)-[:S {id: 41, w: 4}]->(:M), (:N)-[:S {id: 42, w: 2}]->(:M)");
+
+  const std::vector<std::string> queries{
+      "MATCH ()-[r:R]->() WHERE r.w > 0 RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r:R]->() WHERE r.w < 2 RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r:R]->() WHERE r.w >= 'a' RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r:R]->() WHERE r.w > date('2019-01-01') RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r:R]->() WHERE r.w IS NOT NULL RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r:R]->() WHERE r.w = 0 RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r]->() WHERE r.w > 0 RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r]->() WHERE r.w <= 'q' RETURN r.id ORDER BY r.id",
+      "MATCH ()-[r]->() WHERE r.w IS NOT NULL RETURN r.id ORDER BY r.id",
+  };
+  const std::vector<std::string> base_edge_writes{
+      "UNWIND [[1, 1], [2, 2.5], [3, 'a'], [4, true], [5, [1]], [6, 0.0 / 0.0], [9, date('2020-01-01')], [10, -3]] "
+      "AS kv MATCH ()-[r:R {id: kv[0]}]->() SET r.w = kv[1]",
+      "MATCH ()-[r:R {id: 7}]->() SET r.w = null",
+      "MATCH ()-[r:R {id: 8}]->() REMOVE r.w",
+      "MATCH ()-[r:R {id: 11}]->() DELETE r",
+      "MATCH (a)-[:R {id: 12}]->() DETACH DELETE a",
+      "MATCH ()-[r:S {id: 41}]->() SET r.w = 'q'",
+  };
+  const std::vector<std::string> native_edge_writes{
+      "CREATE (:N)-[:R {id: 21, w: 'b'}]->(:M), (:N)-[:R {id: 22, w: 0.5}]->(:M), (:N)-[:R {id: 23, w: false}]->(:M), "
+      "(:N)-[:R {id: 24, w: 7}]->(:M), (:N)-[:S {id: 43, w: 'c'}]->(:M)",
+  };
+  const auto ask_all = [&] {
+    std::vector<Rows> rows;
+    for (auto const &query : queries) rows.push_back(IntRows(faker, query));
+    return rows;
+  };
+  const auto expect_like_main = [&](std::vector<std::string> const &writes, std::string_view stage) {
+    for (auto const &write : writes) faker.Interpret(write);
+    const auto branch = ask_all();
+    UseMain();
+    for (auto const &write : writes) faker.Interpret(write);
+    const auto oracle = ask_all();
+    Use(faker, "b");
+    for (size_t i = 0; i < queries.size(); ++i) {
+      EXPECT_EQ(branch[i], oracle[i]) << stage << ": " << queries[i];
+    }
+    return oracle;
+  };
+
+  Fork();
+  for (auto const &query : queries) {
+    ExpectPlanUses(
+        faker, query, query.starts_with("MATCH ()-[r:R]") ? "ScanAllByEdgeTypeProperty" : "ScanAllByEdgeProperty");
+  }
+  expect_like_main(base_edge_writes, "base edges written");
+  const auto oracle = expect_like_main(native_edge_writes, "native edges added");
+  EXPECT_EQ(oracle[0], (Rows{{1}, {2}, {22}, {24}, {32}})) << "main is the oracle";
+  EXPECT_EQ(oracle[2], (Rows{{3}, {21}, {31}})) << "main is the oracle";
+}
+
+// A scan after a write in the same query reads View::NEW: a base or native edge the query deleted, or a base edge it
+// moved out of the range, is not yielded, and one it moved into the range is yielded once by the index scans or the
+// full-scan fallback, as on main.
+TEST_F(VersioningIndexTest, NewViewEdgeScansSkipWhatTheSameQueryDeletedOrMovedLikeMain) {
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("UNWIND range(1, 4) AS i CREATE (:N)-[:R {id: i, w: CASE WHEN i = 4 THEN 7 ELSE i END}]->(:M)");
+  const std::string writes =
+      "MATCH ()-[x:R]->() WHERE x.id IN [1, 5] DELETE x WITH count(*) AS c "
+      "MATCH ()-[y:R {id: 2}]->() SET y.w = 9 WITH count(*) AS c "
+      "MATCH ()-[z:R {id: 4}]->() SET z.w = 0 WITH count(*) AS c ";
+  const std::vector<std::string> queries{
+      writes + "MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id",
+      writes + "MATCH ()-[r:R]->() WHERE r.w < 5 RETURN r.id ORDER BY r.id",
+      writes + "MATCH ()-[r]->() WHERE r.w < 5 RETURN r.id ORDER BY r.id",
+  };
+  const std::vector<std::string_view> ops{"ScanAllByEdgeType", "ScanAllByEdgeTypeProperty", "ScanAllByEdgeProperty"};
+  const auto ask = [&](std::string_view stage) {
+    std::vector<Rows> rows;
+    for (auto const &query : queries) {
+      faker.Interpret("BEGIN");
+      faker.Interpret("CREATE (:N)-[:R {id: 5, w: 1}]->(:M)");
+      rows.push_back(IntRows(faker, query));
+      faker.Interpret("ROLLBACK");
+    }
+    EXPECT_EQ(rows[0], (Rows{{2}, {3}, {4}})) << stage << ": " << queries[0];
+    for (size_t i = 1; i < queries.size(); ++i) EXPECT_EQ(rows[i], (Rows{{3}, {4}})) << stage << ": " << queries[i];
+  };
+  Fork();
+  for (size_t i = 0; i < queries.size(); ++i) ExpectPlanUses(faker, queries[i], ops[i]);
+  ask("branch");
+  UseMain();
+  ask("main is the oracle");
+  faker.Interpret("DROP EDGE INDEX ON :R");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret("DROP EDGE INDEX ON :R(w)");
+  faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+  faker.Interpret("DROP GLOBAL EDGE INDEX ON :(w)");
+  faker.Interpret("CREATE GLOBAL EDGE INDEX ON :(w)");
+  Use(faker, "b");
+  ask("full-scan fallback");
+}
+
+namespace {
+struct NativeEdgeDeleteCase {
+  bool branch;
+  bool fallback;
+  bool commit;
+};
+}  // namespace
+
+class VersioningNativeEdgeDeleteTest : public VersioningIndexTest,
+                                       public ::testing::WithParamInterface<NativeEdgeDeleteCase> {};
+
+// Main is the oracle: a NEW-view scan keeps an edge another session deleted, committed or not, after this
+// transaction began.
+TEST_P(VersioningNativeEdgeDeleteTest, NewViewEdgeTypeScanKeepsAnEdgeAnotherSessionDeleted) {
+  auto const p = GetParam();
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  if (p.branch) {
+    Fork();
+    if (p.fallback) {
+      UseMain();
+      faker.Interpret("DROP EDGE INDEX ON :R");
+      faker.Interpret("CREATE EDGE INDEX ON :R");
+      Use(faker, "b");
+    }
+  } else if (p.fallback) {
+    faker.Interpret("DROP EDGE INDEX ON :R");
+  }
+  faker.Interpret("CREATE (:N)-[:R {id: 1}]->(:M), (:N)-[:R {id: 2}]->(:M)");
+
+  std::unique_ptr<InterpreterFaker> main_writer;
+  std::vector<std::unique_ptr<InterpreterFaker>> sessions;
+  InterpreterFaker *writer = nullptr;
+  if (p.branch) {
+    sessions = SessionsOnBranch(1);
+    writer = sessions[0].get();
+  } else {
+    main_writer = std::make_unique<InterpreterFaker>(&interpreter_context, db);
+    interpreter_context.auth_checker = &faker.auth_checker;
+    writer = main_writer.get();
+  }
+
+  faker.Interpret("BEGIN");
+  ASSERT_EQ(IntRows(faker, "MATCH ()-[r:R]->() RETURN count(r)"), (Rows{{2}}));
+  writer->Interpret("BEGIN");
+  writer->Interpret("MATCH ()-[r:R {id: 1}]->() DELETE r");
+  if (p.commit) writer->Interpret("COMMIT");
+  EXPECT_EQ(
+      IntRows(faker, "MERGE ()-[r:R {id: 1}]->() ON CREATE SET r.c = 1 RETURN CASE WHEN r.c IS NULL THEN 1 ELSE 0 END"),
+      (Rows{{1}}));
+  faker.Interpret("ROLLBACK");
+  if (!p.commit) writer->Interpret("ROLLBACK");
+}
+
+INSTANTIATE_TEST_SUITE_P(Cases, VersioningNativeEdgeDeleteTest,
+                         ::testing::Values(NativeEdgeDeleteCase{false, false, false},
+                                           NativeEdgeDeleteCase{true, false, false},
+                                           NativeEdgeDeleteCase{true, false, true},
+                                           NativeEdgeDeleteCase{true, true, true}));
+
+namespace {
+struct EdgeOpenScanCase {
+  std::string isolation;
+  bool other_session;
+};
+
+std::vector<int64_t> RunEdgeOpenScan(InterpreterFaker &reader, InterpreterFaker &writer, EdgeOpenScanCase const &c,
+                                     std::string const &scan, std::string const &tail) {
+  reader.Interpret("SET SESSION TRANSACTION ISOLATION LEVEL " + c.isolation);
+  reader.Interpret("BEGIN");
+  auto [stream, qid] = reader.Prepare(scan);
+  reader.Pull(&stream, 2, qid);
+  std::string taken;
+  for (auto id : AllIds(stream)) taken += (taken.empty() ? "" : ",") + std::to_string(id);
+  writer.Interpret("MATCH ()-[r:R]->() WHERE NOT r.id IN [" + taken + "] " + tail);
+  if (!c.other_session) reader.Interpret("RETURN 1");
+  reader.Pull(&stream, {}, qid);
+  reader.Interpret("COMMIT");
+  return AllIds(stream);
+}
+}  // namespace
+
+class VersioningEdgeOpenScanTest : public VersioningIndexTest, public ::testing::WithParamInterface<EdgeOpenScanCase> {
+ protected:
+  // The scan reads ahead of the rows it hands out, so the edges it is left to find must lie past that.
+  int base_edges_{4};
+
+  // The rows `scan` yields on a fresh fork of main, and on main itself, which is the oracle unless `run_main` is off;
+  // `native` is run on either first. A writer other than the reader is its own session.
+  std::pair<std::vector<int64_t>, std::vector<int64_t>> OnBranchAndMain(bool fallback, std::string const &native,
+                                                                        std::string const &scan,
+                                                                        std::string const &tail, bool run_main = true) {
+    auto const c = GetParam();
+    faker.Interpret("CREATE EDGE INDEX ON :R");
+    faker.Interpret("CREATE EDGE INDEX ON :R(w)");
+    faker.Interpret("UNWIND range(1, " + std::to_string(base_edges_) + ") AS i CREATE (:N)-[:R {id: i, w: i}]->(:M)");
+    Fork();
+    if (fallback) {
+      UseMain();
+      faker.Interpret("DROP EDGE INDEX ON :R");
+      faker.Interpret("CREATE EDGE INDEX ON :R");
+      Use(faker, "b");
+    }
+    faker.Interpret(native);
+    ExpectPlanUses(faker, scan, fallback ? "ScanAllByEdgeType" : "ScanAllByEdgeTypeProperty");
+    std::vector<std::unique_ptr<InterpreterFaker>> sessions;
+    if (c.other_session) sessions = SessionsOnBranch(1);
+    auto const on_branch = RunEdgeOpenScan(faker, c.other_session ? *sessions[0] : faker, c, scan, tail);
+    sessions.clear();
+    if (!run_main) return {on_branch, {}};
+
+    UseMain();
+    faker.Interpret(native);
+    std::unique_ptr<InterpreterFaker> main_writer;
+    if (c.other_session) {
+      main_writer = std::make_unique<InterpreterFaker>(&interpreter_context, db);
+      interpreter_context.auth_checker = &faker.auth_checker;
+      UseMain(*main_writer);
+    }
+    auto const on_main = RunEdgeOpenScan(faker, c.other_session ? *main_writer : faker, c, scan, tail);
+    return {on_branch, on_main};
+  }
+};
+
+// The fallback edge-type scan, left open while the edges it has not reached are deleted (an earlier command of its
+// transaction, or another session), drops the branch's own ones like main's does. Main's scan throws on such an edge
+// under SNAPSHOT ISOLATION and its order is the pointer order, so only READ COMMITTED is run, on the branch alone; the
+// base edges are not deleted because the scan has already stepped past them.
+class VersioningEdgeOpenScanDeleteTest : public VersioningEdgeOpenScanTest {};
+
+TEST_P(VersioningEdgeOpenScanDeleteTest, FallbackEdgeTypeScanDropsNativeEdgesDeletedAfterItOpened) {
+  auto const on_branch = OnBranchAndMain(true,
+                                         "UNWIND range(5, 8) AS i CREATE (:N)-[:R {id: i, w: i}]->(:M)",
+                                         "MATCH ()-[r:R]->() RETURN r.id",
+                                         "AND r.id > 4 DELETE r",
+                                         false)
+                             .first;
+  EXPECT_EQ(on_branch, (std::vector<int64_t>{1, 2, 3, 4}));
+}
+
+// A native edge queued ahead of the cursor keeps the branch side of an edge property scan open; base edges whose key
+// moves to a place between the cursor and it are found only because the write bumped the edge index epoch.
+TEST_P(VersioningEdgeOpenScanTest, EdgePropertyScanFindsEdgesMovedBehindAQueuedBranchEdgeLikeMain) {
+  base_edges_ = 40;
+  auto const [on_branch, on_main] = OnBranchAndMain(false,
+                                                    "CREATE (:N)-[:R {id: 100, w: 500}]->(:M)",
+                                                    "MATCH ()-[r:R]->() WHERE r.w < 1000 RETURN r.id",
+                                                    "AND r.id < 100 SET r.w = 50");
+  std::set<int64_t> const branch_ids(on_branch.begin(), on_branch.end());
+  std::set<int64_t> const main_ids(on_main.begin(), on_main.end());
+  EXPECT_EQ(branch_ids, main_ids);
+  EXPECT_GT(main_ids.size(), 20U);
+  EXPECT_LE(on_branch.size(), main_ids.size() + 40);
+}
+
+INSTANTIATE_TEST_SUITE_P(Cases, VersioningEdgeOpenScanTest,
+                         ::testing::Values(EdgeOpenScanCase{"SNAPSHOT ISOLATION", false},
+                                           EdgeOpenScanCase{"READ COMMITTED", false},
+                                           EdgeOpenScanCase{"READ COMMITTED", true}));
+
+INSTANTIATE_TEST_SUITE_P(Cases, VersioningEdgeOpenScanDeleteTest,
+                         ::testing::Values(EdgeOpenScanCase{"READ COMMITTED", false},
+                                           EdgeOpenScanCase{"READ COMMITTED", true}));

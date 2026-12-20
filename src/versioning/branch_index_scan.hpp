@@ -19,8 +19,11 @@
 #include <utility>
 #include <vector>
 
+#include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/edges_iterable.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_property_index.hpp"
+#include "storage/v2/storage.hpp"
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "storage/v2/vertices_iterable.hpp"
@@ -30,23 +33,55 @@
 
 namespace memgraph::versioning {
 
-/// The vertices of a branch index scan, pulled one at a time in scan order. The stream owns the storage scans it reads.
-class VertexStream {
- public:
-  VertexStream() = default;
-  VertexStream(VertexStream const &) = delete;
-  VertexStream &operator=(VertexStream const &) = delete;
-  virtual ~VertexStream() = default;
+template <typename Row>
+class RowScan;
 
-  /// Writes the next vertex into `slot` and returns true, or returns false at the end.
-  virtual bool Next(std::optional<storage::VertexAccessor> &slot) = 0;
+/// What differs between the rows of a branch index scan, vertices and edges.
+template <typename Row>
+struct RowTraits;
+
+template <>
+struct RowTraits<storage::VertexAccessor> {
+  using Iterable = storage::VerticesIterable;
+
+  // A clear branched bit proves the branch never wrote the row.
+  static bool MaybeBranched(storage::VertexAccessor const &raw) { return raw.vertex_->branched(); }
+
+  static uint64_t IndexEpoch(BranchCore const &core) { return core.vertex_index_epoch(); }
+};
+
+template <>
+struct RowTraits<storage::EdgeAccessor> {
+  using Iterable = storage::EdgesIterable;
+
+  // The bit exists only with properties_on_edges; without it every edge may have an overlay.
+  static bool MaybeBranched(storage::EdgeAccessor const &raw) {
+    return raw.MaybeBranchedHint() || !raw.storage_->config_.salient.items.properties_on_edges;
+  }
+
+  static uint64_t IndexEpoch(BranchCore const &core) { return core.edge_index_epoch(); }
+};
+
+/// The rows of a branch index scan, pulled one at a time in scan order. The stream owns the storage scans it reads.
+template <typename Row>
+class RowStream {
+ public:
+  RowStream() = default;
+  RowStream(RowStream const &) = delete;
+  RowStream &operator=(RowStream const &) = delete;
+  virtual ~RowStream() = default;
+
+  /// Writes the next row into `slot` and returns true, or returns false at the end.
+  virtual bool Next(std::optional<Row> &slot) = 0;
 
  protected:
+  using BaseIterator = typename RowTraits<Row>::Iterable::Iterator;
+
   // Inline path a stream may publish: while `open`, the next row is the base iterator's next unless it is branched or
   // (`core` set) the branch's index epoch left `epoch`. `yielded` tells the stream to catch up at its next call.
   struct BaseLane {
-    storage::VerticesIterable::Iterator *it{nullptr};
-    storage::VerticesIterable::Iterator *end{nullptr};
+    BaseIterator *it{nullptr};
+    BaseIterator *end{nullptr};
     BranchCore const *core{nullptr};
     uint64_t epoch{0};
     bool open{false};
@@ -56,16 +91,17 @@ class VertexStream {
   BaseLane lane_;
 
  private:
-  friend class VertexScan;
+  friend class RowScan<Row>;
 };
 
-/// A branch vertex scan: a full or index scan merged on the branch's state. Single-pass; `ctx` must
+/// A branch scan: a full or index scan merged on the branch's state. Single-pass; `ctx` must
 /// outlive it. The scan owns the cursor, so its iterators are handles onto it: copies share the position.
-class VertexScan {
+template <typename Row>
+class RowScan {
  public:
   class Iterator {
    public:
-    storage::VertexAccessor operator*() const { return *scan_->current_; }
+    Row operator*() const { return *scan_->current_; }
 
     Iterator &operator++() {
       scan_->Advance();
@@ -77,19 +113,25 @@ class VertexScan {
     bool operator==(Iterator const &other) const { return AtEnd() == other.AtEnd(); }
 
    private:
-    friend class VertexScan;
+    friend class RowScan;
 
-    Iterator(VertexScan *scan, bool end) : scan_(scan), end_(end) {}
+    Iterator(RowScan *scan, bool end) : scan_(scan), end_(end) {}
 
     bool AtEnd() const { return end_ || !scan_->current_; }
 
-    VertexScan *scan_;
+    RowScan *scan_;
     bool end_;
   };
 
-  explicit VertexScan(std::unique_ptr<VertexStream> stream) : stream_(std::move(stream)) {}
+  explicit RowScan(std::unique_ptr<RowStream<Row>> stream) : stream_(std::move(stream)) {}
 
-  Iterator begin();
+  Iterator begin() {
+    if (!started_) {
+      started_ = true;
+      Advance();
+    }
+    return Iterator(this, false);
+  }
 
   Iterator end() { return Iterator(this, true); }
 
@@ -100,33 +142,37 @@ class VertexScan {
     return more;
   }
 
-  // The stream's base-only rows, without the virtual call: see VertexStream::BaseLane. Every branched row leaves the
+  // The stream's base-only rows, without the virtual call: see RowStream::BaseLane. Every branched row leaves the
   // lane for `Next`, even one the change filter would prove unchanged.
   bool StepLane() {
     auto &lane = stream_->lane_;
     if (!lane.open || *lane.it == *lane.end) return false;
-    if (lane.core != nullptr && lane.core->vertex_index_epoch() != lane.epoch) return false;
+    if (lane.core != nullptr && RowTraits<Row>::IndexEpoch(*lane.core) != lane.epoch) return false;
     auto const &raw = **lane.it;
-    if (raw.vertex_->branched()) return false;
+    if (RowTraits<Row>::MaybeBranched(raw)) return false;
     current_ = raw;
     ++*lane.it;
     lane.yielded = true;
     return true;
   }
 
-  std::unique_ptr<VertexStream> stream_;
-  std::optional<storage::VertexAccessor> current_;
+  std::unique_ptr<RowStream<Row>> stream_;
+  std::optional<Row> current_;
   bool started_{false};
 };
+
+using VertexScan = RowScan<storage::VertexAccessor>;
+using EdgeScan = RowScan<storage::EdgeAccessor>;
 
 /// What a query iterable holds for a branch scan. Like main's iterable, each begin() starts a fresh pass: the first
 /// begin() takes the scan opened with the iterable, later ones open a new scan with `open`. Earlier scans are kept, as
 /// iterators from them are handles onto them.
+template <typename Row>
 class ReopenableScan {
  public:
-  using Open = std::function<std::shared_ptr<VertexScan>()>;
+  using Open = std::function<std::shared_ptr<RowScan<Row>>()>;
 
-  ReopenableScan(std::shared_ptr<VertexScan> first, Open open) : open_(std::move(open)) {
+  ReopenableScan(std::shared_ptr<RowScan<Row>> first, Open open) : open_(std::move(open)) {
     scans_.push_back(std::move(first));
   }
 
@@ -136,21 +182,22 @@ class ReopenableScan {
     return std::make_shared<ReopenableScan>(std::move(first), std::move(open));
   }
 
-  VertexScan::Iterator begin() {
+  typename RowScan<Row>::Iterator begin() {
     if (begun_) scans_.push_back(open_());
     begun_ = true;
     return scans_.back()->begin();
   }
 
-  VertexScan::Iterator end() { return scans_.back()->end(); }
+  typename RowScan<Row>::Iterator end() { return scans_.back()->end(); }
 
  private:
   Open open_;
-  std::vector<std::shared_ptr<VertexScan>> scans_;
+  std::vector<std::shared_ptr<RowScan<Row>>> scans_;
   bool begun_{false};
 };
 
 using VertexScanResult = std::shared_ptr<VertexScan>;
+using EdgeScanResult = std::shared_ptr<EdgeScan>;
 
 /// main at the fork merged with the branch storage.
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view);
@@ -175,5 +222,14 @@ VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, stor
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::PropertyId property,
                                     storage::PropertyValueRange const &range);
+
+/// Edge index scans, with the semantics of the vertex ones: edge-type, edge-type+property and global edge-property.
+EdgeScanResult ScanBranchEdges(BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type);
+
+EdgeScanResult ScanBranchEdges(BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                               storage::PropertyId property, storage::PropertyValueRange const &range);
+
+EdgeScanResult ScanBranchEdges(BranchContext &ctx, storage::View view, storage::PropertyId property,
+                               storage::PropertyValueRange const &range);
 
 }  // namespace memgraph::versioning
