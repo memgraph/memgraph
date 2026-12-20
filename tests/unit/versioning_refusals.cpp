@@ -12,6 +12,10 @@
 // Graph Versioning: schema and storage-global operations refused on a branch, and the operations refused on main while
 // the database has branches. Branches are created and attached through the C++ API.
 
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -23,9 +27,14 @@
 #include "mg_procedure.h"
 #include "query/db_accessor.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
+#include "replication/config.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "utils/priority_thread_pool.hpp"
+#include "versioning/branch_create.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/refusals.hpp"
+#include "versioning/version_store.hpp"
 #include "versioning_fixture.hpp"
 
 using memgraph::tests::versioning_fixture::IntRows;
@@ -231,6 +240,49 @@ TEST_F(VersioningRefusalsTest, StorageModeSwitchIsRecheckedForABranchCreatedAfte
     EXPECT_THAT(e.what(), ::testing::HasSubstr("Cannot switch storage mode while branches exist"));
   }
   EXPECT_EQ(db->GetStorageMode(), memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL);
+}
+
+// Branches are not supported with replication in v1: CREATE BRANCH is refused while a replica is registered.
+TEST_F(VersioningRefusalsTest, CreateBranchIsRefusedWhileReplicasAreRegistered) {
+  repl_state.WithLock([](auto &state) {
+    state.GetMainRole().registered_replicas_.emplace_back(memgraph::replication::ReplicationClientConfig{
+        .name = "REPLICA", .mode = memgraph::replication_coordination_glue::ReplicationMode::ASYNC});
+  });
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH 'r'"); }),
+            memgraph::versioning::kCreateBranchWithReplicas);
+  EXPECT_TRUE(db->version_store()->Empty());
+}
+
+// A replica registered, or a demotion, while the branch builds is seen by the check after the build, which undoes the
+// branch.
+TEST_F(VersioningRefusalsTest, CreateBranchUndoesTheBranchWhenReplicationChangesDuringTheBuild) {
+  using memgraph::versioning::ReplicationFacts;
+  auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
+  for (auto const &[after_build, message] : {std::pair{ReplicationFacts{.is_main = true, .has_replicas = true},
+                                                       memgraph::versioning::kCreateBranchWithReplicas},
+                                             std::pair{ReplicationFacts{.is_main = false, .has_replicas = false},
+                                                       memgraph::versioning::kBranchesRefusedOnReplica}}) {
+    int checks = 0;
+    std::optional<memgraph::versioning::VersionStore::Listing> built;
+    auto const created = memgraph::versioning::CreateBranch(
+        *db->version_store(), *main, "r", std::chrono::seconds{10}, [&, after_build = after_build] {
+          if (++checks == 1) return ReplicationFacts{.is_main = true, .has_replicas = false};
+          built = db->version_store()->Get("r");
+          return after_build;
+        });
+    ASSERT_FALSE(created) << message;
+    EXPECT_EQ(created.error(), message);
+    EXPECT_EQ(checks, 2) << message;
+    ASSERT_TRUE(built) << message;
+    EXPECT_FALSE(db->version_store()->Exists("r")) << message;
+    auto const pinned = main->HistoricalAccess(built->fork_ts);
+    ASSERT_FALSE(pinned.has_value()) << message;
+    EXPECT_EQ(pinned.error(), memgraph::storage::InMemoryStorage::HistoricalAccessError::ForkTimestampNotPinned)
+        << message;
+    EXPECT_FALSE(std::filesystem::exists(config.durability.storage_directory /
+                                         memgraph::versioning::kBranchesDirectory / std::to_string(built->info.id)))
+        << message;
+  }
 }
 
 // With versioning off nothing refuses, as on master: no VersionStore.

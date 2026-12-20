@@ -695,6 +695,12 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemo
                                                     std::function<Transaction()> build_transaction,
                                                     std::optional<std::chrono::milliseconds> timeout)
     : Accessor(tag, storage, std::move(build_transaction), timeout), config_(storage->config_.salient.items) {}
+
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                                                    std::function<Transaction()> build_transaction, LentHold hold)
+    : Accessor(tag, storage, std::move(build_transaction), hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
 #endif
 
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
@@ -3270,15 +3276,16 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts, uint6
   return transaction;
 }
 
+bool InMemoryStorage::TakeForkPinReference(uint64_t fork_ts) {
+  auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  if (!version_fork_pins_.contains(fork_ts)) return false;
+  version_fork_pins_.insert(fork_ts);
+  return true;
+}
+
 std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
 InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
-  {
-    // Check and take the reader's reference in one critical section: a concurrent DROP BRANCH must not finish fork_ts
-    // in between.
-    auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
-    if (!version_fork_pins_.contains(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
-    version_fork_pins_.insert(fork_ts);
-  }
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
   // The reader's own commit-log id: GC's free horizon skips pin ids, so this is what holds back freeing under it.
   auto const reader_id = MintHistoricalReaderId();
   // Until the accessor exists; from then on its commit or abort releases the reference and the id.
@@ -3293,6 +3300,22 @@ InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::m
   // Read under the accessor's guard, so SetStorageMode (UNIQUE) cannot change it while the accessor lives.
   if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
     return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};  // ~accessor aborts, releasing the pin
+  }
+  return accessor;
+}
+
+std::expected<Storage::Accessor::GuardBorrowedAccessor, InMemoryStorage::HistoricalAccessError>
+InMemoryStorage::HistoricalAccess(uint64_t fork_ts, LentHold hold) {
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
+  utils::OnScopeExit release_on_throw{[this, fork_ts] { ReleaseForkPin(fork_ts); }};
+  auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
+  // Wrapped as soon as it exists, so every later exit hands the hold back to the lender.
+  Storage::Accessor::GuardBorrowedAccessor accessor{
+      new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), hold},
+      Storage::Accessor::ReturnGuard{&hold.guard}};
+  release_on_throw.Disable();
+  if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
+    return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};
   }
   return accessor;
 }

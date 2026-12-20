@@ -27,9 +27,10 @@ class Storage;
 
 namespace memgraph::versioning {
 
-// The checks every branch statement makes before it touches the registry: the gate (kObserve, no license), then that
-// the instance is not a REPLICA, then that the database has a registry. A failure is the user-facing message.
-std::expected<VersionStore *, std::string> RequireBranches(const GateState &gate, bool is_replica,
+// The checks every branch statement makes before it touches the registry: the gate for `op` (only kCreate needs a
+// license), then that the instance is not a REPLICA, then that the database has a registry. A failure is the
+// user-facing message.
+std::expected<VersionStore *, std::string> RequireBranches(GateOperation op, const GateState &gate, bool is_replica,
                                                            VersionStore *version_store);
 
 // One row of SHOW BRANCH(ES). Main has no fork, so its fork-derived fields are empty.
@@ -43,6 +44,9 @@ struct BranchRow {
   std::optional<bool> holds_back_main_gc;
   int64_t main_unreleased_deltas{0};
   std::optional<int64_t> unreleased_deltas;
+  // "unavailable" for a branch whose files could not be recovered at startup, with the cause in `status_reason`.
+  std::string status{"available"};
+  std::optional<std::string> status_reason;
 };
 
 // Rows for `only` (one branch; "main" or a registered name), or for main and every branch in creation order.

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -28,6 +29,7 @@
 #include "query/exceptions.hpp"
 #include "query/interpreter.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "utils/gatekeeper.hpp"
 #include "versioning_fixture.hpp"
@@ -355,4 +357,46 @@ TEST_F(VersioningGatedTest, BranchDbAccessorReportsTheOwningDatabaseNameToFineGr
   EXPECT_EQ(dba.DatabaseName(), "renamed");
   EXPECT_EQ(*dba.DatabaseNameView(), "renamed");
   EXPECT_EQ(dba.id(), "renamed");
+}
+
+// A dropped branch a session still holds must not keep main's GC horizon: its own fork pin goes at DROP, and the dead
+// handle refuses new transactions. The later release of the handle releases nothing twice.
+TEST_F(VersioningGatedTest, ADroppedBranchHeldByASessionReleasesItsForkPinAtDrop) {
+  Fork();
+  auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
+  auto const fork_ts = db->version_store()->Get("b")->fork_ts;
+  ASSERT_TRUE(main->HistoricalAccess(fork_ts).has_value()) << "pinned while the branch exists";
+
+  auto const directory = DropHeld("b");
+  auto const reopened = main->HistoricalAccess(fork_ts);
+  ASSERT_FALSE(reopened.has_value());
+  EXPECT_EQ(reopened.error(), memgraph::storage::InMemoryStorage::HistoricalAccessError::ForkTimestampNotPinned);
+
+  auto const &held = faker.interpreter.current_db_.branch();
+  ASSERT_NE(held, nullptr);
+  EXPECT_TRUE(held->dropped());
+  EXPECT_THROW(held->Access(memgraph::storage::StorageAccessType::READ), memgraph::storage::InvalidOperationException);
+
+  faker.interpreter.current_db_.SetBranch(nullptr);
+  EXPECT_FALSE(std::filesystem::exists(directory));
+}
+
+// A transaction open on a branch keeps the fork timestamp pinned past DROP, so it is the dropped mark, not a missing
+// pin, that refuses new transactions there; the open one still reads.
+TEST_F(VersioningGatedTest, ADroppedBranchRefusesNewTransactionsWhileAnOpenOneStillReads) {
+  faker.Interpret("CREATE (:A), (:A)");
+  Fork();
+  auto const branch = faker.interpreter.current_db_.branch();
+  auto open = branch->Access(memgraph::storage::StorageAccessType::READ);
+  std::ignore = DropHeld("b");
+
+  EXPECT_EQ(ThrownMessage([&] { std::ignore = branch->Access(memgraph::storage::StorageAccessType::READ); }),
+            "The branch is no longer available: it was dropped.");
+  memgraph::query::DbAccessor dba{open.get()};
+  int vertices = 0;
+  for (auto const &vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    std::ignore = vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 2);
 }

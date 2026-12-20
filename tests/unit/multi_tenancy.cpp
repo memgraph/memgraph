@@ -26,6 +26,7 @@
 #include "gtest/gtest.h"
 #include "interpreter_faker.hpp"
 #include "license/license.hpp"
+#include "mg_procedure.h"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
 #include "query/config.hpp"
@@ -33,6 +34,7 @@
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/metadata.hpp"
+#include "query/procedure/mg_procedure_impl.hpp"
 #include "query/stream.hpp"
 #include "query/typed_value.hpp"
 #include "query_common.hpp"
@@ -247,6 +249,44 @@ TEST_F(MultiTenantTest, ShowBranchesForDatabaseWorksWithoutACurrentDatabase) {
   RunMtQuery(caller, "CREATE DATABASE db1", "Successfully created database db1");
   caller.interpreter.ResetDB();
   EXPECT_EQ(RunQuery(caller, "SHOW BRANCHES FOR DATABASE db1").size(), 1U);
+}
+
+// A procedure's caller holds an accessor, so a query it runs through mgp_execute_query may not be a branch statement.
+TEST_F(MultiTenantTest, BranchStatementsAreRefusedInAQueryAProcedureRuns) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  memgraph::query::InterpreterContextLifetimeControl const procedure_context{{},
+                                                                             &min_mg->settings,
+                                                                             &min_mg->parameters,
+                                                                             &DBMS(),
+                                                                             &min_mg->repl_state,
+                                                                             min_mg->system,
+                                                                             nullptr,
+                                                                             nullptr,
+                                                                             nullptr};
+  auto db_acc = DBMS().Get();
+  auto storage_acc = db_acc->Access();
+  memgraph::query::DbAccessor dba{storage_acc.get()};
+  memgraph::query::ExecutionContext ctx;
+  ctx.user_or_role = memgraph::query::AllowEverythingAuthChecker{}.GenQueryUser(std::nullopt, {});
+  mgp_graph graph{&dba, memgraph::storage::View::NEW, &ctx, dba.GetStorageMode()};
+  mgp_memory memory{memgraph::utils::NewDeleteResource()};
+  mgp_map *params = nullptr;
+  ASSERT_EQ(mgp_map_make_empty(&memory, &params), mgp_error::MGP_ERROR_NO_ERROR);
+
+  for (const auto *query : {"CREATE BRANCH b", "SHOW BRANCHES"}) {
+    mgp_execution_result *result = nullptr;
+    EXPECT_NE(mgp_execute_query(&graph, &memory, query, params, &result), mgp_error::MGP_ERROR_NO_ERROR) << query;
+    if (result != nullptr) mgp_execution_result_destroy(result);
+  }
+  // A query that fails to prepare leaves its interpreter behind, still holding the database.
+  memgraph::query::InterpreterContextHolder::GetInstance().interpreters.WithLock([](auto &interpreters) {
+    for (auto *interpreter : interpreters) interpreter->ResetDB();
+    interpreters.clear();
+  });
+  mgp_map_destroy(params);
+  EXPECT_TRUE(db_acc->version_store()->Empty());
 }
 
 TEST_F(MultiTenantTest, RenameNonExistingDB) {

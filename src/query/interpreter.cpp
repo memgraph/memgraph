@@ -155,7 +155,9 @@
 #include "utils/typeinfo.hpp"
 #include "utils/variant_helpers.hpp"
 #ifdef MG_ENTERPRISE
+#include "versioning/branch_create.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/branch_listing.hpp"
 #include "versioning/gate.hpp"
 #include "versioning/refusals.hpp"
@@ -9302,10 +9304,17 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
 
 #ifdef MG_ENTERPRISE
 namespace {
-versioning::VersionStore &RequireBranchStore(InterpreterContext *interpreter_context,
+// Without a valid license branches are read-only and droppable, so only creating one needs it.
+versioning::GateOperation GateOperationFor(VersioningQuery::Action action) {
+  return action == VersioningQuery::Action::CREATE_BRANCH ? versioning::GateOperation::kCreate
+                                                          : versioning::GateOperation::kObserve;
+}
+
+versioning::VersionStore &RequireBranchStore(versioning::GateOperation op, InterpreterContext *interpreter_context,
                                              memgraph::dbms::DatabaseAccess &db_acc) {
   auto *storage = db_acc->storage();
   const auto version_store = versioning::RequireBranches(
+      op,
       {.flag_enabled = db_acc->config().experimental_versioning,
        .enterprise_valid = license::global_license_checker.IsEnterpriseValidFast(),
        .is_in_memory_transactional = storage->GetStorageMode() == storage::StorageMode::IN_MEMORY_TRANSACTIONAL},
@@ -9334,7 +9343,9 @@ std::vector<std::string> BranchColumns() {
           "age_seconds",
           "holds_back_main_gc",
           "main_unreleased_deltas",
-          "unreleased_deltas"};
+          "unreleased_deltas",
+          "status",
+          "status_reason"};
 }
 
 std::vector<TypedValue> ToTypedRow(const versioning::BranchRow &row) {
@@ -9346,7 +9357,9 @@ std::vector<TypedValue> ToTypedRow(const versioning::BranchRow &row) {
           nullable(row.age_seconds),
           nullable(row.holds_back_main_gc),
           TypedValue(row.main_unreleased_deltas),
-          nullable(row.unreleased_deltas)};
+          nullable(row.unreleased_deltas),
+          TypedValue(row.status),
+          nullable(row.status_reason)};
 }
 
 using ProduceBranchRows = std::function<std::expected<std::vector<versioning::BranchRow>, std::string>()>;
@@ -9400,9 +9413,58 @@ PreparedQuery PrepareShowBranchQuery(ParsedQuery parsed_query, memgraph::dbms::D
       },
       std::move(db));
 }
+
+PreparedQuery PrepareCreateBranchQuery(ParsedQuery parsed_query, std::string name,
+                                       memgraph::dbms::DatabaseAccess db_acc, InterpreterContext *interpreter_context,
+                                       versioning::VersionStore *version_store) {
+  if (const auto valid = versioning::ValidateBranchName(name); !valid) throw QueryRuntimeException(valid.error());
+  if (flags::CoordinationSetupInstance().IsDataInstanceManagedByCoordinator()) {
+    throw QueryRuntimeException("{}", versioning::kCreateBranchOnCoordinatorManaged);
+  }
+  return PreparedQuery{
+      .header = {},
+      .privileges = std::move(parsed_query.required_privileges),
+      .query_handler = [version_store, db_acc = std::move(db_acc), interpreter_context, name = std::move(name)](
+                           AnyStream * /*stream*/,
+                           std::optional<int> /*n*/) mutable -> std::optional<QueryHandlerResult> {
+        const auto replication = [interpreter_context] {
+          const auto locked = interpreter_context->repl_state->ReadLock();
+          const bool is_main = locked->IsMain();
+          return versioning::ReplicationFacts{
+              .is_main = is_main, .has_replicas = is_main && !locked->GetMainRole().registered_replicas_.empty()};
+        };
+        const auto created = versioning::CreateBranch(*version_store,
+                                                      static_cast<storage::InMemoryStorage &>(*db_acc->storage()),
+                                                      name,
+                                                      flags::run_time::GetStorageAccessTimeoutSec(),
+                                                      replication);
+        if (!created) throw QueryRuntimeException("{}", created.error());
+        return QueryHandlerResult::COMMIT;
+      },
+      .rw_type = RWType::W};
+}
+
+PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
+                                     versioning::VersionStore &version_store) {
+  return PreparedQuery{
+      .header = {},
+      .privileges = std::move(parsed_query.required_privileges),
+      .query_handler = [&version_store, name = std::move(name)](
+                           AnyStream * /*stream*/, std::optional<int> /*n*/) -> std::optional<QueryHandlerResult> {
+        const auto dropped = version_store.DropBranch(name);
+        if (!dropped) throw QueryRuntimeException("{}", dropped.error());
+        if (*dropped == versioning::DropResult::kNotFound) {
+          throw QueryRuntimeException("Branch '{}' does not exist.", name);
+        }
+        return QueryHandlerResult::COMMIT;
+      },
+      // A registry operation, not a graph write: droppable on an unlicensed tenant too.
+      .rw_type = RWType::NONE};
+}
 }  // namespace
 
-// Branch queries open no storage accessor: the VersionStore has its own locking.
+// Branch queries open no session accessor: the VersionStore has its own locking, and CREATE takes its own READ hold of
+// main.
 PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContext *interpreter_context,
                                      CurrentDB &current_db, Interpreter &interpreter) {
   auto *query = utils::Downcast<VersioningQuery>(parsed_query.query);
@@ -9417,7 +9479,7 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
   // Before the rest of the gate and the database lookup, so a refusal reveals neither the setup nor whether a database
   // exists.
   interpreter.CheckBranchAuthorized(
-      {AuthQuery::Privilege::BRANCH_USE},
+      parsed_query.required_privileges,
       query->for_database_ ? *query->for_database_ : std::string{(*current_db.db_acc_)->name()});
 
   if (query->action_ == VersioningQuery::Action::SHOW_BRANCHES && query->for_database_) {
@@ -9428,13 +9490,13 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
         throw QueryRuntimeException(e.what());
       }
     }();
-    auto &version_store = RequireBranchStore(interpreter_context, target_db_acc);
+    auto &version_store = RequireBranchStore(versioning::GateOperation::kObserve, interpreter_context, target_db_acc);
     return PrepareShowBranchQuery(
         std::move(parsed_query), std::move(target_db_acc), version_store, current_db, std::nullopt, true);
   }
 
   auto db_acc = *current_db.db_acc_;
-  auto &version_store = RequireBranchStore(interpreter_context, db_acc);
+  auto &version_store = RequireBranchStore(GateOperationFor(query->action_), interpreter_context, db_acc);
   EvaluationContext evaluation_context;
   evaluation_context.timestamp = QueryTimestamp();
   evaluation_context.parameters = parsed_query.parameters;
@@ -9447,6 +9509,13 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
     case VersioningQuery::Action::SHOW_BRANCHES:
       return PrepareShowBranchQuery(
           std::move(parsed_query), std::move(db_acc), version_store, current_db, std::nullopt, true);
+    case VersioningQuery::Action::CREATE_BRANCH:
+      DMG_ASSERT(name, "The grammar requires a branch name");
+      return PrepareCreateBranchQuery(
+          std::move(parsed_query), std::move(*name), std::move(db_acc), interpreter_context, &version_store);
+    case VersioningQuery::Action::DROP_BRANCH:
+      DMG_ASSERT(name, "The grammar requires a branch name");
+      return PrepareDropBranchQuery(std::move(parsed_query), std::move(*name), version_store);
   }
   LOG_FATAL("Should not get here -- unknown VersioningQuery action!");
 }
@@ -11139,6 +11208,10 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     if (current_db_.CurrentVersion() && !utils::Downcast<UseDatabaseQuery>(parsed_query.query)) [[unlikely]] {
       current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
       ThrowIfRefusedOnBranch(parsed_query.query->Traits().branch, parsed_query.using_schema_assert);
+    }
+    // A procedure's caller holds an accessor, and CREATE BRANCH would wait for storage access of its own.
+    if (nested_ && utils::Downcast<VersioningQuery>(parsed_query.query)) [[unlikely]] {
+      throw QueryRuntimeException("Branch statements cannot run inside a procedure.");
     }
 #endif
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);

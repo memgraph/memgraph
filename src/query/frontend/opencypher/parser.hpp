@@ -20,6 +20,7 @@
 #pragma pop_macro("EOF")  // bring EOF back
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <memory>
@@ -93,7 +94,11 @@ class Parser {
       return std::ranges::equal(
           word, expected, [](unsigned char a, unsigned char b) { return std::toupper(a) == std::toupper(b); });
     };
-    if (!equals_ignoring_case(next_word(), "SHOW")) return {};
+    auto const verb = next_word();
+    if (!std::ranges::any_of(std::array<std::string_view, 3>{"CREATE", "DROP", "SHOW"},
+                             [&](std::string_view v) { return equals_ignoring_case(verb, v); })) {
+      return {};
+    }
     if (!equals_ignoring_case(next_word(), "BRANCH")) return {};
     auto const name = next_word();
     auto const name_begin = static_cast<size_t>(name.data() - full_query.data());

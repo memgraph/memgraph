@@ -6,6 +6,7 @@ target_sources(mg-versioning
         BASE_DIRS ..
         FILES
         branch_change_filter.hpp
+        branch_create.hpp
         branch_engine.hpp
         branch_of.hpp
         branch_index_scan.hpp
@@ -26,6 +27,7 @@ target_sources(mg-versioning
         version_store.hpp
 
         PRIVATE
+        branch_create.cpp
         branch_engine.cpp
         branch_index_scan.cpp
         branch_info.cpp

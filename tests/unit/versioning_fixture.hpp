@@ -181,7 +181,10 @@ class VersioningFixture : public ::testing::Test {
     if ((*branch)->core() == nullptr) {
       auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
       const auto &info = (*branch)->info();
-      auto core = memgraph::versioning::BranchCore::Build(*main, info.fork, (*branch)->fork_ts(), info.id);
+      auto guard =
+          memgraph::storage::AcquireGuardOrThrow(main, memgraph::storage::StorageAccessType::READ, std::nullopt);
+      auto core = memgraph::versioning::BranchCore::Build(
+          *main, info.fork, (*branch)->fork_ts(), info.id, memgraph::storage::LentHold{guard});
       ASSERT_TRUE(core) << core.error().message;
       (*branch)->AttachCore(std::move(*core));
     }

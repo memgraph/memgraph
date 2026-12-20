@@ -13,27 +13,38 @@
 // branches through the C++ API.
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "flags/coord_flag_env_handler.hpp"
 #include "query/exceptions.hpp"
 #include "query/frontend/opencypher/parser.hpp"
 #include "query/query_user.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/temporal.hpp"
+#include "versioning/branch_create.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/gate.hpp"
+#include "versioning/refusals.hpp"
 #include "versioning_fixture.hpp"
 
 using memgraph::tests::versioning_fixture::GateMessage;
+using memgraph::tests::versioning_fixture::IntRows;
+using memgraph::tests::versioning_fixture::Rows;
 using memgraph::tests::versioning_fixture::ThrownMessage;
 using memgraph::versioning::GateError;
 
@@ -50,7 +61,9 @@ const std::vector<std::string> kBranchColumns{"name",
                                               "age_seconds",
                                               "holds_back_main_gc",
                                               "main_unreleased_deltas",
-                                              "unreleased_deltas"};
+                                              "unreleased_deltas",
+                                              "status",
+                                              "status_reason"};
 
 void ExpectShowRefusedWith(InterpreterFaker &session, std::string_view message) {
   for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH"}) {
@@ -115,6 +128,29 @@ class VersioningMgmtTest : public VersioningGatedTest {
 
 }  // namespace
 
+// CREATE BRANCH checks the flag, the license and the storage mode, then that the instance is MAIN, and reports the
+// first failure.
+TEST_F(VersioningInterpreterTest, CreateGateOrder) {
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  const auto expect_refused_with = [&](std::string_view message) {
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH 'a'"); }), message);
+  };
+
+  expect_refused_with(GateMessage(GateError::kDisabled));
+  SetVersioningFlag(true);
+  expect_refused_with(GateMessage(GateError::kNoLicense));
+  memgraph::license::global_license_checker.EnableTesting();
+  expect_refused_with(GateMessage(GateError::kUnsupportedStorageMode));
+  faker.Interpret("STORAGE MODE IN_MEMORY_TRANSACTIONAL");
+  ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
+      memgraph::replication::ReplicationServerConfig{.repl_server =
+                                                         memgraph::io::network::Endpoint("127.0.0.1", 30246)},
+      /*maybe_main_uuid=*/std::nullopt));
+  expect_refused_with(kReplicaError);
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("DROP BRANCH 'a'"); }), kReplicaError);
+  EXPECT_TRUE(db->version_store()->Empty());
+}
+
 // Branch queries other than CREATE BRANCH check the flag and the storage mode, then that the instance is MAIN, and
 // report the first failure.
 TEST_F(VersioningInterpreterTest, ShowGateOrder) {
@@ -172,6 +208,10 @@ TEST_F(VersioningGatedTest, ShowBranchesListsMainFirstWithCurrent) {
     EXPECT_EQ(rows[1][1].ValueString(), created_at);
     EXPECT_FALSE(rows[1][2].ValueBool());
     EXPECT_EQ(rows[2][0].ValueString(), "other");
+    for (const auto &row : rows) {
+      EXPECT_EQ(row[8].ValueString(), "available") << row[0].ValueString();
+      EXPECT_TRUE(row[9].type() == memgraph::communication::bolt::Value::Type::Null) << row[0].ValueString();
+    }
   }
   {
     auto stream = on_feature.Interpret("SHOW BRANCHES");
@@ -307,14 +347,18 @@ TEST_F(VersioningMgmtTest, ShowBranchesCountsMainsAndTheBranchsUnreleasedDeltasA
 // query, none aborts the server.
 TEST_F(VersioningGatedTest, BranchStatementsWithoutACurrentDatabaseAreRefused) {
   faker.interpreter.ResetDB();
-  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }), "Database required for query execution.");
-  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW BRANCHES"); }), "Database required for query execution.");
+  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "CREATE BRANCH x", "DROP BRANCH x"}) {
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), "Database required for query execution.") << query;
+  }
 }
 
 TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
   faker.Interpret("BEGIN");
-  EXPECT_THROW(faker.Interpret("SHOW BRANCHES"), memgraph::query::VersioningQueryInMulticommandTxException);
+  for (const auto *query : {"SHOW BRANCHES", "CREATE BRANCH 'a'", "DROP BRANCH 'a'"}) {
+    EXPECT_THROW(faker.Interpret(query), memgraph::query::VersioningQueryInMulticommandTxException) << query;
+  }
   faker.Interpret("ROLLBACK");
+  EXPECT_TRUE(db->version_store()->Empty());
 }
 
 // A name that is not a plain identifier fails as a grammar error; for branch statements the message says to quote it.
@@ -389,6 +433,19 @@ TEST_F(VersioningGatedTest, ShowWithoutTheDatabaseDoesNotNameAPrivilege) {
                                ::testing::Not(::testing::HasSubstr("Missing privilege"))));
 }
 
+// CREATE and DROP BRANCH need BRANCH_EDIT, and are authorized for nothing else: BRANCH_USE is not enough.
+TEST_F(VersioningGatedTest, CreateAndDropBranchNeedBranchEdit) {
+  ASSERT_TRUE(db->version_store()->CreateBranch("d"));
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  faker.interpreter.SetUser(user);
+  faker.Interpret("CREATE BRANCH c");
+  faker.Interpret("DROP BRANCH d");
+  EXPECT_THAT(*user->asked_, ::testing::Not(::testing::IsEmpty()));
+  EXPECT_THAT(*user->asked_,
+              ::testing::Each(::testing::Pair(
+                  "memgraph", ::testing::ElementsAre(memgraph::query::AuthQuery::Privilege::BRANCH_EDIT))));
+}
+
 // A tenant without a license is read-only, which listing its branches respects.
 TEST_F(VersioningNoLicenseTest, ShowBranchesWorksOnAnUnlicensedTenant) {
   auto tenant_config = config;
@@ -401,4 +458,168 @@ TEST_F(VersioningNoLicenseTest, ShowBranchesWorksOnAnUnlicensedTenant) {
   for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH"}) {
     EXPECT_EQ(session.Interpret(query).GetResults().size(), 1U) << query;
   }
+}
+
+TEST_F(VersioningGatedTest, CreateAndDropBranch) {
+  faker.Interpret("CREATE (:A)");
+  {
+    auto stream = faker.Interpret("CREATE BRANCH 'feature'");
+    EXPECT_TRUE(stream.GetHeader().empty());
+    EXPECT_TRUE(stream.GetResults().empty());
+  }
+  // The quoted name is a stripped literal: the cached AST must not keep the first one.
+  faker.Interpret("CREATE BRANCH 'other'");
+  faker.Interpret("CREATE BRANCH bare");
+  EXPECT_FALSE(faker.interpreter.current_db_.CurrentVersion().has_value()) << "CREATE BRANCH does not switch";
+  faker.Interpret("CREATE (:A)");
+  EXPECT_EQ(IntRows(faker, "MATCH (n:A) RETURN count(n)"), (Rows{{2}}));
+  EXPECT_EQ(faker.Interpret("SHOW BRANCHES").GetResults().size(), 4U);
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH 'feature'"); }), "Branch 'feature' already exists.");
+
+  // Issued from a branch, CREATE BRANCH still forks from main.
+  Attach(faker.interpreter.current_db_, "feature");
+  faker.Interpret("CREATE (:A)");
+  faker.Interpret("CREATE BRANCH 'from_branch'");
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "feature") << "CREATE BRANCH does not move the session";
+  faker.interpreter.current_db_.SetBranch(nullptr);
+  InterpreterFaker other{&interpreter_context, db};
+  interpreter_context.auth_checker = &faker.auth_checker;
+  Attach(other.interpreter.current_db_, "from_branch");
+  EXPECT_EQ(IntRows(other, "MATCH (n:A) RETURN count(n)"), (Rows{{2}}));
+  other.interpreter.current_db_.SetBranch(nullptr);
+
+  for (const auto *query :
+       {"DROP BRANCH 'feature'", "DROP BRANCH 'other'", "DROP BRANCH bare", "DROP BRANCH from_branch"}) {
+    EXPECT_TRUE(faker.Interpret(query).GetResults().empty()) << query;
+  }
+  EXPECT_TRUE(db->version_store()->Empty());
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("DROP BRANCH 'feature'"); }), "Branch 'feature' does not exist.");
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("DROP BRANCH main"); }), "Branch 'main' does not exist.");
+}
+
+// The statement validates the name; the rules themselves are pinned by the ValidateBranchName unit tests.
+TEST_F(VersioningGatedTest, InvalidBranchNameRejected) {
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH main"); }), "'main' is a reserved branch name.");
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("CREATE BRANCH ''"); }), ::testing::HasSubstr("Invalid branch name"));
+  EXPECT_TRUE(db->version_store()->Empty());
+}
+
+// A branch whose files could not be recovered at startup is listed with status 'unavailable' and the reason; main and
+// healthy branches are 'available' with no reason. DROP removes it, and its name stays taken until then.
+TEST_F(VersioningGatedTest, AnUnavailableBranchIsListedWithItsReasonAndDrops) {
+  auto *version_store = db->version_store();
+  ASSERT_TRUE(version_store->CreateBranch("good"));
+  const auto bad = version_store->CreateBranch("bad");
+  ASSERT_TRUE(bad);
+  version_store->MarkUnavailable(bad->id, "the write-ahead log directory is missing");
+
+  auto stream = faker.Interpret("SHOW BRANCH bad");
+  ASSERT_EQ(stream.GetHeader(), kBranchColumns);
+  ASSERT_EQ(stream.GetResults().size(), 1U);
+  EXPECT_EQ(stream.GetResults()[0][8].ValueString(), "unavailable");
+  EXPECT_EQ(stream.GetResults()[0][9].ValueString(), "the write-ahead log directory is missing");
+
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("CREATE BRANCH bad"); }), ::testing::HasSubstr("already exists"));
+  faker.Interpret("DROP BRANCH bad");
+  EXPECT_FALSE(version_store->Exists("bad"));
+  EXPECT_EQ(faker.Interpret("SHOW BRANCHES").GetResults().size(), 2U);
+  faker.Interpret("CREATE BRANCH bad");
+}
+
+// DROP BRANCH is a registry operation, not a graph write: a tenant without a license can drop its branches, an
+// unavailable one included, while CREATE stays refused.
+TEST_F(VersioningNoLicenseTest, DropBranchWorksOnAnUnlicensedTenant) {
+  auto tenant_config = config;
+  tenant_config.durability.storage_directory = data_directory / "tenant";
+  tenant_config.salient.name = "tenant";
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gk{tenant_config, &kv, "tenant"};
+  auto tenant = *gk.access();
+  InterpreterFaker session{&interpreter_context, tenant};
+  interpreter_context.auth_checker = &faker.auth_checker;
+  auto *version_store = tenant->version_store();
+  ASSERT_TRUE(version_store->CreateBranch("live"));
+  const auto lost = version_store->CreateBranch("lost");
+  ASSERT_TRUE(lost);
+  version_store->MarkUnavailable(lost->id, "the write-ahead log is missing");
+
+  EXPECT_NE(ThrownMessage([&] { session.Interpret("CREATE BRANCH 'c'"); }), "<no exception>");
+  for (const auto *name : {"live", "lost"}) {
+    EXPECT_EQ(ThrownMessage([&] { session.Interpret(std::string{"DROP BRANCH "} + name); }), "<no exception>") << name;
+    EXPECT_FALSE(version_store->Exists(name)) << name;
+  }
+}
+
+// A broken main came up empty after a failed recovery; a branch forked from it would hide that.
+TEST_F(VersioningGatedTest, CreateBranchIsRefusedOnABrokenMainButDropAndShowAreNot) {
+  faker.Interpret("CREATE BRANCH b");
+  db->storage()->SetBroken(true);
+  const memgraph::utils::OnScopeExit repair{[&] { db->storage()->SetBroken(false); }};
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("CREATE BRANCH c"); }), ::testing::HasSubstr("broken state"));
+  EXPECT_FALSE(db->version_store()->Exists("c"));
+  EXPECT_NO_THROW(faker.Interpret("SHOW BRANCHES"));
+  EXPECT_NO_THROW(faker.Interpret("DROP BRANCH b"));
+}
+
+// The build runs on the statement's own hold: a second shared hold would queue behind an exclusive waiter that the
+// first one blocks.
+TEST_F(VersioningGatedTest, CreateBranchOnMainBuildsOnTheCallersHoldBehindAQueuedExclusive) {
+  auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
+  auto guard = memgraph::storage::AcquireGuardOrThrow(main, memgraph::storage::StorageAccessType::READ, std::nullopt);
+  std::thread exclusive{[&] { std::ignore = main->UniqueAccess(); }};
+  // A queued exclusive request turns new shared ones away.
+  while (main->TryAccess(memgraph::storage::StorageAccessType::READ) != nullptr) std::this_thread::yield();
+  // A regression deadlocks the build for good; fail loudly instead of hanging the run.
+  auto built = std::async(std::launch::async, [&] {
+    return memgraph::versioning::CreateBranchOnMain(
+        *db->version_store(), *main, "queued", memgraph::storage::LentHold{guard});
+  });
+  if (built.wait_for(std::chrono::seconds{30}) != std::future_status::ready) {
+    ADD_FAILURE() << "CreateBranchOnMain deadlocked behind a queued exclusive access";
+    std::abort();
+  }
+  EXPECT_TRUE(built.get().has_value());
+  EXPECT_TRUE(guard.owns_lock()) << "the hold goes back to its lender";
+  guard.unlock();
+  exclusive.join();
+  EXPECT_TRUE(db->version_store()->Exists("queued"));
+}
+
+// The statement takes its own READ hold on PULL; a storage access timeout there is the retryable error the client gets
+// for any query that cannot get its access, and leaves no branch behind.
+TEST_F(VersioningGatedTest, CreateBranchThatCannotGetMainsReadHoldTimesOutAndLeavesNothing) {
+  auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
+  auto const branches_directory = config.durability.storage_directory / memgraph::versioning::kBranchesDirectory;
+  {
+    auto unique = main->UniqueAccess();
+    EXPECT_THROW(faker.Interpret("CREATE BRANCH 'late'"), memgraph::storage::SharedAccessTimeout);
+  }
+  EXPECT_TRUE(db->version_store()->Empty());
+  EXPECT_TRUE(!std::filesystem::exists(branches_directory) || std::filesystem::is_empty(branches_directory));
+  faker.Interpret("CREATE BRANCH 'late'");
+  auto const late = db->version_store()->Get("late");
+  ASSERT_TRUE(late);
+  // Fork timestamps are minted like transaction starts, so a pin the timed-out attempt left would be below this one.
+  for (uint64_t ts = 0; ts < late->fork_ts; ++ts) {
+    EXPECT_FALSE(main->HistoricalAccess(ts).has_value()) << "fork timestamp " << ts << " is still pinned";
+  }
+}
+
+// A coordinator may demote the instance it manages at any time, so such an instance does not create branches.
+TEST_F(VersioningGatedTest, CreateBranchIsRefusedOnACoordinatorManagedInstance) {
+  auto &setup = memgraph::flags::CoordinationSetupInstance();
+  const memgraph::utils::OnScopeExit restore{[&setup, port = setup.management_port] { setup.management_port = port; }};
+  setup.management_port = 10011;
+  ASSERT_TRUE(setup.IsDataInstanceManagedByCoordinator());
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE BRANCH c"); }),
+            memgraph::versioning::kCreateBranchOnCoordinatorManaged);
+  EXPECT_TRUE(db->version_store()->Empty());
+}
+
+// A new branch has its core from the start, as one recovered at startup does, instead of building it on first use.
+TEST_F(VersioningGatedTest, CreateBranchBuildsTheCoreImmediately) {
+  faker.Interpret("CREATE (:A)");
+  faker.Interpret("CREATE BRANCH 'b'");
+  auto checkout = db->version_store()->Checkout("b");
+  ASSERT_TRUE(checkout) << checkout.error();
+  EXPECT_NE((*checkout)->core(), nullptr);
 }

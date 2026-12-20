@@ -393,9 +393,13 @@ TEST(QueryStorageAccess, EveryQueryStatesWhatItNeeds) {
   DeclaresWithAction<DescriptionQuery>(DescriptionQuery::Action::SHOW_ALL, FixedAccess{.access = kRead}, true);
   Declares<ReloadSSLQuery>(NoAccess{}, false);
   Declares<ShowMemoryInfoQuery>(NoAccess{}, false);
-  // Branch statements work on the version registry and take no storage accessor.
-  for (auto const action : {VersioningQuery::Action::SHOW_BRANCH, VersioningQuery::Action::SHOW_BRANCHES}) {
-    DeclaresWithAction<VersioningQuery>(action, NoAccess{}, false);
+  // Branch statements work on the version registry and take no session accessor; CREATE BRANCH forks main under its own
+  // READ hold, so it operates on graph data and a broken database refuses it.
+  for (auto const action : {VersioningQuery::Action::SHOW_BRANCH,
+                            VersioningQuery::Action::SHOW_BRANCHES,
+                            VersioningQuery::Action::CREATE_BRANCH,
+                            VersioningQuery::Action::DROP_BRANCH}) {
+    DeclaresWithAction<VersioningQuery>(action, NoAccess{}, action == VersioningQuery::Action::CREATE_BRANCH);
   }
 
   // The count comes from the visitor's own list of query types rather than from a literal, so a new
