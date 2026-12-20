@@ -15,6 +15,7 @@
 #include <memory>
 #include "query/graph.hpp"
 #include "query/virtual_graph.hpp"
+#include "storage/v2/exceptions.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_index.hpp"
 #include "storage/v2/indices/text_index.hpp"
@@ -22,6 +23,7 @@
 #include "storage/v2/indices/vector_edge_index.hpp"
 #include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/storage_mode.hpp"
+#include "versioning/refusals.hpp"
 #ifdef MG_ENTERPRISE
 #include <functional>
 #include <vector>
@@ -299,22 +301,26 @@ std::vector<storage::TextSearchResult> DbAccessor::TextIndexSearch(const std::st
                                                                    const std::string &search_query,
                                                                    text_search_mode search_mode,
                                                                    const storage::TextSearchConfig &config) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextIndexSearch(index_name, search_query, search_mode, config);
 }
 
 std::string DbAccessor::TextIndexAggregate(const std::string &index_name, const std::string &search_query,
                                            const std::string &aggregation_query) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextIndexAggregate(index_name, search_query, aggregation_query);
 }
 
 std::string DbAccessor::TextEdgeIndexAggregate(const std::string &index_name, const std::string &search_query,
                                                const std::string &aggregation_query) {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextEdgeIndexAggregate(index_name, search_query, aggregation_query);
 }
 
 std::vector<storage::TextEdgeSearchResult> DbAccessor::SearchEdgeTextIndex(
     const std::string &index_name, const std::string &search_query, text_search_mode search_mode,
     const storage::TextSearchConfig &config) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->SearchEdgeTextIndex(index_name, search_query, search_mode, config);
 }
 
@@ -324,11 +330,13 @@ bool DbAccessor::PointIndexExists(storage::LabelId label, storage::PropertyId pr
 
 std::vector<std::tuple<storage::VertexAccessor, double, double>> DbAccessor::VectorIndexSearchOnNodes(
     const std::string &index_name, uint64_t number_of_results, const std::vector<float> &vector) {
+  if (OnBranch()) throw storage::VectorSearchException(versioning::kVectorSearchOnBranch);
   return accessor_->VectorIndexSearchOnNodes(index_name, number_of_results, vector);
 }
 
 std::vector<std::tuple<storage::EdgeAccessor, double, double>> DbAccessor::VectorIndexSearchOnEdges(
     const std::string &index_name, uint64_t number_of_results, const std::vector<float> &vector) {
+  if (OnBranch()) throw storage::VectorSearchException(versioning::kVectorSearchOnBranch);
   return accessor_->VectorIndexSearchOnEdges(index_name, number_of_results, vector);
 }
 
