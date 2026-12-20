@@ -32,9 +32,7 @@
 #include "utils/pmr/unordered_set.hpp"
 #include "utils/variant_helpers.hpp"
 #ifdef MG_ENTERPRISE
-namespace memgraph::versioning {
-class BranchContext;
-}  // namespace memgraph::versioning
+#include "versioning/branch_of.hpp"
 #endif
 
 namespace memgraph::storage {
@@ -408,13 +406,17 @@ class DbAccessor final {
 #endif
 
  public:
-#ifdef MG_ENTERPRISE
   explicit DbAccessor(storage::Storage::Accessor *accessor)
-      : accessor_(accessor), branch_ctx_(accessor->GetTransaction()->branch_ctx) {}
+      : accessor_(accessor)
+#ifdef MG_ENTERPRISE
+        ,
+        branch_ctx_(versioning::BranchOf(*accessor->GetTransaction()))
+#endif
+  {
+  }
 
+#ifdef MG_ENTERPRISE
   versioning::BranchContext *branch_context() const { return branch_ctx_; }
-#else
-  explicit DbAccessor(storage::Storage::Accessor *accessor) : accessor_(accessor) {}
 #endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }

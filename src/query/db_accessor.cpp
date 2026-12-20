@@ -185,22 +185,22 @@ namespace {
 /// Narrows an expansion to the edges `graph` holds, keeping it a range that builds its accessors
 /// when they are looked at.
 auto KeptIn(Graph const *graph) {
-  return [graph](storage::EdgesVertexAccessorResult &&result) -> ExpandedEdgesResult {
+  return [graph](ExpandedEdgesResult &&result) -> ExpandedEdgesResult {
     auto const &graph_edges = graph->edges();
-    auto kept = result.edges.Filtered(
-        [&graph_edges](storage::EdgeAccessor const &edge) { return graph_edges.contains(EdgeAccessor{edge}); });
-    return ExpandedEdgesResult{.edges = ExpandedEdges{std::move(kept)}, .expanded_count = result.expanded_count};
+    return ExpandedEdgesResult{
+        .edges = result.edges.Filtered([&graph_edges](EdgeAccessor const &edge) { return graph_edges.contains(edge); }),
+        .expanded_count = result.expanded_count};
   };
 }
 
 }  // namespace
 
 storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::OutEdges(storage::View view) const {
-  return impl_.impl_.OutEdges(view, {}).transform(KeptIn(graph_));
+  return impl_.OutEdges(view).transform(KeptIn(graph_));
 }
 
 storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::InEdges(storage::View view) const {
-  return impl_.impl_.InEdges(view, {}).transform(KeptIn(graph_));
+  return impl_.InEdges(view).transform(KeptIn(graph_));
 }
 
 bool DbAccessor::TextIndexExists(const std::string &index_name) const { return accessor_->TextIndexExists(index_name); }

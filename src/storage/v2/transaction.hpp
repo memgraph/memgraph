@@ -277,8 +277,8 @@ struct Transaction {
   // Set at construction; never reassigned. Stable across PeriodicCommit.
   uint64_t original_start_timestamp{};
 #ifdef MG_ENTERPRISE
-  // Non-owning; set only on a branch-storage transaction, so query accessors find the branch through the transaction
-  // instead of carrying state.
+  // Non-owning; set only on a branch-storage transaction and on its historical fork reader, so query accessors find the
+  // branch through the transaction instead of carrying state.
   versioning::BranchContext *branch_ctx{nullptr};
   // Read-only accessor at a pinned past fork_ts. fork_ts is not this transaction's own commit-log id (it may be
   // another transaction's start tick under narrowing, and is already finished otherwise), so finalization releases
