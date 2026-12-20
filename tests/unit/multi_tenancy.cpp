@@ -44,6 +44,7 @@
 #include "utils/logging.hpp"
 #include "utils/lru_cache.hpp"
 #include "utils/synchronized.hpp"
+#include "versioning/version_store.hpp"
 
 import memgraph.csv.parsing;
 
@@ -215,6 +216,38 @@ class MultiTenantTest : public ::testing::Test {
 
   std::optional<MinMemgraph> min_mg;
 };
+
+// SHOW BRANCHES FOR DATABASE lists the named database's branches (the caller's branch is not in it) and is prepared
+// against it: the Bolt layer authorizes the prepared query against its reported database.
+TEST_F(MultiTenantTest, ShowBranchesForDatabaseListsTheNamedDatabase) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto caller = this->NewInterpreter();
+  RunMtQuery(caller, "CREATE DATABASE db1", "Successfully created database db1");
+  ASSERT_TRUE(DBMS().Get("db1")->version_store()->CreateBranch("feature"));
+
+  const auto rows = RunQuery(caller, "SHOW BRANCHES FOR DATABASE db1");
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0][0].ValueString(), "main");
+  EXPECT_FALSE(rows[0][2].ValueBool());
+  EXPECT_EQ(rows[1][0].ValueString(), "feature");
+  EXPECT_THROW(RunQuery(caller, "SHOW BRANCHES FOR DATABASE nope"), memgraph::query::QueryRuntimeException);
+  const auto listed = caller.interpreter.Prepare(
+      "SHOW BRANCHES FOR DATABASE db1", [](auto *) { return memgraph::storage::ExternalPropertyValue::map_t{}; }, {});
+  EXPECT_EQ(listed.db, "db1");
+}
+
+// FOR DATABASE names its own database, so it does not need the session's.
+TEST_F(MultiTenantTest, ShowBranchesForDatabaseWorksWithoutACurrentDatabase) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto caller = this->NewInterpreter();
+  RunMtQuery(caller, "CREATE DATABASE db1", "Successfully created database db1");
+  caller.interpreter.ResetDB();
+  EXPECT_EQ(RunQuery(caller, "SHOW BRANCHES FOR DATABASE db1").size(), 1U);
+}
 
 TEST_F(MultiTenantTest, RenameNonExistingDB) {
   auto interpreter1 = this->NewInterpreter();

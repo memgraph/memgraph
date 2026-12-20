@@ -210,11 +210,15 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   config.durability.storage_directory =
       main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(branch_id);
   config.durability.root_data_directory = config.durability.storage_directory;
+  // The branch counts its own deltas, apart from main's gauge.
+  auto delta_gauge = std::make_unique<prometheus::Gauge>();
+  metrics::DatabaseMetricHandles metric_handles{};
+  metric_handles.unreleased_delta_objects = {delta_gauge.get()};
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
       config,
       std::nullopt,
       std::make_unique<storage::PlanInvalidatorDefault>(),
-      metrics::DatabaseMetricHandles{},
+      metric_handles,
       nullptr,
       main.DbArenaPool(),
       nullptr,
@@ -228,7 +232,8 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   MirrorMainIndexDefinitionsIntoBranchStorage(*branch_storage, main_indices);
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
-  auto core = std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
+  auto core =
+      std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(delta_gauge), std::move(branch_storage)));
   core->key_parts_ = IndexKeyParts{main_indices.label_properties};
   core->indexed_properties_ = main_indices.vertex_property;
   for (auto const &entry : main_indices.label_properties) {
@@ -248,8 +253,10 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
 }
 
 BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
+                       std::unique_ptr<prometheus::Gauge> delta_gauge,
                        std::unique_ptr<storage::InMemoryStorage> branch_storage)
     : main_(main),
+      delta_gauge_(std::move(delta_gauge)),
       branch_storage_(std::move(branch_storage)),
       fork_counts_(fork.counts),
       change_filters_(fork.counts.vertices),

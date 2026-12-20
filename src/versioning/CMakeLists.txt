@@ -10,6 +10,7 @@ target_sources(mg-versioning
         branch_of.hpp
         branch_index_scan.hpp
         branch_info.hpp
+        branch_listing.hpp
         branch_ledger.hpp
         branch_recovery.hpp
         deleted_base_edges.hpp
@@ -28,6 +29,7 @@ target_sources(mg-versioning
         branch_engine.cpp
         branch_index_scan.cpp
         branch_info.cpp
+        branch_listing.cpp
         branch_ledger.cpp
         branch_recovery.cpp
         gate.cpp

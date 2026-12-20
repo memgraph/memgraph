@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "memory/db_arena_fwd.hpp"
+#include "metrics/metric_handles.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/expanded_edges.hpp"
@@ -97,6 +98,11 @@ class BranchCore {
 
   storage::InMemoryStorage &main() { return *main_; }
 
+  // Deltas the branch storage holds that no GC has freed yet; apart from main's gauge.
+  uint64_t UnreleasedDeltas() const noexcept {
+    return static_cast<uint64_t>(metrics::GaugeHandle{delta_gauge_.get()}.Value());
+  }
+
   // Per-kind change filters (branch_change_filter.hpp); lock-free, safe for concurrent sessions. The first Record
   // of a kind allocates its words and can throw std::bad_alloc, before the caller writes anything.
   BranchChangeFilters &change_filters() { return change_filters_; }
@@ -143,7 +149,7 @@ class BranchCore {
  private:
   friend class Branch;
 
-  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
+  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, std::unique_ptr<prometheus::Gauge> delta_gauge,
              std::unique_ptr<storage::InMemoryStorage> branch_storage);
 
   // Branch::Access (the public entry point) documents the contract. `branch` owns this core and is kept alive for the
@@ -162,6 +168,8 @@ class BranchCore {
   IndexKeyParts key_parts_;
   std::vector<storage::PropertyId> indexed_properties_;
   std::vector<storage::PropertyId> indexed_edge_properties_;
+  // The branch storage's unreleased-delta gauge, unregistered; declared before the storage so it outlives it.
+  std::unique_ptr<prometheus::Gauge> delta_gauge_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
   ObjectCounts fork_counts_;
 

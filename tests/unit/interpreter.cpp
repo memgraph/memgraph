@@ -930,6 +930,13 @@ TEST_F(InterpreterTest, UserWithAMemoryQuotaStillSkipsTheTransaction) {
 }
 #endif
 
+#ifndef MG_ENTERPRISE
+// Graph Versioning is enterprise-only: community parses the branch statements and refuses to run them.
+TYPED_TEST(InterpreterTest, BranchQueriesAreEnterpriseOnly) {
+  EXPECT_THROW(this->Interpret("SHOW BRANCH"), memgraph::query::EnterpriseOnlyException);
+}
+#endif
+
 // Charging runs on the jemalloc hooks, so without them nothing is charged and every assertion here
 // holds vacuously.
 #if defined(MG_ENTERPRISE) && USE_JEMALLOC

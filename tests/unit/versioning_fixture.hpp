@@ -42,6 +42,7 @@
 #include "utils/logging.hpp"
 #include "utils/synchronized.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/gate.hpp"
 #include "versioning/version_store.hpp"
 
 namespace memgraph::tests::versioning_fixture {
@@ -49,6 +50,10 @@ namespace memgraph::tests::versioning_fixture {
 constexpr auto kNoHandler = nullptr;
 
 using Rows = std::vector<std::vector<int64_t>>;
+
+inline std::string GateMessage(memgraph::versioning::GateError err) {
+  return std::string{memgraph::versioning::GateErrorMessage(err)};
+}
 
 inline Rows IntRows(InterpreterFaker &session, const std::string &query) {
   auto stream = session.Interpret(query);

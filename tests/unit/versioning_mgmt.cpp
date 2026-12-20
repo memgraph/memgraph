@@ -1,0 +1,361 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+// Graph Versioning: the branch management statements, their gate and their privileges. Sessions are attached to
+// branches through the C++ API.
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "query/exceptions.hpp"
+#include "query/frontend/opencypher/parser.hpp"
+#include "query/query_user.hpp"
+#include "utils/temporal.hpp"
+#include "versioning/gate.hpp"
+#include "versioning_fixture.hpp"
+
+using memgraph::tests::versioning_fixture::GateMessage;
+using memgraph::tests::versioning_fixture::ThrownMessage;
+using memgraph::versioning::GateError;
+
+namespace {
+
+constexpr std::string_view kReplicaError =
+    "Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. "
+    "Run them on the MAIN instance.";
+
+const std::vector<std::string> kBranchColumns{"name",
+                                              "created_at",
+                                              "current",
+                                              "fork_timestamp",
+                                              "age_seconds",
+                                              "holds_back_main_gc",
+                                              "main_unreleased_deltas",
+                                              "unreleased_deltas"};
+
+void ExpectShowRefusedWith(InterpreterFaker &session, std::string_view message) {
+  for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH"}) {
+    EXPECT_EQ(ThrownMessage([&] { session.Interpret(query); }), message) << query;
+  }
+}
+
+// Authorizes every privilege, but only on the databases it was built with, and records what each database was asked
+// for.
+struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
+  using Asked = std::vector<std::pair<std::string, std::vector<memgraph::query::AuthQuery::Privilege>>>;
+
+  explicit ScopedDatabaseUser(std::set<std::string, std::less<>> dbs)
+      : memgraph::query::QueryUserOrRole{"scoped", {}}, dbs_{std::move(dbs)} {}
+
+  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
+                    std::optional<std::string_view> db_name, memgraph::query::UserPolicy * /*policy*/) const override {
+    if (db_name) asked_->emplace_back(std::string{*db_name}, privileges);
+    return !db_name || dbs_.contains(*db_name);
+  }
+
+  std::shared_ptr<QueryUserOrRole> clone() const override { return std::make_shared<ScopedDatabaseUser>(*this); }
+
+  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
+
+  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
+                      std::optional<std::string_view> /*db_name*/) const override {
+    return false;
+  }
+
+  std::string GetDefaultDB() const override { return "memgraph"; }
+
+  std::set<std::string, std::less<>> dbs_;
+  std::shared_ptr<Asked> asked_ = std::make_shared<Asked>();
+};
+
+// Versioning flag on, no enterprise license.
+class VersioningNoLicenseTest : public VersioningInterpreterTest {
+ protected:
+  void SetUp() override {
+    VersioningInterpreterTest::SetUp();
+    SetVersioningFlag(true);
+  }
+};
+
+class VersioningMgmtTest : public VersioningGatedTest {
+ protected:
+  // Each InterpreterFaker ctor repoints interpreter_context.auth_checker at its own member, so it is reset to the
+  // fixture's faker afterwards.
+  std::vector<std::unique_ptr<InterpreterFaker>> SessionsOnBranch(int count, const std::string &name = "b") {
+    std::vector<std::unique_ptr<InterpreterFaker>> sessions;
+    for (int i = 0; i < count; ++i) {
+      sessions.push_back(std::make_unique<InterpreterFaker>(&interpreter_context, db));
+      Attach(sessions.back()->interpreter.current_db_, name);
+    }
+    interpreter_context.auth_checker = &faker.auth_checker;
+    return sessions;
+  }
+};
+
+}  // namespace
+
+// Branch queries other than CREATE BRANCH check the flag and the storage mode, then that the instance is MAIN, and
+// report the first failure.
+TEST_F(VersioningInterpreterTest, ShowGateOrder) {
+  memgraph::license::global_license_checker.EnableTesting();
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+
+  ExpectShowRefusedWith(faker, GateMessage(GateError::kDisabled));
+  SetVersioningFlag(true);
+  ExpectShowRefusedWith(faker, GateMessage(GateError::kUnsupportedStorageMode));
+  faker.Interpret("STORAGE MODE IN_MEMORY_TRANSACTIONAL");
+  ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
+      memgraph::replication::ReplicationServerConfig{.repl_server =
+                                                         memgraph::io::network::Endpoint("127.0.0.1", 30246)},
+      /*maybe_main_uuid=*/std::nullopt));
+  ExpectShowRefusedWith(faker, kReplicaError);
+}
+
+// A database gets its branch registry only when it starts in IN_MEMORY_TRANSACTIONAL.
+TEST_F(VersioningGatedTest, DatabaseStartedInAnotherStorageModeHasNoBranches) {
+  auto analytical_config = config;
+  analytical_config.durability.storage_directory = data_directory / "analytical_db";
+  analytical_config.salient.storage_mode = memgraph::storage::StorageMode::IN_MEMORY_ANALYTICAL;
+  // Startup refuses versioning outside IN_MEMORY_TRANSACTIONAL, so such a database has no registry; the flag is flipped
+  // on afterwards, as SetVersioningFlag does.
+  analytical_config.experimental_versioning = false;
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gk{analytical_config, &kv, "analytical_db"};
+  auto analytical_db = *gk.access();
+  analytical_db->storage()->config_.experimental_versioning = true;
+  InterpreterFaker session{&interpreter_context, analytical_db};
+  session.Interpret("STORAGE MODE IN_MEMORY_TRANSACTIONAL");
+
+  ExpectShowRefusedWith(session,
+                        "Graph versioning is not available for this database: it did not start in "
+                        "IN_MEMORY_TRANSACTIONAL storage mode.");
+}
+
+TEST_F(VersioningGatedTest, ShowBranchesListsMainFirstWithCurrent) {
+  auto *version_store = db->version_store();
+  ASSERT_TRUE(version_store->CreateBranch("feature"));
+  ASSERT_TRUE(version_store->CreateBranch("other"));
+  InterpreterFaker on_feature{&interpreter_context, db};
+  Attach(on_feature.interpreter.current_db_, "feature");
+  const auto created_at =
+      memgraph::utils::LocalDateTime(version_store->Get("feature")->info.created_at_us).ToStringWTZ();
+
+  {
+    auto stream = faker.Interpret("SHOW BRANCHES");
+    ASSERT_EQ(stream.GetHeader(), kBranchColumns);
+    const auto &rows = stream.GetResults();
+    ASSERT_EQ(rows.size(), 3U);
+    EXPECT_EQ(rows[0][0].ValueString(), "main");
+    EXPECT_TRUE(rows[0][1].type() == memgraph::communication::bolt::Value::Type::Null);
+    EXPECT_TRUE(rows[0][2].ValueBool());
+    EXPECT_EQ(rows[1][0].ValueString(), "feature");
+    EXPECT_EQ(rows[1][1].ValueString(), created_at);
+    EXPECT_FALSE(rows[1][2].ValueBool());
+    EXPECT_EQ(rows[2][0].ValueString(), "other");
+  }
+  {
+    auto stream = on_feature.Interpret("SHOW BRANCHES");
+    const auto &rows = stream.GetResults();
+    ASSERT_EQ(rows.size(), 3U);
+    EXPECT_FALSE(rows[0][2].ValueBool());
+    EXPECT_TRUE(rows[1][2].ValueBool());
+  }
+}
+
+// The columns an operator reads to find a forgotten branch holding main's GC back: the fork timestamp, the age, whether
+// this is the oldest pin and main's unreleased delta count (a gauge, the same on every row). Main has no fork and no
+// branch delta count.
+TEST_F(VersioningGatedTest, ShowBranchesReportsForkPinAgeAndWhichBranchHoldsMainsGcBack) {
+  auto *version_store = db->version_store();
+  ASSERT_TRUE(version_store->CreateBranch("older"));
+  faker.Interpret("CREATE (:A)");
+  ASSERT_TRUE(version_store->CreateBranch("newer"));
+  const auto older = *version_store->Get("older");
+  const auto newer = *version_store->Get("newer");
+  ASSERT_LT(older.fork_ts, newer.fork_ts);
+
+  const auto expect_rows = [&](const std::string &query, size_t first) {
+    auto stream = faker.Interpret(query);
+    ASSERT_EQ(stream.GetHeader(), kBranchColumns) << query;
+    const auto &rows = stream.GetResults();
+    for (const auto &row : rows) {
+      ASSERT_EQ(row.size(), kBranchColumns.size()) << query;
+      if (row[0].ValueString() == "main") {
+        EXPECT_TRUE(row[7].type() == memgraph::communication::bolt::Value::Type::Null) << query;
+        EXPECT_TRUE(row[3].type() == memgraph::communication::bolt::Value::Type::Null) << query;
+        EXPECT_TRUE(row[4].type() == memgraph::communication::bolt::Value::Type::Null) << query;
+        EXPECT_TRUE(row[5].type() == memgraph::communication::bolt::Value::Type::Null) << query;
+      } else if (row[0].ValueString() == "older") {
+        EXPECT_EQ(row[3].ValueInt(), static_cast<int64_t>(older.fork_ts)) << query;
+        EXPECT_GE(row[4].ValueInt(), 0) << query;
+        EXPECT_TRUE(row[5].ValueBool()) << query;
+      } else {
+        EXPECT_EQ(row[0].ValueString(), "newer") << query;
+        EXPECT_EQ(row[3].ValueInt(), static_cast<int64_t>(newer.fork_ts)) << query;
+        EXPECT_GE(row[4].ValueInt(), 0) << query;
+        EXPECT_FALSE(row[5].ValueBool()) << query;
+      }
+    }
+    EXPECT_EQ(rows.size(), first) << query;
+  };
+  expect_rows("SHOW BRANCHES", 3U);
+  expect_rows("SHOW BRANCH older", 1U);
+}
+
+// A branch that startup could not restore holds no pin, so it cannot be what holds main's GC back, whatever fork
+// timestamp its ledger entry keeps.
+TEST_F(VersioningGatedTest, AnUnavailableBranchDoesNotHoldBackMainsGc) {
+  auto *version_store = db->version_store();
+  ASSERT_TRUE(version_store->CreateBranch("lost"));
+  faker.Interpret("CREATE (:A)");
+  ASSERT_TRUE(version_store->CreateBranch("live"));
+  version_store->MarkUnavailable(version_store->Get("lost")->info.id, "the write-ahead log is missing");
+
+  auto stream = faker.Interpret("SHOW BRANCHES");
+  const auto &rows = stream.GetResults();
+  ASSERT_EQ(rows.size(), 3U);
+  EXPECT_EQ(rows[1][0].ValueString(), "lost");
+  EXPECT_FALSE(rows[1][5].ValueBool());
+  EXPECT_EQ(rows[2][0].ValueString(), "live");
+  EXPECT_TRUE(rows[2][5].ValueBool());
+}
+
+// SHOW BRANCH without a name reports the session's branch; a quoted name is a stripped literal, so the cached AST must
+// not keep the first name it was parsed with.
+TEST_F(VersioningGatedTest, ShowBranchReportsOneBranch) {
+  ASSERT_TRUE(db->version_store()->CreateBranch("feature"));
+  ASSERT_TRUE(db->version_store()->CreateBranch("other"));
+  InterpreterFaker on_feature{&interpreter_context, db};
+  Attach(on_feature.interpreter.current_db_, "feature");
+
+  const auto row = [](InterpreterFaker &session, const std::string &query) {
+    auto stream = session.Interpret(query);
+    EXPECT_EQ(stream.GetHeader(), kBranchColumns) << query;
+    EXPECT_EQ(stream.GetResults().size(), 1U) << query;
+    const auto &r = stream.GetResults().at(0);
+    return std::tuple{
+        r[0].ValueString(), r[1].type() == memgraph::communication::bolt::Value::Type::Null, r[2].ValueBool()};
+  };
+  EXPECT_EQ(row(faker, "SHOW BRANCH"), std::tuple("main", true, true));
+  EXPECT_EQ(row(on_feature, "SHOW BRANCH"), std::tuple("feature", false, true));
+  EXPECT_EQ(row(on_feature, "SHOW BRANCH main"), std::tuple("main", true, false));
+  EXPECT_EQ(row(faker, "SHOW BRANCH 'feature'"), std::tuple("feature", false, false));
+  EXPECT_EQ(row(faker, "SHOW BRANCH 'other'"), std::tuple("other", false, false));
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW BRANCH 'nope'"); }), "Branch 'nope' does not exist.");
+}
+
+// Main's unreleased deltas and a branch's are separate gauges. Uncommitted writes are used because GC cannot release
+// them, whatever its timing.
+TEST_F(VersioningMgmtTest, ShowBranchesCountsMainsAndTheBranchsUnreleasedDeltasApart) {
+  Fork("b");
+  faker.interpreter.current_db_.SetBranch(nullptr);
+  auto sessions = SessionsOnBranch(2);
+
+  const auto counts = [&] {
+    const auto stream = sessions[1]->Interpret("SHOW BRANCHES");
+    int64_t main_deltas = -1;
+    int64_t branch_deltas = -1;
+    for (const auto &row : stream.GetResults()) {
+      if (row[0].ValueString() == "main") {
+        main_deltas = row[6].ValueInt();
+      } else {
+        branch_deltas = row[7].ValueInt();
+      }
+    }
+    return std::pair{main_deltas, branch_deltas};
+  };
+  const auto [main_before, branch_before] = counts();
+  EXPECT_EQ(branch_before, 0);
+
+  sessions[0]->Interpret("BEGIN");
+  sessions[0]->Interpret("CREATE (:A)");
+  const auto [main_after_branch_write, branch_after_branch_write] = counts();
+  EXPECT_GT(branch_after_branch_write, 0);
+  EXPECT_LE(main_after_branch_write, main_before) << "a branch write is not main's";
+
+  faker.Interpret("BEGIN");
+  faker.Interpret("CREATE (:M)");
+  const auto [main_after_main_write, branch_after_main_write] = counts();
+  EXPECT_GT(main_after_main_write, main_after_branch_write);
+  EXPECT_EQ(branch_after_main_write, branch_after_branch_write) << "a main write is not the branch's";
+
+  faker.Interpret("ROLLBACK");
+  sessions[0]->Interpret("ROLLBACK");
+}
+
+// A session whose database was dropped from under it has none left: every branch statement is refused like any other
+// query, none aborts the server.
+TEST_F(VersioningGatedTest, BranchStatementsWithoutACurrentDatabaseAreRefused) {
+  faker.interpreter.ResetDB();
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }), "Database required for query execution.");
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW BRANCHES"); }), "Database required for query execution.");
+}
+
+TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
+  faker.Interpret("BEGIN");
+  EXPECT_THROW(faker.Interpret("SHOW BRANCHES"), memgraph::query::VersioningQueryInMulticommandTxException);
+  faker.Interpret("ROLLBACK");
+}
+
+// A name that is not a plain identifier fails as a grammar error; for branch statements the message says to quote it.
+TEST_F(VersioningGatedTest, BranchNameThatIsNotAnIdentifierGetsAQuotingHint) {
+  for (const auto *query : {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007"}) {
+    EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }),
+                ::testing::HasSubstr("quote it, for example 'my-branch' or `my-branch`."))
+        << query;
+  }
+  for (const auto *query : {"MATCH (n RETURN n", "SHOW BRANCH x garbage", "SHOW DATABASE a-b"}) {
+    EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }), ::testing::Not(::testing::HasSubstr("quote it")))
+        << query;
+  }
+  EXPECT_NO_THROW(memgraph::query::frontend::opencypher::Parser{"SHOW BRANCH `007`"});
+}
+
+// SHOW BRANCHES FOR DATABASE is authorized against the listed database, before the database is looked up.
+TEST_F(VersioningGatedTest, ShowBranchesForDatabaseIsAuthorizedAgainstTheListedDatabase) {
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  faker.interpreter.SetUser(user);
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("SHOW BRANCHES FOR DATABASE other_tenant"); }),
+              ::testing::HasSubstr("not authorized to execute this query on database \"other_tenant\""));
+  EXPECT_THAT(*user->asked_,
+              ::testing::Contains(::testing::Pair(
+                  "other_tenant", ::testing::ElementsAre(memgraph::query::AuthQuery::Privilege::BRANCH_USE))));
+}
+
+// The privilege is checked before the gate, so a user without it learns nothing about how versioning is set up.
+TEST_F(VersioningInterpreterTest, ShowChecksThePrivilegeBeforeTheGate) {
+  faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }),
+              ::testing::HasSubstr("not authorized to execute this query"));
+}
+
+// A tenant without a license is read-only, which listing its branches respects.
+TEST_F(VersioningNoLicenseTest, ShowBranchesWorksOnAnUnlicensedTenant) {
+  auto tenant_config = config;
+  tenant_config.durability.storage_directory = data_directory / "tenant";
+  tenant_config.salient.name = "tenant";
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> gk{tenant_config, &kv, "tenant"};
+  auto tenant = *gk.access();
+  InterpreterFaker session{&interpreter_context, tenant};
+  interpreter_context.auth_checker = &faker.auth_checker;
+  for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH"}) {
+    EXPECT_EQ(session.Interpret(query).GetResults().size(), 1U) << query;
+  }
+}

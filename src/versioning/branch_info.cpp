@@ -21,7 +21,7 @@ std::expected<void, std::string> ValidateBranchName(std::string_view name) {
         "Invalid branch name: a name must be 1-63 bytes long, contain no control characters, and not start or end with "
         "a space."});
   }
-  if (name == "main") {
+  if (name == kMainBranchName) {
     return std::unexpected(std::string{"'main' is a reserved branch name."});
   }
   if (name.contains('@')) {
