@@ -180,6 +180,7 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
       case VersioningQuery::Action::DROP_BRANCH:
         AddPrivilege(AuthQuery::Privilege::BRANCH_EDIT);
         break;
+      case VersioningQuery::Action::USE_BRANCH:
       case VersioningQuery::Action::SHOW_BRANCH:
       case VersioningQuery::Action::SHOW_BRANCHES:
         AddPrivilege(AuthQuery::Privilege::BRANCH_USE);

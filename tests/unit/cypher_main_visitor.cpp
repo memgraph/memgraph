@@ -9974,8 +9974,15 @@ TEST_P(CypherMainVisitorTest, CreateAndDropBranchStatements) {
       "feature");
   EXPECT_EQ(BareBranchName(ast_generator, parse("DROP BRANCH feature", VersioningQuery::Action::DROP_BRANCH)->name_),
             "feature");
+  EXPECT_EQ(QuotedBranchName(ast_generator, parse("USE BRANCH 'feature'", VersioningQuery::Action::USE_BRANCH)->name_),
+            "feature");
+  EXPECT_EQ(BareBranchName(ast_generator, parse("USE BRANCH main", VersioningQuery::Action::USE_BRANCH)->name_),
+            "main");
 
   // The branch statements do not shadow the statements that share their first words.
+  auto *use_db = dynamic_cast<UseDatabaseQuery *>(ast_generator.ParseQuery("USE DATABASE branch"));
+  ASSERT_NE(use_db, nullptr);
+  EXPECT_EQ(use_db->db_name_, "branch");
   EXPECT_NE(dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CREATE (branch:BRANCH {branch: 1})")), nullptr);
   auto *drop_db = dynamic_cast<MultiDatabaseQuery *>(ast_generator.ParseQuery("DROP DATABASE branch FORCE"));
   ASSERT_NE(drop_db, nullptr);
@@ -10027,6 +10034,8 @@ TEST_P(CypherMainVisitorTest, VersioningQueryInvalidSyntax) {
   TestInvalidQuery("CREATE BRANCH", ast_generator);
   TestInvalidQuery("DROP BRANCH", ast_generator);
   TestInvalidQuery("DROP BRANCH 'a' FORCE", ast_generator);
+  TestInvalidQuery("USE BRANCH", ast_generator);
+  TestInvalidQuery("USE BRANCH 'a' 'b'", ast_generator);
 }
 
 TEST_P(CypherMainVisitorTest, UseHintWithCompositeIndices) {

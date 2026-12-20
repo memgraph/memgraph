@@ -417,8 +417,15 @@ struct CurrentDB {
 
   // A branch dropped under the session (DROP BRANCH, replica demotion) never falls back to `main`: every
   // query throws here until the session switches.
-  // `on_replica` names the demotion as the cause.
+  // `on_replica` swaps the USE BRANCH hint, refused on a REPLICA, for USE DATABASE alone.
   void ThrowIfBranchGone(bool on_replica = false);
+
+  // The session is on a branch that no longer exists (or that was dropped and re-created under the same name).
+  bool BranchGone() const { return dropped_branch_ || (branch_ && branch_->dropped()); }
+
+  // Moves the session to `target` (a branch name, or main); a failure leaves it where it was. False when it already
+  // was there: a session whose branch was dropped is never on it, even when the name was reused.
+  bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
 
   // nullptr on `main`, and after a dropped branch was released.
   std::shared_ptr<versioning::Branch> const &branch() const { return branch_; }

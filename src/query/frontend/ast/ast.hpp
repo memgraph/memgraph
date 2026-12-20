@@ -3558,7 +3558,9 @@ class LockPathQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}, .operates_on_graph_data = false}; }
+  QueryTraits Traits() const override {
+    return {.access = NoAccess{}, .operates_on_graph_data = false, .branch = BranchPolicy::kRunsOnMain};
+  }
 
   memgraph::query::LockPathQuery::Action action_;
 
@@ -3712,7 +3714,9 @@ class FreeMemoryQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}, .operates_on_graph_data = false}; }
+  QueryTraits Traits() const override {
+    return {.access = NoAccess{}, .operates_on_graph_data = false, .branch = BranchPolicy::kRunsOnMain};
+  }
 
   FreeMemoryQuery *Clone(AstStorage *storage) const override {
     FreeMemoryQuery *object = storage->Create<FreeMemoryQuery>();
@@ -3789,7 +3793,11 @@ class IsolationLevelQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override {
+    return {.access = NoAccess{},
+            .branch = isolation_level_scope_ == IsolationLevelScope::GLOBAL ? BranchPolicy::kRunsOnMain
+                                                                            : BranchPolicy::kAllowed};
+  }
 
   memgraph::query::IsolationLevelQuery::IsolationLevel isolation_level_;
   memgraph::query::IsolationLevelQuery::IsolationLevelScope isolation_level_scope_;
@@ -3842,7 +3850,7 @@ class CreateSnapshotQuery : public memgraph::query::Query {
   DEFVISITABLE(QueryVisitor<void>);
 
   // Also reached on the periodic path, so it arranges its own access internally.
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override { return {.access = NoAccess{}, .branch = BranchPolicy::kRunsOnMain}; }
 
   CreateSnapshotQuery *Clone(AstStorage *storage) const override {
     CreateSnapshotQuery *object = storage->Create<CreateSnapshotQuery>();
@@ -3885,7 +3893,7 @@ class ShowSnapshotsQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override { return {.access = NoAccess{}, .branch = BranchPolicy::kRunsOnMain}; }
 
   ShowSnapshotsQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<ShowSnapshotsQuery>();
@@ -3901,7 +3909,7 @@ class ShowNextSnapshotQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override { return {.access = NoAccess{}, .branch = BranchPolicy::kRunsOnMain}; }
 
   ShowNextSnapshotQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<ShowNextSnapshotQuery>();
@@ -4361,10 +4369,12 @@ class VersioningQuery : public memgraph::query::Query {
   // The statements work on the version registry and open no session accessor (CREATE BRANCH takes its own READ hold of
   // main). Only CREATE forks the graph, so a broken database still lists and drops its branches but cannot be forked.
   QueryTraits Traits() const override {
-    return {.access = NoAccess{}, .operates_on_graph_data = action_ == Action::CREATE_BRANCH};
+    return {.access = NoAccess{},
+            .operates_on_graph_data = action_ == Action::CREATE_BRANCH,
+            .usable_on_gone_branch = action_ == Action::USE_BRANCH};
   }
 
-  enum class Action : uint8_t { SHOW_BRANCH, SHOW_BRANCHES, CREATE_BRANCH, DROP_BRANCH };
+  enum class Action : uint8_t { SHOW_BRANCH, SHOW_BRANCHES, CREATE_BRANCH, DROP_BRANCH, USE_BRANCH };
 
   memgraph::query::VersioningQuery::Action action_{Action::SHOW_BRANCH};
   // An Expression (PrimitiveLiteral or ParameterLookup), never a resolved string: the AST is cached across executions
@@ -4390,7 +4400,9 @@ class UseDatabaseQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}, .operates_on_graph_data = false}; }
+  QueryTraits Traits() const override {
+    return {.access = NoAccess{}, .operates_on_graph_data = false, .usable_on_gone_branch = true};
+  }
 
   std::string db_name_;
 

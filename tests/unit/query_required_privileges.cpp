@@ -322,6 +322,7 @@ TEST_F(TestPrivilegeExtractor, BranchQueriesNeedTheirBranchPrivilege) {
   for (auto const &[action, privilege] :
        {std::pair{VersioningQuery::Action::SHOW_BRANCH, AuthQuery::Privilege::BRANCH_USE},
         std::pair{VersioningQuery::Action::SHOW_BRANCHES, AuthQuery::Privilege::BRANCH_USE},
+        std::pair{VersioningQuery::Action::USE_BRANCH, AuthQuery::Privilege::BRANCH_USE},
         std::pair{VersioningQuery::Action::CREATE_BRANCH, AuthQuery::Privilege::BRANCH_EDIT},
         std::pair{VersioningQuery::Action::DROP_BRANCH, AuthQuery::Privilege::BRANCH_EDIT}}) {
     auto *query = storage.Create<VersioningQuery>();

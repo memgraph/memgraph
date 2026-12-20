@@ -1,0 +1,16 @@
+# Branches need the versioning flag and a durable database (WAL; recovery on startup is the default). The lifecycle
+# test finds the branch directories on disk through SHOW CONFIG.
+versioning_cluster: &versioning_cluster
+  cluster:
+    main:
+      args: ["--bolt-port", "7687", "--log-level=TRACE", "--experimental-enabled=versioning", "--storage-wal-enabled=true"]
+      log_file: "versioning-e2e.log"
+      setup_queries: []
+      validation_queries: []
+
+workloads:
+  - name: "Versioning DBMS lifecycle with branch sessions"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "query_modules/"
+    args: ["versioning/versioning_dbms_lifecycle_test.py"]
+    <<: *versioning_cluster

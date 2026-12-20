@@ -22,6 +22,7 @@
 #include <tuple>
 #include <vector>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "auth/models.hpp"
@@ -156,14 +157,12 @@ TEST_F(VersioningGatedTest, ABranchDroppedUnderTheSessionFailsEveryQueryUntilItL
   EXPECT_NE(current_db.branch(), nullptr) << "an idle session keeps its hold until its next query";
   EXPECT_TRUE(std::filesystem::exists(directory));
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW VERSION"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
   EXPECT_EQ(current_db.branch(), nullptr);
   EXPECT_FALSE(std::filesystem::exists(directory)) << "the next query released the dead hold";
   EXPECT_EQ(current_db.CurrentVersion(), "b");
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("MATCH (n) RETURN count(n)"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
-  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("USE DATABASE " + db->name()); }), "<no exception>")
-      << "USE DATABASE is how a session leaves a gone branch";
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
 
   auto same_db_acc_opt = db_gk.access();
   ASSERT_TRUE(same_db_acc_opt);
@@ -182,7 +181,7 @@ TEST_F(VersioningGatedTest, BeginOnADroppedBranchIsRefused) {
   ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
 
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("BEGIN"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
   EXPECT_EQ(faker.interpreter.current_db_.db_transactional_accessor_, nullptr);
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("ROLLBACK"); }), "<no exception>");
 
@@ -233,7 +232,8 @@ TEST_F(VersioningGatedTest, ABranchRecreatedUnderTheSameNameIsNotFollowedAndTheM
   ASSERT_TRUE(db->version_store()->CreateBranch("b").has_value());
 
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("RETURN 1"); }),
-            "Branch 'b' was dropped (a branch with the same name was created since). Run USE DATABASE to continue.");
+            "Branch 'b' was dropped (a branch with the same name was created since). Run USE BRANCH b to use the new "
+            "one, or USE DATABASE to continue.");
 
   auto same_db_acc_opt = db_gk.access();
   ASSERT_TRUE(same_db_acc_opt);
@@ -245,6 +245,14 @@ TEST_F(VersioningGatedTest, ABranchRecreatedUnderTheSameNameIsNotFollowedAndTheM
   ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("RETURN 1"); }), "Branch 'b' no longer exists.")
       << "no branch of that name exists any more: the plain message";
+
+  InterpreterFaker other{&interpreter_context, db};
+  interpreter_context.auth_checker = &faker.auth_checker;
+  other.Interpret("CREATE BRANCH b");
+  current_db.SetCurrentDB(*same_db_acc_opt, /*in_explicit_db=*/false);
+  faker.Interpret("USE BRANCH b");
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+  EXPECT_FALSE(current_db.BranchGone()) << "USE BRANCH attaches the new branch of that name";
 
   current_db.SetBranch(nullptr);
   EXPECT_EQ(IntRows(faker, "MATCH (n) RETURN count(n)"), (Rows{{0}}));
@@ -402,4 +410,23 @@ TEST_F(VersioningGatedTest, ADroppedBranchRefusesNewTransactionsWhileAnOpenOneSt
     ++vertices;
   }
   EXPECT_EQ(vertices, 2);
+}
+
+// Writes on a branch dropped under an open transaction would vanish with it, so COMMIT is refused; a read-only
+// transaction there still ends cleanly.
+TEST_F(VersioningGatedTest, CommitIsRefusedForAWritingTransactionOnADroppedBranch) {
+  Fork();
+  faker.Interpret("BEGIN");
+  faker.Interpret("CREATE (:W)");
+  ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("COMMIT"); }),
+              ::testing::HasSubstr("Branch 'b' was dropped; the transaction cannot be committed."));
+  faker.Interpret("ROLLBACK");
+  faker.interpreter.current_db_.SetBranch(nullptr);
+
+  Fork("r");
+  faker.Interpret("BEGIN");
+  EXPECT_EQ(IntRows(faker, "MATCH (n) RETURN count(n)"), (Rows{{0}}));
+  ASSERT_EQ(db->version_store()->DropBranch("r").value(), memgraph::versioning::DropResult::kDropped);
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("COMMIT"); }), "<no exception>");
 }

@@ -324,12 +324,12 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   return info;
 }
 
-std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view name) {
+std::expected<Dropped, std::string> VersionStore::DropBranch(std::string_view name) {
   // Declared before the lock: if the store held the last reference, the branch is destroyed after unlock.
   std::shared_ptr<Branch> doomed;
   const std::unique_lock guard{mutex_};
   const auto it = branches_.find(name);
-  if (it == branches_.end()) return DropResult::kNotFound;
+  if (it == branches_.end()) return Dropped{.result = DropResult::kNotFound};
 
   // A node, so a failed ledger write can reinsert it without allocating.
   auto node = branches_.extract(it);
@@ -347,7 +347,7 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();
   PublishRetentionFloor_();
-  return DropResult::kDropped;
+  return Dropped{.result = DropResult::kDropped, .id = doomed->info().id};
 }
 
 VersionStore::Listing VersionStore::Describe_(const std::string &name, const Branch &branch) {
