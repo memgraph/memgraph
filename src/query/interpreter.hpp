@@ -581,7 +581,10 @@ class Interpreter final {
   void SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db,
                     std::optional<std::string> const &branch = {});
 
-  void ResetDB() { current_db_.ResetDB(); }
+  void ResetDB() {
+    query_executions_.clear();  // Their prepared queries may hold the session's accessors or branch.
+    current_db_.ResetDB();
+  }
 
   void OnChangeCB(auto cb) { on_change_.emplace(cb); }
 #else
