@@ -32,6 +32,7 @@
 #include "utils/variant_helpers.hpp"
 
 using memgraph::query::AstStorage;
+using memgraph::query::BranchPolicy;
 using memgraph::query::ConstraintDdl;
 using memgraph::query::FixedAccess;
 using memgraph::query::HeldAccess;
@@ -97,25 +98,28 @@ std::string Describe(StorageAccessPolicy const &policy) {
 }
 
 template <typename TQuery>
-void Check(StorageAccessPolicy const &policy, bool operates_on_graph_data, TQuery const &query) {
+void Check(StorageAccessPolicy const &policy, bool operates_on_graph_data, BranchPolicy branch, TQuery const &query) {
   EXPECT_EQ(query.Traits().access, policy)
       << TQuery::kType.name << " states " << Describe(query.Traits().access) << ", expected " << Describe(policy);
   EXPECT_EQ(query.Traits().operates_on_graph_data, operates_on_graph_data) << TQuery::kType.name;
+  EXPECT_EQ(query.Traits().branch, branch) << TQuery::kType.name;
   covered.insert(TQuery::kType.name);
 }
 
 template <typename TQuery>
-void Declares(StorageAccessPolicy const &policy, bool operates_on_graph_data) {
+void Declares(StorageAccessPolicy const &policy, bool operates_on_graph_data,
+              BranchPolicy branch = BranchPolicy::kAllowed) {
   AstStorage storage;
-  Check(policy, operates_on_graph_data, *storage.Create<TQuery>());
+  Check(policy, operates_on_graph_data, branch, *storage.Create<TQuery>());
 }
 
 template <typename TQuery, typename TAction>
-void DeclaresWithAction(TAction action, StorageAccessPolicy const &policy, bool operates_on_graph_data) {
+void DeclaresWithAction(TAction action, StorageAccessPolicy const &policy, bool operates_on_graph_data,
+                        BranchPolicy branch = BranchPolicy::kAllowed) {
   AstStorage storage;
   auto *query = storage.Create<TQuery>();
   query->action_ = action;
-  Check(policy, operates_on_graph_data, *query);
+  Check(policy, operates_on_graph_data, branch, *query);
 }
 
 }  // namespace
@@ -159,6 +163,19 @@ TEST(QueryStorageAccess, ProfileTakesTheSameShapeButCommitsNothing) {
   auto *query = storage.Create<memgraph::query::ProfileQuery>();
   EXPECT_EQ(RequiredStorageAccess(*query, kRead, std::nullopt), (StorageAccessRequirement{.access = kRead}));
   EXPECT_EQ(RequiredStorageAccess(*query, kWrite, std::nullopt), (StorageAccessRequirement{.access = kWrite}));
+}
+
+TEST(QueryStorageAccess, ParallelExecutionDirectiveIsRefusedOnABranch) {
+  AstStorage storage;
+  auto *cypher = storage.Create<memgraph::query::CypherQuery>();
+  auto *profile = storage.Create<memgraph::query::ProfileQuery>();
+  profile->cypher_query_ = storage.Create<memgraph::query::CypherQuery>();
+  EXPECT_EQ(cypher->Traits().branch, BranchPolicy::kAllowed);
+  EXPECT_EQ(profile->Traits().branch, BranchPolicy::kAllowed);
+  cypher->pre_query_directives_.parallel_execution_ = true;
+  profile->cypher_query_->pre_query_directives_.parallel_execution_ = true;
+  EXPECT_EQ(cypher->Traits().branch, BranchPolicy::kParallelRefusedOnBranch);
+  EXPECT_EQ(profile->Traits().branch, BranchPolicy::kParallelRefusedOnBranch);
 }
 
 TEST(QueryStorageAccess, SettlingOnNoHoldAsksForNoAccessor) {
@@ -299,65 +316,74 @@ TEST(QueryStorageAccess, EveryQueryStatesWhatItNeeds) {
   Declares<CypherQuery>(PlannerShaped{.commits = true}, true);
   Declares<ExplainQuery>(FixedAccess{.access = kRead}, true);
   Declares<ProfileQuery>(PlannerShaped{.commits = false}, true);
-  DeclaresWithAction<IndexQuery>(IndexQuery::Action::CREATE, IndexDdl{.creating = true}, true);
-  DeclaresWithAction<IndexQuery>(IndexQuery::Action::DROP, IndexDdl{.creating = false}, true);
-  DeclaresWithAction<EdgeIndexQuery>(EdgeIndexQuery::Action::CREATE, IndexDdl{.creating = true}, true);
-  DeclaresWithAction<EdgeIndexQuery>(EdgeIndexQuery::Action::DROP, IndexDdl{.creating = false}, true);
-  Declares<PointIndexQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<TextIndexQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<CreateTextEdgeIndexQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<VectorIndexQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<CreateVectorEdgeIndexQuery>(FixedAccess{.access = kUnique}, true);
+  DeclaresWithAction<IndexQuery>(
+      IndexQuery::Action::CREATE, IndexDdl{.creating = true}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<IndexQuery>(
+      IndexQuery::Action::DROP, IndexDdl{.creating = false}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<EdgeIndexQuery>(
+      EdgeIndexQuery::Action::CREATE, IndexDdl{.creating = true}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<EdgeIndexQuery>(
+      EdgeIndexQuery::Action::DROP, IndexDdl{.creating = false}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<PointIndexQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<TextIndexQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<CreateTextEdgeIndexQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<VectorIndexQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<CreateVectorEdgeIndexQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
   Declares<AuthQuery>(NoAccess{}, false);
   Declares<DatabaseInfoQuery>(NoAccess{}, true);
   Declares<SystemInfoQuery>(NoAccess{}, false);
-  Declares<ConstraintQuery>(ConstraintDdl{}, true);
+  Declares<ConstraintQuery>(ConstraintDdl{}, true, BranchPolicy::kRefusedOnBranch);
   Declares<DumpQuery>(FixedAccess{.access = kRead}, true);
   Declares<ReplicationQuery>(NoAccess{}, false);
   Declares<ReplicationInfoQuery>(NoAccess{}, false);
   Declares<LockPathQuery>(NoAccess{}, false);
   Declares<FreeMemoryQuery>(NoAccess{}, false);
-  DeclaresWithAction<TriggerQuery>(TriggerQuery::Action::CREATE_TRIGGER, FixedAccess{.access = kRead}, true);
-  DeclaresWithAction<TriggerQuery>(TriggerQuery::Action::DROP_TRIGGER, NoAccess{}, true);
+  DeclaresWithAction<TriggerQuery>(
+      TriggerQuery::Action::CREATE_TRIGGER, FixedAccess{.access = kRead}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<TriggerQuery>(
+      TriggerQuery::Action::DROP_TRIGGER, NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
   DeclaresWithAction<TriggerQuery>(TriggerQuery::Action::SHOW_TRIGGERS, NoAccess{}, true);
   Declares<IsolationLevelQuery>(NoAccess{}, true);
   Declares<CreateSnapshotQuery>(NoAccess{}, true);
-  Declares<RecoverSnapshotQuery>(FixedAccess{.access = kUnique}, true);
+  Declares<RecoverSnapshotQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kReplacesBranchData);
   Declares<ShowSnapshotsQuery>(NoAccess{}, true);
   Declares<ShowNextSnapshotQuery>(NoAccess{}, true);
-  Declares<StreamQuery>(NoAccess{}, true);
+  DeclaresWithAction<StreamQuery>(StreamQuery::Action::CREATE_STREAM, NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<StreamQuery>(StreamQuery::Action::SHOW_STREAMS, NoAccess{}, true);
   Declares<SettingQuery>(NoAccess{}, false);
   Declares<VersionQuery>(NoAccess{}, false);
   Declares<ShowConfigQuery>(NoAccess{}, false);
   Declares<ShowQueryCallableMappingsQuery>(NoAccess{}, false);
   Declares<TransactionQueueQuery>(NoAccess{}, false);
   Declares<SessionQuery>(NoAccess{}, false);
-  Declares<StorageModeQuery>(NoAccess{}, true);
-  Declares<AnalyzeGraphQuery>(FixedAccess{.access = kRead}, true);
+  Declares<StorageModeQuery>(NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<AnalyzeGraphQuery>(FixedAccess{.access = kRead}, true, BranchPolicy::kRefusedOnBranch);
   Declares<MultiDatabaseQuery>(NoAccess{}, false);
   Declares<UseDatabaseQuery>(NoAccess{}, false);
   Declares<ShowDatabaseQuery>(NoAccess{}, false);
   Declares<ShowDatabasesQuery>(NoAccess{}, false);
-  Declares<EdgeImportModeQuery>(NoAccess{}, true);
+  Declares<EdgeImportModeQuery>(NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
   Declares<CoordinatorQuery>(NoAccess{}, false);
-  Declares<DropAllIndexesQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<DropAllConstraintsQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<DropGraphQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<CreateEnumQuery>(FixedAccess{.access = kUnique}, true);
+  Declares<DropAllIndexesQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<DropAllConstraintsQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  Declares<DropGraphQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kReplacesBranchData);
+  Declares<CreateEnumQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kChangesEnumStore);
   Declares<ShowEnumsQuery>(FixedAccess{.access = kRead}, true);
-  Declares<AlterEnumAddValueQuery>(FixedAccess{.access = kUnique}, true);
-  Declares<AlterEnumUpdateValueQuery>(FixedAccess{.access = kUnique}, true);
+  Declares<AlterEnumAddValueQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kChangesEnumStore);
+  Declares<AlterEnumUpdateValueQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kChangesEnumStore);
   Declares<AlterEnumRemoveValueQuery>(NoAccess{}, true);
   Declares<DropEnumQuery>(NoAccess{}, true);
-  Declares<ShowSchemaInfoQuery>(FixedAccess{.access = kRead}, true);
-  Declares<TtlQuery>(FixedAccess{.access = kUnique}, true);
+  Declares<ShowSchemaInfoQuery>(FixedAccess{.access = kRead}, true, BranchPolicy::kSchemaInfoRefusedOnBranch);
+  Declares<TtlQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
   Declares<SessionTraceQuery>(NoAccess{}, false);
   Declares<SessionSettingQuery>(NoAccess{}, false);
   Declares<UserProfileQuery>(NoAccess{}, false);
   Declares<TenantProfileQuery>(NoAccess{}, false);
   Declares<ParameterQuery>(NoAccess{}, false);
-  DeclaresWithAction<DescriptionQuery>(DescriptionQuery::Action::SET, FixedAccess{.access = kUnique}, true);
-  DeclaresWithAction<DescriptionQuery>(DescriptionQuery::Action::DELETE, FixedAccess{.access = kUnique}, true);
+  DeclaresWithAction<DescriptionQuery>(
+      DescriptionQuery::Action::SET, FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
+  DeclaresWithAction<DescriptionQuery>(
+      DescriptionQuery::Action::DELETE, FixedAccess{.access = kUnique}, true, BranchPolicy::kRefusedOnBranch);
   DeclaresWithAction<DescriptionQuery>(DescriptionQuery::Action::SHOW_ALL, FixedAccess{.access = kRead}, true);
   Declares<ReloadSSLQuery>(NoAccess{}, false);
   Declares<ShowMemoryInfoQuery>(NoAccess{}, false);

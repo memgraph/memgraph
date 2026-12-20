@@ -71,6 +71,23 @@ struct ConstraintDdl {
 /// by asking what the query was.
 using StorageAccessPolicy = std::variant<NoAccess, FixedAccess, PlannerShaped, IndexDdl, ConstraintDdl>;
 
+/// How a query behaves around branches (versioning), which is main's schema and storage-wide state in v1.
+enum class BranchPolicy : uint8_t {
+  /// Runs on a branch and on main whether or not branches exist.
+  kAllowed,
+  /// Refused on a branch, where it would act on the branch storage or on registries kept for main.
+  kRefusedOnBranch,
+  /// Refused on a branch like `kRefusedOnBranch`, with SHOW SCHEMA INFO's own message.
+  kSchemaInfoRefusedOnBranch,
+  /// Refused on a branch like `kRefusedOnBranch`, with USING PARALLEL EXECUTION's own message: its chunked scans open
+  /// the branch storage alone, never the union a branch reads.
+  kParallelRefusedOnBranch,
+  /// Refused on a branch, and on main while branches exist, since it would replace the data every branch reads.
+  kReplacesBranchData,
+  /// Refused on a branch, and on main while branches exist, since each branch keeps its own copy of the enum store.
+  kChangesEnumStore,
+};
+
 /// Everything a query states about itself that its callers need before running it.
 ///
 /// One accessor rather than one per fact, so that stating a further fact adds a field here instead
@@ -85,6 +102,9 @@ struct QueryTraits {
   /// describing it, rather than on instance, session or system state. A database that failed
   /// recovery serves none of these until it has been recovered, so the default refuses.
   bool operates_on_graph_data = true;
+
+  /// Needs no gate to compile: community has no branches, so every policy is inert there.
+  BranchPolicy branch = BranchPolicy::kAllowed;
 };
 
 }  // namespace memgraph::query

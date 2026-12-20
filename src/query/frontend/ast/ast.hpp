@@ -2164,7 +2164,11 @@ class CypherQuery : public memgraph::query::Query, public utils::Visitable<Hiera
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = PlannerShaped{.commits = true}}; }
+  QueryTraits Traits() const override {
+    return {.access = PlannerShaped{.commits = true},
+            .branch = pre_query_directives_.parallel_execution_ ? BranchPolicy::kParallelRefusedOnBranch
+                                                                : BranchPolicy::kAllowed};
+  }
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
@@ -2239,7 +2243,11 @@ class ProfileQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = PlannerShaped{.commits = false}}; }
+  QueryTraits Traits() const override {
+    auto const parallel = cypher_query_ != nullptr && cypher_query_->pre_query_directives_.parallel_execution_;
+    return {.access = PlannerShaped{.commits = false},
+            .branch = parallel ? BranchPolicy::kParallelRefusedOnBranch : BranchPolicy::kAllowed};
+  }
 
   /// The CypherQuery to profile.
   memgraph::query::CypherQuery *cypher_query_{nullptr};
@@ -2266,7 +2274,9 @@ class IndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = IndexDdl{.creating = action_ == Action::CREATE}}; }
+  QueryTraits Traits() const override {
+    return {.access = IndexDdl{.creating = action_ == Action::CREATE}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::IndexQuery::Action action_{Action::CREATE};
   memgraph::query::LabelIx label_;
@@ -2316,7 +2326,9 @@ class EdgeIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = IndexDdl{.creating = action_ == Action::CREATE}}; }
+  QueryTraits Traits() const override {
+    return {.access = IndexDdl{.creating = action_ == Action::CREATE}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::EdgeIndexQuery::Action action_{Action::CREATE};
   memgraph::query::EdgeTypeIx edge_type_;
@@ -2357,7 +2369,9 @@ class PointIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::PointIndexQuery::Action action_;
   memgraph::query::LabelIx label_;
@@ -2391,7 +2405,9 @@ class TextIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::TextIndexQuery::Action action_;
   memgraph::query::LabelIx label_;
@@ -2425,7 +2441,9 @@ class CreateTextEdgeIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::EdgeTypeIx edge_type_;
   std::vector<memgraph::query::PropertyIx> properties_;
@@ -2461,7 +2479,9 @@ class VectorIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   memgraph::query::VectorIndexQuery::Action action_;
   std::string index_name_;
@@ -2518,7 +2538,9 @@ class CreateVectorEdgeIndexQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   std::string index_name_;
   storage::VectorMatchMode edge_type_mode_{storage::VectorMatchMode::SINGLE};
@@ -3266,7 +3288,7 @@ class ConstraintQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = ConstraintDdl{}}; }
+  QueryTraits Traits() const override { return {.access = ConstraintDdl{}, .branch = BranchPolicy::kRefusedOnBranch}; }
 
   memgraph::query::ConstraintQuery::ActionType action_type_;
   memgraph::query::Constraint constraint_;
@@ -3437,7 +3459,9 @@ class DropAllIndexesQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   DropAllIndexesQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<DropAllIndexesQuery>();
@@ -3458,7 +3482,9 @@ class DropAllConstraintsQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   DropAllConstraintsQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<DropAllConstraintsQuery>();
@@ -3479,7 +3505,9 @@ class DropGraphQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kReplacesBranchData};
+  }
 
   DropGraphQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<DropGraphQuery>();
@@ -3502,7 +3530,7 @@ class EdgeImportModeQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override { return {.access = NoAccess{}, .branch = BranchPolicy::kRefusedOnBranch}; }
 
   memgraph::query::EdgeImportModeQuery::Status status_;
 
@@ -3718,8 +3746,9 @@ class TriggerQuery : public memgraph::query::Query {
   QueryTraits Traits() const override {
     // Creating a trigger plans the trigger statement and serializes user params through the
     // accessor, but never writes the graph. Showing and dropping work on the trigger store alone.
-    if (action_ != Action::CREATE_TRIGGER) return {.access = NoAccess{}};
-    return {.access = FixedAccess{.access = HeldAccess::kRead}};
+    auto const branch = action_ == Action::SHOW_TRIGGERS ? BranchPolicy::kAllowed : BranchPolicy::kRefusedOnBranch;
+    if (action_ != Action::CREATE_TRIGGER) return {.access = NoAccess{}, .branch = branch};
+    return {.access = FixedAccess{.access = HeldAccess::kRead}, .branch = branch};
   }
 
   TriggerQuery::Action action_{Action::CREATE_TRIGGER};
@@ -3788,7 +3817,7 @@ class StorageModeQuery : public memgraph::query::Query {
 
   // Not "touches nothing": the database level handles this query and takes the access it needs for
   // itself.
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override { return {.access = NoAccess{}, .branch = BranchPolicy::kRefusedOnBranch}; }
 
   memgraph::query::StorageModeQuery::StorageMode storage_mode_;
 
@@ -3827,7 +3856,9 @@ class RecoverSnapshotQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kReplacesBranchData};
+  }
 
   RecoverSnapshotQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<RecoverSnapshotQuery>();
@@ -3899,9 +3930,12 @@ class StreamQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = NoAccess{}}; }
+  QueryTraits Traits() const override {
+    return {.access = NoAccess{},
+            .branch = action_ == Action::SHOW_STREAMS ? BranchPolicy::kAllowed : BranchPolicy::kRefusedOnBranch};
+  }
 
-  memgraph::query::StreamQuery::Action action_;
+  memgraph::query::StreamQuery::Action action_{Action::CREATE_STREAM};
   memgraph::query::StreamQuery::Type type_;
   std::string stream_name_;
   memgraph::query::Expression *batch_limit_{nullptr};
@@ -4179,7 +4213,9 @@ class AnalyzeGraphQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kRead}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kRead}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   enum class Action { ANALYZE, DELETE };
 
@@ -4373,7 +4409,9 @@ class CreateEnumQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kChangesEnumStore};
+  }
 
   std::string enum_name_;
   std::vector<std::string> enum_values_;
@@ -4452,7 +4490,9 @@ class AlterEnumAddValueQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kChangesEnumStore};
+  }
 
   std::string enum_name_;
   std::string enum_value_;
@@ -4478,7 +4518,9 @@ class AlterEnumUpdateValueQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kChangesEnumStore};
+  }
 
   std::string enum_name_;
   std::string old_enum_value_;
@@ -4558,7 +4600,9 @@ class ShowSchemaInfoQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kRead}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kRead}, .branch = BranchPolicy::kSchemaInfoRefusedOnBranch};
+  }
 
   ShowSchemaInfoQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<ShowSchemaInfoQuery>();
@@ -4625,7 +4669,9 @@ class TtlQuery : public memgraph::query::Query {
 
   // The unique hold is for the TTL metadata. The indices this configures are populated
   // asynchronously under whatever access their own population requires.
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kUnique}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kUnique}, .branch = BranchPolicy::kRefusedOnBranch};
+  }
 
   TtlQuery *Clone(AstStorage *storage) const override {
     auto *object = storage->Create<TtlQuery>();
@@ -4705,7 +4751,8 @@ class DescriptionQuery : public memgraph::query::Query {
 
   QueryTraits Traits() const override {
     auto const mutating = action_ == Action::SET || action_ == Action::DELETE;
-    return {.access = FixedAccess{.access = mutating ? HeldAccess::kUnique : HeldAccess::kRead}};
+    return {.access = FixedAccess{.access = mutating ? HeldAccess::kUnique : HeldAccess::kRead},
+            .branch = mutating ? BranchPolicy::kRefusedOnBranch : BranchPolicy::kAllowed};
   }
 
   Action action_{Action::SET};

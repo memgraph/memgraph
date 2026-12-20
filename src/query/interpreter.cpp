@@ -156,6 +156,7 @@
 #include "utils/variant_helpers.hpp"
 #ifdef MG_ENTERPRISE
 #include "versioning/branch_engine.hpp"
+#include "versioning/refusals.hpp"
 #include "versioning/version_store.hpp"
 #endif
 
@@ -366,6 +367,35 @@ constexpr std::string_view kBrokenDatabaseError =
     "restart the process.";
 
 #ifdef MG_ENTERPRISE
+bool BranchesExist(dbms::Database &db) {
+  const auto *vs = db.version_store();
+  return vs != nullptr && !vs->Empty();
+}
+
+// What a query that runs on a branch carries and v1 refuses: its trait policy, or USING SCHEMA ASSERT, which rewrites
+// main's schema. Called with the session's branch and, for USING BRANCH, with the resolved target.
+void ThrowIfRefusedOnBranch(BranchPolicy policy, bool using_schema_assert) {
+  switch (policy) {
+    case BranchPolicy::kSchemaInfoRefusedOnBranch:
+      throw QueryRuntimeException(std::string{versioning::kSchemaInfoOnBranch});
+    case BranchPolicy::kParallelRefusedOnBranch:
+      throw QueryRuntimeException(std::string{versioning::kParallelExecutionOnBranch});
+    case BranchPolicy::kRefusedOnBranch:
+    case BranchPolicy::kReplacesBranchData:
+    case BranchPolicy::kChangesEnumStore:
+      throw QueryRuntimeException(std::string{versioning::kSchemaOnBranch});
+    case BranchPolicy::kAllowed:
+      break;
+  }
+  if (using_schema_assert) throw QueryRuntimeException(std::string{versioning::kSchemaOnBranch});
+}
+
+// Only the policies that refuse while branches exist have a message.
+std::string_view BranchesExistMessage(BranchPolicy policy) {
+  return policy == BranchPolicy::kChangesEnumStore ? versioning::kEnumChangeWhileBranchesExist
+                                                   : versioning::kReplacesBranchDataWhileBranchesExist;
+}
+
 void EnsureMainInstance(InterpreterContext *interpreter_context, const std::string &operation_name) {
   if (interpreter_context->repl_state->ReadLock()->IsReplica()) {
     throw QueryException(
@@ -6931,6 +6961,14 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
   MG_ASSERT(storage_mode_query);
   const auto requested_mode = ToStorageMode(storage_mode_query->storage_mode_);
 
+#ifdef MG_ENTERPRISE
+  // Needs the current mode, so it is not a query trait: a request for it replaces nothing. Repeated under the
+  // exclusive hold the switch takes.
+  if (requested_mode != db_acc->storage()->GetStorageMode() && BranchesExist(*db_acc.get())) {
+    throw QueryRuntimeException(std::string{versioning::kStorageModeSwitchWhileBranchesExist});
+  }
+#endif
+
   std::function<void()> callback;
 
 #ifdef MG_ENTERPRISE
@@ -6965,11 +7003,23 @@ PreparedQuery PrepareStorageModeQuery(ParsedQuery parsed_query, const bool in_ex
           "transactions using 'SHOW TRANSACTIONS' query and ensure no other transactions are active.");
     }
 
+#ifdef MG_ENTERPRISE
+    callback = [requested_mode,
+                storage = static_cast<storage::InMemoryStorage *>(db_acc->storage()),
+                database = db_acc.get()] {
+      storage->SetStorageMode(requested_mode, [&] {
+        if (requested_mode != storage->GetStorageMode() && BranchesExist(*database)) {
+          throw QueryRuntimeException(std::string{versioning::kStorageModeSwitchWhileBranchesExist});
+        }
+      });
+    };
+#else
     callback = [requested_mode,
                 storage = static_cast<storage::InMemoryStorage *>(db_acc->storage())]() -> std::function<void()> {
       // SetStorageMode will probably be handled at the Database level
       return [storage, requested_mode] { storage->SetStorageMode(requested_mode); };
     }();
+#endif
   }
 
   return PreparedQuery{
@@ -8149,6 +8199,13 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
     }
     case DatabaseInfoQuery::InfoType::CONSTRAINT: {
       header = {"constraint type", "label", "properties", "data_type"};
+#ifdef MG_ENTERPRISE
+      if (current_db.branch() != nullptr) {
+        // A branch has no constraints in v1; the storage below is main's.
+        handler = [] { return std::pair{std::vector<std::vector<TypedValue>>{}, QueryHandlerResult::COMMIT}; };
+        break;
+      }
+#endif
       handler = [storage = current_db.db_acc_->get()->storage()] {
         auto ac = storage->GetActiveConstraints();
         auto const ts = storage::kLargestCommittedTimestamp;
@@ -10915,6 +10972,7 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
     // USE DATABASE is how a session leaves a branch that is gone.
     if (current_db_.CurrentVersion() && !utils::Downcast<UseDatabaseQuery>(parsed_query.query)) [[unlikely]] {
       current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
+      ThrowIfRefusedOnBranch(parsed_query.query->Traits().branch, parsed_query.using_schema_assert);
     }
 #endif
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
@@ -11078,6 +11136,17 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
         }
       }
     }
+
+#ifdef MG_ENTERPRISE
+    // Once the storage hold is taken, which excludes CREATE BRANCH for a query that takes the graph UNIQUE.
+    if (!current_db_.CurrentVersion() && current_db_.db_acc_ && BranchesExist(*current_db_.db_acc_->get()))
+        [[unlikely]] {
+      if (auto const policy = parsed_query.query->Traits().branch;
+          policy == BranchPolicy::kReplacesBranchData || policy == BranchPolicy::kChangesEnumStore) {
+        throw QueryRuntimeException(std::string{BranchesExistMessage(policy)});
+      }
+    }
+#endif
 
     if (current_db_.db_acc_) {
       // fix parameters, enums requires storage to map to correct enum value

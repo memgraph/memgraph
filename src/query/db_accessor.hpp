@@ -530,8 +530,6 @@ class DbAccessor final {
   // Non-null iff this belongs to a branch's transaction, where `accessor_` is the branch-storage accessor.
   versioning::BranchContext *branch_ctx_{nullptr};
 
-  bool OnBranch() const { return branch_ctx_ != nullptr; }
-
   using NameView = decltype(std::declval<const storage::Storage &>().name_view());
 
   // The owning database's name, which RENAME DATABASE keeps live on main; the branch storage's own name only labels
@@ -558,6 +556,10 @@ class DbAccessor final {
 
 #ifdef MG_ENTERPRISE
   versioning::BranchContext *branch_context() const { return branch_ctx_; }
+
+  bool OnBranch() const { return branch_ctx_ != nullptr; }
+#else
+  static constexpr bool OnBranch() { return false; }
 #endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
