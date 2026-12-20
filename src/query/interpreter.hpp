@@ -52,7 +52,14 @@
 #include "versioning/version_store.hpp"
 #endif
 
+namespace memgraph::versioning {
+class Branch;
+}  // namespace memgraph::versioning
+
 namespace memgraph::query {
+
+// USING BRANCH: the branch one transaction opens on instead of the session's; engaged nullptr = main.
+using BranchOverride = std::optional<std::shared_ptr<versioning::Branch>>;
 
 class FineGrainedAuthChecker;
 struct CachedFineGrainedAuth;
@@ -276,7 +283,8 @@ struct CurrentDB {
   CurrentDB &operator=(CurrentDB const &) = delete;
 
   void SetupDatabaseTransaction(std::optional<storage::IsolationLevel> override_isolation_level, bool could_commit,
-                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE);
+                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE,
+                                BranchOverride target = std::nullopt);
   void CleanupDBTransaction(bool abort);
 
   void SetCurrentDB(memgraph::dbms::DatabaseAccess new_db, bool in_explicit_db) {
@@ -945,7 +953,8 @@ class Interpreter final {
   std::optional<std::function<void(std::string_view)>> on_change_{};
   void SetupInterpreterTransaction(const QueryExtras &extras);
   void SetupDatabaseTransaction(bool couldCommit,
-                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE);
+                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE,
+                                BranchOverride target = std::nullopt);
 };
 
 template <typename TStream>

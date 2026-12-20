@@ -351,7 +351,8 @@ TEST_F(VersioningGatedTest, BranchStatementsAreRefusedInAProcedure) {
 
 // A name that is not a plain identifier fails as a grammar error; for branch statements the message says to quote it.
 TEST_F(VersioningGatedTest, BranchNameThatIsNotAnIdentifierGetsAQuotingHint) {
-  for (const auto *query : {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007"}) {
+  for (const auto *query :
+       {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007", "USING BRANCH a-b MATCH (n) RETURN n"}) {
     EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }),
                 ::testing::HasSubstr("quote it, for example 'my-branch' or `my-branch`."))
         << query;
