@@ -119,9 +119,8 @@ inline void AdvanceUntilValid_(auto &index_iterator, const auto &end_iterator, E
 
 }  // namespace
 
-bool InMemoryEdgeTypeIndex::CreateIndexOnePass(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::Accessor vertices,
-                                               ActiveIndicesUpdater const &updater,
-                                               ProgressCallback const &on_progress) {
+bool EdgeTypeIndex::CreateIndexOnePass(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::Accessor vertices,
+                                       ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress) {
   auto res = RegisterIndex(edge_type, updater);
   if (!res) return false;
   auto res2 = PopulateIndex(edge_type, std::move(vertices), updater, on_progress);
@@ -133,9 +132,9 @@ bool InMemoryEdgeTypeIndex::CreateIndexOnePass(EdgeTypeId edge_type, utils::Skip
   return PublishIndex(edge_type, 0);
 }
 
-auto InMemoryEdgeTypeIndex::PopulateIndex(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::Accessor vertices,
-                                          ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress,
-                                          Transaction const *tx, CheckCancelFunction cancel_check)
+auto EdgeTypeIndex::PopulateIndex(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::Accessor vertices,
+                                  ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress,
+                                  Transaction const *tx, CheckCancelFunction cancel_check)
     -> std::expected<void, IndexPopulateError> {
   auto index = GetIndividualIndex(edge_type);
   if (!index) {
@@ -167,7 +166,7 @@ auto InMemoryEdgeTypeIndex::PopulateIndex(EdgeTypeId edge_type, utils::SkipListD
   return {};
 }
 
-bool InMemoryEdgeTypeIndex::RegisterIndex(EdgeTypeId edge_type, ActiveIndicesUpdater const &updater) {
+bool EdgeTypeIndex::RegisterIndex(EdgeTypeId edge_type, ActiveIndicesUpdater const &updater) {
   return index_.WithLock([&](std::shared_ptr<IndicesContainer const> &indices_container) {
     if (indices_container->indices_.find(edge_type) != indices_container->indices_.cend()) return false;
     auto new_container = std::make_shared<IndicesContainer>(*indices_container);
@@ -189,21 +188,21 @@ bool InMemoryEdgeTypeIndex::RegisterIndex(EdgeTypeId edge_type, ActiveIndicesUpd
   });
 }
 
-bool InMemoryEdgeTypeIndex::PublishIndex(EdgeTypeId edge_type, uint64_t commit_timestamp) {
+bool EdgeTypeIndex::PublishIndex(EdgeTypeId edge_type, uint64_t commit_timestamp) {
   auto index = GetIndividualIndex(edge_type);
   if (!index) return false;
   index->Publish(commit_timestamp, gauge_);
   return true;
 }
 
-void InMemoryEdgeTypeIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
+void EdgeTypeIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
   status_.Commit(commit_timestamp);
   gauge_ = metrics::ScopedGauge{gauge.gauge};
 }
 
-InMemoryEdgeTypeIndex::IndividualIndex::~IndividualIndex() = default;
+EdgeTypeIndex::IndividualIndex::~IndividualIndex() = default;
 
-auto InMemoryEdgeTypeIndex::DropIndex(EdgeTypeId edge_type, ActiveIndicesUpdater const &updater)
+auto EdgeTypeIndex::DropIndex(EdgeTypeId edge_type, ActiveIndicesUpdater const &updater)
     -> std::shared_ptr<IndividualIndex> {
   auto evicted = index_.WithLock(
       [&](std::shared_ptr<IndicesContainer const> &indices_container) -> std::shared_ptr<IndividualIndex> {
@@ -221,18 +220,18 @@ auto InMemoryEdgeTypeIndex::DropIndex(EdgeTypeId edge_type, ActiveIndicesUpdater
   return evicted;
 }
 
-bool InMemoryEdgeTypeIndex::ActiveIndices::IndexReady(memgraph::storage::EdgeTypeId edge_type) const {
+bool EdgeTypeIndexActiveIndices::IndexReady(memgraph::storage::EdgeTypeId edge_type) const {
   auto const &indices = index_container_->indices_;
   auto it = indices.find(edge_type);
   if (it == indices.end()) return false;
   return it->second->status_.IsReady();
 }
 
-bool InMemoryEdgeTypeIndex::ActiveIndices::IndexExists(EdgeTypeId edge_type) const {
+bool EdgeTypeIndexActiveIndices::IndexExists(EdgeTypeId edge_type) const {
   return index_container_->indices_.contains(edge_type);
 }
 
-std::vector<EdgeTypeId> InMemoryEdgeTypeIndex::ActiveIndices::ListIndices(uint64_t start_timestamp) const {
+std::vector<EdgeTypeId> EdgeTypeIndexActiveIndices::ListIndices(uint64_t start_timestamp) const {
   auto ret = std::vector<EdgeTypeId>{};
   ret.reserve(index_container_->indices_.size());
   for (auto const &[edge_type, index] : index_container_->indices_) {
@@ -243,8 +242,8 @@ std::vector<EdgeTypeId> InMemoryEdgeTypeIndex::ActiveIndices::ListIndices(uint64
   return ret;
 }
 
-uint64_t InMemoryEdgeTypeIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
-                                                      std::stop_token token, IndexArming const &arming) {
+uint64_t EdgeTypeIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
+                                              std::stop_token token, IndexArming const &arming) {
   auto maybe_stop = utils::ResettableCounter(2048);
 
   CleanupAllIndices();
@@ -296,15 +295,15 @@ uint64_t InMemoryEdgeTypeIndex::RemoveObsoleteEntries(Storage *storage, uint64_t
       });
 }
 
-uint64_t InMemoryEdgeTypeIndex::ActiveIndices::ApproximateEdgeCount(EdgeTypeId edge_type) const {
+uint64_t EdgeTypeIndexActiveIndices::ApproximateEdgeCount(EdgeTypeId edge_type) const {
   if (auto it = index_container_->indices_.find(edge_type); it != index_container_->indices_.end()) {
     return it->second->skip_list_.size();
   }
   return 0;
 }
 
-void InMemoryEdgeTypeIndex::ActiveIndices::AbortEntries(EdgeTypeIndex::AbortableInfo const &info,
-                                                        uint64_t exact_start_timestamp) {
+void EdgeTypeIndexActiveIndices::AbortEntries(EdgeTypeIndex::AbortableInfo const &info,
+                                              uint64_t exact_start_timestamp) {
   for (auto const &[edge_type, edges] : info) {
     auto const it = index_container_->indices_.find(edge_type);
     DMG_ASSERT(it != index_container_->indices_.end());
@@ -312,33 +311,34 @@ void InMemoryEdgeTypeIndex::ActiveIndices::AbortEntries(EdgeTypeIndex::Abortable
     auto &index_storage = it->second;
     auto acc = index_storage->skip_list_.access();
     for (const auto &[from_vertex, to_vertex, edge] : edges) {
-      acc.remove(Entry{
+      acc.remove(EdgeTypeIndex::Entry{
           .from_vertex = from_vertex, .to_vertex = to_vertex, .edge = edge.ptr, .timestamp = exact_start_timestamp});
     }
   }
 }
 
-void InMemoryEdgeTypeIndex::ActiveIndices::UpdateOnEdgeCreation(Vertex *from, Vertex *to, EdgeRef edge_ref,
-                                                                EdgeTypeId edge_type, const Transaction &tx) {
+void EdgeTypeIndexActiveIndices::UpdateOnEdgeCreation(Vertex *from, Vertex *to, EdgeRef edge_ref, EdgeTypeId edge_type,
+                                                      const Transaction &tx) {
   auto it = index_container_->indices_.find(edge_type);
   if (it == index_container_->indices_.end()) {
     return;
   }
   auto acc = it->second->skip_list_.access();
-  acc.insert(Entry{from, to, edge_ref.ptr, tx.start_timestamp});
+  acc.insert(EdgeTypeIndex::Entry{
+      .from_vertex = from, .to_vertex = to, .edge = edge_ref.ptr, .timestamp = tx.start_timestamp});
 }
 
-void InMemoryEdgeTypeIndex::DropGraphClearIndices() {
+void EdgeTypeIndex::DropGraphClearIndices() {
   index_.WithLock([](std::shared_ptr<IndicesContainer const> &index) { index = std::make_shared<IndicesContainer>(); });
   all_indices_.WithLock([](std::shared_ptr<std::vector<AllIndicesEntry> const> &all_indices) {
     all_indices = std::make_unique<std::vector<AllIndicesEntry>>();
   });
 }
 
-InMemoryEdgeTypeIndex::Iterable::Iterable(utils::SkipListDb<InMemoryEdgeTypeIndex::Entry>::Accessor index_accessor,
-                                          utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin,
-                                          EdgeTypeId edge_type, View view, Storage *storage, Transaction *transaction,
-                                          Gid max_gid)
+EdgeTypeIndex::Iterable::Iterable(utils::SkipListDb<EdgeTypeIndex::Entry>::Accessor index_accessor,
+                                  utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin,
+                                  EdgeTypeId edge_type, View view, Storage *storage, Transaction *transaction,
+                                  Gid max_gid)
     : pin_accessor_edge_(std::move(edge_pin)),
       pin_accessor_vertex_(std::move(vertex_accessor)),
       index_accessor_(std::move(index_accessor)),
@@ -348,8 +348,8 @@ InMemoryEdgeTypeIndex::Iterable::Iterable(utils::SkipListDb<InMemoryEdgeTypeInde
       transaction_(transaction),
       max_gid_(max_gid) {}
 
-InMemoryEdgeTypeIndex::Iterable::Iterator::Iterator(
-    Iterable *self, utils::SkipListDb<InMemoryEdgeTypeIndex::Entry>::Iterator index_iterator)
+EdgeTypeIndex::Iterable::Iterator::Iterator(Iterable *self,
+                                            utils::SkipListDb<EdgeTypeIndex::Entry>::Iterator index_iterator)
     : self_(self),
       index_iterator_(index_iterator),
       current_edge_(nullptr),
@@ -357,13 +357,13 @@ InMemoryEdgeTypeIndex::Iterable::Iterator::Iterator(
   AdvanceUntilValid();
 }
 
-InMemoryEdgeTypeIndex::Iterable::Iterator &InMemoryEdgeTypeIndex::Iterable::Iterator::operator++() {
+EdgeTypeIndex::Iterable::Iterator &EdgeTypeIndex::Iterable::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
 }
 
-void InMemoryEdgeTypeIndex::Iterable::Iterator::AdvanceUntilValid() {
+void EdgeTypeIndex::Iterable::Iterator::AdvanceUntilValid() {
   AdvanceUntilValid_(index_iterator_,
                      self_->index_accessor_.end(),
                      current_edge_,
@@ -375,7 +375,7 @@ void InMemoryEdgeTypeIndex::Iterable::Iterator::AdvanceUntilValid() {
                      self_->max_gid_);
 }
 
-void InMemoryEdgeTypeIndex::RunGC() {
+void EdgeTypeIndex::RunGC() {
   // Remove indices that are not used by any txn
   CleanupAllIndices();
 
@@ -386,9 +386,9 @@ void InMemoryEdgeTypeIndex::RunGC() {
   }
 }
 
-InMemoryEdgeTypeIndex::Iterable InMemoryEdgeTypeIndex::ActiveIndices::Edges(
-    EdgeTypeId edge_type, utils::SkipListDb<Vertex>::ConstAccessor vertex_acc, View view, Storage *storage,
-    Transaction *transaction) {
+EdgeTypeIndex::Iterable EdgeTypeIndexActiveIndices::Edges(EdgeTypeId edge_type,
+                                                          utils::SkipListDb<Vertex>::ConstAccessor vertex_acc,
+                                                          View view, Storage *storage, Transaction *transaction) {
   const auto it = index_container_->indices_.find(edge_type);
   MG_ASSERT(it != index_container_->indices_.end(), "Index for edge-type {} doesn't exist", edge_type.AsUint());
   // Pin before snapshotting max_gid so the accessor epoch covers everything the scan may touch.
@@ -404,7 +404,7 @@ InMemoryEdgeTypeIndex::Iterable InMemoryEdgeTypeIndex::ActiveIndices::Edges(
           max_gid};
 }
 
-InMemoryEdgeTypeIndex::ChunkedIterable InMemoryEdgeTypeIndex::ActiveIndices::ChunkedEdges(
+EdgeTypeIndex::ChunkedIterable EdgeTypeIndexActiveIndices::ChunkedEdges(
     EdgeTypeId edge_type, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, View view, Storage *storage,
     Transaction *transaction, size_t num_chunks) {
   const auto it = index_container_->indices_.find(edge_type);
@@ -423,18 +423,18 @@ InMemoryEdgeTypeIndex::ChunkedIterable InMemoryEdgeTypeIndex::ActiveIndices::Chu
           max_gid};
 }
 
-EdgeTypeIndex::AbortProcessor InMemoryEdgeTypeIndex::ActiveIndices::GetAbortProcessor() const {
+EdgeTypeIndex::AbortProcessor EdgeTypeIndexActiveIndices::GetAbortProcessor() const {
   std::call_once(indexed_built_, [this] {
     indexed_ = SortedUniqueIds(index_container_->indices_ | std::views::keys | ranges::to_vector);
   });
   return AbortProcessor{indexed_};
 }
 
-auto InMemoryEdgeTypeIndex::GetActiveIndices() const -> std::shared_ptr<EdgeTypeIndex::ActiveIndices> {
+auto EdgeTypeIndex::GetActiveIndices() const -> std::shared_ptr<EdgeTypeIndex::ActiveIndices> {
   return std::make_shared<ActiveIndices>(index_.ReadCopy());
 }
 
-auto InMemoryEdgeTypeIndex::GetIndividualIndex(EdgeTypeId edge_type) const -> std::shared_ptr<IndividualIndex> {
+auto EdgeTypeIndex::GetIndividualIndex(EdgeTypeId edge_type) const -> std::shared_ptr<IndividualIndex> {
   return index_.WithReadLock(
       [&](std::shared_ptr<IndicesContainer const> const &index) -> std::shared_ptr<IndividualIndex> {
         auto it = index->indices_.find(edge_type);
@@ -444,14 +444,14 @@ auto InMemoryEdgeTypeIndex::GetIndividualIndex(EdgeTypeId edge_type) const -> st
       });
 }
 
-void InMemoryEdgeTypeIndex::CleanupAllIndices() {
+void EdgeTypeIndex::CleanupAllIndices() {
   storage::CleanupAllIndices(all_indices_, [](AllIndicesEntry const &e) { return e.use_count(); });
 }
 
-InMemoryEdgeTypeIndex::ChunkedIterable::ChunkedIterable(
-    utils::SkipListDb<InMemoryEdgeTypeIndex::Entry>::Accessor index_accessor,
-    utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, EdgePin edge_pin, EdgeTypeId edge_type, View view,
-    Storage *storage, Transaction *transaction, size_t num_chunks, Gid max_gid)
+EdgeTypeIndex::ChunkedIterable::ChunkedIterable(utils::SkipListDb<EdgeTypeIndex::Entry>::Accessor index_accessor,
+                                                utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
+                                                EdgePin edge_pin, EdgeTypeId edge_type, View view, Storage *storage,
+                                                Transaction *transaction, size_t num_chunks, Gid max_gid)
     : pin_accessor_edge_(std::move(edge_pin)),
       pin_accessor_vertex_(std::move(vertex_accessor)),
       index_accessor_(std::move(index_accessor)),
@@ -465,11 +465,11 @@ InMemoryEdgeTypeIndex::ChunkedIterable::ChunkedIterable(
   RechunkIndex<utils::SkipListDb<Entry>>(chunks_, [](const auto &a, const auto &b) { return a.edge == b.edge; });
 }
 
-void InMemoryEdgeTypeIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
+void EdgeTypeIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
   // NOTE: Using the skiplist end here to not store the end iterator in the class
   // The higher level != end will still be correct
   AdvanceUntilValid_(index_iterator_,
-                     utils::SkipListDb<InMemoryEdgeTypeIndex::Entry>::ChunkedIterator{},
+                     utils::SkipListDb<EdgeTypeIndex::Entry>::ChunkedIterator{},
                      current_edge_,
                      current_edge_accessor_,
                      self_->transaction_,

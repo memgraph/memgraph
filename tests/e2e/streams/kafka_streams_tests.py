@@ -391,6 +391,39 @@ def test_info_procedure(kafka_topics, connection):
     common.validate_info(stream_info, expected_stream_info)
 
 
+@pytest.mark.parametrize(
+    "in_credentials,extra",
+    [
+        # Command run directly through sasl.kerberos.kinit.cmd, in CONFIGS (PoC 1) and in CREDENTIALS (PoC 3).
+        (False, {"sasl.kerberos.kinit.cmd": "touch {marker}"}),
+        (True, {"sasl.kerberos.kinit.cmd": "touch {marker}"}),
+        # Command injected through the principal into the default kinit command (PoC 2).
+        (False, {"sasl.kerberos.keytab": "/nonexistent", "sasl.kerberos.principal": "x; touch {marker}"}),
+    ],
+)
+def test_create_stream_with_command_config(kafka_topics, connection, tmp_path, in_credentials, extra):
+    assert len(kafka_topics) > 0
+    cursor = connection.cursor()
+    stream_name = "test_stream"
+    marker = tmp_path / "command_ran"
+    entries = {"security.protocol": "sasl_plaintext"}
+    entries.update({key: value.format(marker=marker) for key, value in extra.items()})
+    where = {"credentials": entries} if in_credentials else {"configs": entries}
+
+    with pytest.raises(mgclient.DatabaseError):
+        common.create_stream(
+            cursor,
+            stream_name,
+            ",".join(kafka_topics),
+            "kafka_transform.simple",
+            bootstrap_servers=f"'{common.KAFKA_BOOTSTRAP_SERVERS}'",
+            **where,
+        )
+
+    assert not marker.exists()
+    assert common.get_stream_info(cursor, stream_name) is None
+
+
 @pytest.mark.parametrize("transformation", TRANSFORMATIONS_TO_CHECK_C)
 def test_load_c_transformations(connection, transformation):
     cursor = connection.cursor()

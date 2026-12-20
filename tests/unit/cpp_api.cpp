@@ -24,7 +24,6 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/timezone_handler.hpp"
 
-template <typename StorageType>
 struct CppApiTestFixture : public ::testing::Test {
  protected:
   void SetUp() override { mgp::MemoryDispatcher::Register(&memory); }
@@ -42,35 +41,19 @@ struct CppApiTestFixture : public ::testing::Test {
   }
 
   auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->storage->ReadOnlyAccess();
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return storage->ReadOnlyAccess();
   }
 
   auto DropIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->storage->Access(memgraph::storage::StorageAccessType::READ);
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return storage->Access(memgraph::storage::StorageAccessType::READ);
   }
 
   auto CreateConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->storage->ReadOnlyAccess();
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return storage->ReadOnlyAccess();
   }
 
   auto DropConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->storage->ReadOnlyAccess();
-    } else {
-      return this->storage->UniqueAccess();
-    }
+    return storage->ReadOnlyAccess();
   }
 
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_cpp_api"};
@@ -78,21 +61,19 @@ struct CppApiTestFixture : public ::testing::Test {
       .durability = {.storage_directory = data_directory},
       .salient = {.name = memgraph::dbms::kDefaultDB},
   };
-  std::unique_ptr<memgraph::storage::Storage> storage{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> storage{new memgraph::storage::InMemoryStorage(config)};
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
 
  private:
   std::unique_ptr<memgraph::query::ExecutionContext> ctx_ = std::make_unique<memgraph::query::ExecutionContext>();
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
 using AccessorType = memgraph::storage::StorageAccessType;
-TYPED_TEST_SUITE(CppApiTestFixture, StorageTypes);
 
-TYPED_TEST(CppApiTestFixture, TestGraph) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestGraph) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -131,7 +112,7 @@ TYPED_TEST(CppApiTestFixture, TestGraph) {
   ASSERT_EQ(n_rels, 3);
 }
 
-TYPED_TEST(CppApiTestFixture, TestId) {
+TEST_F(CppApiTestFixture, TestId) {
   int64_t int_1 = 8;
   uint64_t int_2 = 8;
   int64_t int_3 = 7;
@@ -162,7 +143,7 @@ TYPED_TEST(CppApiTestFixture, TestId) {
   ASSERT_NE(id_2, id_4);
 }
 
-TYPED_TEST(CppApiTestFixture, TestList) {
+TEST_F(CppApiTestFixture, TestList) {
   auto list_1 = mgp::List();
 
   ASSERT_EQ(list_1.Size(), 0);
@@ -200,7 +181,7 @@ TYPED_TEST(CppApiTestFixture, TestList) {
   auto value_y = mgp::Value(mgp::List());
 }
 
-TYPED_TEST(CppApiTestFixture, TestMap) {
+TEST_F(CppApiTestFixture, TestMap) {
   auto map_1 = mgp::Map();
 
   std::map<std::string_view, mgp::Value> map_1a;
@@ -242,10 +223,10 @@ TYPED_TEST(CppApiTestFixture, TestMap) {
   auto value_z = value_x;
 }
 
-TYPED_TEST(CppApiTestFixture, TestNode) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestNode) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -291,10 +272,10 @@ TYPED_TEST(CppApiTestFixture, TestNode) {
   auto value_y = mgp::Value(graph.CreateNode());
 }
 
-TYPED_TEST(CppApiTestFixture, TestNodeWithNeighbors) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestNodeWithNeighbors) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -320,10 +301,10 @@ TYPED_TEST(CppApiTestFixture, TestNodeWithNeighbors) {
   ASSERT_EQ(count_in_relationships, 2);
 }
 
-TYPED_TEST(CppApiTestFixture, TestRelationship) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestRelationship) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -349,10 +330,10 @@ TYPED_TEST(CppApiTestFixture, TestRelationship) {
   auto value_y = mgp::Value(graph.CreateRelationship(node_2, node_1, "edge_type"));
 }
 
-TYPED_TEST(CppApiTestFixture, TestPath) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestPath) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -387,7 +368,7 @@ TYPED_TEST(CppApiTestFixture, TestPath) {
   ASSERT_EQ(path.Length(), 0);
 }
 
-TYPED_TEST(CppApiTestFixture, TestDate) {
+TEST_F(CppApiTestFixture, TestDate) {
   auto date_1 = mgp::Date("2022-04-09");
   auto date_2 = mgp::Date(2022, 4, 9);
 
@@ -414,7 +395,7 @@ TYPED_TEST(CppApiTestFixture, TestDate) {
   auto value_y = mgp::Value(mgp::Date("2022-04-09"));
 }
 
-TYPED_TEST(CppApiTestFixture, TestLocalTime) {
+TEST_F(CppApiTestFixture, TestLocalTime) {
   auto lt_1 = mgp::LocalTime("09:15:00");
   auto lt_2 = mgp::LocalTime(9, 15, 0, 0, 0);
   auto lt_3 = mgp::LocalTime::Now();
@@ -502,9 +483,9 @@ void test_TestLocalDateTime() {
   EXPECT_LE((now2 - now1).Microseconds(), 1'000'000);
 }
 
-TYPED_TEST(CppApiTestFixture, TestLocalDateTime) { test_TestLocalDateTime(); }
+TEST_F(CppApiTestFixture, TestLocalDateTime) { test_TestLocalDateTime(); }
 
-TYPED_TEST(CppApiTestFixture, TestLocalDateTimeTZ) {
+TEST_F(CppApiTestFixture, TestLocalDateTimeTZ) {
   HandleTimezone htz;
   htz.Set("Europe/Rome");
   test_TestLocalDateTime();
@@ -512,7 +493,7 @@ TYPED_TEST(CppApiTestFixture, TestLocalDateTimeTZ) {
   test_TestLocalDateTime();
 }
 
-TYPED_TEST(CppApiTestFixture, TestDuration) {
+TEST_F(CppApiTestFixture, TestDuration) {
   auto duration_1 = mgp::Duration("PT2M2.33S");
   auto duration_2 = mgp::Duration(1'465'355);
   auto duration_3 = mgp::Duration(5, 14, 15, 0, 0, 0);
@@ -580,7 +561,7 @@ void test_TestZonedDateTime() {
   auto value_y = mgp::Value(mgp::ZonedDateTime("2021-10-05T14:15:00"));
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeCreated) {
+TEST_F(CppApiTestFixture, ZonedDateTime_CanBeCreated) {
   // Created from an ISO 8601 string without timezone
   auto zdt1 = mgp::ZonedDateTime("2021-10-05T14:15:00");
   EXPECT_EQ(zdt1.Year(), 2021);
@@ -666,7 +647,7 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeCreated) {
   EXPECT_STREQ(zdt6.Timezone(), "");
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CannotBeCreatedWithInvalidParameters) {
+TEST_F(CppApiTestFixture, ZonedDateTime_CannotBeCreatedWithInvalidParameters) {
   // There is no 0th of October
   EXPECT_ANY_THROW(mgp::ZonedDateTime(2021, 10, 0, 14, 15, 0, 0, 0, 0));
 
@@ -677,7 +658,7 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CannotBeCreatedWithInvalidParameters
   EXPECT_ANY_THROW(mgp::ZonedDateTime(2021, 10, 0, 14, 15, 0, 0, 0, 2000));
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeTestedForEquality) {
+TEST_F(CppApiTestFixture, ZonedDateTime_CanBeTestedForEquality) {
   auto zdt1 = mgp::ZonedDateTime("2021-10-05T14:15:00");
   auto zdt2 = mgp::ZonedDateTime(2021, 10, 5, 14, 15, 0, 0, 0, "Etc/UTC");
   auto zdt3 = mgp::ZonedDateTime("2021-11-05T14:15:00");
@@ -690,7 +671,7 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeTestedForEquality) {
   EXPECT_NE(zdt3, zdt4);
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeCopyMoveAndValueConstructed) {
+TEST_F(CppApiTestFixture, ZonedDateTime_CanBeCopyMoveAndValueConstructed) {
   // Copy assignment
   {
     auto zdt = mgp::ZonedDateTime("2021-10-05T14:15:00[Europe/London]");
@@ -739,7 +720,7 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeCopyMoveAndValueConstructed) {
   }
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanPerformOperationsWithDurations) {
+TEST_F(CppApiTestFixture, ZonedDateTime_CanPerformOperationsWithDurations) {
   auto zdt = mgp::ZonedDateTime("2021-10-05T14:15:00[Europe/London]");
 
   auto duration = mgp::Duration("PT1H30M");
@@ -756,16 +737,16 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanPerformOperationsWithDurations) {
   EXPECT_EQ(diff.Microseconds(), three_hours_in_microseconds);
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_NowReturnsCurrentTime) {
+TEST_F(CppApiTestFixture, ZonedDateTime_NowReturnsCurrentTime) {
   auto now1 = mgp::ZonedDateTime::Now();
   auto now2 = mgp::ZonedDateTime::Now();
   EXPECT_LE((now2 - now1).Microseconds(), 1'000'000);
 }
 
-TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeStoredAsNodeProperty) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, ZonedDateTime_CanBeStoredAsNodeProperty) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node = graph.CreateNode();
@@ -790,10 +771,10 @@ TYPED_TEST(CppApiTestFixture, ZonedDateTime_CanBeStoredAsNodeProperty) {
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestNodeProperties) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestNodeProperties) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   auto node_1 = graph.CreateNode();
@@ -808,7 +789,7 @@ TYPED_TEST(CppApiTestFixture, TestNodeProperties) {
   ASSERT_EQ(node_1.GetProperty("b").ValueString(), "b");
 }
 
-TYPED_TEST(CppApiTestFixture, TestValueOperatorLessThan) {
+TEST_F(CppApiTestFixture, TestValueOperatorLessThan) {
   const int64_t int1 = 3;
   const int64_t int2 = 4;
   const double double1 = 3.5;
@@ -831,7 +812,7 @@ TYPED_TEST(CppApiTestFixture, TestValueOperatorLessThan) {
   ASSERT_THROW((void)(list_test < list_test), mgp::ValueException);
 }
 
-TYPED_TEST(CppApiTestFixture, TestNumberEquality) {
+TEST_F(CppApiTestFixture, TestNumberEquality) {
   mgp::Value double_1{1.0};
   mgp::Value int_1{static_cast<int64_t>(1)};
   ASSERT_TRUE(double_1 == int_1);
@@ -840,7 +821,7 @@ TYPED_TEST(CppApiTestFixture, TestNumberEquality) {
   ASSERT_FALSE(double_2 == int_2);
 }
 
-TYPED_TEST(CppApiTestFixture, TestTypeOperatorStream) {
+TEST_F(CppApiTestFixture, TestTypeOperatorStream) {
   std::string string1 = "string";
   int64_t int1 = 4;
   mgp::List list = mgp::List();
@@ -866,7 +847,7 @@ TYPED_TEST(CppApiTestFixture, TestTypeOperatorStream) {
   ASSERT_EQ(list_test, "list");
 }
 
-TYPED_TEST(CppApiTestFixture, TestMapUpdate) {
+TEST_F(CppApiTestFixture, TestMapUpdate) {
   mgp::Map map{};
   mgp::Value double_1{1.0};
   mgp::Value double_2{2.0};
@@ -878,7 +859,7 @@ TYPED_TEST(CppApiTestFixture, TestMapUpdate) {
   ASSERT_EQ(map.At("1"), double_2);
 }
 
-TYPED_TEST(CppApiTestFixture, TestMapErase) {
+TEST_F(CppApiTestFixture, TestMapErase) {
   mgp::Map map{};
   mgp::Value double_1{1.0};
   mgp::Value double_2{2.0};
@@ -897,10 +878,10 @@ TYPED_TEST(CppApiTestFixture, TestMapErase) {
   ASSERT_EQ(map.Size(), 0);
 }
 
-TYPED_TEST(CppApiTestFixture, TestNodeRemoveProperty) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestNodeRemoveProperty) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node = graph.CreateNode();
 
@@ -912,10 +893,10 @@ TYPED_TEST(CppApiTestFixture, TestNodeRemoveProperty) {
   ASSERT_EQ(node.Properties().size(), 0);
 }
 
-TYPED_TEST(CppApiTestFixture, TestRelationshipRemoveProperty) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestRelationshipRemoveProperty) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node_1 = graph.CreateNode();
   auto node_2 = graph.CreateNode();
@@ -930,7 +911,7 @@ TYPED_TEST(CppApiTestFixture, TestRelationshipRemoveProperty) {
   ASSERT_EQ(relationship.Properties().size(), 0);
 }
 
-TYPED_TEST(CppApiTestFixture, TestValuePrint) {
+TEST_F(CppApiTestFixture, TestValuePrint) {
   {
     mgp::Value string_value{std::string{"abc"}};
     std::ostringstream oss_str;
@@ -988,11 +969,11 @@ TYPED_TEST(CppApiTestFixture, TestValuePrint) {
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestValueToString) {
+TEST_F(CppApiTestFixture, TestValueToString) {
   /*graph and node shared by multiple types*/
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
 
   /*null*/
@@ -1071,10 +1052,10 @@ TYPED_TEST(CppApiTestFixture, TestValueToString) {
       "{key: node_property, key2: node_property2})-[type: Loves2, id: 1, properties: {}]->(id: 4, properties: {})");
 }
 
-TYPED_TEST(CppApiTestFixture, TestInAndOutDegrees) {
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+TEST_F(CppApiTestFixture, TestInAndOutDegrees) {
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node_1 = graph.CreateNode();
   auto node_2 = graph.CreateNode();
@@ -1095,7 +1076,7 @@ TYPED_TEST(CppApiTestFixture, TestInAndOutDegrees) {
   ASSERT_EQ(node_3.OutDegree(), 0);
 }
 
-TYPED_TEST(CppApiTestFixture, TestMapKeyExist) {
+TEST_F(CppApiTestFixture, TestMapKeyExist) {
   mgp::Map map = mgp::Map();
   map.Insert("key", mgp::Value("string"));
   ASSERT_EQ(true, map.KeyExists("key"));
@@ -1104,59 +1085,59 @@ TYPED_TEST(CppApiTestFixture, TestMapKeyExist) {
   ASSERT_EQ(true, map.KeyExists("null_key"));
 }
 
-TYPED_TEST(CppApiTestFixture, TestLabelIndex) {
+TEST_F(CppApiTestFixture, TestLabelIndex) {
   {
-    auto storage_acc = this->CreateIndexAccessor();
+    auto storage_acc = CreateIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     ASSERT_TRUE(mgp::CreateLabelIndex(&raw_graph, "Person"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto indices = mgp::ListAllLabelIndices(&raw_graph);
     ASSERT_EQ(indices.Size(), 1);
     ASSERT_EQ(indices[0].ValueString(), "Person");
   }
   {
-    auto storage_acc = this->DropIndexAccessor();
+    auto storage_acc = DropIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_TRUE(mgp::DropLabelIndex(&raw_graph, "Person"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto updated_indices = mgp::ListAllLabelIndices(&raw_graph);
     ASSERT_EQ(updated_indices.Size(), 0);
   }
   {
-    auto storage_acc = this->DropIndexAccessor();
+    auto storage_acc = DropIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_FALSE(mgp::DropLabelIndex(&raw_graph, "NonExistentLabel"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestLabelPropertyIndex) {
+TEST_F(CppApiTestFixture, TestLabelPropertyIndex) {
   {
-    auto storage_acc = this->CreateIndexAccessor();
+    auto storage_acc = CreateIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_TRUE(mgp::CreateLabelPropertyIndex(&raw_graph, "User", "name"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto indices = mgp::ListAllLabelPropertyIndices(&raw_graph);
     ASSERT_EQ(indices.Size(), 1);
@@ -1164,81 +1145,78 @@ TYPED_TEST(CppApiTestFixture, TestLabelPropertyIndex) {
     ASSERT_EQ(index_info, "User:name");
   }
   {
-    auto storage_acc = this->DropIndexAccessor();
+    auto storage_acc = DropIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_TRUE(mgp::DropLabelPropertyIndex(&raw_graph, "User", "name"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto updated_indices = mgp::ListAllLabelPropertyIndices(&raw_graph);
     ASSERT_EQ(updated_indices.Size(), 0);
   }
   {
-    auto storage_acc = this->DropIndexAccessor();
+    auto storage_acc = DropIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_FALSE(mgp::DropLabelPropertyIndex(&raw_graph, "User", "nonexistent"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestNestedIndex) {
-  if constexpr (!std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestNestedIndex runs only on InMemoryStorage.";
-  }
+TEST_F(CppApiTestFixture, TestNestedIndex) {
   {
-    auto storage_acc = this->CreateIndexAccessor();
+    auto storage_acc = CreateIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     ASSERT_TRUE(mgp::CreateLabelPropertyIndex(&raw_graph, "Label", "nested1.nested2.nested3"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto indices = mgp::ListAllLabelPropertyIndices(&raw_graph);
     ASSERT_EQ(indices.Size(), 1);
     auto index_info = indices[0].ValueString();
     ASSERT_EQ(index_info, "Label:nested1.nested2.nested3");
   }
   {
-    auto storage_acc = this->DropIndexAccessor();
+    auto storage_acc = DropIndexAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     ASSERT_TRUE(mgp::DropLabelPropertyIndex(&raw_graph, "Label", "nested1.nested2.nested3"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto updated_indices = mgp::ListAllLabelPropertyIndices(&raw_graph);
     ASSERT_EQ(updated_indices.Size(), 0);
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestExistenceConstraint) {
+TEST_F(CppApiTestFixture, TestExistenceConstraint) {
   // Create the constraint in one transaction
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     ASSERT_TRUE(mgp::CreateExistenceConstraint(&raw_graph, "User", "email"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Verify constraint exists in a new transaction
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto constraints = mgp::ListAllExistenceConstraints(&raw_graph);
     ASSERT_EQ(constraints.Size(), 1);
@@ -1246,18 +1224,18 @@ TYPED_TEST(CppApiTestFixture, TestExistenceConstraint) {
   }
   // Drop the constraint
   {
-    auto drop_acc = this->DropConstraintAccessor();
+    auto drop_acc = DropConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(drop_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     ASSERT_TRUE(mgp::DropExistenceConstraint(&raw_graph, "User", "email"));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Verify constraint is gone
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto updated_constraints = mgp::ListAllExistenceConstraints(&raw_graph);
     ASSERT_EQ(updated_constraints.Size(), 0);
@@ -1266,23 +1244,23 @@ TYPED_TEST(CppApiTestFixture, TestExistenceConstraint) {
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestUniqueConstraint) {
+TEST_F(CppApiTestFixture, TestUniqueConstraint) {
   // Create the constraint in one transaction
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     // Prepare the properties list: ["username"]
-    mgp_list list_props({mgp_value("username", this->memory.impl)}, this->memory.impl);
+    mgp_list list_props({mgp_value("username", memory.impl)}, memory.impl);
     ASSERT_TRUE(mgp::CreateUniqueConstraint(&raw_graph, "Account", &list_props));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Verify constraint exists in a new transaction
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto constraints = mgp::ListAllUniqueConstraints(&raw_graph);
     ASSERT_EQ(constraints.Size(), 1);
@@ -1292,32 +1270,29 @@ TYPED_TEST(CppApiTestFixture, TestUniqueConstraint) {
   }
   // Drop the constraint
   {
-    auto drop_acc = this->DropConstraintAccessor();
+    auto drop_acc = DropConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(drop_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
-    mgp_list list_props({mgp_value("username", this->memory.impl)}, this->memory.impl);
+    mgp_list list_props({mgp_value("username", memory.impl)}, memory.impl);
     ASSERT_TRUE(mgp::DropUniqueConstraint(&raw_graph, "Account", &list_props));
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Verify constraint is gone
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(constraint_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto updated_constraints = mgp::ListAllUniqueConstraints(&raw_graph);
     ASSERT_EQ(updated_constraints.Size(), 0);
 
-    mgp_list fake_props({mgp_value("nonexistent", this->memory.impl)}, this->memory.impl);
+    mgp_list fake_props({mgp_value("nonexistent", memory.impl)}, memory.impl);
     ASSERT_FALSE(mgp::DropUniqueConstraint(&raw_graph, "Account", &fake_props));
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestVectorSearch) {
-  if constexpr (!std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestVectorSearch runs only on InMemoryStorage.";
-  }
+TEST_F(CppApiTestFixture, TestVectorSearch) {
   constexpr auto index_name = "index";
   constexpr auto label_name = "label";
   constexpr auto property_name = "property";
@@ -1332,7 +1307,7 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearch) {
   constexpr auto size = 1;
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto label = db_acc->NameToLabel(label_name);
     auto property = db_acc->NameToProperty(property_name);
@@ -1349,9 +1324,9 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearch) {
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node1 = graph.CreateNode();
   node1.AddLabel("label");
@@ -1376,10 +1351,7 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearch) {
   ASSERT_EQ(found_nodes[0].ValueList()[0].ValueNode().Id(), node1.Id());
 }
 
-TYPED_TEST(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
-  if constexpr (!std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {
-    GTEST_SKIP() << "TestVectorIndexPropertyFetchedAsList runs only on InMemoryStorage.";
-  }
+TEST_F(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
   constexpr auto index_name = "vec_idx";
   constexpr auto label_name = "Item";
   constexpr auto property_name = "embedding";
@@ -1390,7 +1362,7 @@ TYPED_TEST(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
   constexpr auto scalar_kind = unum::usearch::scalar_kind_t::f32_k;
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto label = db_acc->NameToLabel(label_name);
     auto property = db_acc->NameToProperty(property_name);
@@ -1407,9 +1379,9 @@ TYPED_TEST(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node = graph.CreateNode();
   node.AddLabel(label_name);
@@ -1427,10 +1399,7 @@ TYPED_TEST(CppApiTestFixture, TestVectorIndexPropertyFetchedAsList) {
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestVectorSearchOnEdges) {
-  if constexpr (!std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestVectorSearchOnEdges runs only on InMemoryStorage.";
-  }
+TEST_F(CppApiTestFixture, TestVectorSearchOnEdges) {
   constexpr auto index_name = "index";
   constexpr auto edge_type = "edge_type";
   constexpr auto property_name = "property";
@@ -1445,7 +1414,7 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearchOnEdges) {
   constexpr auto size = 1;
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto edge = db_acc->NameToEdgeType(edge_type);
     auto property = db_acc->NameToProperty(property_name);
@@ -1462,9 +1431,9 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearchOnEdges) {
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  auto storage_acc = this->storage->Access(AccessorType::WRITE);
+  auto storage_acc = storage->Access(AccessorType::WRITE);
   auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-  mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+  mgp_graph raw_graph = CreateGraph(db_acc.get());
   auto graph = mgp::Graph(&raw_graph);
   auto node1 = graph.CreateNode();
   auto node2 = graph.CreateNode();
@@ -1490,14 +1459,14 @@ TYPED_TEST(CppApiTestFixture, TestVectorSearchOnEdges) {
   ASSERT_EQ(found_edges[0].ValueList()[0].ValueRelationship().Id(), edge1.Id());
 }
 
-TYPED_TEST(CppApiTestFixture, TestTextIndexOnNodes) {
+TEST_F(CppApiTestFixture, TestTextIndexOnNodes) {
   constexpr auto index_name = "node_text_index";
   constexpr auto label_name = "Document";
   constexpr auto property_name = "content";
   constexpr std::size_t text_search_limit = 10;
   // Create text index
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto label = db_acc->NameToLabel(label_name);
     auto property = db_acc->NameToProperty(property_name);
@@ -1509,9 +1478,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnNodes) {
 
   // Create nodes with text content and test search
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto graph = mgp::Graph(&raw_graph);
 
     // Create nodes with text content
@@ -1524,9 +1493,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnNodes) {
 
   // Test text index search
   {
-    auto storage_acc = this->storage->Access(memgraph::storage::StorageAccessType::READ);
+    auto storage_acc = storage->Access(memgraph::storage::StorageAccessType::READ);
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     // Test search functionality
     auto search_results = mgp::SearchTextIndex(&raw_graph,
@@ -1539,20 +1508,20 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnNodes) {
 
   // Cleanup - drop text index
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     ASSERT_TRUE(db_acc->DropTextIndex(index_name).has_value());
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestTextIndexFuzzySearch) {
+TEST_F(CppApiTestFixture, TestTextIndexFuzzySearch) {
   constexpr auto index_name = "fuzzy_node_text_index";
   constexpr auto label_name = "Document";
   constexpr auto property_name = "content";
   constexpr std::size_t text_search_limit = 10;
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto label = db_acc->NameToLabel(label_name);
     auto property = db_acc->NameToProperty(property_name);
@@ -1563,9 +1532,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexFuzzySearch) {
   }
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto graph = mgp::Graph(&raw_graph);
     auto node = graph.CreateNode();
     node.AddLabel(label_name);
@@ -1574,9 +1543,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexFuzzySearch) {
   }
 
   {
-    auto storage_acc = this->storage->Access(memgraph::storage::StorageAccessType::READ);
+    auto storage_acc = storage->Access(memgraph::storage::StorageAccessType::READ);
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     auto exact = mgp::SearchTextIndex(&raw_graph,
                                       index_name,
@@ -1594,17 +1563,14 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexFuzzySearch) {
   }
 
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     ASSERT_TRUE(db_acc->DropTextIndex(index_name).has_value());
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestTextIndexOnEdges) {
-  if constexpr (!std::is_same<TypeParam, memgraph::storage::InMemoryStorage>::value) {
-    GTEST_SKIP() << "TestTextIndexOnEdges runs only on InMemoryStorage.";
-  }
+TEST_F(CppApiTestFixture, TestTextIndexOnEdges) {
   constexpr auto index_name = "edge_text_index";
   constexpr auto edge_type = "CONTAINS";
   constexpr auto property_name = "description";
@@ -1612,7 +1578,7 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnEdges) {
 
   // Create text edge index
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     auto edge_type_id = db_acc->NameToEdgeType(edge_type);
     auto property = db_acc->NameToProperty(property_name);
@@ -1624,9 +1590,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnEdges) {
 
   // Create edges with text content and test search
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
     auto graph = mgp::Graph(&raw_graph);
 
     // Create nodes and edges with text content
@@ -1640,9 +1606,9 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnEdges) {
 
   // Test text edge index search
   {
-    auto storage_acc = this->storage->Access(memgraph::storage::StorageAccessType::READ);
+    auto storage_acc = storage->Access(memgraph::storage::StorageAccessType::READ);
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
-    mgp_graph raw_graph = this->CreateGraph(db_acc.get());
+    mgp_graph raw_graph = CreateGraph(db_acc.get());
 
     // Test search functionality
     auto search_results = mgp::SearchTextEdgeIndex(&raw_graph,
@@ -1655,14 +1621,14 @@ TYPED_TEST(CppApiTestFixture, TestTextIndexOnEdges) {
 
   // Cleanup - drop text index
   {
-    auto storage_acc = this->storage->UniqueAccess();
+    auto storage_acc = storage->UniqueAccess();
     auto db_acc = std::make_unique<memgraph::query::DbAccessor>(storage_acc.get());
     ASSERT_TRUE(db_acc->DropTextIndex(index_name).has_value());
     ASSERT_TRUE(db_acc->Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
 
-TYPED_TEST(CppApiTestFixture, TestPoint2d) {
+TEST_F(CppApiTestFixture, TestPoint2d) {
   auto pt_1 = mgp::Point2d(1.5, 2.5, 4326);
   auto pt_2 = mgp::Point2d(1.5, 2.5, 4326);
   auto pt_3 = mgp::Point2d(10.0, 20.0, 7203);
@@ -1709,7 +1675,7 @@ TYPED_TEST(CppApiTestFixture, TestPoint2d) {
   ASSERT_NE(std::hash<mgp::Point2d>{}(pt_1), std::hash<mgp::Point2d>{}(pt_3));
 }
 
-TYPED_TEST(CppApiTestFixture, TestPoint3d) {
+TEST_F(CppApiTestFixture, TestPoint3d) {
   auto pt_1 = mgp::Point3d(1.0, 2.0, 3.0, 4979);
   auto pt_2 = mgp::Point3d(1.0, 2.0, 3.0, 4979);
   auto pt_3 = mgp::Point3d(10.0, 20.0, 30.0, 9157);
@@ -1753,7 +1719,7 @@ TYPED_TEST(CppApiTestFixture, TestPoint3d) {
   ASSERT_NE(std::hash<mgp::Point3d>{}(pt_1), std::hash<mgp::Point3d>{}(pt_3));
 }
 
-TYPED_TEST(CppApiTestFixture, TestEnum) {
+TEST_F(CppApiTestFixture, TestEnum) {
   auto e_1 = mgp::Enum("Color", "Red");
   auto e_2 = mgp::Enum("Color", "Red");
   auto e_3 = mgp::Enum("Color", "Blue");
@@ -1838,7 +1804,7 @@ mgp::Map ManyKeyMap() {
 }
 }  // namespace
 
-TYPED_TEST(CppApiTestFixture, TestMapEquivalence) {
+TEST_F(CppApiTestFixture, TestMapEquivalence) {
   ASSERT_EQ(TwoKeyMap(), TwoKeyMap(true));
   ASSERT_EQ(mgp::Map(), mgp::Map());
 
@@ -1864,7 +1830,7 @@ TYPED_TEST(CppApiTestFixture, TestMapEquivalence) {
   ASSERT_NE(SingleKeyMap("a", mgp::Value()), SingleKeyMap("a", two));
 }
 
-TYPED_TEST(CppApiTestFixture, TestMapHash) {
+TEST_F(CppApiTestFixture, TestMapHash) {
   // Equal maps must hash alike however their storage iterates, so compare the sorted storage against
   // the hashed one, which walks the same items in a different order.
   ASSERT_EQ(std::hash<mgp::Map>{}(ManyKeyMap()), std::hash<mgp::Map>{}(UnorderedMap(ManyKeyMap())));

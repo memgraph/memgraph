@@ -11,12 +11,16 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "query/frontend/ast/ast_storage.hpp"
+#include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
 
@@ -35,9 +39,37 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// The `variable.prop` that names a label, which only CREATE reads.
+  /// A label named at runtime: `$(expr)`, `$any(expr)`, or a property lookup `variable.prop`, which only
+  /// writes read. The expression yields a name or a list of names.
   struct Dynamic {
+    /// How the query named the labels. `$(x)` and `$all(x)` are one spelling: each requires every label `x`
+    /// names, so nothing downstream tells them apart. Ask the predicates below rather than comparing this.
+    enum class Spelling : uint8_t { kAll, kAny, kPropertyLookup };
+
+    /// A leaf is only ever held as a term, so each of these hands back the term already holding it.
+    static LabelTerm All(Expression *expression);
+    static LabelTerm Any(Expression *expression);
+    static LabelTerm PropertyLookup(Expression *expression);
+
+    /// Whether the node must carry every label the expression names. Only `$any(x)` is satisfied by one of
+    /// them. Every other spelling needs all of them, the property lookup included.
+    constexpr bool RequiresEveryLabel() const { return spelling != Spelling::kAny; }
+
+    /// Whether the query spelled this `m.k` rather than `$(...)`. Only a write accepts that spelling.
+    constexpr bool IsPropertyLookup() const { return spelling == Spelling::kPropertyLookup; }
+
+    /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
+    /// it for a term built after symbol generation, which no query produces.
+    constexpr std::string_view ReadRefusal() const {
+      return IsPropertyLookup()
+                 ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
+                   "For a label whose name contains a dot, put the name in backticks."
+                 : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
+                   "CREATE, SET and REMOVE.";
+    }
+
     Expression *expression{nullptr};
+    Spelling spelling{Spelling::kAll};
   };
 
   /// `%`: the node carries any label.
@@ -83,11 +115,32 @@ struct LabelTerm {
   LabelTerm Clone(AstStorage *storage) const;
 
   /// The leaves of a plain conjunction -- one leaf, or an `And` of leaves -- or nullopt for any other shape.
-  /// Only a conjunction holds a `Dynamic` leaf: the grammar keeps it away from the operators.
+  /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
+
+  /// Calls `fn` on every `Dynamic` leaf, in written order.
+  template <typename Fn>
+  void ForEachDynamic(const Fn &fn) const;
+
+  /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one. The only walk over dynamic
+  /// leaves, so a new alternative of `node` is handled here and nowhere else.
+  template <typename Pred>
+  bool AnyDynamic(const Pred &pred) const;
 
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
+
+inline LabelTerm LabelTerm::Dynamic::All(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kAll}};
+}
+
+inline LabelTerm LabelTerm::Dynamic::Any(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kAny}};
+}
+
+inline LabelTerm LabelTerm::Dynamic::PropertyLookup(Expression *expression) {
+  return LabelTerm{Dynamic{.expression = expression, .spelling = Spelling::kPropertyLookup}};
+}
 
 /// What a node must carry for a test of plain labels: each of `labels`, and one of each group in `or_labels`.
 struct LabelCnf {
@@ -96,5 +149,30 @@ struct LabelCnf {
 
   bool operator==(LabelCnf const &) const = default;
 };
+
+template <typename Pred>
+bool LabelTerm::AnyDynamic(const Pred &pred) const {
+  auto any_operand = [&](const std::vector<LabelTerm> &operands) {
+    return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
+  };
+  return std::visit(utils::Overloaded{
+                        [&](const Dynamic &leaf) -> bool { return pred(leaf); },
+                        [&](const And &conjunction) { return any_operand(conjunction.operands); },
+                        [&](const Or &disjunction) { return any_operand(disjunction.operands); },
+                        [&](const Not &negation) { return negation.operand->AnyDynamic(pred); },
+                        [](const Label &) { return false; },
+                        [](const Wildcard &) { return false; },
+                    },
+                    node);
+}
+
+template <typename Fn>
+void LabelTerm::ForEachDynamic(const Fn &fn) const {
+  // A predicate that never holds reaches every leaf in the same order, so the walk is written once.
+  AnyDynamic([&](const Dynamic &leaf) {
+    fn(leaf);
+    return false;
+  });
+}
 
 }  // namespace memgraph::query

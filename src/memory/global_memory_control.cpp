@@ -146,34 +146,38 @@ void UnsetHooks() {
 #endif
 }
 
-void PurgeUnusedMemory() {
-#if USE_JEMALLOC
-  // A forced purge skips an arena that another thread is already purging, and a background thread
-  // purges only down to the decay limit, so purging while one is mid-pass leaves pages behind.
-  // Stopping the background threads joins them, so none is mid-pass when the purge runs. Callers
-  // are serialised so that one cannot restart the threads while another is still purging. Each call
-  // joins and recreates the threads, which is acceptable for a purge a user's query asks for but not
-  // for one run periodically.
-  static std::mutex purge_mutex;
-  const std::scoped_lock lock(purge_mutex);
+namespace {
+std::mutex background_threads_pause_mutex;
+}  // namespace
 
-  bool was_enabled = false;
-  size_t len = sizeof(was_enabled);
+BackgroundThreadsPause::BackgroundThreadsPause() : lock_{background_threads_pause_mutex} {
+#if USE_JEMALLOC
+  size_t len = sizeof(was_enabled_);
   bool disable = false;
-  if (const int err = je_mallctl("background_thread", &was_enabled, &len, &disable, sizeof(disable)); err != 0) {
+  if (const int err = je_mallctl("background_thread", &was_enabled_, &len, &disable, sizeof(disable)); err != 0) {
     spdlog::warn("Failed to stop jemalloc background threads before a purge: {} ({})", strerror(err), err);
   }
-  je_mallctl("arena." STRINGIFY(MALLCTL_ARENAS_ALL) ".purge", nullptr, nullptr, nullptr, 0);
-  if (was_enabled) {
-    if (const int err = je_mallctl("background_thread", nullptr, nullptr, &was_enabled, sizeof(was_enabled));
-        err != 0) {
-      spdlog::error(
-          "Failed to restart jemalloc background threads after a purge, so application threads purge instead: {} "
-          "({})",
-          strerror(err),
-          err);
-    }
+#endif
+}
+
+BackgroundThreadsPause::~BackgroundThreadsPause() {
+#if USE_JEMALLOC
+  if (!was_enabled_) return;
+  if (const int err = je_mallctl("background_thread", nullptr, nullptr, &was_enabled_, sizeof(was_enabled_));
+      err != 0) {
+    spdlog::error(
+        "Failed to restart jemalloc background threads after a purge, so application threads purge instead: {} "
+        "({})",
+        strerror(err),
+        err);
   }
+#endif
+}
+
+void PurgeUnusedMemory() {
+#if USE_JEMALLOC
+  const BackgroundThreadsPause pause;
+  je_mallctl("arena." STRINGIFY(MALLCTL_ARENAS_ALL) ".purge", nullptr, nullptr, nullptr, 0);
 #else
   malloc_trim(0);
 #endif

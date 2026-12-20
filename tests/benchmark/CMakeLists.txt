@@ -53,6 +53,9 @@ target_link_libraries(${test_prefix}eval mg-query)
 add_benchmark(query/reduce_string.cpp)
 target_link_libraries(${test_prefix}reduce_string mg-query)
 
+add_local_benchmark(query/case_mapping.cpp)
+target_link_libraries(${test_prefix}case_mapping mg-query)
+
 add_benchmark(query/label_wildcard.cpp)
 target_link_libraries(${test_prefix}label_wildcard mg-query)
 
@@ -145,6 +148,12 @@ target_link_libraries(${test_prefix}storage_v2_delete_edges mg::storage)
 
 add_benchmark(storage_v2_label_property_index_predicate.cpp)
 target_link_libraries(${test_prefix}storage_v2_label_property_index_predicate mg::storage)
+
+add_benchmark(storage_v2_label_property_index_estimate.cpp)
+target_link_libraries(${test_prefix}storage_v2_label_property_index_estimate mg::storage)
+
+add_benchmark(storage_v2_scan_cost.cpp)
+target_link_libraries(${test_prefix}storage_v2_scan_cost mg::storage)
 
 add_benchmark(thread_safe_memory.cpp)
 target_link_libraries(${test_prefix}thread_safe_memory mg-utils)

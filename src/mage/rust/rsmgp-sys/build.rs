@@ -3,7 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    let mg_procedure_path = "mgp/mg_procedure.h";
+    // Bind against memgraph's own C API header so the bindings cannot drift
+    // from the API the modules are loaded into.
+    // src/mage/rust/rsmgp-sys -> repository root.
+    let mg_procedure_path = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../../../include/mg_procedure.h")
+        .canonicalize()
+        .expect("include/mg_procedure.h not found relative to the crate");
+    let mg_procedure_path = mg_procedure_path.to_str().expect("non-UTF-8 header path");
 
     println!("cargo:rerun-if-changed={}", mg_procedure_path);
 

@@ -1230,20 +1230,6 @@ class LabelsTest : public Expression {
     }
   }
 
-  LabelsTest(Expression *expression, const std::vector<QueryLabelType> &labels) : expression_(expression) {
-    auto &cnf = std::get<LabelCnf>(test_);
-    cnf.labels.reserve(labels.size());
-    for (const auto &label : labels) {
-      if (const auto *label_ix = std::get_if<LabelIx>(&label)) {
-        cnf.labels.push_back(*label_ix);
-      } else {
-        throw SemanticException(
-            "A label named by an expression can only be written by CREATE, not matched or tested. For a "
-            "label whose name contains a dot, put the name in backticks.");
-      }
-    }
-  }
-
   LabelsTest(Expression *expression, LabelTerm term) : expression_(expression), test_(std::move(term)) {}
 
  private:
@@ -1775,6 +1761,10 @@ class NodeAtom : public memgraph::query::PatternAtom {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
+      // SymbolGenerator visits label expressions itself, after the node's symbol; other walkers need no order.
+      if (label_term_) {
+        label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(visitor); });
+      }
       if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&properties_)) {
         bool cont = identifier_->Accept(visitor);
         for (auto &property : *properties) {
@@ -2986,6 +2976,9 @@ class SetLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }
@@ -3056,6 +3049,9 @@ class RemoveLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }

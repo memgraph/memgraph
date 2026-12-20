@@ -42,12 +42,13 @@ struct SymbolStatistics {
   double degree;
 };
 
-/**
- * Scope of the statistics for every scanned symbol in
- * the operator tree.
- */
+/// Keyed by frame position rather than by name: a symbol table hands out one position per symbol, and a name can
+/// repeat when a later query part rebinds it.
 struct Scope {
-  std::unordered_map<std::string, SymbolStatistics> symbol_stats;
+  std::unordered_map<Symbol::Position_t, SymbolStatistics> symbol_stats;
+  /// How many vertices the scan that bound each symbol could have produced before its bounds narrowed it. An edge
+  /// type's population divided by this is an average degree, without statistics having been gathered.
+  std::unordered_map<Symbol::Position_t, double> symbol_population;
 };
 
 struct CostEstimation {
@@ -96,6 +97,7 @@ struct PlanCost {
  * actual query execution for plan A is less then that of plan B. It can NOT be
  * used to estimate how MUCH execution between A and B will differ.
  */
+
 template <class TDbAccessor>
 class CostEstimator : public HierarchicalLogicalOperatorVisitor {
  public:
@@ -122,7 +124,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(scan_all_by_label.output_symbol_, index_stats.value());
     }
-    cardinality_ *= db_accessor_->VerticesCount(scan_all_by_label.label_);
+    auto const label_population = db_accessor_->VerticesCount(scan_all_by_label.label_);
+    SavePopulationFor(scan_all_by_label.output_symbol_, static_cast<double>(label_population));
+    cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, scan_all_by_label.label_)) {
       use_index_hints_ = true;
     }
@@ -135,12 +139,15 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (index_stats) {
       SaveStatsFor(logical_op.output_symbol_, index_stats.value());
     }
-    cardinality_ *=
-        EstimateLabelPropertiesCardinality(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
+    SavePopulationFor(logical_op.output_symbol_,
+                      static_cast<double>(db_accessor_->VerticesCount(logical_op.label_, logical_op.properties_)));
+    auto const scan =
+        EstimateLabelPropertiesScan(logical_op.label_, logical_op.properties_, logical_op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, logical_op.label_, logical_op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCost(ScanWorkCost(scan, logical_op.properties_.size()));
+    cardinality_ *= scan.rows;
     return true;
   }
 
@@ -216,20 +223,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanChunk &op) override {
-    // ScanChunk has the output symbol, so we need to save the stats here
-    if (last_index_stats_) {
-      std::visit([&](auto index_stats) { SaveStatsFor(op.output_symbol_, std::move(index_stats)); },
-                 std::move(*last_index_stats_));
-    }
+    TakeRelayedFindingsInto(op.output_symbol_);
     return true;
   }
 
   bool PostVisit(ScanChunkByEdge &op) override {
-    // ScanChunk has the output symbol, so we need to save the stats here
-    if (last_index_stats_) {
-      std::visit([&](auto index_stats) { SaveStatsFor(op.output_symbol_, std::move(index_stats)); },
-                 std::move(*last_index_stats_));
-    }
+    TakeRelayedFindingsInto(op.output_symbol_);
     return true;
   }
 
@@ -243,7 +242,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabel &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
-    cardinality_ *= db_accessor_->VerticesCount(op.label_);
+    auto const label_population = db_accessor_->VerticesCount(op.label_);
+    last_population_ = static_cast<double>(label_population);
+    cardinality_ *= label_population;
     if (index_hints_.HasLabelIndex(db_accessor_, op.label_)) {
       use_index_hints_ = true;
     }
@@ -255,11 +256,13 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(ScanParallelByLabelProperties &op) override {
     auto index_stats = db_accessor_->GetIndexStats(op.label_, op.properties_);
     last_index_stats_ = index_stats ? std::make_optional(std::move(index_stats.value())) : std::nullopt;
-    cardinality_ *= EstimateLabelPropertiesCardinality(op.label_, op.properties_, op.expression_ranges_);
+    last_population_ = static_cast<double>(db_accessor_->VerticesCount(op.label_, op.properties_));
+    auto const scan = EstimateLabelPropertiesScan(op.label_, op.properties_, op.expression_ranges_);
     if (index_hints_.HasLabelPropertiesIndex(db_accessor_, op.label_, op.properties_)) {
       use_index_hints_ = true;
     }
-    IncrementCost(CostParam::kScanAllByLabelProperties);
+    IncrementCost(ScanWorkCost(scan, op.properties_.size()));
+    cardinality_ *= scan.rows;
     num_threads_ = 1;  // End of parallel section
     return true;
   }
@@ -306,12 +309,31 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
     if (stats) {
       card_param = stats->degree;
+    } else if (auto const degree = AverageDegreeFor(expand.input_symbol_, expand.common_.edge_types)) {
+      card_param = *degree;
     }
 
     cardinality_ *= card_param;
     IncrementCost(CostParam::kExpand);
 
     return true;
+  }
+
+  /// Edges of the given types divided by vertices carrying the label the symbol was scanned under. Without
+  /// statistics the alternative is one fixed guess for every expansion, which is wrong by the ratio of the two
+  /// sides whenever a pattern joins a large label to a small one. Absent when the label or the type is unknown,
+  /// since a count over every edge type would answer a different question.
+  std::optional<double> AverageDegreeFor(Symbol const &symbol, std::vector<storage::EdgeTypeId> const &edge_types) {
+    if (scopes_.empty()) return std::nullopt;
+    auto const population = scopes_.back().symbol_population.find(symbol.position());
+    if (population == scopes_.back().symbol_population.end() || population->second <= 0) return std::nullopt;
+    // Counting one edge type needs an edge-type index. Without one, every edge in the graph is the only
+    // number available, which overstates the degree when several types share the graph.
+    auto const edges = (edge_types.size() == 1 && db_accessor_->EdgeTypeIndexReady(edge_types.front()))
+                           ? db_accessor_->EdgesCount(edge_types.front())
+                           : db_accessor_->EdgesCount();
+    if (edges <= 0) return std::nullopt;
+    return std::max(1.0, static_cast<double>(edges) / population->second);
   }
 
 // For the given op first increments the cardinality and then cost.
@@ -399,11 +421,21 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   bool PostVisit(Produce &op) override {
     auto scope = Scope();
 
-    // translate all the stats to the scope outside the return
-    for (const auto &symbol : op.ModifiedSymbols(table_)) {
-      auto stats = GetStatsFor(symbol);
-      if (stats) {
-        scope.symbol_stats[symbol.name()] = SymbolStatistics{.count = stats->count, .degree = stats->degree};
+    // A named expression gets a frame position of its own, so the value leaving the boundary is not the symbol
+    // the scan bound. Only one that projects an identifier unchanged still describes that scan, and it is found
+    // through the identifier rather than through the name, which a later part is free to reuse. Anything
+    // computed has no scan behind it and carries nothing.
+    auto const &outer = scopes_.back();
+    for (auto *named_expression : op.named_expressions_) {
+      auto *identifier = utils::Downcast<Identifier>(named_expression->expression_);
+      if (!identifier) continue;
+      auto const source = table_.at(*identifier).position();
+      auto const carried = table_.at(*named_expression).position();
+      if (auto const stats = outer.symbol_stats.find(source); stats != outer.symbol_stats.end()) {
+        scope.symbol_stats[carried] = stats->second;
+      }
+      if (auto const population = outer.symbol_population.find(source); population != outer.symbol_population.end()) {
+        scope.symbol_population[carried] = population->second;
       }
     }
 
@@ -536,6 +568,8 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   size_t num_threads_{1};
   std::optional<std::variant<storage::LabelIndexStats, storage::LabelPropertyIndexStats>> last_index_stats_{};
+  /// A parallel scan knows the population but not the symbol it will bind; ScanChunk above it owns both.
+  std::optional<double> last_population_{};
 
   // accessor used for cardinality estimates in ScanAll and ScanAllByLabel
   TDbAccessor *db_accessor_;
@@ -545,6 +579,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   IndexHints index_hints_;
   bool use_index_hints_{false};
 
+  /// Charges @p param per input row. An operator doing more than one unit of work per row it yields passes the
+  /// work in here, having already multiplied it out: a scan that rejects entries inside its range is charged for
+  /// the steps and passes on the rows.
   void IncrementCost(double param) {
     const auto delta = std::max(CostParam::kMinimumCost, param * cardinality_);
     cost_ += delta / num_threads_;
@@ -588,12 +625,14 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) {
       return literal->value_;
     } else if (auto *param_lookup = utils::Downcast<const ParameterLookup>(expression)) {
-      return parameters.AtTokenPosition(param_lookup->token_position_);
+      // A parameter the caller has not bound is not known at plan time, which is what the absent result says.
+      if (auto const *value = parameters.MaybeAtTokenPosition(param_lookup->token_position_)) return *value;
+      return std::nullopt;
     }
     return std::nullopt;
   }
 
-  bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.name()); }
+  bool HasStatsFor(const Symbol &symbol) const { return scopes_.back().symbol_stats.contains(symbol.position()); }
 
   // Helper function to estimate cardinality for edge property range queries.
   // Used by both single-threaded and parallel scan operators.
@@ -822,16 +861,47 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     std::unreachable();
   }
 
-  auto EstimateInListCardinality(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                                 ListLiteral const &list, size_t slot,
-                                 std::vector<std::optional<storage::PropertyValueRange>> const &resolved_ranges)
-      -> std::optional<double> {
-    auto pvrs = resolved_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
-    return EstimateInListSum(db_accessor_, label, properties, list, slot, pvrs, parameters);
+  /// Rows a scan yields, and entries it walks to yield them. They part company when the bounds reject entries
+  /// inside the range; only a fully resolved range can tell them apart, so the rest report rows for both.
+  struct ScanWork {
+    double rows;
+    double entries;
+  };
+
+  /// Walking an entry and turning it into a row are separate charges, and the second grows with how many
+  /// properties the index holds, since a wider entry is more to read and to re-check.
+  static double ScanWorkCost(ScanWork const &scan, std::size_t index_arity) {
+    auto const per_row = CostParam::kScanAllByLabelPropertiesRow +
+                         CostParam::kScanAllByLabelPropertiesRowPerSlot * static_cast<double>(index_arity);
+    return CostParam::kScanAllByLabelPropertiesEntry * scan.entries + per_row * scan.rows;
   }
 
-  // Helper function to estimate cardinality for label properties queries.
-  // Used by both single-threaded and parallel scan operators.
+  ScanWork EstimateLabelPropertiesScan(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                                       std::vector<ExpressionRange> const &expression_ranges) {
+    auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
+    auto maybe_ranges =
+        expression_ranges |
+        ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
+        ranges::to_vector;
+    if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
+      auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
+      auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
+      if (!scan.satisfiable) return {.rows = 0.0, .entries = 0.0};
+      auto const rows = AtLeastOneRow(static_cast<double>(scan.rows));
+      return {.rows = rows, .entries = std::max(static_cast<double>(scan.entries), rows)};
+    }
+    // No floor here: an IN list is costed per input row, so this is a factor rather than a row count.
+    auto const rows = EstimateLabelPropertiesCardinality(label, properties, expression_ranges);
+    return {.rows = rows, .entries = rows};
+  }
+
+  /// A count describes the index when the plan is made, and the scan runs later, so a range that can come to hold
+  /// a row is never costed at none: a zero would wipe out a product of cardinalities and cost every plan alike.
+  /// Apply once, to a count of rows, rather than per term of a sum that goes on to be divided. A range no value
+  /// can satisfy is a different claim and does not reach this.
+  static double AtLeastOneRow(double rows) { return std::max(rows, 1.0); }
+
+  /// Reached only when some range did not resolve at plan time: the caller handles every-range-resolved itself.
   double EstimateLabelPropertiesCardinality(storage::LabelId label,
                                             std::vector<storage::PropertyPath> const &properties,
                                             std::vector<ExpressionRange> const &expression_ranges) {
@@ -842,64 +912,25 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         ranges::views::transform([&](ExpressionRange const &er) { return er.ResolveAtPlantime(parameters, mapper); }) |
         ranges::to_vector;
 
-    if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
-      auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
-      return db_accessor_->VerticesCount(label, properties, pvrs);
-    }
-
-    // Collect unresolved IN slots
-    std::vector<size_t> in_slots;
-    for (size_t i = 0; i < expression_ranges.size(); ++i) {
-      if (!maybe_ranges[i] && expression_ranges[i].membership_list_) in_slots.push_back(i);
-    }
-
-    if (in_slots.empty()) {
-      return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
-    }
-
-    // Temporarily set all IN slots to IsNotNull so each can be estimated independently
-    for (auto slot : in_slots) {
-      maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
-    }
-
-    // If non-IN slots are still unresolved, fall back
-    if (ranges::any_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
-      return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
-    }
-
-    // The Unwind above each IN slot already multiplies cardinality by the list
-    // length, so the scan factor must be per-input-row (i.e. divided by the
-    // product of list lengths) to avoid double-counting.
+    // Taken from a copy: the estimate below wants these slots open, this only wants to count them.
+    auto in_slots_view = maybe_ranges;
+    auto const in_slots = TakeUnresolvedInSlots(expression_ranges, in_slots_view);
     double unwind_factor = 1.0;
     for (auto slot : in_slots) {
       unwind_factor *= static_cast<double>(expression_ranges[slot].membership_list_->elements_.size());
     }
+
+    // A list with no elements matches nothing, whatever the index comes to hold.
     if (unwind_factor == 0) return 0.0;
 
-    if (in_slots.size() == 1) {
-      auto sum = EstimateInListCardinality(
-          label, properties, *expression_ranges[in_slots[0]].membership_list_, in_slots[0], maybe_ranges);
-      auto total = sum.value_or(db_accessor_->VerticesCount(label, properties) * CardParam::kFilter);
-      return total / unwind_factor;
-    }
-
-    // Multiple IN slots: independence assumption. S_0 * S_1 * ... / T^(k-1)
-    auto const total =
-        db_accessor_->VerticesCount(label, properties, maybe_ranges | ranges::views::transform([](auto const &opt) {
-                                                         return *opt;
-                                                       }) | ranges::to_vector);
-    if (total == 0) return 0.0;
-
-    double result = 1.0;
-    for (auto slot : in_slots) {
-      auto marginal =
-          EstimateInListCardinality(label, properties, *expression_ranges[slot].membership_list_, slot, maybe_ranges);
-      if (!marginal) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter;
-      result *= *marginal;
-    }
-    result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
-    result = std::min(result, static_cast<double>(total));
-    return result / unwind_factor;
+    auto const rows =
+        EstimateInListRows(db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters);
+    // Everything returned here is per input row, the blanket guess included: it stands for the whole scan, and
+    // the Unwind above multiplies whatever it gets by the list length.
+    if (!rows) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter / unwind_factor;
+    // Floored over the whole list, then spread across the rows the Unwind feeds in. An estimate of none is
+    // floored like any other: the index can come to hold a matching element before the scan runs.
+    return AtLeastOneRow(*rows) / unwind_factor;
   }
 
   // Helper function to estimate cardinality for point-based queries.
@@ -915,15 +946,34 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     }
 
     auto &scope = scopes_.back();
-    return scope.symbol_stats[symbol.name()];
+    return scope.symbol_stats[symbol.position()];
   }
 
   template <typename T>
   void SaveStatsFor(const Symbol &symbol, T index_stats) {
-    scopes_.back().symbol_stats[symbol.name()] = SymbolStatistics{
+    scopes_.back().symbol_stats[symbol.position()] = SymbolStatistics{
         .count = index_stats.count,
         .degree = index_stats.avg_degree,
     };
+  }
+
+  void SavePopulationFor(const Symbol &symbol, double population) {
+    scopes_.back().symbol_population[symbol.position()] = population;
+  }
+
+  /// What a parallel scan left for the chunk above it, attached to the symbol that chunk owns. A parallel scan
+  /// has no output symbol, so what it finds waits here. Taken rather than read: a plan may hold several parallel
+  /// sections, and a later chunk has its own scan behind it. Leaving the value would give it an earlier scan's.
+  void TakeRelayedFindingsInto(const Symbol &symbol) {
+    if (last_index_stats_) {
+      std::visit([&](auto index_stats) { SaveStatsFor(symbol, std::move(index_stats)); },
+                 std::move(*last_index_stats_));
+      last_index_stats_.reset();
+    }
+    if (last_population_) {
+      SavePopulationFor(symbol, *last_population_);
+      last_population_.reset();
+    }
   }
 };
 

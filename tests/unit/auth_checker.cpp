@@ -30,11 +30,10 @@
 #include "storage/v2/view.hpp"
 
 #ifdef MG_ENTERPRISE
-template <typename StorageType>
 class FineGrainedAuthCheckerFixture : public testing::Test {
  protected:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
 
@@ -45,10 +44,10 @@ class FineGrainedAuthCheckerFixture : public testing::Test {
   memgraph::storage::EdgeTypeId edge_type_one{db->NameToEdgeType("edge_type_1")};
   memgraph::storage::EdgeTypeId edge_type_two{db->NameToEdgeType("edge_type_2")};
 
-  memgraph::query::EdgeAccessor r1{*dba.InsertEdge(&this->v1, &this->v2, edge_type_one)};
-  memgraph::query::EdgeAccessor r2{*dba.InsertEdge(&this->v1, &this->v3, edge_type_one)};
-  memgraph::query::EdgeAccessor r3{*dba.InsertEdge(&this->v1, &this->v2, edge_type_two)};
-  memgraph::query::EdgeAccessor r4{*dba.InsertEdge(&this->v1, &this->v3, edge_type_two)};
+  memgraph::query::EdgeAccessor r1{*dba.InsertEdge(&v1, &v2, edge_type_one)};
+  memgraph::query::EdgeAccessor r2{*dba.InsertEdge(&v1, &v3, edge_type_one)};
+  memgraph::query::EdgeAccessor r3{*dba.InsertEdge(&v1, &v2, edge_type_two)};
+  memgraph::query::EdgeAccessor r4{*dba.InsertEdge(&v1, &v3, edge_type_two)};
 
   void SetUp() override {
     memgraph::license::global_license_checker.EnableTesting();
@@ -61,174 +60,171 @@ class FineGrainedAuthCheckerFixture : public testing::Test {
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(FineGrainedAuthCheckerFixture, StorageTypes);
-
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantedAllLabels) {
+TEST_F(FineGrainedAuthCheckerFixture, GrantedAllLabels) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantedAllEdgeTypes) {
+TEST_F(FineGrainedAuthCheckerFixture, GrantedAllEdgeTypes) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_TRUE(auth_checker.Has(this->r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(auth_checker.Has(this->r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(auth_checker.Has(this->r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, DeniedAllLabels) {
+TEST_F(FineGrainedAuthCheckerFixture, DeniedAllLabels) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().DenyGlobal(memgraph::auth::kAllLabelPermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_FALSE(
-      auth_checker.Has(this->v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, DeniedAllEdgeTypes) {
+TEST_F(FineGrainedAuthCheckerFixture, DeniedAllEdgeTypes) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().DenyGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_FALSE(auth_checker.Has(this->r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantLabel) {
+TEST_F(FineGrainedAuthCheckerFixture, GrantLabel) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, DenyLabel) {
+TEST_F(FineGrainedAuthCheckerFixture, DenyLabel) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Deny({"l3"}, memgraph::auth::kAllLabelPermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantAndDenySpecificLabels) {
-  memgraph::auth::User user{"test"};
-  user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
-  user.fine_grained_access_handler().label_permissions().Grant({"l2"}, memgraph::auth::kAllLabelPermissions);
-  user.fine_grained_access_handler().label_permissions().Deny({"l3"}, memgraph::auth::kAllLabelPermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-
-  ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(
-      auth_checker.Has(this->v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-}
-
-TYPED_TEST(FineGrainedAuthCheckerFixture, MultipleVertexLabels) {
+TEST_F(FineGrainedAuthCheckerFixture, GrantAndDenySpecificLabels) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Grant({"l2"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Deny({"l3"}, memgraph::auth::kAllLabelPermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-  ASSERT_TRUE(this->v1.AddLabel(this->dba.NameToLabel("l3")).has_value());
-  ASSERT_TRUE(this->v2.AddLabel(this->dba.NameToLabel("l1")).has_value());
-  this->dba.AdvanceCommand();
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_FALSE(
-      auth_checker.Has(this->v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(
-      auth_checker.Has(this->v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(
+      auth_checker.Has(v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(
+      auth_checker.Has(v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(
+      auth_checker.Has(v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantEdgeType) {
+TEST_F(FineGrainedAuthCheckerFixture, MultipleVertexLabels) {
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
+  user.fine_grained_access_handler().label_permissions().Grant({"l2"}, memgraph::auth::kAllLabelPermissions);
+  user.fine_grained_access_handler().label_permissions().Deny({"l3"}, memgraph::auth::kAllLabelPermissions);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  ASSERT_TRUE(v1.AddLabel(dba.NameToLabel("l3")).has_value());
+  ASSERT_TRUE(v2.AddLabel(dba.NameToLabel("l1")).has_value());
+  dba.AdvanceCommand();
+
+  ASSERT_FALSE(
+      auth_checker.Has(v1, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(
+      auth_checker.Has(v1, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(
+      auth_checker.Has(v2, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(
+      auth_checker.Has(v2, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+}
+
+TEST_F(FineGrainedAuthCheckerFixture, GrantEdgeType) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().Grant({"edge_type_1"},
                                                                    memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_TRUE(auth_checker.Has(this->r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, DenyEdgeType) {
+TEST_F(FineGrainedAuthCheckerFixture, DenyEdgeType) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().Deny({"edge_type_1"},
                                                                   memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_FALSE(auth_checker.Has(this->r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GrantAndDenySpecificEdgeTypes) {
+TEST_F(FineGrainedAuthCheckerFixture, GrantAndDenySpecificEdgeTypes) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().Grant({"edge_type_1"},
                                                                    memgraph::auth::kAllEdgeTypePermissions);
   user.fine_grained_access_handler().edge_type_permissions().Deny({"edge_type_2"},
                                                                   memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_TRUE(auth_checker.Has(this->r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(auth_checker.Has(this->r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r1, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r2, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelDenyRequiresAuthChecker) {
+TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelDenyRequiresAuthChecker) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Deny({"l3"}, memgraph::auth::FineGrainedPermission::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_FALSE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(auth_checker.HasAllGlobalPrivilegesOnVertices());
   ASSERT_FALSE(auth_checker.HasUnrestrictedAccessToVertices());
 }
@@ -236,26 +232,26 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelDenyRequir
 // Global grant on * plus a grant-only rule that narrows permissions on a label must still attach the FGA checker:
 // FineGrainedAccessPermissions::Has denies permissions not covered by the matching rule, even when no explicit DENY
 // bitmask is set on any rule.
-TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelGrantOnlyRequiresAuthChecker) {
+TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificLabelGrantOnlyRequiresAuthChecker) {
   memgraph::auth::User user{"test"};
   auto &label_perms = user.fine_grained_access_handler().label_permissions();
   label_perms.GrantGlobal(memgraph::auth::kAllLabelPermissions);
   label_perms.Grant({"l3"}, memgraph::auth::FineGrainedPermission::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_TRUE(auth_checker.HasAllGlobalPrivilegesOnVertices());
   ASSERT_FALSE(auth_checker.HasUnrestrictedAccessToVertices());
 
   ASSERT_TRUE(
-      auth_checker.Has(this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(
-      auth_checker.Has(this->v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(
-      this->v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE));
+      auth_checker.Has(v3, memgraph::storage::View::OLD, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(
+      auth_checker.Has(v3, memgraph::storage::View::NEW, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantOverridingWeakDenyNeedsNoAuthChecker) {
+TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantOverridingWeakDenyNeedsNoAuthChecker) {
   memgraph::auth::Role role{"granter"};
   role.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   role.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
@@ -266,39 +262,39 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantOverridingWeakDenyNeedsNoAu
                                                                         memgraph::auth::DenyStrength::WEAK);
   user.AddRole(role);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_TRUE(auth_checker.HasUnrestrictedAccessToVertices());
   ASSERT_TRUE(auth_checker.HasUnrestrictedAccessToEdges());
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeDenyRequiresAuthChecker) {
+TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeDenyRequiresAuthChecker) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
   user.fine_grained_access_handler().edge_type_permissions().Deny({"edge_type_2"},
                                                                   memgraph::auth::FineGrainedPermission::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  ASSERT_FALSE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
   ASSERT_TRUE(auth_checker.HasAllGlobalPrivilegesOnEdges());
   ASSERT_FALSE(auth_checker.HasUnrestrictedAccessToEdges());
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeGrantOnlyRequiresAuthChecker) {
+TEST_F(FineGrainedAuthCheckerFixture, GlobalGrantWithSpecificEdgeTypeGrantOnlyRequiresAuthChecker) {
   memgraph::auth::User user{"test"};
   auto &edge_perms = user.fine_grained_access_handler().edge_type_permissions();
   edge_perms.GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
   edge_perms.Grant({"edge_type_2"}, memgraph::auth::FineGrainedPermission::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
   ASSERT_TRUE(auth_checker.HasAllGlobalPrivilegesOnEdges());
   ASSERT_FALSE(auth_checker.HasUnrestrictedAccessToEdges());
 
-  ASSERT_TRUE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_TRUE(auth_checker.Has(this->r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
-  ASSERT_FALSE(auth_checker.Has(this->r3, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE));
+  ASSERT_TRUE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_TRUE(auth_checker.Has(r4, memgraph::query::AuthQuery::FineGrainedPrivilege::READ));
+  ASSERT_FALSE(auth_checker.Has(r3, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE));
 }
 
 TEST(AuthChecker, Generate) {
@@ -467,46 +463,46 @@ TEST(AuthChecker, Generate) {
   EXPECT_FALSE(user2->CanImpersonate("new_user", &memgraph::query::up_to_date_policy));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_WildcardVertexEdgeUnrestricted_NoPropertyRules) {
+TEST_F(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_WildcardVertexEdgeUnrestricted_NoPropertyRules) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
   ASSERT_FALSE(auth_checker.NeedsFineGrainedAuthChecker());
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_WildcardVertexEdgeUnrestricted_PropertyRulesNonEmpty) {
+TEST_F(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_WildcardVertexEdgeUnrestricted_PropertyRulesNonEmpty) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
   user.property_access_handler().label_properties().Deny({"l1"}, "ssn", memgraph::auth::PropertyPermissionType::READ);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
   ASSERT_TRUE(auth_checker.NeedsFineGrainedAuthChecker());
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_LabelFgRestricted_AlwaysTrue) {
+TEST_F(FineGrainedAuthCheckerFixture, RequiresFgDuringExec_LabelFgRestricted_AlwaysTrue) {
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
   ASSERT_TRUE(auth_checker.NeedsFineGrainedAuthChecker());
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMultiLabelDenyWins) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAMultiLabelDenyWins) {
   // v1 has label "l1"; add "l2" so it has two labels
-  ASSERT_TRUE(this->v1.AddLabel(this->dba.NameToLabel("l2")).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(v1.AddLabel(dba.NameToLabel("l2")).has_value());
+  dba.AdvanceCommand();
 
   memgraph::auth::User user{"test"};
   // GRANT all properties on l1, DENY ssn on l2
   user.property_access_handler().label_properties().Grant({"l1"}, "*", memgraph::auth::PropertyPermissionType::READ);
   user.property_access_handler().label_properties().Deny({"l2"}, "ssn", memgraph::auth::PropertyPermissionType::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  auto ssn_id = this->dba.NameToProperty("ssn");
-  auto name_id = this->dba.NameToProperty("name");
-  auto labels = this->v1.Labels(memgraph::storage::View::NEW);
+  auto ssn_id = dba.NameToProperty("ssn");
+  auto name_id = dba.NameToProperty("name");
+  auto labels = v1.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
 
   std::vector<memgraph::storage::LabelId> label_ids(labels->begin(), labels->end());
@@ -519,13 +515,13 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMultiLabelDenyWins) {
       auth_checker.HasPropertyPermission(label_ids, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGANoRulesDenied) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGANoRulesDenied) {
   memgraph::auth::User user{"test"};
   // No property rules at all → no access
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  auto ssn_id = this->dba.NameToProperty("ssn");
-  auto labels = this->v1.Labels(memgraph::storage::View::NEW);
+  auto ssn_id = dba.NameToProperty("ssn");
+  auto labels = v1.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
   std::vector<memgraph::storage::LabelId> label_ids(labels->begin(), labels->end());
 
@@ -533,16 +529,16 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGANoRulesDenied) {
       auth_checker.HasPropertyPermission(label_ids, ssn_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGARulesExistButNoGrant) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGARulesExistButNoGrant) {
   memgraph::auth::User user{"test"};
   // Rules exist for l1 (grant "name" only), so "ssn" has no grant → denied
   user.property_access_handler().label_properties().Grant({"l1"}, "name", memgraph::auth::PropertyPermissionType::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  auto ssn_id = this->dba.NameToProperty("ssn");
-  auto name_id = this->dba.NameToProperty("name");
-  auto labels = this->v1.Labels(memgraph::storage::View::NEW);
+  auto ssn_id = dba.NameToProperty("ssn");
+  auto name_id = dba.NameToProperty("name");
+  auto labels = v1.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
   std::vector<memgraph::storage::LabelId> label_ids(labels->begin(), labels->end());
 
@@ -552,25 +548,25 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGARulesExistButNoGrant) {
       auth_checker.HasPropertyPermission(label_ids, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAEdgeTypeUnmentionedPropertyDenied) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAEdgeTypeUnmentionedPropertyDenied) {
   memgraph::auth::User user{"test"};
   // Grant only "secret_code" on edge_type_1 — no wildcard, no rule for "amount"
   user.property_access_handler().edge_type_properties().Grant(
       {"edge_type_1"}, "secret_code", memgraph::auth::PropertyPermissionType::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  auto secret_id = this->dba.NameToProperty("secret_code");
-  auto amount_id = this->dba.NameToProperty("amount");
+  auto secret_id = dba.NameToProperty("secret_code");
+  auto amount_id = dba.NameToProperty("amount");
 
   EXPECT_TRUE(auth_checker.HasPropertyPermission(
-      this->edge_type_one, secret_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
+      edge_type_one, secret_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
   // "amount" has no grant → denied (no rules = no access)
   EXPECT_FALSE(auth_checker.HasPropertyPermission(
-      this->edge_type_one, amount_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
+      edge_type_one, amount_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAEdgeTypeDenyOverridesGrant) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAEdgeTypeDenyOverridesGrant) {
   memgraph::auth::User user{"test"};
   // Grant all edge properties, deny "secret_code" on edge_type_1
   user.property_access_handler().edge_type_properties().Grant(
@@ -578,67 +574,67 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAEdgeTypeDenyOverridesGrant)
   user.property_access_handler().edge_type_properties().Deny(
       {"edge_type_1"}, "secret_code", memgraph::auth::PropertyPermissionType::READ);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-  auto secret_id = this->dba.NameToProperty("secret_code");
-  auto amount_id = this->dba.NameToProperty("amount");
+  auto secret_id = dba.NameToProperty("secret_code");
+  auto amount_id = dba.NameToProperty("amount");
 
   EXPECT_FALSE(auth_checker.HasPropertyPermission(
-      this->edge_type_one, secret_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
+      edge_type_one, secret_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
   EXPECT_TRUE(auth_checker.HasPropertyPermission(
-      this->edge_type_one, amount_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
+      edge_type_one, amount_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingAnyMultiLabel) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAMatchingAnyMultiLabel) {
   // v1 has label "l1"; add "l2" so it has labels {l1, l2}
-  ASSERT_TRUE(this->v1.AddLabel(this->dba.NameToLabel("l2")).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(v1.AddLabel(dba.NameToLabel("l2")).has_value());
+  dba.AdvanceCommand();
 
   memgraph::auth::User user{"test"};
   // GRANT READ {*} ON NODES CONTAINING LABELS :l1, :l2 MATCHING ANY
   user.property_access_handler().label_properties().Grant(
       {"l1", "l2"}, "*", memgraph::auth::PropertyPermissionType::READ, memgraph::auth::MatchingMode::ANY);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-  auto name_id = this->dba.NameToProperty("name");
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto name_id = dba.NameToProperty("name");
 
   // v1 has {l1, l2} — l1 is in the rule, so ANY matches
-  auto labels = this->v1.Labels(memgraph::storage::View::NEW);
+  auto labels = v1.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
   std::vector<memgraph::storage::LabelId> label_ids(labels->begin(), labels->end());
   EXPECT_TRUE(
       auth_checker.HasPropertyPermission(label_ids, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 
   // v2 has only {l2} — l2 is in the rule, so ANY matches
-  auto labels2 = this->v2.Labels(memgraph::storage::View::NEW);
+  auto labels2 = v2.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels2.has_value());
   std::vector<memgraph::storage::LabelId> label_ids2(labels2->begin(), labels2->end());
   EXPECT_TRUE(auth_checker.HasPropertyPermission(
       label_ids2, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) {
   // v1 has label "l1"; add "l2" so it has labels {l1, l2}
-  ASSERT_TRUE(this->v1.AddLabel(this->dba.NameToLabel("l2")).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(v1.AddLabel(dba.NameToLabel("l2")).has_value());
+  dba.AdvanceCommand();
 
   memgraph::auth::User user{"test"};
   // GRANT READ {*} ON NODES CONTAINING LABELS :l1, :l2 MATCHING EXACTLY
   user.property_access_handler().label_properties().Grant(
       {"l1", "l2"}, "*", memgraph::auth::PropertyPermissionType::READ, memgraph::auth::MatchingMode::EXACTLY);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-  auto name_id = this->dba.NameToProperty("name");
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto name_id = dba.NameToProperty("name");
 
   // v1 has {l1, l2} — exact match
-  auto labels = this->v1.Labels(memgraph::storage::View::NEW);
+  auto labels = v1.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
   std::vector<memgraph::storage::LabelId> label_ids(labels->begin(), labels->end());
   EXPECT_TRUE(
       auth_checker.HasPropertyPermission(label_ids, name_id, memgraph::query::AuthQuery::PropertyPermissionType::READ));
 
   // v2 has only {l2} — does NOT match exactly (missing l1)
-  auto labels2 = this->v2.Labels(memgraph::storage::View::NEW);
+  auto labels2 = v2.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels2.has_value());
   std::vector<memgraph::storage::LabelId> label_ids2(labels2->begin(), labels2->end());
   EXPECT_FALSE(auth_checker.HasPropertyPermission(
@@ -646,17 +642,17 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAMatchingExactlyMultiLabel) 
 }
 
 // A label list may name a label twice (SET n:A:A): MATCHING EXACTLY must judge the list as its label set.
-TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
+TEST_F(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
   using memgraph::auth::FineGrainedPermission;
   using memgraph::auth::MatchingMode;
   using memgraph::auth::PropertyPermissionType;
   using memgraph::storage::LabelId;
   auto const create = memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE;
   auto const write = memgraph::query::AuthQuery::PropertyPermissionType::WRITE;
-  auto const a = this->dba.NameToLabel("A");
-  auto const b = this->dba.NameToLabel("B");
-  auto const c = this->dba.NameToLabel("C");
-  auto const p = this->dba.NameToProperty("p");
+  auto const a = dba.NameToLabel("A");
+  auto const b = dba.NameToLabel("B");
+  auto const c = dba.NameToLabel("C");
+  auto const p = dba.NameToProperty("p");
 
   // Deny on exactly {A}: [A, A] is {A}, so the deny holds; [A, B] is another set, so the grant holds.
   memgraph::auth::User deny_user{"deny"};
@@ -666,7 +662,7 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
   auto &props = deny_user.property_access_handler().label_properties();
   props.Grant({"A"}, "p", PropertyPermissionType::WRITE);
   props.Deny({"A"}, "p", PropertyPermissionType::WRITE, MatchingMode::EXACTLY);
-  memgraph::glue::FineGrainedAuthChecker deny_checker{deny_user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker deny_checker{deny_user, &dba};
   EXPECT_FALSE(deny_checker.Has(std::vector<LabelId>{a, a}, create));
   EXPECT_TRUE(deny_checker.Has(std::vector<LabelId>{a, b}, create));
   EXPECT_FALSE(deny_checker.HasPropertyPermission(std::vector<LabelId>{a, a}, p, write));
@@ -676,19 +672,19 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, RepeatedLabelMatchesExactlyAsItsSet) {
   memgraph::auth::User grant_user{"grant"};
   grant_user.fine_grained_access_handler().label_permissions().Grant(
       {"B", "C"}, FineGrainedPermission::CREATE, MatchingMode::EXACTLY);
-  memgraph::glue::FineGrainedAuthChecker grant_checker{grant_user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker grant_checker{grant_user, &dba};
   EXPECT_FALSE(grant_checker.Has(std::vector<LabelId>{b, b}, create));
   EXPECT_TRUE(grant_checker.Has(std::vector<LabelId>{b, c}, create));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabeledVertex) {
+TEST_F(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabeledVertex) {
   memgraph::auth::User user{"test"};
   user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::READ);
 
-  auto unlabeled = this->dba.InsertVertex();
-  auto name_id = this->dba.NameToProperty("name");
+  auto unlabeled = dba.InsertVertex();
+  auto name_id = dba.NameToProperty("name");
   ASSERT_TRUE(unlabeled.SetProperty(name_id, memgraph::storage::PropertyValue("value")).has_value());
-  this->dba.AdvanceCommand();
+  dba.AdvanceCommand();
 
   auto labels = unlabeled.Labels(memgraph::storage::View::NEW);
   ASSERT_TRUE(labels.has_value());
@@ -698,14 +694,14 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, PropertyFGAGlobalGrantDeniedOnUnlabele
       user.property_access_handler().label_properties().HasGlobal("name", memgraph::auth::PropertyPermissionType::READ),
       memgraph::auth::PermissionLevel::GRANT);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
   // Global READ {*} should apply even when the vertex has no labels (issue #1).
   EXPECT_TRUE(auth_checker.HasPropertyPermission(std::span<memgraph::storage::LabelId const>{},
                                                  name_id,
                                                  memgraph::query::AuthQuery::PropertyPermissionType::READ));
 }
 
-TYPED_TEST(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivation) {
+TEST_F(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivation) {
   namespace auth = memgraph::auth;
   namespace query = memgraph::query;
 
@@ -728,17 +724,17 @@ TYPED_TEST(FineGrainedAuthCheckerFixture, CachedCheckerRebuildsOnLicenseActivati
   memgraph::license::global_license_checker.DisableTesting();
 
   query::CachedFineGrainedAuth cache;
-  cache.Refresh(auth_checker, *query_user, &this->dba, this->dba.DatabaseName());
+  cache.Refresh(auth_checker, *query_user, &dba, dba.DatabaseName());
   EXPECT_EQ(cache.get(), nullptr);
 
   memgraph::license::global_license_checker.EnableTesting();
 
   // Refresh should detect the license change and rebuild
-  cache.Refresh(auth_checker, *query_user, &this->dba, this->dba.DatabaseName());
+  cache.Refresh(auth_checker, *query_user, &dba, dba.DatabaseName());
   ASSERT_NE(cache.get(), nullptr);
 
-  EXPECT_TRUE(cache.get()->Has(this->v1, memgraph::storage::View::NEW, query::AuthQuery::FineGrainedPrivilege::READ));
-  EXPECT_FALSE(cache.get()->Has(this->v3, memgraph::storage::View::NEW, query::AuthQuery::FineGrainedPrivilege::READ));
+  EXPECT_TRUE(cache.get()->Has(v1, memgraph::storage::View::NEW, query::AuthQuery::FineGrainedPrivilege::READ));
+  EXPECT_FALSE(cache.get()->Has(v3, memgraph::storage::View::NEW, query::AuthQuery::FineGrainedPrivilege::READ));
 }
 
 #endif

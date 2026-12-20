@@ -23,19 +23,15 @@
 #include "test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 
-template <typename StorageType>
 class PyModule : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(PyModule, StorageTypes);
-
-TYPED_TEST(PyModule, MgpValueToPyObject) {
+TEST_F(PyModule, MgpValueToPyObject) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *list = EXPECT_MGP_NO_ERROR(mgp_list *, mgp_list_make_empty, 42, &memory);
   {
@@ -110,10 +106,10 @@ static void AssertPickleAndCopyAreNotSupported(PyObject *py_obj) {
   ASSERT_TRUE(memgraph::py::FetchError());
 }
 
-TYPED_TEST(PyModule, PyVertex) {
+TEST_F(PyModule, PyVertex) {
   // Initialize the database with 2 vertices and 1 edge.
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto v1 = dba->CreateVertex();
     auto v2 = dba->CreateVertex();
 
@@ -126,7 +122,7 @@ TYPED_TEST(PyModule, PyVertex) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Get the first vertex as an mgp_value.
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_graph graph{&dba, memgraph::storage::View::OLD, nullptr, dba.GetStorageMode()};
@@ -160,10 +156,10 @@ TYPED_TEST(PyModule, PyVertex) {
   ASSERT_TRUE(dba.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
-TYPED_TEST(PyModule, PyEdge) {
+TEST_F(PyModule, PyEdge) {
   // Initialize the database with 2 vertices and 1 edge.
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto v1 = dba->CreateVertex();
     auto v2 = dba->CreateVertex();
 
@@ -176,7 +172,7 @@ TYPED_TEST(PyModule, PyEdge) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   // Get the edge as an mgp_value.
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_graph graph{&dba, memgraph::storage::View::OLD, nullptr, dba.GetStorageMode()};
@@ -216,15 +212,15 @@ TYPED_TEST(PyModule, PyEdge) {
   ASSERT_TRUE(dba.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
-TYPED_TEST(PyModule, PyPath) {
+TEST_F(PyModule, PyPath) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto v1 = dba->CreateVertex();
     auto v2 = dba->CreateVertex();
     ASSERT_TRUE(dba->CreateEdge(&v1, &v2, dba->NameToEdgeType("type")).has_value());
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_graph graph{&dba, memgraph::storage::View::OLD, nullptr, dba.GetStorageMode()};
@@ -265,7 +261,7 @@ TYPED_TEST(PyModule, PyPath) {
   ASSERT_TRUE(dba.Commit(memgraph::tests::MakeMainCommitArgs()).has_value());
 }
 
-TYPED_TEST(PyModule, PyObjectToMgpValue) {
+TEST_F(PyModule, PyObjectToMgpValue) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto gil = memgraph::py::EnsureGIL();
   memgraph::py::Object py_value{
