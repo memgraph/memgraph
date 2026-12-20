@@ -227,8 +227,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
   };
   for (const auto &[name, options, workload, check] : cases) {
     SCOPED_TRACE(name);
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     check(RunRoundTrip(workload, options));
   }
 }
@@ -583,8 +582,7 @@ TEST_F(VersioningBranchRecoveryTest, RecordsTheRecordedFloorsMisrouteAreRefused)
   };
   for (const auto &[expected, workload, floor_shift] : cases) {
     SCOPED_TRACE(expected.front());
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     WriteBranch(workload);
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
@@ -622,8 +620,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
   };
   for (const auto &[expected, workload, floor_shift] : cases) {
     SCOPED_TRACE(expected.front());
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     WriteBranch(workload);
     TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
     const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
@@ -664,10 +661,7 @@ std::filesystem::path WriteOneFinalizedFile() {
 TEST_F(VersioningBranchRecoveryTest, AnUnreadableCurrentWalFileIsSkipped) {
   auto file = WriteOneFinalizedFile();
   ASSERT_FALSE(file.empty());
-  const auto name = file.filename().string();
-  const auto current = file.parent_path() / (name.substr(0, name.find("_from_")) + "_current");
-  std::filesystem::rename(file, current);
-  std::filesystem::resize_file(current, 0);
+  std::filesystem::resize_file(MarkUnfinalized(file), 0);
   TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   EXPECT_EQ(UnavailableReason(db, "b"), std::nullopt);
@@ -678,8 +672,7 @@ TEST_F(VersioningBranchRecoveryTest, AnUnreadableCurrentWalFileIsSkipped) {
 TEST_F(VersioningBranchRecoveryTest, AnUnreadableFinalizedWalFileFailsTheReplayNamingTheFile) {
   for (const bool empty : {true, false}) {
     SCOPED_TRACE(empty);
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     const auto file = WriteOneFinalizedFile();
     ASSERT_FALSE(file.empty());
     if (empty) {
@@ -735,6 +728,185 @@ NativePair CreateNativeLoop(Env &env) {
 }
 }  // namespace
 
+// ---- Replay of a log that does not fit what the branch holds
+
+namespace {
+using WalEdit = std::function<void(std::string &bytes, const std::vector<TxnSpan> &txns)>;
+
+// Rewrites a finalized WAL file of `expected_transactions` as an unfinalized one changed by `edit`.
+void EditWal(const std::filesystem::path &file, size_t expected_transactions, const WalEdit &edit) {
+  const auto spans = ReadWalSpans(file);
+  ASSERT_EQ(spans.size(), expected_transactions);
+  std::filesystem::path current;
+  CrashAt(file, std::filesystem::file_size(file), &current);
+  ASSERT_FALSE(current.empty());
+  auto bytes = ReadFile(current);
+  edit(bytes, spans);
+  WriteFile(current, bytes);
+}
+
+WalEdit RepeatTransaction(size_t copy, size_t after) {
+  return [=](std::string &bytes, const std::vector<TxnSpan> &txns) {
+    bytes.insert(txns[after].end, bytes.substr(txns[copy].begin, txns[copy].end - txns[copy].begin));
+  };
+}
+
+WalEdit DropTransaction(size_t index) {
+  return [=](std::string &bytes, const std::vector<TxnSpan> &txns) {
+    bytes.erase(txns[index].begin, txns[index].end - txns[index].begin);
+  };
+}
+
+struct RejectedLog {
+  std::string_view name;
+  std::function<void(Env &)> workload;
+  size_t transactions;
+  WalEdit edit;
+  std::string_view reason;
+};
+
+void ExpectOnlyTheBadBranchIsUnavailable(const RejectedLog &log) {
+  uint64_t bad_id = 0;
+  ms::Gid good_native;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    auto bad = db.version_store()->CreateBranch("bad");
+    ASSERT_TRUE(bad.has_value());
+    bad_id = bad->id;
+    ASSERT_TRUE(db.version_store()->CreateBranch("good").has_value());
+    ASSERT_TRUE(db.version_store()->CreateBranch("never").has_value());
+    for (const auto *name : {"bad", "good"}) {
+      auto ctx = Checkout(db, name);
+      ASSERT_NE(ctx, nullptr);
+      Env env{db, ctx, base};
+      if (std::string_view{name} == "bad") {
+        log.workload(env);
+      } else {
+        env.Txn([&](mv::BranchContext &c) { good_native = c.CreateVertex().Gid(); });
+      }
+    }
+  }
+  const auto files = WalFiles(bad_id);
+  ASSERT_EQ(files.size(), 1u);
+  EditWal(files.front(), log.transactions, log.edit);
+  // A start builds "never"'s storage, so only the bad branch's files are compared.
+  const auto bad_files = [&] {
+    auto image = memgraph::tests::ImageDurableFiles(kStorageDirectory);
+    const auto prefix = std::filesystem::relative(BranchWalDir(bad_id).parent_path(), kStorageDirectory).string();
+    std::erase_if(image, [&](const auto &file) { return !file.first.starts_with(prefix); });
+    return image;
+  };
+  const auto image = bad_files();
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto reason = UnavailableReason(db, "bad");
+    ASSERT_TRUE(reason.has_value());
+    EXPECT_THAT(*reason, HasSubstr(log.reason));
+    EXPECT_EQ(UnavailableReason(db, "good"), std::nullopt);
+    EXPECT_EQ(UnavailableReason(db, "never"), std::nullopt);
+    auto good = Checkout(db, "good");
+    ASSERT_NE(good, nullptr);
+    EXPECT_TRUE(good->core()->Access(good, ms::READ)->FindVertex(good_native, ms::View::NEW).has_value());
+  }
+  EXPECT_EQ(bad_files(), image) << "setting a branch aside changes none of its files";
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_TRUE(NewMainVertex(db).has_value());
+}
+
+std::function<void(Env &)> CreateThen(std::function<void(Env &, mv::BranchContext &, ms::VertexAccessor &)> write) {
+  return [write = std::move(write)](Env &e) {
+    ms::Gid n1;
+    e.Txn([&](mv::BranchContext &c) { n1 = c.CreateVertex().Gid(); });
+    e.Txn([&](mv::BranchContext &c) {
+      auto vertex = c.FindVertex(n1, ms::View::NEW);
+      ASSERT_TRUE(vertex.has_value());
+      write(e, c, *vertex);
+    });
+  };
+}
+}  // namespace
+
+// Each log is one no live branch writes, since a gid is handed out once and a record names what the branch holds. A
+// vertex created twice and a record on a vertex the log never created are refused with the messages that
+// ReplayingALogOverItsOwnResultIsRefused and RecordsTheRecordedFloorsMisrouteAreRefused already pin.
+TEST_F(VersioningBranchRecoveryTest, ALogThatDoesNotFitTheBranchMakesOnlyThatBranchUnavailable) {
+  const std::vector<RejectedLog> logs{
+      {"edge on vertices the log never created",
+       [](Env &e) {
+         ms::Gid n1;
+         ms::Gid n2;
+         e.Txn([&](mv::BranchContext &c) {
+           n1 = c.CreateVertex().Gid();
+           n2 = c.CreateVertex().Gid();
+         });
+         e.Txn([&](mv::BranchContext &c) {
+           auto from = c.FindVertex(n1, ms::View::NEW);
+           auto to = c.FindVertex(n2, ms::View::NEW);
+           ASSERT_TRUE(from.has_value() && to.has_value());
+           ASSERT_TRUE(c.CreateEdge(&*from, &*to, e.EdgeType("T")).has_value());
+         });
+       },
+       2,
+       DropTransaction(0),
+       "attaching an edge to vertex"},
+      {"label added where the vertex already has it",
+       CreateThen(
+           [](Env &e, mv::BranchContext &c, ms::VertexAccessor &v) { ASSERT_TRUE(*c.AddLabel(v, e.Label("N"))); }),
+       2,
+       RepeatTransaction(/*copy=*/1, /*after=*/1),
+       "already as the WAL states it"},
+  };
+  for (const auto &log : logs) {
+    SCOPED_TRACE(log.name);
+    ResetStorage();
+    ASSERT_NO_FATAL_FAILURE(ExpectOnlyTheBadBranchIsUnavailable(log));
+  }
+}
+
+// A replay that fails midway has already attached the natives it applied, also those of the transaction that failed:
+// main's counters end above them. The failing transaction creates a native vertex and edge, then its CRC does not
+// match.
+TEST_F(VersioningBranchRecoveryTest, AFailedReplayStillRaisesMainsCountersAboveTheNativesItApplied) {
+  mv::ForkPoint fork{};
+  NativePair failing;
+  uint64_t bad_id = 0;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    auto info = db.version_store()->CreateBranch("bad");
+    ASSERT_TRUE(info.has_value());
+    bad_id = info->id;
+    fork = info->fork;
+    auto ctx = Checkout(db, "bad");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    CreateNativeLoop(env);
+    failing = CreateNativeLoop(env);
+  }
+  ASSERT_GT(failing.vertex + 1, fork.vertex_gid_floor);
+  ASSERT_GT(failing.edge + 1, fork.edge_gid_floor);
+  const auto files = WalFiles(bad_id);
+  ASSERT_EQ(files.size(), 1u);
+  // The end of the second transaction is its CRC: damaging it fails the replay after both of its creates applied.
+  const auto txns = ReadWalSpans(files.front());
+  ASSERT_EQ(txns.size(), 2u);
+  const auto last_byte = txns.back().end - 1;
+  OverwriteByte(files.front(), last_byte, static_cast<char>(ReadFile(files.front())[last_byte] ^ 0xFF));
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  const auto reason = UnavailableReason(db, "bad");
+  ASSERT_TRUE(reason.has_value());
+  EXPECT_THAT(*reason, HasSubstr("CRC"));
+  EXPECT_EQ(Mem(db)->vertex_id_.load(), failing.vertex + 1);
+  EXPECT_EQ(Mem(db)->edge_id_.load(), failing.edge + 1);
+}
+
 // ---- Startup recovery
 
 // Branch natives are gids main's counter handed out, which main's own recovery does not see: main must end above them,
@@ -789,48 +961,6 @@ TEST_F(VersioningBranchRecoveryTest, MainsCountersEndAboveEveryNativeGidAfterARe
   auto e = acc->CreateEdge(&v, &v, db.storage()->NameToEdgeType("T"));
   ASSERT_TRUE(e.has_value());
   EXPECT_GT(e->Gid().AsUint(), created.edge);
-}
-
-// A replay that fails partway still raises main above the natives it got through, not only to the fork floors.
-TEST_F(VersioningBranchRecoveryTest, AFailedReplayStillRaisesMainsCountersAboveTheNativesItReplayed) {
-  namespace dur = memgraph::storage::durability;
-  uint64_t id = 0;
-  NativePair replayed;
-  {
-    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
-    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    const auto base = CreateBase(db);
-    auto info = db.version_store()->CreateBranch("b");
-    ASSERT_TRUE(info.has_value());
-    id = info->id;
-    auto ctx = Checkout(db, "b");
-    ASSERT_NE(ctx, nullptr);
-    Env env{db, ctx, base};
-    replayed = CreateNativeLoop(env);
-  }
-  {
-    TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-    auto ctx = Checkout(db, "b");
-    ASSERT_NE(ctx, nullptr);
-    Env env{db, ctx, Base{}};
-    CreateNativeLoop(env);
-  }
-  const auto files = WalFiles(id);
-  ASSERT_EQ(files.size(), 2u);
-  // Damage the second file's first transaction: its commit flag no longer matches the CRC.
-  constexpr uint64_t kTimestamp = sizeof(dur::Marker) + sizeof(uint64_t);
-  constexpr uint64_t kFlagValue = sizeof(dur::Marker) + kTimestamp + 2 * sizeof(dur::Marker);
-  const auto offset = dur::ReadWalHeader(files.back()).offset_deltas + kFlagValue;
-  OverwriteByte(files.back(), offset, static_cast<char>(dur::Marker::VALUE_FALSE));
-
-  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
-  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
-  const auto reason = UnavailableReason(db, "b");
-  ASSERT_TRUE(reason.has_value());
-  EXPECT_THAT(*reason, HasSubstr("CRC"));
-  EXPECT_GT(Mem(db)->vertex_id_.load(), replayed.vertex);
-  EXPECT_GT(Mem(db)->edge_id_.load(), replayed.edge);
 }
 
 // Each branch's floors are its own; main ends at the highest of every branch's natives and floors, and a native
@@ -981,8 +1111,7 @@ EdgeRow Row(ms::Gid gid, std::string type, ms::Gid to, std::string w) {
 TEST_F(VersioningBranchRecoveryTest, ReplayChangesOnlyTheNativeEdgesTheLogNames) {
   for (const bool edges_metadata : {false, true}) {
     SCOPED_TRACE(edges_metadata ? "edges metadata index" : "no edges metadata index");
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     ms::Gid n1, n2, parallel_a, parallel_b, other_type, loop, back, from_base, to_base;
     auto const r = RunRoundTrip(
         [&](Env &e) {
@@ -1040,8 +1169,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayChangesOnlyTheNativeEdgesTheLogNames)
 TEST_F(VersioningBranchRecoveryTest, ANativeEdgeIsNotFoundThroughAVertexThatDoesNotOwnIt) {
   for (const bool edges_metadata : {false, true}) {
     SCOPED_TRACE(edges_metadata ? "edges metadata index" : "no edges metadata index");
-    ledger_kv.Reset();
-    std::filesystem::remove_all(kStorageDirectory);
+    ResetStorage();
     WriteBranch(
         [](Env &e) {
           ms::Gid n1, n2, native, from_base;
