@@ -51,6 +51,7 @@
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
 #include "versioning/branch_recovery.hpp"
 #include "versioning/version_store.hpp"
 
@@ -91,6 +92,7 @@ struct Options {
   bool light_edges{false};     // forces properties_on_edges
   bool edges_metadata{false};  // needs properties_on_edges
   bool main_enum{false};       // main holds an enum, which a branch build mirrors
+  bool key_indices{false};     // main has label+property indexes on (L, p) and (L, p, q) when the branch forks
 };
 
 inline ms::Config MakeConfig(bool recover_on_startup, Options options = {}) {
@@ -290,7 +292,8 @@ inline std::string Bookkeeping(memgraph::dbms::Database &db, const std::shared_p
 inline std::vector<VertexDump> ReadVertices(memgraph::dbms::Database &db, mv::BranchContext &ctx) {
   auto &st = *db.storage();
   std::vector<VertexDump> vertices;
-  for (auto v : ctx.BranchVertices(ms::View::NEW)) {
+  auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
+  for (auto v : *scan) {
     VertexDump d;
     d.gid = v.Gid().AsUint();
     for (const auto label : *ctx.Labels(v, ms::View::NEW)) d.labels.insert(st.LabelToName(label));

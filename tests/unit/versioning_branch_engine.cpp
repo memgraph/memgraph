@@ -49,6 +49,7 @@
 #include "utils/bound.hpp"
 #include "utils/uuid.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
 #include "versioning/overlay_merge.hpp"
 #include "versioning/overlay_state.hpp"
 #include "versioning_core_from_fork.hpp"
@@ -265,22 +266,27 @@ TEST_F(VersioningBranchCoreSwitchedModeTest, BranchStorageRunsInMainsCurrentStor
   EXPECT_EQ(acc->GetTransaction()->storage_mode, ms::StorageMode::IN_MEMORY_TRANSACTIONAL);
 }
 
-TEST_F(VersioningBranchCoreDefinitionsTest, BranchStorageMirrorsNoConstraintVectorOrTextDefinitions) {
+TEST_F(VersioningBranchCoreDefinitionsTest, BranchStorageMirrorsOnlyTheVertexIndexDefinitionsNoConstraintVectorOrText) {
+  const auto main_indices = storage_->Access(ms::READ)->ListAllIndices();
+  ASSERT_FALSE(main_indices.label.empty());
+  ASSERT_FALSE(main_indices.label_properties.empty());
+  ASSERT_FALSE(main_indices.vector_indices_spec.empty());
+  ASSERT_FALSE(main_indices.text_indices.empty());
   {
-    const auto main_indices = storage_->Access(ms::READ)->ListAllIndices();
-    ASSERT_FALSE(main_indices.label.empty());
-    ASSERT_FALSE(main_indices.label_properties.empty());
-    ASSERT_FALSE(main_indices.vector_indices_spec.empty());
-    ASSERT_FALSE(main_indices.text_indices.empty());
     const auto main_constraints = storage_->Access(ms::READ)->ListAllConstraints();
     ASSERT_FALSE(main_constraints.existence.empty());
     ASSERT_FALSE(main_constraints.unique.empty());
   }
   auto acc = BranchStorage().Access(ms::READ);
   const auto indices = acc->ListAllIndices();
-  EXPECT_TRUE(indices.label.empty());
-  EXPECT_TRUE(indices.label_properties.empty());
-  EXPECT_TRUE(indices.vertex_property.empty());
+  EXPECT_EQ(indices.label, main_indices.label);
+  ASSERT_EQ(indices.label_properties.size(), main_indices.label_properties.size());
+  for (size_t i = 0; i < indices.label_properties.size(); ++i) {
+    EXPECT_EQ(indices.label_properties[i].label, main_indices.label_properties[i].label) << "entry " << i;
+    EXPECT_EQ(indices.label_properties[i].properties, main_indices.label_properties[i].properties) << "entry " << i;
+    EXPECT_EQ(indices.label_properties[i].order, main_indices.label_properties[i].order) << "entry " << i;
+  }
+  EXPECT_EQ(indices.vertex_property, main_indices.vertex_property);
   EXPECT_TRUE(indices.edge_type.empty());
   EXPECT_TRUE(indices.edge_type_property.empty());
   EXPECT_TRUE(indices.edge_property.empty());
@@ -483,7 +489,8 @@ ms::PropertyValue Int(int64_t v) { return ms::PropertyValue{v}; }
 // Base vertices' x on the branch at `view`; native vertices under their gid too.
 std::map<uint64_t, int64_t> BranchValues(mv::BranchContext &ctx, ms::PropertyId prop, ms::View view) {
   std::map<uint64_t, int64_t> out;
-  for (auto v : ctx.BranchVertices(view)) {
+  auto scan = mv::ScanBranchVertices(ctx, view);
+  for (auto v : *scan) {
     auto value = ctx.GetProperty(v, prop, view);
     if (!value) {
       ADD_FAILURE() << "property read failed";
@@ -503,7 +510,8 @@ ms::ExpandedEdges EdgesOf(mv::BranchContext &ctx, ms::Gid gid, ms::EdgeDirection
 
 std::vector<uint64_t> VertexGids(mv::BranchContext &ctx, ms::View view) {
   std::vector<uint64_t> gids;
-  for (auto v : ctx.BranchVertices(view)) gids.push_back(v.Gid().AsUint());
+  auto scan = mv::ScanBranchVertices(ctx, view);
+  for (auto v : *scan) gids.push_back(v.Gid().AsUint());
   return gids;
 }
 
@@ -1336,7 +1344,8 @@ TEST_F(VersioningBranchEngineTest, BaseStateReadsHonourBranchDeletesAndUnionNati
   EXPECT_EQ(ctx.InEdges(*ctx.FindBaseVertex(b), ms::View::NEW).error(), ms::Error::DELETED_OBJECT);
 
   std::vector<uint64_t> scanned;
-  for (auto vertex : ctx.BranchVertices(ms::View::NEW)) {
+  auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
+  for (auto vertex : *scan) {
     scanned.push_back(vertex.Gid().AsUint());
     EXPECT_EQ(vertex.storage_,
               vertex.Gid() == native.Gid() ? static_cast<ms::Storage *>(&BranchStorage()) : storage_.get());
@@ -1423,9 +1432,10 @@ TEST_F(VersioningBranchEngineTest, ResolveAndUnionScanMergeOverlaysAndIncludeNat
   EXPECT_EQ((*c_out)[0].Gid(), native_edge.Gid());
 
   std::vector<uint64_t> order;
-  for (auto v : ctx.BranchVertices(ms::View::NEW)) order.push_back(v.Gid().AsUint());
+  auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
+  for (auto v : *scan) order.push_back(v.Gid().AsUint());
   EXPECT_EQ(order.size(), 5U) << "A, B, the committed native, C and D, each exactly once";
-  EXPECT_TRUE(std::ranges::is_sorted(order)) << "the union merge must be gid-ordered";
+  EXPECT_TRUE(std::ranges::is_sorted(order)) << "the branch scan must be gid-ordered";
   auto const values = BranchValues(ctx, x, ms::View::NEW);
   EXPECT_EQ(values.at(a.AsUint()), 2) << "A must yield the overlay's value, not the base's stale 1";
   EXPECT_EQ(values.at(b.AsUint()), 9);
@@ -1664,7 +1674,8 @@ TEST_F(VersioningBranchEngineTest, PostForkPreBuildMainObjectsAreBaseCandidatesB
     EXPECT_EQ(std::ranges::count(out_edges, e1.gid.AsUint()), 1);
     EXPECT_EQ(out_edges.size(), with_natives ? 2U : 1U) << "e1, plus the native edge off the v1 anchor";
     std::vector<uint64_t> scanned;
-    for (auto v : Ctx().BranchVertices(ms::View::NEW)) scanned.push_back(v.Gid().AsUint());
+    auto scan = mv::ScanBranchVertices(Ctx(), ms::View::NEW);
+    for (auto v : *scan) scanned.push_back(v.Gid().AsUint());
     EXPECT_EQ(scanned.size(), with_natives ? 4U : 2U);
     for (auto gid : invisible_vertices) EXPECT_EQ(std::ranges::count(scanned, gid.AsUint()), 0);
   };
@@ -1774,7 +1785,8 @@ TEST_F(VersioningBranchWriteTest, ANativeVertexTakesItsGidFromMainsCounterAndRai
   EXPECT_GT(CreateMainVertex({}, {}).AsUint(), second.AsUint()) << "main never hands the gid out again";
   Read([&] {
     std::set<uint64_t> natives;
-    for (auto v : Ctx().BranchVertices(ms::View::NEW)) {
+    auto scan = mv::ScanBranchVertices(Ctx(), ms::View::NEW);
+    for (auto v : *scan) {
       if (!Ctx().IsBaseVertexGid(v.Gid())) natives.insert(v.Gid().AsUint());
     }
     EXPECT_EQ(natives, (std::set<uint64_t>{first.AsUint(), second.AsUint()}));
@@ -2403,6 +2415,296 @@ TEST_F(VersioningBranchWriteTest, NonDetachDeleteOfAnOverlayWithANativeInEdgeRef
     ASSERT_TRUE(Ctx().CreateEdge(&native, &*anchor, storage_->NameToEdgeType("N")).has_value());
     EXPECT_EQ(DeleteBaseVertexOn(Ctx(), a, false).error(), ms::Error::VERTEX_HAS_EDGES);
   });
+}
+
+// An overlay holds the base's labels but only the properties the branch changed, while the branch storage's stock index
+// insert reads the overlay's own properties: a write moving one part of a mirrored key first copies the base's other
+// properties onto the overlay (no delta).
+class VersioningBranchKeyCopyTest : public VersioningBranchWriteTest {
+ protected:
+  void MainIndex(ms::LabelId label, std::vector<ms::PropertyPath> properties) {
+    auto acc = storage_->UniqueAccess();
+    ASSERT_TRUE(acc->CreateIndex(label, std::move(properties)).has_value());
+    Commit(*acc);
+  }
+
+  std::set<uint64_t> IndexedOverlays(ms::LabelId label, const std::vector<ms::PropertyPath> &properties) {
+    auto acc = BranchStorage().Access(ms::READ);
+    std::set<uint64_t> gids;
+    for (auto v : acc->Vertices(label, properties, ms::View::NEW)) gids.insert(v.Gid().AsUint());
+    return gids;
+  }
+
+  // gid -> key values read off the overlay: a yielded entry is validated against it, so the overlay holds every part.
+  using Keys = std::map<uint64_t, std::vector<ms::PropertyValue>>;
+
+  Keys IndexedKeys(ms::LabelId label, const std::vector<ms::PropertyId> &properties) {
+    auto acc = BranchStorage().Access(ms::READ);
+    std::vector<ms::PropertyPath> paths(properties.begin(), properties.end());
+    Keys keys;
+    for (auto v : acc->Vertices(label, paths, ms::View::NEW)) {
+      auto &key = keys[v.Gid().AsUint()];
+      for (auto const property : properties) key.push_back(*v.GetProperty(property, ms::View::NEW));
+    }
+    return keys;
+  }
+
+  ms::Vertex *RawOverlay(ms::Gid gid) { return Core().overlay_index().Find(gid).overlay; }
+
+  static bool HoldsLabel(ms::Vertex *overlay, ms::LabelId label) {
+    std::shared_lock guard{overlay->lock};
+    return std::ranges::contains(overlay->labels, label);
+  }
+
+  static bool HoldsProperty(ms::Vertex *overlay, ms::PropertyId key) {
+    std::shared_lock guard{overlay->lock};
+    return overlay->properties.HasProperty(key);
+  }
+
+  static ms::PropertyValue HeldProperty(ms::Vertex *overlay, ms::PropertyId key) {
+    std::shared_lock guard{overlay->lock};
+    return overlay->properties.GetProperty(key);
+  }
+
+  static std::vector<ms::Delta::Action> Actions(ms::Vertex *overlay) {
+    std::vector<ms::Delta::Action> actions;
+    std::shared_lock guard{overlay->lock};
+    for (const ms::Delta *delta = overlay->delta(); delta != nullptr; delta = delta->next.load()) {
+      actions.push_back(delta->action);
+    }
+    return actions;
+  }
+
+  template <typename Body>
+  void OnBase(ms::Gid gid, Body &&body) {
+    Fork();
+    Writing(gid, std::forward<Body>(body));
+  }
+
+  template <typename Body>
+  void Writing(ms::Gid gid, Body &&body) {
+    Write([&] {
+      auto base_vertex = *Ctx().FindBaseVertex(gid);
+      body(base_vertex);
+    });
+  }
+};
+
+TEST_F(VersioningBranchKeyCopyTest, SettingALabelCopiesThePartsOfTheKeyTheBaseHas) {
+  auto const l = Label("L"), l2 = Label("L2");
+  auto const x = Prop("x"), y = Prop("y");
+  auto const v = CreateMainVertex({}, {{x, Int(1)}, {y, Int(2)}});
+  MainIndex(l, {x});
+  MainIndex(l2, {x, y});
+  std::vector<ms::Delta::Action> actions;
+  OnBase(v, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().AddLabel(base_vertex, l).has_value());
+    actions = Actions(RawOverlay(v));
+    ASSERT_TRUE(Ctx().AddLabel(base_vertex, l2).has_value());
+  });
+  EXPECT_EQ(IndexedOverlays(l, {x}), std::set<uint64_t>{v.AsUint()})
+      << "the overlay is under (L, x) in the branch-storage index";
+  EXPECT_EQ(IndexedKeys(l2, {x, y}), (Keys{{v.AsUint(), {Int(1), Int(2)}}}));
+  EXPECT_EQ(HeldProperty(RawOverlay(v), x), Int(1)) << "x was copied from the base";
+  EXPECT_EQ(actions, std::vector<ms::Delta::Action>{ms::Delta::Action::REMOVE_LABEL})
+      << "the copy left no delta: only the label write has one";
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    EXPECT_EQ(*Ctx().GetProperty(base_vertex, x, ms::View::NEW), Int(1));
+    EXPECT_EQ(LabelSet(Ctx().Labels(base_vertex, ms::View::NEW)), (std::set<ms::LabelId>{l, l2}));
+  });
+}
+
+TEST_F(VersioningBranchKeyCopyTest, ACompositeKeyGetsEveryPartTheBaseHas) {
+  auto const l = Label("L"), other = Label("Other");
+  auto const x = Prop("x"), y = Prop("y"), z = Prop("z");
+  auto const v = CreateMainVertex({l, other}, {{x, Int(1)}, {y, Int(2)}, {z, Int(3)}});
+  MainIndex(l, {x, y});
+  std::vector<ms::Delta::Action> actions;
+  OnBase(v, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, y, Int(20)).has_value());
+    actions = Actions(RawOverlay(v));
+  });
+  EXPECT_EQ(IndexedKeys(l, {x, y}), (Keys{{v.AsUint(), {Int(1), Int(20)}}}));
+  auto *const overlay = RawOverlay(v);
+  EXPECT_TRUE(HoldsLabel(overlay, l)) << "the overlay holds every base label from its creation";
+  EXPECT_TRUE(HoldsLabel(overlay, other));
+  EXPECT_EQ(HeldProperty(overlay, x), Int(1)) << "the partner part was copied";
+  EXPECT_FALSE(HoldsProperty(overlay, z)) << "a property outside the key was not";
+  EXPECT_EQ(actions, std::vector<ms::Delta::Action>{ms::Delta::Action::SET_PROPERTY})
+      << "the copies left no delta: only the property write has one";
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    EXPECT_EQ(LabelSet(Ctx().Labels(base_vertex, ms::View::NEW)), (std::set<ms::LabelId>{l, other}));
+  });
+}
+
+// Each write below moves no key, or leaves it without a base part to copy, so no property lands on the overlay.
+TEST_F(VersioningBranchKeyCopyTest, WritesThatCannotMoveAKeyCopyNothing) {
+  auto const l = Label("L"), m = Label("M"), other = Label("Other");
+  auto const x = Prop("x"), y = Prop("y"), z = Prop("z"), u = Prop("u");
+  auto const unrelated = CreateMainVertex({m}, {{x, Int(1)}, {y, Int(2)}, {u, Int(9)}});
+  auto const label_removed = CreateMainVertex({m}, {{x, Int(1)}, {y, Int(2)}});
+  auto const single_part = CreateMainVertex({l}, {{x, Int(1)}, {z, Int(3)}});
+  auto const single_removed = CreateMainVertex({l}, {{x, Int(1)}});
+  auto const deleted = CreateMainVertex({m}, {{x, Int(1)}, {y, Int(2)}});
+  auto const absent = CreateMainVertex({m}, {{x, Int(1)}});
+  auto const unrelated_map = CreateMainVertex({m}, {{x, Int(1)}, {y, Int(2)}});
+  MainIndex(l, {x});
+  MainIndex(m, {x, y});
+  Fork();
+  Writing(unrelated, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, u, Int(10)).has_value());
+    ASSERT_TRUE(Ctx().AddLabel(base_vertex, other).has_value()) << "a label no key uses";
+  });
+  Writing(label_removed,
+          [&](ms::VertexAccessor &base_vertex) { ASSERT_TRUE(Ctx().RemoveLabel(base_vertex, m).has_value()); });
+  Writing(single_part,
+          [&](ms::VertexAccessor &base_vertex) { ASSERT_TRUE(Ctx().SetProperty(base_vertex, x, Int(2)).has_value()); });
+  Writing(single_removed, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, x, ms::PropertyValue{}).has_value()) << "REMOVE of a single-part key";
+  });
+  Write([&] { ASSERT_TRUE(*DeleteBaseVertexOn(Ctx(), deleted, false)); });
+  Writing(absent, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, y, ms::PropertyValue{}).has_value())
+        << "REMOVE of a property nobody holds";
+  });
+  Writing(unrelated_map, [&](ms::VertexAccessor &base_vertex) {
+    Props map{{z, Int(1)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value()) << "a map that names no key part";
+  });
+
+  for (auto const gid : {unrelated, label_removed, unrelated_map}) {
+    for (auto const part : {x, y}) EXPECT_FALSE(HoldsProperty(RawOverlay(gid), part)) << gid.AsUint();
+  }
+  EXPECT_FALSE(HoldsProperty(RawOverlay(single_part), z)) << "a property outside the key is never copied";
+  EXPECT_EQ(HeldProperty(RawOverlay(single_part), x), Int(2));
+  EXPECT_TRUE(HeldProperty(RawOverlay(single_removed), x).IsNull()) << "the write leaves an explicit null";
+  EXPECT_TRUE(HeldProperty(RawOverlay(deleted), x).IsNull());
+  EXPECT_FALSE(HoldsProperty(RawOverlay(absent), x));
+  EXPECT_EQ(IndexedKeys(l, {x}), (Keys{{single_part.AsUint(), {Int(2)}}}));
+  EXPECT_TRUE(IndexedKeys(m, {x, y}).empty());
+}
+
+TEST_F(VersioningBranchKeyCopyTest, AKeyOfALabelTheVertexLacksCopiesNothingUntilTheLabelIsAdded) {
+  auto const l = Label("L");
+  auto const x = Prop("x"), y = Prop("y");
+  auto const v = CreateMainVertex({}, {{x, Int(1)}, {y, Int(2)}});
+  MainIndex(l, {x, y});
+  OnBase(v, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, x, Int(5)).has_value());
+    EXPECT_FALSE(HoldsProperty(RawOverlay(v), y)) << "no L on the vertex: no key to complete";
+    ASSERT_TRUE(Ctx().AddLabel(base_vertex, l).has_value());
+  });
+  EXPECT_EQ(IndexedKeys(l, {x, y}), (Keys{{v.AsUint(), {Int(5), Int(2)}}}));
+}
+
+TEST_F(VersioningBranchKeyCopyTest, ACopyNeverReplacesWhatTheBranchAlreadyHolds) {
+  auto const l = Label("L");
+  auto const x = Prop("x");
+  auto const v = CreateMainVertex({}, {{x, Int(1)}});
+  MainIndex(l, {x});
+  OnBase(v,
+         [&](ms::VertexAccessor &base_vertex) { ASSERT_TRUE(Ctx().SetProperty(base_vertex, x, Int(7)).has_value()); });
+  Writing(v, [&](ms::VertexAccessor &base_vertex) { ASSERT_TRUE(Ctx().AddLabel(base_vertex, l).has_value()); });
+  EXPECT_EQ(HeldProperty(RawOverlay(v), x), Int(7)) << "the branch's own value stays";
+  EXPECT_EQ(IndexedOverlays(l, {x}), std::set<uint64_t>{v.AsUint()});
+}
+
+TEST_F(VersioningBranchKeyCopyTest, AddingALabelAfterRemovingAPartNeverBringsThePartBack) {
+  auto const l = Label("L");
+  auto const x = Prop("x");
+  auto const v = CreateMainVertex({}, {{x, Int(1)}});
+  MainIndex(l, {x});
+  OnBase(v, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().SetProperty(base_vertex, x, ms::PropertyValue{}).has_value());
+  });
+  Writing(v, [&](ms::VertexAccessor &base_vertex) { ASSERT_TRUE(*Ctx().AddLabel(base_vertex, l)); });
+  EXPECT_TRUE(HeldProperty(RawOverlay(v), x).IsNull()) << "the branch removed x: the label copy does not restore it";
+  EXPECT_TRUE(IndexedKeys(l, {x}).empty());
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    EXPECT_TRUE(Ctx().GetProperty(base_vertex, x, ms::View::NEW)->IsNull());
+  });
+}
+
+TEST_F(VersioningBranchKeyCopyTest, UpdatingPropertiesCopiesThePartsOfEveryKeyTheMapMoves) {
+  auto const l = Label("L"), m = Label("M");
+  auto const a = Prop("a"), b = Prop("b"), c = Prop("c"), d = Prop("d"), z = Prop("z");
+  auto const v = CreateMainVertex({l, m}, {{a, Int(1)}, {b, Int(2)}, {c, Int(3)}, {d, Int(4)}, {z, Int(5)}});
+  MainIndex(l, {a, b});
+  MainIndex(l, {a, z});
+  MainIndex(m, {c, d});
+  OnBase(v, [&](ms::VertexAccessor &base_vertex) {
+    Props map{{a, Int(10)}, {c, Int(30)}, {z, Int(50)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value());
+  });
+  EXPECT_EQ(IndexedKeys(l, {a, b}), (Keys{{v.AsUint(), {Int(10), Int(2)}}}));
+  EXPECT_EQ(IndexedKeys(l, {a, z}), (Keys{{v.AsUint(), {Int(10), Int(50)}}}));
+  EXPECT_EQ(IndexedKeys(m, {c, d}), (Keys{{v.AsUint(), {Int(30), Int(4)}}}));
+  auto *const overlay = RawOverlay(v);
+  EXPECT_EQ(HeldProperty(overlay, b), Int(2));
+  EXPECT_EQ(HeldProperty(overlay, d), Int(4));
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    EXPECT_EQ(*Ctx().Properties(base_vertex, ms::View::NEW),
+              (Props{{a, Int(10)}, {b, Int(2)}, {c, Int(30)}, {d, Int(4)}, {z, Int(50)}}));
+  });
+}
+
+// A clear leaves each cleared part as an explicit null on the overlay, so the update after it copies nothing back.
+TEST_F(VersioningBranchKeyCopyTest, ReplacingPropertiesIndexesOnlyTheKeysTheMapCompletes) {
+  auto const l = Label("L");
+  auto const a = Prop("a"), b = Prop("b");
+  auto const whole = CreateMainVertex({l}, {{a, Int(1)}, {b, Int(2)}});
+  auto const half = CreateMainVertex({l}, {{a, Int(1)}, {b, Int(2)}});
+  MainIndex(l, {a, b});
+  Fork();
+  Writing(whole, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().ClearProperties(base_vertex).has_value());
+    Props map{{a, Int(5)}, {b, Int(6)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value());
+  });
+  Writing(half, [&](ms::VertexAccessor &base_vertex) {
+    ASSERT_TRUE(Ctx().ClearProperties(base_vertex).has_value());
+    Props map{{a, Int(7)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value());
+  });
+  EXPECT_EQ(IndexedKeys(l, {a, b}), (Keys{{whole.AsUint(), {Int(5), Int(6)}}}))
+      << "the vertex the replace left without b is under no key";
+  ASSERT_TRUE(HoldsProperty(RawOverlay(half), b));
+  EXPECT_TRUE(HeldProperty(RawOverlay(half), b).IsNull()) << "the cleared b stays an explicit null, not copied back";
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(half);
+    EXPECT_EQ(*Ctx().Properties(base_vertex, ms::View::NEW), (Props{{a, Int(7)}}));
+  });
+}
+
+TEST_F(VersioningBranchKeyCopyTest, AnAbortedUpdateDoesNotKeepTheNextWriteOutOfTheIndex) {
+  auto const l = Label("L");
+  auto const a = Prop("a"), b = Prop("b");
+  auto const v = CreateMainVertex({l}, {{a, Int(1)}, {b, Int(2)}});
+  MainIndex(l, {a, b});
+  Fork();
+  {
+    Begin(ms::WRITE);
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    Props map{{a, Int(5)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value());
+    Ctx().Abort();
+    EndTransaction();
+  }
+  EXPECT_TRUE(IndexedKeys(l, {a, b}).empty()) << "the stale entry is rejected by validation";
+  Read([&] {
+    auto base_vertex = *Ctx().FindBaseVertex(v);
+    EXPECT_EQ(*Ctx().Properties(base_vertex, ms::View::NEW), (Props{{a, Int(1)}, {b, Int(2)}}));
+    EXPECT_EQ(LabelSet(Ctx().Labels(base_vertex, ms::View::NEW)), std::set<ms::LabelId>{l}) << "a copy changes no read";
+  });
+  Writing(v, [&](ms::VertexAccessor &base_vertex) {
+    Props map{{a, Int(7)}};
+    ASSERT_TRUE(Ctx().UpdateProperties(base_vertex, map).has_value());
+  });
+  EXPECT_EQ(IndexedKeys(l, {a, b}), (Keys{{v.AsUint(), {Int(7), Int(2)}}}));
 }
 
 // ---- Edge writes: a base edge is written through its overlay (an Edge in the EdgeOverlayIndex, with the overlays of

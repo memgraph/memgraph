@@ -1209,8 +1209,8 @@ TEST_F(VersioningReadTest, BranchFullScanJoinsBaseAndNativeVerticesWithoutDelete
   EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 4) << "main is untouched";
 }
 
-// A scan sees what its own transaction creates and deletes mid-scan, in either view.
-TEST_F(VersioningReadTest, VertexScanSeesTheTransactionsOwnCreatesAndDeletes) {
+// A NEW view scan sees what its own transaction creates and deletes.
+TEST_F(VersioningReadTest, NewViewVertexScanSeesTheTransactionsOwnCreatesAndDeletes) {
   faker.Interpret("CREATE (:K), (:K)");
   auto const first = Int("MATCH (n:K) RETURN min(id(n))");
   Fork();
@@ -1480,33 +1480,6 @@ TEST_F(VersioningReadTest, EdgeByIdMissesABaseEdgeTheBranchDeleted) {
       /*commit=*/false);
 }
 
-// A scan iterator copied mid-scan owns its position: advancing the copy leaves the source where it was. (Storage's scan
-// iterators share one per-iterable slot, so only one copy may keep advancing.)
-TEST_F(VersioningReadTest, CopyOfABranchScanIteratorHasItsOwnPosition) {
-  faker.Interpret("UNWIND range(1, 5) AS i CREATE (:C {i: i})");
-  Fork();
-  InBranchTxn([&](mv::BranchContext &ctx) { ctx.CreateVertex(); });
-
-  InBranchTxn(
-      [&](mv::BranchContext &ctx) {
-        auto dba = BranchDba(ctx);
-        auto scan = dba.Vertices(ms::View::NEW);
-        std::vector<int64_t> all;
-        for (auto const &vertex : scan) all.push_back(vertex.Gid().AsInt());
-        ASSERT_EQ(all.size(), 6U);
-
-        auto it = scan.begin();
-        ++it;
-        ++it;
-        auto copy = it;
-        ++copy;
-        ++copy;
-        EXPECT_EQ((*it).Gid().AsInt(), all[2]);
-        EXPECT_EQ((*copy).Gid().AsInt(), all[4]);
-      },
-      /*commit=*/false);
-}
-
 // Bolt encodes an edge's endpoints by the base vertices' ids, and a Path's vertices and edges in the branch view.
 TEST_F(VersioningReadTest, BoltEncodingOfEdgeEndpointsAndPathsOnABranchReadsTheBranchView) {
   faker.Interpret("CREATE (:P {id: 1, x: 1})-[:E {w: 1}]->(:P {id: 2, x: 1})");
@@ -1563,6 +1536,43 @@ TEST_F(VersioningReadTest, BoltEncodingOfEdgeEndpointsAndPathsOnABranchReadsTheB
         ASSERT_EQ(bolt_path.indices.size(), 2U) << "edge, then vertex";
         EXPECT_EQ(bolt_path.indices[0], 1) << "the edge is traversed from a to b";
         EXPECT_EQ(bolt_path.indices[1], 1);
+      },
+      /*commit=*/false);
+}
+
+// Index stats on a branch are main's at the fork; counts for a key with no index are the whole branch's.
+TEST_F(VersioningReadTest, IndexStatsAreMainsAtTheForkAndUnindexedKeyCountsAreTheWholeBranch) {
+  faker.Interpret("CREATE INDEX ON :L");
+  faker.Interpret("CREATE INDEX ON :L(i)");
+  faker.Interpret("UNWIND range(1, 10) AS i CREATE (:L {i: i})-[:R]->(:M)");
+  faker.Interpret("ANALYZE GRAPH");
+  auto const label = Main()->NameToLabel("L");
+  auto const props = std::array{ms::PropertyPath{Main()->NameToProperty("i")}};
+  std::optional<ms::LabelIndexStats> main_label_stats;
+  std::optional<ms::LabelPropertyIndexStats> main_prop_stats;
+  {
+    auto acc = Main()->Access(ms::READ);
+    main_label_stats = acc->GetIndexStats(label);
+    main_prop_stats = acc->GetIndexStats(label, props);
+  }
+  ASSERT_TRUE(main_label_stats.has_value());
+  ASSERT_TRUE(main_prop_stats.has_value());
+  Fork();
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto dba = BranchDba(ctx);
+        auto const label_stats = dba.GetIndexStats(label);
+        ASSERT_TRUE(label_stats.has_value());
+        EXPECT_EQ(*label_stats, *main_label_stats);
+        auto const prop_stats = dba.GetIndexStats(label, props);
+        ASSERT_TRUE(prop_stats.has_value());
+        EXPECT_EQ(*prop_stats, *main_prop_stats);
+
+        EXPECT_GT(dba.VerticesCount(), 0);
+        EXPECT_EQ(dba.VerticesCount(Main()->NameToLabel("M")), dba.VerticesCount());
+        EXPECT_GT(dba.EdgesCount(), 0);
+        EXPECT_EQ(dba.EdgesCount(Main()->NameToEdgeType("R")), dba.EdgesCount());
       },
       /*commit=*/false);
 }
