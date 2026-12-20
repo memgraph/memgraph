@@ -33,6 +33,7 @@
 #include "storage/v2/property_value.hpp"
 #include "versioning/branch_engine.hpp"
 #include "versioning/version_store.hpp"
+#include "versioning_delete_base.hpp"
 #include "versioning_recovery_support.hpp"
 
 using namespace memgraph::tests::versioning_recovery;  // NOLINT(google-build-using-namespace)
@@ -356,7 +357,7 @@ class Workload {
     auto *edge = AnyEdge(/*base_only=*/true);
     if (edge == nullptr) return;
     auto accessor = Edge(*edge);
-    ASSERT_TRUE(*c_->DeleteBaseEdge(accessor));
+    ASSERT_TRUE(*DeleteBaseEdgeOn(*c_, accessor));
     edge->alive = false;
   }
 
@@ -368,7 +369,7 @@ class Workload {
     if (base_gids.empty()) return;
     const auto gid = base_gids[Pick(base_gids.size())];
     DeleteNativeEdgesOf(gid);
-    ASSERT_TRUE(*c_->DeleteBaseVertex(ms::Gid::FromUint(gid), true));
+    ASSERT_TRUE(*DeleteBaseVertexOn(*c_, ms::Gid::FromUint(gid), true));
     m_.vertices.at(gid).alive = false;
   }
 
@@ -541,8 +542,8 @@ TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhi
         auto v3 = writer_env.BaseVertex(base.v3);
         ASSERT_TRUE(*c.RemoveLabel(v3, writer_env.Label("L")));
         auto e1 = writer_env.BaseEdge(base.e1, base.v1);
-        ASSERT_TRUE(*c.DeleteBaseEdge(e1));
-        ASSERT_TRUE(*c.DeleteBaseVertex(base.v4, true));
+        ASSERT_TRUE(*DeleteBaseEdgeOn(c, e1));
+        ASSERT_TRUE(*DeleteBaseVertexOn(c, base.v4, true));
       }
     });
     EXPECT_EQ(read_open(*reader_txn), first) << "commit " << i << " of the writer must not show in the open snapshot";

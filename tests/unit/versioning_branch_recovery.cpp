@@ -50,6 +50,7 @@
 #include "versioning/branch_engine.hpp"
 #include "versioning/branch_recovery.hpp"
 #include "versioning/version_store.hpp"
+#include "versioning_delete_base.hpp"
 #include "versioning_recovery_support.hpp"
 
 import memgraph.storage.property_value;
@@ -144,7 +145,7 @@ std::string EdgeOverlayLine(const RoundTrip &r) {
 }
 
 void DeleteE1(Env &e) {
-  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
 }
 
 void ExpectE1Deleted(const RoundTrip &r) {
@@ -163,8 +164,8 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
          e.Txn([&](mv::BranchContext &c) {
            auto v1 = e.BaseVertex(e.base.v1);
            ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(3)).has_value());
-           ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1)));
-           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true));
+           ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1)));
+           ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true));
          });
        },
        [](const RoundTrip &r) {
@@ -174,7 +175,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
        }},
       {"a base vertex with its edges",
        {},
-       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); }); },
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true)); }); },
        [](const RoundTrip &r) {
          EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
          EXPECT_TRUE(r.replayed.At(r.base.v3).out.empty()) << "e2 is deleted with its endpoint";
@@ -202,7 +203,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
            ASSERT_TRUE(first.has_value() && second.has_value());
            ASSERT_TRUE(c.DeleteEdge(&*first).has_value());
            ASSERT_TRUE(c.DeleteEdge(&*second).has_value());
-           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v2, true));
+           ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v2, true));
          });
        },
        [](const RoundTrip &r) {
@@ -216,13 +217,13 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
          e.Txn([&](mv::BranchContext &c) {
            auto loop = e.BaseEdge(e.base.e3, e.base.v4);
            ASSERT_TRUE(c.SetProperty(loop, e.Prop("w"), ms::PropertyValue(8)).has_value());
-           ASSERT_TRUE(*c.DeleteBaseEdge(loop));
+           ASSERT_TRUE(*DeleteBaseEdgeOn(c, loop));
          });
        },
        [](const RoundTrip &r) { EXPECT_TRUE(r.replayed.At(r.base.v4).out.empty()); }},
       {"a base vertex with a self-loop",
        {},
-       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); },
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v4, true)); }); },
        [](const RoundTrip &r) { EXPECT_EQ(r.replayed.Find(r.base.v4), nullptr); }},
   };
   for (const auto &[name, options, workload, check] : cases) {
@@ -362,7 +363,7 @@ TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
       auto n1 = c.CreateVertex();
       auto n2 = c.CreateVertex();
       ASSERT_TRUE(c.CreateEdge(&n1, &n2, env.EdgeType("T")).has_value());
-      ASSERT_TRUE(*c.DeleteBaseVertex(base.v1, true));
+      ASSERT_TRUE(*DeleteBaseVertexOn(c, base.v1, true));
     });
     EXPECT_EQ(BranchCounts(*ctx), kBranchCounts);
   }
@@ -635,7 +636,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
   const std::vector<RefusalCase> cases{
       {{"Edge 0 is not in the branch"},
        [](Env &e) {
-         e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+         e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
        }},
       {{"already exists in the branch"}, [](Env &e) { e.Txn([&](mv::BranchContext &c) { c.CreateVertex(); }); }},
       // The deleted edge's gid is still in the branch storage, so the second replay's create is a collision.
@@ -866,6 +867,11 @@ std::function<void(Env &)> CreateThen(std::function<void(Env &, mv::BranchContex
     });
   };
 }
+
+void DeleteEdgeThenItsEndpoint(Env &e) {
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v2, /*detach=*/false)); });
+}
 }  // namespace
 
 // Each log is one no live branch writes, since a gid is handed out once and a record names what the branch holds. A
@@ -897,6 +903,17 @@ TEST_F(VersioningBranchRecoveryTest, ALogThatDoesNotFitTheBranchMakesOnlyThatBra
        2,
        RepeatTransaction(/*copy=*/1, /*after=*/1),
        "already as the WAL states it"},
+      // A vertex's WAL record follows those of its edges, so one with an edge left is refused (VERTEX_HAS_EDGES).
+      {"base vertex deleted with an edge left",
+       DeleteEdgeThenItsEndpoint,
+       2,
+       DropTransaction(0),
+       "Replaying the branch WAL failed: deleting base vertex"},
+      {"base vertex deleted twice",
+       DeleteEdgeThenItsEndpoint,
+       2,
+       RepeatTransaction(/*copy=*/1, /*after=*/1),
+       "is already deleted in the branch"},
   };
   for (const auto &log : logs) {
     SCOPED_TRACE(log.name);
@@ -1323,8 +1340,8 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgeDeleteIsExactlyOneDeleteEdge) {
   Base base{};
   const auto wal = RunBranch(
       [](Env &e) {
-        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); });
-        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e3, e.base.v4))); });
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true)); });
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e3, e.base.v4))); });
       },
       base);
   ASSERT_EQ(wal.txns.size(), 2u);
@@ -1347,7 +1364,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesCarryEndpointsAndType
         e.Txn([&](mv::BranchContext &c) {
           auto edge = e.BaseEdge(e.base.e1, e.base.v1);
           ASSERT_TRUE(c.SetProperty(edge, e.Prop("w"), ms::PropertyValue(5)).has_value());
-          ASSERT_TRUE(*c.DeleteBaseEdge(edge));
+          ASSERT_TRUE(*DeleteBaseEdgeOn(c, edge));
         });
       },
       base);

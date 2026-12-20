@@ -22,6 +22,8 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -247,14 +249,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> ClearProperties(
       storage::VertexAccessor &vertex);
 
-  // Marks base vertex `gid` deleted on the branch: false if already, NONEXISTENT_OBJECT if the base state has no such
-  // vertex. Without `detach`, as stock DeleteVertex: VERTEX_HAS_EDGES if a visible base edge (before anything is
-  // written) or a native edge (stock's refusal on the overlay) is attached. With `detach`, each visible base edge is
-  // claimed (ClaimBaseEdge) at both endpoints, then one stock DetachDelete of the overlay deletes them with its native
-  // edges. SERIALIZATION_ERROR (poisoning the transaction) if the vertex or an edge is held by a transaction this one
-  // cannot write over, as stock, before the VERTEX_HAS_EDGES refusal and the already-deleted check.
-  storage::Result<bool> DeleteBaseVertex(storage::Gid gid, bool detach);
-
   // An edge's property writes are PROPERTIES_DISABLED when MAIN has no edge properties (the branch storage always has
   // them, so only main's config says).
   storage::Result<storage::PropertyValue> SetProperty(storage::EdgeAccessor &edge, storage::PropertyId key,
@@ -265,14 +259,6 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   UpdateProperties(const storage::EdgeAccessor &edge,
                    std::map<storage::PropertyId, storage::PropertyValue> &properties);
   storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> ClearProperties(storage::EdgeAccessor &edge);
-
-  // Deletes base edge `base_edge` on the branch: its edge overlay and both endpoints' overlays are created on first
-  // touch, the edge is claimed into the endpoints' adjacency (ClaimBaseEdge), and stock DetachDelete deletes it from
-  // there. False if already deleted or, as stock, if an endpoint is deleted. As on main, it conflicts with a concurrent
-  // write of the edge or of either endpoint, so two deletes at one vertex conflict. SERIALIZATION_ERROR (poisoning the
-  // transaction) if one is held by a transaction this one cannot write over. The edge count moves at execution, as
-  // stock's.
-  storage::Result<bool> DeleteBaseEdge(const storage::EdgeAccessor &base_edge);
 
   // The branch-storage vertex a write of `gid` goes to: a native vertex, or the overlay of a base vertex (created on
   // first touch); for callers that hold only the gid (WAL replay). An overlay may go to edge creation and deletes,
@@ -293,6 +279,16 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // CreateEdge at the gid a WAL record names (recovery), between branch-storage vertices (VertexForWrite).
   storage::Result<storage::EdgeAccessor> CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
                                                       storage::VertexAccessor &to, storage::EdgeTypeId edge_type);
+
+  // ---- Stock accessor entry point: DbAccessor calls it on a branch as on main.
+  //
+  // DetachDelete prepares each base object's overlay (PrepareBaseEdgeDelete, PrepareBaseVertexDelete), then makes one
+  // stock delete over branch-storage objects and overlays, and maps the result back to the base accessors. Every base
+  // vertex's write check comes first (SERIALIZATION_ERROR); a plain delete of a vertex with a visible edge the call
+  // does not list fails with VERTEX_HAS_EDGES before anything is deleted. Nothing deleted returns nullopt.
+  storage::Result<std::optional<std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>>>
+  DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::vector<storage::EdgeAccessor *> edges,
+               bool detach) override;
 
   // A base gid resolves to the base accessor unless the branch deleted it, a native gid to the branch storage's vertex.
   std::optional<storage::VertexAccessor> ResolveVertex(storage::Gid gid, storage::View view);
@@ -463,10 +459,25 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // overlays already published (a retry finds them).
   EdgeOverlay GetOrCreateOverlay(const storage::EdgeAccessor &base_edge);
 
+  // What a stock delete of base vertex `base_vertex` needs, returning the overlay it deletes in its place. Without
+  // `detach`, VERTEX_HAS_EDGES (before any edge is claimed) if a visible base edge outside `explicit_edges` (gids the
+  // same delete lists) is attached; a native edge is stock's refusal on the overlay. With `detach`, each visible base
+  // edge is claimed (ClaimBaseEdge) at both endpoints, so the stock delete pops it with the native edges. `claimed`
+  // gets those base edges. Does not record the delete in the change filters: the caller does, once no delete is refused
+  // and before the stock delete.
+  storage::Result<storage::VertexAccessor> PrepareBaseVertexDelete(
+      const storage::VertexAccessor &base_vertex, bool detach, const std::unordered_set<storage::Gid> &explicit_edges,
+      std::vector<storage::EdgeAccessor> &claimed);
+
+  // The overlay edge a stock delete of base edge `base_edge` takes in its place: its edge overlay and both endpoints'
+  // overlays are created on first touch, and the edge is claimed into the endpoints' adjacency (ClaimBaseEdge).
+  storage::EdgeAccessor PrepareBaseEdgeDelete(const storage::EdgeAccessor &base_edge);
+
   // The base edges a delete of `base_vertex` deletes: its base-state edges minus those deleted at View::NEW, a
-  // self-loop once. A delete this transaction cannot build on is the stock delete's to refuse. `first_only` stops at
-  // the first one (a non-detach delete only needs to know whether there is any).
-  std::vector<storage::EdgeAccessor> VisibleBaseEdges(const storage::VertexAccessor &base_vertex, bool first_only);
+  // self-loop once, less the gids in `skip`. A delete this transaction cannot build on is the stock delete's to
+  // refuse. `first_only` stops at the first one (a non-detach delete only needs to know whether there is any).
+  std::vector<storage::EdgeAccessor> VisibleBaseEdges(const storage::VertexAccessor &base_vertex, bool first_only,
+                                                      const std::unordered_set<storage::Gid> &skip = {});
 
   // Whether a delete of the base vertex `gid` may write it: false if its overlay is held by a transaction this one
   // cannot write over. No overlay is created: without one there is nothing to conflict with. Run before a refusal

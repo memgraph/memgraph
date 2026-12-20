@@ -44,6 +44,7 @@
 #include "utils/on_scope_exit.hpp"
 #include "utils/settings.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning_delete_base.hpp"
 #include "versioning_fixture.hpp"
 
 using memgraph::tests::versioning_fixture::ExplainText;
@@ -131,7 +132,7 @@ class VersioningReadTest : public VersioningReadBase {
   static void DeleteBaseEdge(mv::BranchContext &ctx, int64_t edge, int64_t from) {
     auto found = ctx.FindBaseEdge(ms::Gid::FromInt(edge), ms::Gid::FromInt(from));
     ASSERT_TRUE(found.has_value());
-    ASSERT_TRUE(*ctx.DeleteBaseEdge(*found));
+    ASSERT_TRUE(*DeleteBaseEdgeOn(ctx, *found));
   }
 
   ms::PropertyValue MainProperty(int64_t gid, ms::PropertyId pid) {
@@ -653,7 +654,7 @@ TEST_F(VersioningReadTest, DegreeOfAnUntouchedBaseVertexAndOfANativeVertexIsTheS
   // A base vertex deleted on the branch has no degree.
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(hub), true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(hub), true));
         auto const deleted_object = std::unexpected{ms::Error::DELETED_OBJECT};
         EXPECT_EQ(BaseVertexOn(ctx, hub).OutDegree(ms::View::NEW), deleted_object);
         EXPECT_EQ(BaseVertexOn(ctx, hub).InDegree(ms::View::NEW), deleted_object);
@@ -841,7 +842,7 @@ TEST_F(VersioningReadTest, ProcedureVertexIsDeletedFollowsTheBranch) {
 
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(a), true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(a), true));
         auto const is_deleted = [&](int64_t gid) {
           mgp_vertex vertex{
               BranchVertex(gid), nullptr, mgp_vertex::allocator_type{memgraph::utils::NewDeleteResource()}};
@@ -869,7 +870,7 @@ TEST_F(VersioningReadTest, ReadsOfAVertexDeletedInTheTransactionFail) {
   for (auto const [deleted, other] : std::array{std::pair{a, b}, std::pair{b, a}}) {
     InBranchTxn(
         [&](mv::BranchContext &ctx) {
-          ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(deleted), true));
+          ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(deleted), true));
 
           auto const gone = BranchVertex(deleted);
           auto const label = *gone.impl_.Labels(ms::View::OLD);
@@ -966,7 +967,7 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
 
   InBranchTxn(
       [&](mv::BranchContext &ctx) {
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(v), true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(v), true));
         std::array<ms::PropertyValue, 4> out;
         auto const vertex_read =
             BranchVertex(v).ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW);
@@ -1014,7 +1015,7 @@ TEST_F(VersioningReadTest, ContainsDeletedFollowsTheBranchAndNotMain) {
         EXPECT_FALSE(contains_deleted(BranchVertex(a)));
         EXPECT_FALSE(contains_deleted(BaseEdgeOn(ctx, e, a)));
 
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(a), true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(a), true));
         EXPECT_TRUE(contains_deleted(BranchVertex(a)));
         EXPECT_TRUE(contains_deleted(BaseEdgeOn(ctx, e, a))) << "an edge of a deleted vertex is deleted";
         EXPECT_FALSE(contains_deleted(BranchVertex(b)));
@@ -1029,7 +1030,7 @@ TEST_F(VersioningReadTest, ContainsDeletedFollowsTheBranchAndNotMain) {
       [&](mv::BranchContext &ctx) {
         auto edge = ctx.FindBaseEdge(ms::Gid::FromInt(e), ms::Gid::FromInt(a));
         ASSERT_TRUE(edge.has_value());
-        ASSERT_TRUE(*ctx.DeleteBaseEdge(*edge));
+        ASSERT_TRUE(*DeleteBaseEdgeOn(ctx, *edge));
         EXPECT_TRUE(contains_deleted(mq::EdgeAccessor{*edge})) << "an edge deleted on its own";
         EXPECT_FALSE(contains_deleted(BranchVertex(a)));
       },
@@ -1164,12 +1165,12 @@ TEST_F(VersioningReadNoEdgePropertiesTest, DeletedBaseEdgeReadsLikeMainBeforeAnd
 
   auto base_edge = ctx.FindBaseEdge(ms::Gid::FromInt(e), ms::Gid::FromInt(a));
   ASSERT_TRUE(base_edge.has_value());
-  auto deleted = ctx.DeleteBaseEdge(*base_edge);
+  auto deleted = DeleteBaseEdgeOn(ctx, *base_edge);
   ASSERT_TRUE(deleted.has_value() && *deleted);
   mq::EdgeAccessor const branch_edge{*base_edge};
   expect_reads_like_main(branch_edge, "after the edge delete");
 
-  auto gone = ctx.DeleteBaseVertex(ms::Gid::FromInt(c), true);
+  auto gone = DeleteBaseVertexOn(ctx, ms::Gid::FromInt(c), true);
   ASSERT_TRUE(gone.has_value() && *gone);
   expect_reads_like_main(branch_edge, "after an unrelated vertex delete");
 
@@ -1200,7 +1201,7 @@ TEST_F(VersioningReadTest, BranchFullScanJoinsBaseAndNativeVerticesWithoutDelete
   EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 3) << "a post-fork main vertex must not leak";
 
   InBranchTxn(
-      [&](mv::BranchContext &ctx) { ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(one), /*detach=*/true)); });
+      [&](mv::BranchContext &ctx) { ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(one), /*detach=*/true)); });
   EXPECT_EQ(Int("MATCH (n) RETURN count(n)"), 2) << "a vertex deleted on the branch leaves the scan";
   EXPECT_EQ(Int("MATCH (n) WHERE n.i = 1 RETURN count(n)"), 0);
 
@@ -1225,7 +1226,7 @@ TEST_F(VersioningReadTest, VertexScanSeesTheTransactionsOwnCreatesAndDeletes) {
         EXPECT_EQ(count_new(), 2);
         ctx.CreateVertex();
         EXPECT_EQ(count_new(), 3) << "the transaction's own vertex";
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(first), /*detach=*/true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(first), /*detach=*/true));
         EXPECT_EQ(count_new(), 2) << "the transaction's own delete";
       },
       /*commit=*/false);
@@ -1271,7 +1272,7 @@ TEST_F(VersioningReadTest, IdLookupsResolveBaseAndNativeObjectsOnly) {
         EXPECT_FALSE(dba.FindEdge(ms::Gid::FromInt(base_edge), ms::Gid::FromInt(a_gid), ms::View::NEW).has_value())
             << "only the FROM vertex's OUT adjacency is searched";
 
-        ASSERT_TRUE(*ctx.DeleteBaseVertex(ms::Gid::FromInt(s_gid), /*detach=*/true));
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(s_gid), /*detach=*/true));
         EXPECT_FALSE(dba.FindVertex(ms::Gid::FromInt(s_gid), ms::View::NEW).has_value());
         EXPECT_TRUE(dba.FindVertex(ms::Gid::FromInt(s_gid), ms::View::OLD).has_value());
         auto const found = dba.FindVertex(ms::Gid::FromInt(a_gid), ms::View::NEW);

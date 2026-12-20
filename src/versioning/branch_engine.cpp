@@ -16,13 +16,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -751,24 +755,14 @@ storage::Result<PropertyMap> BranchContext::ClearProperties(storage::EdgeAccesso
   return ClearPropertiesAt(edge);
 }
 
-storage::Result<bool> BranchContext::DeleteBaseEdge(const storage::EdgeAccessor &base_edge) {
+storage::EdgeAccessor BranchContext::PrepareBaseEdgeDelete(const storage::EdgeAccessor &base_edge) {
   DMG_ASSERT(!InBranchStorage(base_edge), "a native edge is deleted by the branch storage.");
   auto const overlay = GetOrCreateOverlay(base_edge);
   DMG_ASSERT(overlay.from != nullptr && overlay.to != nullptr, "a base-edge delete creates both endpoints' overlays.");
   // The claim puts the edge into both endpoints' adjacency without a delta, which the stock delete pops with its own.
   ClaimBaseEdge(overlay.from, overlay.to, overlay.edge, overlay.type);
-  storage::EdgeAccessor edge{
+  return storage::EdgeAccessor{
       storage::EdgeRef{overlay.edge}, overlay.type, overlay.from, overlay.to, &branch_storage(), &transaction_};
-  // As stock: the conflict checks on both endpoints and the edge come before the already-deleted one, so a delete this
-  // transaction cannot build on is a SERIALIZATION_ERROR and one it can (its own, or committed before it began) a
-  // no-op.
-  auto deleted = InMemoryAccessor::DetachDelete({}, {&edge}, false);
-  if (!deleted) return std::unexpected(deleted.error());
-  bool const removed = deleted->has_value() && !(*deleted)->second.empty();
-  DMG_ASSERT(!removed || (static_cast<BaseEdgeOverlay *>(overlay.edge)->out_claimed.load(std::memory_order_acquire) &&
-                          static_cast<BaseEdgeOverlay *>(overlay.edge)->in_claimed.load(std::memory_order_acquire)),
-             "a base-edge delete that took effect had the edge claimed at both endpoints.");
-  return removed;
 }
 
 namespace {
@@ -790,7 +784,8 @@ storage::ExpandedEdges ExpandResolved(const storage::VertexAccessor &vertex, sto
 }  // namespace
 
 std::vector<storage::EdgeAccessor> BranchContext::VisibleBaseEdges(const storage::VertexAccessor &base_vertex,
-                                                                   bool first_only) {
+                                                                   bool first_only,
+                                                                   const std::unordered_set<storage::Gid> &skip) {
   std::vector<storage::EdgeAccessor> visible;
   auto *const overlay = overlays().Find(base_vertex.Gid()).overlay;
   for (auto const direction : {storage::EdgeDirection::OUT, storage::EdgeDirection::IN}) {
@@ -800,7 +795,7 @@ std::vector<storage::EdgeAccessor> BranchContext::VisibleBaseEdges(const storage
     for (auto const &edge : ExpandResolved(base_vertex, direction, storage::View::OLD)) {
       // A self-loop is in both lists; it was taken as an out-edge.
       if (direction == storage::EdgeDirection::IN && edge.IsCycle()) continue;
-      if (deleted.Contains(edge.edge_)) continue;
+      if (deleted.Contains(edge.edge_) || skip.contains(edge.Gid())) continue;
       visible.push_back(edge);
       if (first_only) return visible;
     }
@@ -813,39 +808,117 @@ bool BranchContext::CanWriteBaseVertex(storage::Gid gid) {
   return overlay == nullptr || overlay::CanWrite(&transaction_, overlay);
 }
 
-storage::Result<bool> BranchContext::DeleteBaseVertex(storage::Gid gid, bool detach) {
-  auto base_vertex = FindBaseVertex(gid);
-  if (!base_vertex) return std::unexpected(storage::Error::NONEXISTENT_OBJECT);
-  // No deleted check first: as stock, the delete's own conflict check comes before it, and an already deleted vertex
-  // is a no-op of the stock delete below. As stock DeleteVertex, a non-detach delete is refused before anything is
-  // written, after the write check; the overlay's own native edges are the stock delete's to refuse.
-  auto const edges = VisibleBaseEdges(*base_vertex, /*first_only=*/!detach);
-  if (!detach && !edges.empty()) {
-    if (!CanWriteBaseVertex(gid)) return std::unexpected(storage::Error::SERIALIZATION_ERROR);
-    return std::unexpected(storage::Error::VERTEX_HAS_EDGES);
-  }
-  // Each edge is claimed at both endpoints (the other one's overlay is created here), so the one stock detach below
-  // pops them with the native edges, and deletes the edges' overlays.
+storage::Result<storage::VertexAccessor> BranchContext::PrepareBaseVertexDelete(
+    const storage::VertexAccessor &base_vertex, bool detach, const std::unordered_set<storage::Gid> &explicit_edges,
+    std::vector<storage::EdgeAccessor> &claimed) {
+  auto edges = VisibleBaseEdges(base_vertex, /*first_only=*/!detach, explicit_edges);
+  if (!detach && !edges.empty()) return std::unexpected(storage::Error::VERTEX_HAS_EDGES);
+  // Each edge is claimed at both endpoints (the other one's overlay is created here), so the one stock detach pops
+  // them with the native edges, and deletes the edges' overlays.
   for (auto const &edge : edges) {
     auto const overlay = GetOrCreateOverlay(edge);
     ClaimBaseEdge(overlay.from, overlay.to, overlay.edge, overlay.type);
   }
-  // GetOrCreateOverlay sets the branched bit before RecordVertexDeleted publishes the any-deleted flag, and the delete
-  // mark comes last: every read that can see it is gated on the filter.
-  auto overlay = GetOrCreateOverlay(*base_vertex);
-  core().change_filters().RecordVertexDeleted(gid);
-  auto deleted = InMemoryAccessor::DetachDelete({&overlay}, {}, detach);
-  if (!deleted) return std::unexpected(deleted.error());
-  // Every listed edge is in the overlay's adjacency, so the stock detach deleted it or failed.
-  DMG_ASSERT(std::ranges::all_of(
-                 edges, [&](const storage::EdgeAccessor &edge) { return IsBaseEdgeDeleted(edge, storage::View::NEW); }),
-             "a detached base vertex kept a visible base edge.");
-  return deleted->has_value() && !(*deleted)->first.empty();
+  std::ranges::move(edges, std::back_inserter(claimed));
+  return GetOrCreateOverlay(base_vertex);
 }
 
 storage::VertexAccessor BranchContext::VertexForWrite(const storage::VertexAccessor &vertex) {
   if (InBranchStorage(vertex)) return vertex;
   return GetOrCreateOverlay(vertex);
+}
+
+// ---- Stock accessor entry point
+
+storage::Result<std::optional<std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>>>
+BranchContext::DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::vector<storage::EdgeAccessor *> edges,
+                            bool detach) {
+  using ReturnType = std::pair<std::vector<storage::VertexAccessor>, std::vector<storage::EdgeAccessor>>;
+
+  // Nothing deleted reads as stock's no-op, which the single-object wrappers (DetachDeleteVertex) expect.
+  auto const none_if_empty = [](std::optional<ReturnType> deleted) {
+    if (deleted && deleted->first.empty() && deleted->second.empty()) return std::optional<ReturnType>{};
+    return deleted;
+  };
+
+  if (std::ranges::all_of(nodes, [&](auto const *node) { return InBranchStorage(*node); }) &&
+      std::ranges::all_of(edges, [&](auto const *edge) { return InBranchStorage(*edge); })) {
+    auto stock = InMemoryAccessor::DetachDelete(std::move(nodes), std::move(edges), detach);
+    if (!stock) return stock;
+    return none_if_empty(std::move(*stock));
+  }
+
+  // Local copies, so the caller's accessors stay base ones; the stock call gets pointers into them.
+  // A Delete buffer repeats a node per row: dedup here saves re-listing its edges per row (stock dedups anyway).
+  std::unordered_set<storage::Gid> seen;
+  std::vector<storage::VertexAccessor> local_nodes;
+  local_nodes.reserve(nodes.size());
+  for (auto const *node : nodes) {
+    if (seen.insert(node->Gid()).second) local_nodes.push_back(*node);
+  }
+  std::unordered_set<storage::Gid> explicit_edges;
+  std::vector<storage::EdgeAccessor> local_edges;
+  local_edges.reserve(edges.size());
+  for (auto const *edge : edges) {
+    explicit_edges.insert(edge->Gid());
+    local_edges.push_back(*edge);
+  }
+
+  for (auto const &node : local_nodes) {
+    if (!InBranchStorage(node) && !CanWriteBaseVertex(node.Gid())) {
+      return std::unexpected{storage::Error::SERIALIZATION_ERROR};
+    }
+  }
+
+  // Overlay edges come back from stock; they map to the base edges the caller holds.
+  std::unordered_map<storage::Gid, storage::EdgeAccessor> base_edges;
+  for (auto &edge : local_edges) {
+    if (InBranchStorage(edge)) continue;
+    base_edges.emplace(edge.Gid(), edge);
+    edge = PrepareBaseEdgeDelete(edge);
+  }
+  std::vector<storage::Gid> deleted_base_vertices;
+  for (auto &node : local_nodes) {
+    if (InBranchStorage(node)) continue;
+    std::vector<storage::EdgeAccessor> claimed;
+    auto overlay = PrepareBaseVertexDelete(node, detach, explicit_edges, claimed);
+    if (!overlay) return std::unexpected{overlay.error()};
+    for (auto &edge : claimed) base_edges.emplace(edge.Gid(), std::move(edge));
+    deleted_base_vertices.push_back(node.Gid());
+    node = std::move(*overlay);
+  }
+  // Only once no node is refused, and before the stock delete marks anything (the filter comes first).
+  for (auto const gid : deleted_base_vertices) core().change_filters().RecordVertexDeleted(gid);
+
+  std::vector<storage::VertexAccessor *> node_ptrs;
+  std::vector<storage::EdgeAccessor *> edge_ptrs;
+  for (auto &node : local_nodes) node_ptrs.push_back(&node);
+  for (auto &edge : local_edges) edge_ptrs.push_back(&edge);
+  auto stock = InMemoryAccessor::DetachDelete(std::move(node_ptrs), std::move(edge_ptrs), detach);
+  if (!stock) return std::unexpected{stock.error()};
+  if (!*stock) return std::nullopt;
+
+  // Every edge claimed for a vertex's detach is in the overlay's adjacency, so the stock detach deleted it or failed.
+  DMG_ASSERT(std::ranges::all_of(base_edges,
+                                 [&](auto const &entry) {
+                                   return explicit_edges.contains(entry.first) ||
+                                          IsBaseEdgeDeleted(entry.second, storage::View::NEW);
+                                 }),
+             "a detached base vertex kept a visible base edge.");
+  for (auto &vertex : (*stock)->first) vertex = BaseIdentity(vertex);
+  for (auto &edge : (*stock)->second) {
+    if (auto const it = base_edges.find(edge.Gid()); it != base_edges.end()) {
+      DMG_ASSERT(
+          [&] {
+            auto *const overlay_edge = static_cast<BaseEdgeOverlay *>(GetOrCreateOverlay(it->second).edge);
+            return overlay_edge->out_claimed.load(std::memory_order_acquire) &&
+                   overlay_edge->in_claimed.load(std::memory_order_acquire);
+          }(),
+          "a base-edge delete that took effect had the edge claimed at both endpoints.");
+      edge = it->second;
+    }
+  }
+  return none_if_empty(std::move(*stock));
 }
 
 // ---- Adjacency
