@@ -90,8 +90,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
   // The branch storage's identity in WAL headers must not equal main's. The name only labels this storage's logs.
   config.salient.uuid = utils::UUID{};
   config.salient.name = fmt::format("{}@branch", main_config.salient.name.str());
-  // The branch storage's indexes mirror main's at the fork; an auto-created one would be built under read-only access
-  // that blocks branch writers, and its metadata delta is not one a branch WAL can replay.
+  // The branch storage mirrors only main's enums at this point (no indexes); an auto-created index would be built under
+  // read-only access that blocks branch writers, and its metadata delta is not one a branch WAL can replay.
   config.salient.items.enable_label_index_auto_creation = false;
   config.salient.items.enable_edge_type_index_auto_creation = false;
   // SHOW SCHEMA INFO reads main's tracker, never the branch storage's.
@@ -166,9 +166,20 @@ BranchCore::BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
                        std::unique_ptr<storage::InMemoryStorage> branch_storage)
     : main_(main),
       branch_storage_(std::move(branch_storage)),
+      fork_counts_(fork.counts),
       change_filters_(fork.counts.vertices),
       overlay_index_(fork.vertex_gid_floor),
       edge_overlay_index_(fork.edge_gid_floor) {}
+
+ObjectCounts BranchCore::ApproximateCounts() const {
+  const auto native = branch_storage_->GetApproximateCounts();
+  // The branch storage's edge count is stock's: a base edge's delete decrements it although the branch storage never
+  // counted the edge, so the raw value wraps below zero. Main's edge count drops when an edge is deleted, not when the
+  // delete commits, so a delete open at the fork can also leave the sum below zero.
+  const int64_t edges = static_cast<int64_t>(fork_counts_.edges) + static_cast<int64_t>(native.edges);
+  return {.vertices = fork_counts_.vertices + native.vertices,
+          .edges = static_cast<uint64_t>(std::max<int64_t>(edges, 0))};
+}
 
 // Reset first: the branch storage's deltas and indexes point at overlays owned by the overlay indexes.
 BranchCore::~BranchCore() {
@@ -306,6 +317,17 @@ std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edg
   if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
   return edge;
 }
+
+std::optional<storage::EdgeAccessor> BranchContext::ResolveEdge(storage::Gid edge_gid, storage::View view) {
+  if (!IsBaseEdgeGid(edge_gid)) return FindCreatedEdge(edge_gid, view);
+  auto edge = historical().FindEdge(edge_gid, storage::View::OLD);
+  if (!edge || IsBaseEdgeDeleted(*edge, view)) return std::nullopt;
+  return edge;
+}
+
+uint64_t BranchContext::ApproximateVertexCount() const { return core().ApproximateCounts().vertices; }
+
+uint64_t BranchContext::ApproximateEdgeCount() const { return core().ApproximateCounts().edges; }
 
 std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid edge_gid, storage::View view) {
   if (IsBaseEdgeGid(edge_gid)) return std::nullopt;

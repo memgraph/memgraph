@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -97,6 +98,11 @@ class BranchCore {
 
   const BranchChangeFilters &change_filters() const { return change_filters_; }
 
+  // The fork's counts (main's, uncollected deleted vertices and open transactions' objects included) plus the branch
+  // storage's. A base vertex the branch deleted is not subtracted; a base edge it deleted is, through the branch
+  // storage's signed edge count, so the edge sum is floored at zero.
+  ObjectCounts ApproximateCounts() const;
+
   OverlayIndex &overlay_index() { return overlay_index_; }
 
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
@@ -120,6 +126,7 @@ class BranchCore {
   std::optional<memory::DbArenaScope> teardown_scope_;
   storage::InMemoryStorage *main_;  // Not owned.
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
+  ObjectCounts fork_counts_;
 
   BranchChangeFilters change_filters_;
 
@@ -294,6 +301,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // vertex: an edge id names no endpoints and main has no fork-time index by edge id.
   std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::Gid from_gid, storage::View view);
 
+  // The edge by id alone: a base gid through main's own lookup at the fork (nullopt if deleted on the branch), a native
+  // gid through the branch storage; never an overlay. Misses a base edge main deleted since the fork (BL-0246, #5482).
+  std::optional<storage::EdgeAccessor> ResolveEdge(storage::Gid edge_gid, storage::View view);
+
   // `vertex` as the query layer holds it: the base vertex when `vertex` is the branch-storage overlay of one (e.g. the
   // endpoint of a branch-native edge on a base vertex), else `vertex` itself.
   storage::VertexAccessor BaseIdentity(const storage::VertexAccessor &vertex);
@@ -310,6 +321,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Same, walking the FROM vertex's adjacency.
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
+
+  // The branch's whole counts (BranchCore::ApproximateCounts).
+  uint64_t ApproximateVertexCount() const override;
+  uint64_t ApproximateEdgeCount() const override;
 
   // Base vertices (minus branch-deleted ones), then native ones, in gid order.
   class UnionVerticesIterable {

@@ -337,7 +337,45 @@ void WriteAfterRestart(Env &e, ms::Gid native, int64_t value) {
     ASSERT_TRUE(c.SetProperty(v2, e.Prop("q"), ms::PropertyValue(value)).has_value());
   });
 }
+
+mv::ObjectCounts BranchCounts(const mv::Branch &branch) { return branch.core()->ApproximateCounts(); }
 }  // namespace
+
+// Main's counts at the fork come from the ledger and the branch's changes from the replay: main's write after the fork
+// does not count, the deleted base vertex keeps its two base edges deleted, the native objects are the branch
+// storage's.
+TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
+  // 4 + 2 native vertices; 3 + 1 native - 2 deleted edges.
+  constexpr mv::ObjectCounts kForkCounts{.vertices = 4, .edges = 3};
+  constexpr mv::ObjectCounts kBranchCounts{.vertices = 6, .edges = 2};
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    const auto base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    ASSERT_TRUE(NewMainVertex(db).has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(BranchCounts(*ctx), kForkCounts);
+    Env env{db, ctx, base};
+    env.Txn([&](mv::BranchContext &c) {
+      auto n1 = c.CreateVertex();
+      auto n2 = c.CreateVertex();
+      ASSERT_TRUE(c.CreateEdge(&n1, &n2, env.EdgeType("T")).has_value());
+      ASSERT_TRUE(*c.DeleteBaseVertex(base.v1, true));
+    });
+    EXPECT_EQ(BranchCounts(*ctx), kBranchCounts);
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  EXPECT_EQ(db.version_store()->Get("b")->info.fork.counts, kForkCounts);
+  bool built = false;
+  auto ctx = Checkout(db, "b", &built);
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_FALSE(built);
+  EXPECT_EQ(BranchCounts(*ctx), kBranchCounts);
+}
 
 TEST_F(VersioningBranchRecoveryTest, WritesAcrossTwoRestartsReplayTheWholeChain) {
   Base base{};

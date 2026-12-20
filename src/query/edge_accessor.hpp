@@ -96,6 +96,9 @@ class EdgeAccessor final {
     return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
   }
 
+  // Unlike its siblings, not branch-redirected: index metadata comes from impl_'s transaction.
+  std::vector<storage::PropertyId> VectorIndexedProperties() const { return impl_.VectorIndexedProperties(); }
+
   storage::Result<storage::PropertyValue> SetProperty(storage::PropertyId key, const storage::PropertyValue &value) {
     return impl_.SetProperty(key, value);
   }

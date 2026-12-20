@@ -12,6 +12,7 @@
 #include "query/db_accessor.hpp"
 #include <cppitertools/filter.hpp>
 #include <cppitertools/imap.hpp>
+#include <memory>
 #include "query/graph.hpp"
 #include "query/virtual_graph.hpp"
 #include "storage/v2/id_types.hpp"
@@ -202,6 +203,79 @@ storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::OutEdges(storage::V
 storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::InEdges(storage::View view) const {
   return impl_.InEdges(view).transform(KeptIn(graph_));
 }
+
+#ifdef MG_ENTERPRISE
+std::optional<VertexAccessor> DbAccessor::BranchFindVertex(storage::Gid gid, storage::View view) {
+  auto maybe_vertex = branch_ctx_->ResolveVertex(gid, view);
+  if (maybe_vertex) return VertexAccessor(*maybe_vertex);
+  return std::nullopt;
+}
+
+std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid gid, storage::View view) {
+  if (auto edge = branch_ctx_->ResolveEdge(gid, view)) return EdgeAccessor(*edge);
+  return std::nullopt;
+}
+
+std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid,
+                                                       storage::View view) {
+  if (auto edge = branch_ctx_->ResolveEdge(edge_gid, from_vertex_gid, view)) return EdgeAccessor(*edge);
+  return std::nullopt;
+}
+
+class VerticesIterable::BranchScan {
+ public:
+  explicit BranchScan(versioning::BranchContext::UnionVerticesIterable scan) : scan_(std::move(scan)) {}
+
+  versioning::BranchContext::UnionVerticesIterable scan_;
+};
+
+class VerticesIterable::BranchIterator::Impl {
+ public:
+  explicit Impl(versioning::BranchContext::UnionVerticesIterable::Iterator it) : it_(std::move(it)) {}
+
+  versioning::BranchContext::UnionVerticesIterable::Iterator it_;
+};
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view) {
+  return VerticesIterable(std::make_shared<BranchScan>(ctx.BranchVertices(view)));
+}
+
+VerticesIterable::BranchIterator::BranchIterator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+VerticesIterable::BranchIterator::BranchIterator(const BranchIterator &other)
+    : impl_(std::make_unique<Impl>(*other.impl_)) {}
+
+VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator=(const BranchIterator &other) {
+  impl_ = std::make_unique<Impl>(*other.impl_);
+  return *this;
+}
+
+VerticesIterable::BranchIterator::BranchIterator(BranchIterator &&) noexcept = default;
+
+VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator=(BranchIterator &&) noexcept = default;
+
+VerticesIterable::BranchIterator::~BranchIterator() = default;
+
+VerticesIterable::BranchIterator VerticesIterable::BranchIterator::Begin(BranchScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.scan_.begin()));
+}
+
+VerticesIterable::BranchIterator VerticesIterable::BranchIterator::End(BranchScan &scan) {
+  return BranchIterator(std::make_unique<Impl>(scan.scan_.end()));
+}
+
+VertexAccessor VerticesIterable::BranchIterator::operator*() const { return VertexAccessor(*impl_->it_); }
+
+VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator++() {
+  ++impl_->it_;
+  return *this;
+}
+
+bool VerticesIterable::BranchIterator::operator==(const BranchIterator &other) const {
+  return impl_->it_ == other.impl_->it_;
+}
+
+#endif
 
 bool DbAccessor::TextIndexExists(const std::string &index_name) const { return accessor_->TextIndexExists(index_name); }
 
