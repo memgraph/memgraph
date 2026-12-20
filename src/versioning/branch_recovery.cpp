@@ -15,6 +15,7 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -24,6 +25,7 @@
 #include <variant>
 
 #include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include "memory/db_arena.hpp"
 #include "storage/v2/commit_args.hpp"
@@ -33,11 +35,15 @@
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
+#include "utils/atomic_utils.hpp"
 #include "utils/crc_accumulator.hpp"
 #include "utils/exceptions.hpp"
+#include "utils/file.hpp"
 #include "utils/logging.hpp"
+#include "utils/memory_tracker.hpp"
 #include "utils/variant_helpers.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/branch_info.hpp"
 #include "versioning/version_store.hpp"
 
 namespace memgraph::versioning {
@@ -78,6 +84,12 @@ class BranchWalReplayer {
           file.path, dur::ReadWalContents(file.path), [this](dur::BaseDecoder &decoder, uint64_t version) {
             return ReplayTransaction(decoder, version);
           });
+    } catch (const utils::OutOfMemoryException &e) {
+      throw utils::BasicException(
+          "Ran out of memory replaying the branch WAL file '{}': {}", file.path.string(), e.what());
+    } catch (const std::bad_alloc &e) {
+      throw utils::BasicException(
+          "Ran out of memory replaying the branch WAL file '{}': {}", file.path.string(), e.what());
     } catch (const std::exception &e) {
       throw utils::BasicException("The branch WAL file '{}' is damaged: {}", file.path.string(), e.what());
     }
@@ -323,6 +335,81 @@ std::expected<void, std::string> ReplayBranchWal(const std::shared_ptr<Branch> &
     return {};
   } catch (const std::exception &e) {
     return std::unexpected(std::string{e.what()});
+  }
+}
+
+namespace {
+
+struct GidCounters {
+  uint64_t vertex;
+  uint64_t edge;
+};
+
+// Builds `name`'s core in the store with its WAL replayed, or returns the reason it cannot. Once a core exists,
+// `counters` is raised to its storage's id counters (the floors and every native gid replayed), also when the replay
+// fails partway. A branch with no WAL file gets a core with nothing replayed.
+std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InMemoryStorage &main,
+                                               const std::string &name, uint64_t branch_id, GidCounters &counters) {
+  try {
+    auto branch = store.Checkout(name);
+    if (!branch) return std::unexpected(std::move(branch.error()));
+    // CREATE BRANCH makes the branch directory and its WAL directory, so a missing one means the files were removed,
+    // not that the branch never wrote.
+    const auto &directory = (*branch)->directory();
+    const auto wal_dir = BranchWalDirectory(directory);
+    if (!utils::DirExists(directory)) {
+      throw utils::BasicException("The branch directory '{}' is missing, so the branch's committed writes are lost",
+                                  directory.string());
+    }
+    if (!utils::DirExists(wal_dir)) {
+      throw utils::BasicException("The WAL directory '{}' is missing, so the branch's committed writes are lost",
+                                  wal_dir.string());
+    }
+    const auto &info = (*branch)->info();
+    auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+    if (!built) return std::unexpected(std::move(built.error().message));
+    store.SetCore(info.id, std::move(*built));
+    auto replayed = ReplayBranchWal(*branch, wal_dir);
+    // Read before a failed replay drops the core: the natives it got through (a partial transaction's too) must not
+    // be handed out again by main.
+    const auto &branch_storage = (*branch)->core()->branch_storage();
+    counters.vertex = std::max(counters.vertex, branch_storage.vertex_id_.load(std::memory_order_acquire));
+    counters.edge = std::max(counters.edge, branch_storage.edge_id_.load(std::memory_order_acquire));
+    // A failed replay leaves the branch without a core.
+    if (!replayed) {
+      store.SetCore(info.id, nullptr);
+      return std::unexpected(std::move(replayed.error()));
+    }
+    return {};
+  } catch (const std::exception &e) {
+    store.SetCore(branch_id, nullptr);
+    return std::unexpected(std::string{e.what()});
+  }
+}
+
+}  // namespace
+
+void RecoverBranches(VersionStore &store, storage::InMemoryStorage &main) {
+  const memory::DbArenaScope arena_scope{main.DbArenaPool()};
+  const auto listings = store.List();
+  for (const auto &listing : listings) {
+    // A branch without a replayed core raises main only to its fork floors (the known limit in the header).
+    GidCounters counters{.vertex = listing.info.fork.vertex_gid_floor, .edge = listing.info.fork.edge_gid_floor};
+    if (!listing.unavailable_reason) {
+      if (auto recovered = RecoverBranch(store, main, listing.name, listing.info.id, counters); !recovered) {
+        store.MarkUnavailable(listing.info.id, recovered.error());
+        std::string_view reason = recovered.error();
+        while (reason.ends_with('.')) reason.remove_suffix(1);
+        spdlog::warn("Graph Versioning: branch '{}' of database '{}' cannot be recovered and is unavailable: {}.",
+                     listing.name,
+                     main.config_.salient.name.str(),
+                     reason);
+      }
+    }
+    // Main recovers its counters from the gids it holds, which can be below a floor when the last gids before a fork
+    // went to an aborted transaction; a native created later must still get a gid at or above its branch's floor.
+    atomic_fetch_max_explicit(&main.vertex_id_, counters.vertex, std::memory_order_acq_rel);
+    atomic_fetch_max_explicit(&main.edge_id_, counters.edge, std::memory_order_acq_rel);
   }
 }
 
