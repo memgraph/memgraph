@@ -912,6 +912,20 @@ class InMemoryStorage final : public Storage {
 
   const RetainedGidFloors &retained_gid_floors() const { return retained_gid_floors_; }
 
+  uint64_t LastDurableTimestamp() const {
+    return repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  }
+
+  struct ApproximateCounts {
+    uint64_t vertices;
+    uint64_t edges;
+  };
+
+  // What Accessor::ApproximateVertexCount and ApproximateEdgeCount return, read without a transaction.
+  ApproximateCounts GetApproximateCounts() const {
+    return {.vertices = vertices_.size(), .edges = edge_count_.load(std::memory_order_acquire)};
+  }
+
   enum class HistoricalAccessError : uint8_t {
     // `fork_ts` is not a live pin: never registered, or already released.
     ForkTimestampNotPinned,

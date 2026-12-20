@@ -13,9 +13,11 @@ target_sources(mg-versioning
         edge_overlay_index.hpp
         gate.hpp
         gid_table.hpp
+        history_replay.hpp
         overlay_state.hpp
         overlay_index.hpp
         overlay_merge.hpp
+        startup.hpp
         version_store.hpp
 
         PRIVATE
@@ -23,6 +25,8 @@ target_sources(mg-versioning
         branch_info.cpp
         branch_ledger.cpp
         gate.cpp
+        history_replay.cpp
+        startup.cpp
         version_store.cpp
 )
 
