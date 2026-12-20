@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <sys/resource.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -885,6 +886,43 @@ TEST_F(MultiTenantTest, InvalidDatabaseNames) {
   UseDatabase(interpreter, "valid_src", "Using valid_src");
   ASSERT_NO_THROW(
       RenameDatabase(interpreter, "valid_src", "valid_dst", "Successfully renamed database valid_src to valid_dst"));
+}
+
+// '@' is reserved for Bolt's db="<database>@<branch>" only while versioning is on.
+TEST_F(MultiTenantTest, DatabaseNameWithAtIsReservedWhenVersioningIsOn) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto interpreter = this->NewInterpreter();
+  const auto refused = [](const std::string &name) {
+    return ::testing::ThrowsMessage<memgraph::query::QueryException>(
+        "Database name '" + name + "' is invalid: '@' is reserved for <database>@<branch> addressing.");
+  };
+  EXPECT_THAT([&] { RunMtQuery(interpreter, "CREATE DATABASE `a@b`"); }, refused("a@b"));
+  RunMtQuery(interpreter, "CREATE DATABASE at_db", "Successfully created database at_db");
+  EXPECT_THAT([&] { RenameDatabase(interpreter, "at_db", "`x@y`"); }, refused("x@y"));
+  EXPECT_THROW(DBMS().Get("a@b"), memgraph::dbms::UnknownDatabaseException);
+  EXPECT_NO_THROW(DBMS().Get("at_db"));
+  EXPECT_FALSE(DBMS().New("a@b").has_value()) << "system replication creates through the same funnel";
+}
+
+// '@' names created with versioning off abort a start with it on, all of them named.
+TEST_F(MultiTenantTest, StartupFailsOnDatabaseNameWithAtWhenVersioningIsOn) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ASSERT_TRUE(DBMS().New("old_a").has_value());
+  ASSERT_TRUE(DBMS().New("old_x").has_value());
+  ASSERT_TRUE(DBMS().Rename("old_a", "a@b").has_value());
+  ASSERT_TRUE(DBMS().Rename("old_x", "x@y").has_value());
+  min_mg.reset();
+  config.experimental_versioning = true;
+
+  ASSERT_DEATH(
+      {
+        rlimit no_core{};
+        setrlimit(RLIMIT_CORE, &no_core);
+        memgraph::dbms::DbmsHandler handler{config};
+      },
+      "Database name\\(s\\) 'a@b', 'x@y' contain '@'");
 }
 
 TEST_F(MultiTenantTest, RenameDatabaseConcurrency) {

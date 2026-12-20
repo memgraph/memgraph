@@ -9,7 +9,8 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Graph Versioning: USE BRANCH and what a session does on a branch that is dropped under it.
+// Graph Versioning: USE BRANCH, the Bolt db="<database>@<branch>" pin, and what a session does on a branch that is
+// dropped under it.
 
 #include <memory>
 #include <set>
@@ -298,4 +299,122 @@ TEST_F(VersioningGatedTest, UseBranchRefusedInATransactionKeepsItsBranchAndSnaps
       << "a refused USE must not move the open snapshot";
   EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "x");
   faker.Interpret("ROLLBACK");
+}
+
+// Bolt db="<database>@<branch>": RuntimeConfig::Configure hands the database (in_explicit_db) and the branch part to
+// Interpreter::SetCurrentDB; these drive it without a Bolt session.
+TEST_F(VersioningGatedTest, PinnedBranchRunsOnTheBranchAndAPlainPinIsMain) {
+  faker.Interpret("CREATE BRANCH b");
+  auto &current_db = faker.interpreter.current_db_;
+
+  faker.interpreter.SetCurrentDB(*db_gk.access(), /*in_explicit_db=*/true, "b");
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "main");
+  EXPECT_FALSE(current_db.CurrentVersion().has_value()) << "a plain db and 'x@main' are main";
+}
+
+// The branch is resolved in the database the request names, before the session moves: a refusal leaves both the
+// database and the branch where they were.
+TEST_F(VersioningGatedTest, PinnedBranchThatCannotBeEnteredLeavesTheSessionWhereItWas) {
+  auto other_config = config;
+  other_config.salient.name = "other";
+  other_config.salient.uuid = memgraph::utils::UUID{};
+  other_config.durability.storage_directory = data_directory / "other";
+  memgraph::utils::Gatekeeper<memgraph::dbms::Database> other_gk{other_config, &kv, "other"};
+  auto other = *other_gk.access();
+  auto *other_store = other->version_store();
+  ASSERT_TRUE(other_store->CreateBranch("only_other"));
+  ASSERT_TRUE(other_store->CreateBranch("bad"));
+  other_store->MarkUnavailable(other_store->Get("bad")->info.id, "the branch directory is not a directory");
+  faker.Interpret("CREATE BRANCH b");
+  auto &current_db = faker.interpreter.current_db_;
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b");
+
+  EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SetCurrentDB(other, true, "nope"); }),
+            "Branch 'nope' does not exist.");
+  EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SetCurrentDB(other, true, "b"); }), "Branch 'b' does not exist.")
+      << "resolved in the named database, not the session's";
+  EXPECT_THAT(ThrownMessage([&] { faker.interpreter.SetCurrentDB(other, true, "bad"); }),
+              ::testing::HasSubstr("Branch 'bad' is unavailable: the branch directory is not a directory."));
+  EXPECT_EQ(current_db.name(), memgraph::dbms::kDefaultDB);
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+
+  faker.interpreter.SetCurrentDB(other, true, "only_other");
+  EXPECT_EQ(current_db.name(), "other");
+  EXPECT_EQ(current_db.CurrentVersion(), "only_other");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "main");  // Lets go of `other` before its gatekeeper goes.
+}
+
+// Configure resets the branch to main for a request that impersonates a user (or leaves a pin) without naming one, so
+// a USE BRANCH session never runs as a user that BRANCH_USE was not checked for.
+TEST_F(VersioningGatedTest, ResetToMainLeavesAUseBranchSession) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.Interpret("USE BRANCH b");
+  auto &current_db = faker.interpreter.current_db_;
+
+  faker.interpreter.SetCurrentDB(*db_gk.access(), false);
+  EXPECT_EQ(current_db.CurrentVersion(), "b") << "an unchanged database without a branch keeps it";
+  faker.interpreter.SetCurrentDB(*db_gk.access(), false, "main");
+  EXPECT_FALSE(current_db.CurrentVersion().has_value());
+}
+
+TEST_F(VersioningGatedTest, PinnedBranchPassesTheGateOfUseBranch) {
+  faker.Interpret("CREATE BRANCH b");
+
+  SetVersioningFlag(false);
+  EXPECT_EQ(ThrownMessage([&] { faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b"); }),
+            GateMessage(GateError::kDisabled));
+  EXPECT_NO_THROW(faker.interpreter.SetCurrentDB(*db_gk.access(), true, "main")) << "main needs no gate";
+}
+
+// A db-pinned session cannot USE BRANCH, so Prepare checks BRANCH_USE for its attach on every query.
+TEST_F(VersioningGatedTest, PinnedBranchChecksBranchUseOnEveryQuery) {
+  faker.Interpret("CREATE BRANCH b");
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  faker.interpreter.SetUser(user);
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b");
+
+  user->asked_->clear();
+  faker.Interpret("RETURN 1");
+  EXPECT_THAT(
+      *user->asked_,
+      ::testing::Contains(::testing::Pair("memgraph", std::vector{memgraph::query::AuthQuery::Privilege::BRANCH_USE})));
+}
+
+TEST_F(VersioningGatedTest, PinnedSessionAllowsUsingBranch) {
+  faker.Interpret("CREATE BRANCH b");
+  faker.Interpret("USING BRANCH b CREATE (:OnB)");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b");
+
+  EXPECT_EQ(IntRows(faker, "USING BRANCH main MATCH (n:OnB) RETURN count(n)"), (Rows{{0}}));
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b") << "USING BRANCH changes no session state";
+}
+
+// The pin is by name: selecting it again (a Configure with changed metadata) must not follow the name to a re-created
+// branch.
+TEST_F(VersioningGatedTest, PinnedBranchDroppedIsNotFollowedToARecreatedNamesake) {
+  faker.Interpret("CREATE BRANCH b");
+  auto &current_db = faker.interpreter.current_db_;
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b");
+  ASSERT_EQ(*db->version_store()->DropBranch("b"), memgraph::versioning::DropResult::kDropped);
+
+  InterpreterFaker other{&interpreter_context, db};
+  other.Interpret("CREATE BRANCH b");
+  EXPECT_NO_THROW(faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b"));
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+  EXPECT_TRUE(current_db.BranchGone());
+
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "main");
+  EXPECT_FALSE(current_db.CurrentVersion().has_value());
+}
+
+// A db-pinned session that drops its own branch stays on it, so a later query cannot write to main by accident.
+TEST_F(VersioningGatedTest, PinnedSessionDroppingItsOwnBranchStaysOnTheDeadOne) {
+  faker.Interpret("CREATE (:K {v: 10})");
+  faker.Interpret("CREATE BRANCH b");
+  faker.interpreter.SetCurrentDB(*db_gk.access(), true, "b");
+  faker.Interpret("DROP BRANCH b");
+
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b");
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE (:K {v: 20})"); }), "Branch 'b' no longer exists.");
 }

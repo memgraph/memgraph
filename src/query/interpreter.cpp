@@ -9044,6 +9044,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
   auto *db_handler = interpreter_context->dbms_handler;
 
   const bool is_replica = interpreter_context->repl_state->ReadLock()->IsReplica();
+  const bool versioning_enabled = db_handler->default_config().experimental_versioning;
 
   switch (query->action_) {
     case MultiDatabaseQuery::Action::CREATE: {
@@ -9051,6 +9052,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("Query forbidden on the replica!");
       }
       if (!utils::IsValidObjectName(query->db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(query->db_name_, versioning_enabled); !valid) {
+        throw QueryRuntimeException("{}", valid.error());
+      }
       return PreparedQuery{
           .header = {"STATUS"},
           .privileges = std::move(parsed_query.required_privileges),
@@ -9179,6 +9183,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("New database name is required for RENAME DATABASE query.");
       }
       if (!utils::IsValidObjectName(*query->new_db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(*query->new_db_name_, versioning_enabled); !valid) {
+        throw QueryRuntimeException("{}", valid.error());
+      }
 
       return PreparedQuery{
           .header = {"STATUS"},
@@ -9485,8 +9492,11 @@ PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
           throw QueryRuntimeException("Branch '{}' does not exist.", name);
         }
         // The session's own branch moves it to main, by id: a session still holding an earlier, dropped branch of this
-        // name stays on it.
-        if (current_db.branch() && current_db.branch()->info().id == dropped->id) current_db.SetBranch(nullptr);
+        // name stays on it. A client-pinned session never falls back to main; its next query reports the dropped
+        // branch.
+        if (current_db.branch() && current_db.branch()->info().id == dropped->id && !current_db.in_explicit_db_) {
+          current_db.SetBranch(nullptr);
+        }
         return QueryHandlerResult::COMMIT;
       },
       // A registry operation, not a graph write: droppable on an unlicensed tenant too.
@@ -9516,11 +9526,6 @@ PreparedQuery PrepareUseBranchQuery(ParsedQuery parsed_query, std::string target
         return std::nullopt;
       },
       .rw_type = RWType::NONE};
-}
-
-// main is the way off a branch, so a switch to it needs database access only.
-void ExemptMainFromBranchUse(std::vector<AuthQuery::Privilege> &privileges, std::string_view target) {
-  if (target == versioning::kMainBranchName) std::erase(privileges, AuthQuery::Privilege::BRANCH_USE);
 }
 
 // A branch name is an Expression, because the AST is cached.
@@ -11059,13 +11064,23 @@ void Interpreter::SetCurrentDB(std::string_view db_name, bool in_explicit_db) {
   SetCurrentDB(interpreter_context_->dbms_handler->Get(db_name), in_explicit_db);
 }
 
-void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db) {
+void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db,
+                               std::optional<std::string> const &branch) {
+  BranchOverride target;
+  if (branch && *branch == versioning::kMainBranchName) {
+    target = nullptr;
+  } else if (branch && !(current_db_.db_acc_ == db_acc && current_db_.CurrentVersion() == *branch)) {
+    auto checkout =
+        RequireBranchStore(versioning::GateOperation::kObserve, interpreter_context_, db_acc).Checkout(*branch);
+    if (!checkout) throw QueryRuntimeException(checkout.error());
+    target = std::move(*checkout);
+  }
   // The swap may drop the last gatekeeper pin of a dropped database, so abort a leftover autocommit
   // transaction first (same ordering as Prepare).
   if (current_db_.db_transactional_accessor_) {
     AbortCommand(nullptr);
   }
-  current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db);
+  current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db, std::move(target));
 }
 #else
 // Default database only
@@ -11329,6 +11344,10 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
         current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
       }
       const auto branch_policy = traits.branch;
+      // A db-pinned session cannot USE BRANCH, so its attach is checked again here; USE BRANCH is checked once.
+      if (current_db_.in_explicit_db_ && current_db_.db_acc_) {
+        CheckAuthorized({AuthQuery::Privilege::BRANCH_USE}, std::string{(*current_db_.db_acc_)->name()});
+      }
       // Under USING BRANCH the query's target decides (below).
       if (branch_target == nullptr) ThrowIfRefusedOnBranch(branch_policy, parsed_query.using_schema_assert);
       if (branch_policy == BranchPolicy::kRunsOnMain) {
