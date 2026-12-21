@@ -48,6 +48,8 @@ inline constexpr double kScanAllByEdgeType{1.1};
 inline constexpr double kScanAllByEdgeTypeProperty{1.1};
 inline constexpr double kScanAllByEdgeProperty{1.1};
 inline constexpr double kScanAllByVertexProperty{1.1};
+// Positioning a property index on one value, paid on every invocation of the seek before it yields a row.
+inline constexpr double kIndexSeekProbe{6.5};
 inline constexpr double kExpand{2.0};
 inline constexpr double kExpandVariable{3.0};
 inline constexpr double kFilter{1.5};
