@@ -25,6 +25,7 @@
 #include "query/plan/planner.hpp"
 #include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/rule_based_planner.hpp"
+#include "query/plan/teardown.hpp"
 #include "query/plan/used_index_checker.hpp"
 #include "query/plan/vertex_count_cache.hpp"
 #include "query/procedure/module.hpp"
@@ -349,6 +350,10 @@ SingleNodeLogicalPlan::SingleNodeLogicalPlan(std::unique_ptr<plan::LogicalOperat
       storage_(std::move(storage)),
       symbol_table_(std::move(symbol_table)),
       rw_type_{rw_type} {}
+
+SingleNodeLogicalPlan::~SingleNodeLogicalPlan() {
+  if (root_) plan::DetachSubtree(*root_);
+}
 
 const SymbolTable &SingleNodeLogicalPlan::GetSymbolTable() const { return symbol_table_; }
 }  // namespace memgraph::query

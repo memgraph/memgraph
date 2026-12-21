@@ -141,6 +141,15 @@ class SingleNodeLogicalPlan final : public LogicalPlan {
   SingleNodeLogicalPlan(std::unique_ptr<plan::LogicalOperator> root, double cost, AstStorage storage,
                         SymbolTable symbol_table, plan::ReadWriteTypeChecker::RWType rw_type);
 
+  // Operators refer to their children by shared_ptr, so letting `root_` go would cost one
+  // stack frame per operator. A long enough plan exhausts the stack being destroyed.
+  ~SingleNodeLogicalPlan() override;
+
+  SingleNodeLogicalPlan(const SingleNodeLogicalPlan &) = delete;
+  SingleNodeLogicalPlan &operator=(const SingleNodeLogicalPlan &) = delete;
+  SingleNodeLogicalPlan(SingleNodeLogicalPlan &&) = delete;
+  SingleNodeLogicalPlan &operator=(SingleNodeLogicalPlan &&) = delete;
+
   const plan::LogicalOperator &GetRoot() const override { return *root_; }
 
   double GetCost() const override { return cost_; }

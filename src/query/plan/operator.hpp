@@ -346,6 +346,16 @@ class LogicalOperator : public utils::Visitable<HierarchicalLogicalOperatorVisit
    */
   virtual void set_input(std::shared_ptr<LogicalOperator>) = 0;
 
+  /**
+   * Hands every operator this one refers to over to `out`, leaving this operator with
+   * none, so a plan can be released over a worklist rather than one stack frame per
+   * operator. See `query/plan/teardown.hpp`.
+   *
+   * The default moves out the single input. An operator that refers to any other
+   * operator must override this, or that subtree is released recursively.
+   */
+  virtual void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out);
+
   struct SaveHelper {
     std::vector<LogicalOperator *> saved_ops;
   };
@@ -1233,6 +1243,8 @@ class Filter : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override { return true; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
@@ -2571,6 +2583,8 @@ class Merge : public memgraph::query::plan::LogicalOperator {
   // the input.
   bool HasSingleInput() const override { return true; }
 
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
+
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
   void set_input(std::shared_ptr<LogicalOperator> input) override { input_ = input; }
@@ -2624,6 +2638,8 @@ class Optional : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override { return true; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
@@ -2773,6 +2789,7 @@ class Union : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override;
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
   std::shared_ptr<LogicalOperator> input() const override;
   void set_input(std::shared_ptr<LogicalOperator>) override;
 
@@ -2820,6 +2837,7 @@ class Cartesian : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override;
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
   std::shared_ptr<LogicalOperator> input() const override;
   void set_input(std::shared_ptr<LogicalOperator>) override;
 
@@ -3054,6 +3072,8 @@ class Foreach : public memgraph::query::plan::LogicalOperator {
 
   bool HasSingleInput() const override { return true; }
 
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
+
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
   void set_input(std::shared_ptr<LogicalOperator> input) override { input_ = std::move(input); }
@@ -3096,6 +3116,8 @@ class Apply : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override { return true; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
@@ -3144,6 +3166,7 @@ class IndexedJoin : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable & /*unused*/) const override;
 
   bool HasSingleInput() const override;
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
   std::shared_ptr<LogicalOperator> input() const override;
   void set_input(std::shared_ptr<LogicalOperator> /*unused*/) override;
 
@@ -3192,6 +3215,7 @@ class HashJoin : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override;
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
   std::shared_ptr<LogicalOperator> input() const override;
   void set_input(std::shared_ptr<LogicalOperator>) override;
 
@@ -3226,6 +3250,8 @@ class RollUpApply : public memgraph::query::plan::LogicalOperator {
               Fold fold);
 
   bool HasSingleInput() const override { return false; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
@@ -3285,6 +3311,8 @@ class Conditional : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> OutputSymbols(const SymbolTable &) const override { return output_symbols_; }
 
   bool HasSingleInput() const override { return true; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 
@@ -3365,6 +3393,8 @@ class PeriodicSubquery : public memgraph::query::plan::LogicalOperator {
   std::vector<Symbol> ModifiedSymbols(const SymbolTable &) const override;
 
   bool HasSingleInput() const override { return true; }
+
+  void DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) override;
 
   std::shared_ptr<LogicalOperator> input() const override { return input_; }
 

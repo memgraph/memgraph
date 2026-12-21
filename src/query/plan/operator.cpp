@@ -140,6 +140,87 @@ namespace memgraph::query::plan {
 
 using OOMExceptionEnabler = utils::MemoryTracker::OutOfMemoryExceptionEnabler;
 
+void LogicalOperator::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  // `input()` is fatal on an operator without one, so ask first.
+  if (!HasSingleInput()) return;
+  auto in = input();
+  if (!in) return;
+  set_input(nullptr);
+  out.push_back(std::move(in));
+}
+
+namespace {
+void Take(std::shared_ptr<LogicalOperator> &child, std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  if (child) out.push_back(std::move(child));
+}
+}  // namespace
+
+void Filter::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  for (auto &pattern_filter : pattern_filters_) Take(pattern_filter, out);
+  pattern_filters_.clear();
+}
+
+void Merge::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  Take(merge_match_, out);
+  Take(merge_create_, out);
+}
+
+void Optional::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  Take(optional_, out);
+}
+
+void Union::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  Take(left_op_, out);
+  Take(right_op_, out);
+}
+
+void Cartesian::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  Take(left_op_, out);
+  Take(right_op_, out);
+}
+
+void Foreach::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  Take(update_clauses_, out);
+}
+
+void Apply::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  Take(subquery_, out);
+}
+
+void IndexedJoin::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  Take(main_branch_, out);
+  Take(sub_branch_, out);
+}
+
+void HashJoin::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  Take(left_op_, out);
+  Take(right_op_, out);
+}
+
+void RollUpApply::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  Take(input_, out);
+  Take(list_collection_branch_, out);
+}
+
+void Conditional::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  for (auto &branch : branches_) {
+    for (auto &pattern_filter : branch.pattern_filters) Take(pattern_filter, out);
+    branch.pattern_filters.clear();
+    Take(branch.plan, out);
+  }
+}
+
+void PeriodicSubquery::DetachChildren(std::vector<std::shared_ptr<LogicalOperator>> &out) {
+  LogicalOperator::DetachChildren(out);
+  Take(subquery_, out);
+}
+
 ExpressionRange::ExpressionRange(ExpressionRange const &other, AstStorage &storage)
     : type_{other.type_},
       lower_{other.lower_
