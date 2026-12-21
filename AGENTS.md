@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in the Memgraph repository.
+Guidance for coding agents working in the Memgraph repository. The `AGENTS.md` CI workflow (`tools/github/check_agents_md.py`) checks its commands, flags, versions and paths against the repository: when you change one of those, update this file in the same PR.
 
 ## Repository overview
 
@@ -101,7 +101,7 @@ pre-commit run --all-files
 ```
 
 - **C++** — `clang-format`, Google C++ Style Guide. Config is `.clang-format` at the root.
-- **Python** — `black` 26.5.0 and `isort` 5.12.*, pinned by `init-dev`.
+- **Python** — pre-commit runs `black` 23.1.0 and `isort` 5.12.0, pinned in `.pre-commit-config.yaml`. `init-dev` also installs `black` 26.5.0, which formats differently, so format through pre-commit, not by calling `black` directly.
 - A `.clang-tidy` config exists but its pre-commit hook is disabled. Do not assume clang-tidy runs on your change.
 - `grappolo/`, `conan_recipes/` and `approval_tests/` are excluded from the formatting hooks. Leave their formatting alone.
 
