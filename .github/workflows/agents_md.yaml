@@ -49,9 +49,11 @@ jobs:
         run: ./init-dev
 
       - name: Run pre-commit on the files this change touches
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
         run: |
-          # Only the files this branch changes, not ones master changed since it branched off.
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$(git merge-base "$BASE_SHA" HEAD)" HEAD)
+          # On a pull request HEAD is GitHub's merge commit, so its first parent is
+          # the master it merges into and the diff holds only this branch's changes.
+          if git rev-parse -q --verify HEAD^2 >/dev/null; then base=HEAD^1; else base=$(git merge-base origin/master HEAD); fi
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base" HEAD)
+          printf 'Checking %s\n' "${files[@]}"
+          if [ ${#files[@]} -eq 0 ]; then echo "No changed files."; exit 0; fi
           python3 -m pre_commit run --show-diff-on-failure --files "${files[@]}"
