@@ -21,6 +21,7 @@
 
 #include "flags/general.hpp"
 #include "flags/run_time_configurable.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "glue/communication.hpp"
 #include "storage/v2/embedding_read.hpp"
 #include "storage/v2/exceptions.hpp"
@@ -596,7 +597,7 @@ TEST_F(VectorIndexTest, SerializeAllVectorIndicesConcurrentAddRemoveTest) {
       auto path = tmp_dir / "snapshot_test.bin";
       durability::Encoder<memgraph::utils::NonConcurrentOutputFile> encoder;
       std::ignore = encoder.Initialize(path);
-      auto mapped_ids = std::unordered_set<uint64_t>{};
+      auto mapped_ids = memgraph::storage::durability::UsedIds{};
       mem_storage->indices_.vector_index_.SerializeAllVectorIndices(&encoder, mapped_ids);
       encoder.Close();
     }
