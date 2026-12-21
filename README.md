@@ -213,7 +213,7 @@ and open source, here's your chance to make a difference!
 ### Compile from Source
 Learn how to download, compile and run Memgraph from source with the [Build
 Memgraph from
-source](https://memgraph.com/docs/getting-started/build-memgraph-from-source)
+source](https://memgraph.com/docs/database/getting-started/install-memgraph/build-from-source)
 guide.
 
 ### Explore Memgraph Internals

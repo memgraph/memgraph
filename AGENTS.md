@@ -21,7 +21,7 @@ Memgraph is an in-memory graph database written in C++.
 
 **Do not run `cmake` directly.** Dependencies are resolved by Conan 2 and the CMake presets are generated. A plain `mkdir build && cmake .. && make` will not work.
 
-Full guide: [Build Memgraph from source](https://memgraph.com/docs/getting-started/build-memgraph-from-source). Short version:
+Full guide: [Build Memgraph from source](https://memgraph.com/docs/database/getting-started/install-memgraph/build-from-source). Short version:
 
 First time on a new machine — system packages, the toolchain, and Rust:
 

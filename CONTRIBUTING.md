@@ -45,7 +45,7 @@ tip of `master` at any time.
 Memgraph compiles with its own toolchain and resolves dependencies through
 Conan 2, so a plain `cmake` invocation will not work. The full guide, including
 system packages and the toolchain, is [Build Memgraph from
-source](https://memgraph.com/docs/getting-started/build-memgraph-from-source).
+source](https://memgraph.com/docs/database/getting-started/install-memgraph/build-from-source).
 
 Once the prerequisites are in place:
 
