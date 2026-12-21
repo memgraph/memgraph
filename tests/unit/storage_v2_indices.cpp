@@ -2079,6 +2079,92 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
   EXPECT_NEAR(filtered.ratio_sum / filtered.n, 1.0, 0.3);
 }
 
+// The group of an unknown value on a composite index is the run of entries sharing the slots it fixes, so a
+// prefix of f (groups of 10) reports 10 and the full (f, s) tuple, unique, reports 1, in either sort order.
+TYPED_TEST(IndexTest, AverageGroupSizeOverAPrefix) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  constexpr int64_t kEntries = 5000;
+  constexpr int kBuilds = 20;
+  AddVertices(this->storage.get(), this->label1, kEntries, [&](VertexAccessor &vertex, int64_t i) {
+    MG_ASSERT(vertex.SetProperty(this->prop_a, PropertyValue(i / 10)).has_value());
+    MG_ASSERT(vertex.SetProperty(this->prop_b, PropertyValue(i)).has_value());
+  });
+  std::vector<PropertyPath> const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  for (auto const order : {IndexOrder::ASC, IndexOrder::DESC}) {
+    SCOPED_TRACE(order == IndexOrder::ASC ? "ASC" : "DESC");
+    double prefix1 = 0;
+    double prefix2 = 0;
+    for (int build = 0; build < kBuilds; ++build) {
+      CreateLabelPropertyIndex(this->storage.get(), this->label1, ab, order);
+      {
+        auto acc = this->storage->Access(memgraph::storage::READ);
+        prefix1 += acc->AverageVertexGroupSize(this->label1, ab, 1);
+        prefix2 += acc->AverageVertexGroupSize(this->label1, ab, 2);
+      }
+      auto acc = this->DropIndexAccessor();
+      ASSERT_TRUE(acc->DropIndex(this->label1, std::vector(ab), order).has_value());
+      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    }
+    EXPECT_GE(prefix1 / kBuilds, 8.0);
+    EXPECT_LE(prefix1 / kBuilds, 12.5);
+    EXPECT_GE(prefix2 / kBuilds, 0.8);
+    EXPECT_LE(prefix2 / kBuilds, 1.25);
+  }
+}
+
+// Every property index kind reports its average group: 5000 entries in groups of 10, and 0 with no index.
+TYPED_TEST(IndexTest, AverageGroupSizeOnEveryIndexKind) {
+  if constexpr (!(std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>)) {
+    return;
+  }
+  constexpr int64_t kEntries = 5000;
+  {
+    auto acc = this->storage->Access(memgraph::storage::WRITE);
+    std::vector<VertexAccessor> vertices;
+    vertices.reserve(kEntries);
+    for (int64_t i = 0; i < kEntries; ++i) {
+      vertices.push_back(acc->CreateVertex());
+      ASSERT_NO_ERROR(vertices.back().SetProperty(this->prop_val, PropertyValue(i / 10)));
+    }
+    for (int64_t i = 0; i < kEntries; ++i) {
+      auto edge = acc->CreateEdge(&vertices[i], &vertices[(i + 1) % kEntries], this->edge_type_id1);
+      ASSERT_TRUE(edge.has_value());
+      ASSERT_NO_ERROR(edge->SetProperty(this->edge_prop_id1, PropertyValue(i / 10)));
+    }
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  {
+    auto acc = this->storage->Access(memgraph::storage::READ);
+    EXPECT_EQ(acc->AverageVertexGroupSize(this->prop_val), 0.0);
+    EXPECT_EQ(acc->AverageEdgeGroupSize(this->edge_type_id1, this->edge_prop_id1), 0.0);
+    EXPECT_EQ(acc->AverageEdgeGroupSize(this->edge_prop_id1), 0.0);
+    EXPECT_EQ(acc->AverageVertexGroupSize(this->label1, std::array{PropertyPath{this->prop_val}}, 1), 0.0);
+  }
+  {
+    auto acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(acc->CreateGlobalVertexIndex(this->prop_val).has_value());
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  {
+    auto acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(acc->CreateIndex(this->edge_type_id1, this->edge_prop_id1).has_value());
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  {
+    auto acc = this->CreateIndexAccessor();
+    ASSERT_TRUE(acc->CreateGlobalEdgeIndex(this->edge_prop_id1).has_value());
+    ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+  }
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  for (auto const &[kind, size] :
+       {std::pair{"vertex property", acc->AverageVertexGroupSize(this->prop_val)},
+        std::pair{"edge-type property", acc->AverageEdgeGroupSize(this->edge_type_id1, this->edge_prop_id1)},
+        std::pair{"edge property", acc->AverageEdgeGroupSize(this->edge_prop_id1)}}) {
+    EXPECT_GE(size, 8.0) << kind;
+    EXPECT_LE(size, 12.5) << kind;
+  }
+}
+
 TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {
   {
     auto acc = this->CreateIndexAccessor();

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -543,6 +544,10 @@ struct LabelPropertyIndexActiveIndices {
   /// equal elements is returned.
   auto ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
                               std::span<PropertyValue const> values) const -> uint64_t;
+
+  /// Mean entries per distinct value of the first `prefix` properties (1 ≤ prefix ≤ properties.size()).
+  /// 0 for an empty or missing index.
+  auto AverageGroupSize(LabelId label, std::span<PropertyPath const> properties, std::size_t prefix) const -> double;
 
   /// Both sides of what a scan of this range will do. `ApproximateVertexCount` above is `rows` alone.
   auto EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,

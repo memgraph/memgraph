@@ -12,8 +12,10 @@
 #include "interactive_planning.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
+#include <span>
 #include <string>
 
 #include <gflags/gflags.h>
@@ -408,6 +410,21 @@ class InteractiveDbAccessor {
                         const std::optional<memgraph::utils::Bound<memgraph::storage::PropertyValue>> /*upper*/) {
     return 0;
   }
+
+  double AverageVertexGroupSize(memgraph::storage::LabelId /*label*/,
+                                std::span<memgraph::storage::PropertyPath const> /*properties*/,
+                                std::size_t /*prefix*/) {
+    return 1.0;
+  }
+
+  double AverageVertexGroupSize(memgraph::storage::PropertyId /*property_id*/) { return 1.0; }
+
+  double AverageEdgeGroupSize(memgraph::storage::EdgeTypeId /*edge_type_id*/,
+                              memgraph::storage::PropertyId /*property_id*/) {
+    return 1.0;
+  }
+
+  double AverageEdgeGroupSize(memgraph::storage::PropertyId /*property_id*/) { return 1.0; }
 
   std::optional<memgraph::storage::LabelIndexStats> GetIndexStats(const memgraph::storage::LabelId label) const {
     return dba_->GetIndexStats(label);

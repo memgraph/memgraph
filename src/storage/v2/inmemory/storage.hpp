@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <list>
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <utility>
 #include "memory/db_arena_fwd.hpp"
@@ -384,6 +386,23 @@ class InMemoryStorage final : public Storage {
     uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
                                   const std::optional<utils::Bound<PropertyValue>> &upper) const override {
       return transaction_.active_indices_->edge_property_->ApproximateEdgeCount(property, lower, upper);
+    }
+
+    double AverageVertexGroupSize(LabelId label, std::span<PropertyPath const> properties,
+                                  std::size_t prefix) const override {
+      return transaction_.active_indices_->label_properties_->AverageGroupSize(label, properties, prefix);
+    }
+
+    double AverageVertexGroupSize(PropertyId property) const override {
+      return transaction_.active_indices_->vertex_property_->AverageGroupSize(property);
+    }
+
+    double AverageEdgeGroupSize(EdgeTypeId edge_type, PropertyId property) const override {
+      return transaction_.active_indices_->edge_type_properties_->AverageGroupSize(edge_type, property);
+    }
+
+    double AverageEdgeGroupSize(PropertyId property) const override {
+      return transaction_.active_indices_->edge_property_->AverageGroupSize(property);
     }
 
     std::optional<uint64_t> ApproximateVerticesPointCount(LabelId label, PropertyId property) const override {

@@ -12,8 +12,13 @@
 /// @file
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <ranges>
+#include <span>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "query/db_accessor.hpp"
 #include "storage/v2/enum_store.hpp"
@@ -82,6 +87,34 @@ class VertexCountCache {
     auto const scan = db_->EstimateIndexScan(label, properties, bounds);
     label_properties_ranges_scan_[key] = scan;
     return scan;
+  }
+
+  double AverageVertexGroupSize(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                std::size_t prefix) {
+    auto key = std::make_pair(LabelPropertiesKey{label, std::vector(properties.begin(), properties.end())}, prefix);
+    auto it = label_properties_group_size_.find(key);
+    if (it != label_properties_group_size_.end()) return it->second;
+    auto const size = db_->AverageVertexGroupSize(label, properties, prefix);
+    label_properties_group_size_.emplace(std::move(key), size);
+    return size;
+  }
+
+  double AverageVertexGroupSize(storage::PropertyId property) {
+    auto [it, inserted] = vertex_property_group_size_.try_emplace(property, 0.0);
+    if (inserted) it->second = db_->AverageVertexGroupSize(property);
+    return it->second;
+  }
+
+  double AverageEdgeGroupSize(storage::EdgeTypeId edge_type, storage::PropertyId property) {
+    auto [it, inserted] = edge_type_property_group_size_.try_emplace(std::make_pair(edge_type, property), 0.0);
+    if (inserted) it->second = db_->AverageEdgeGroupSize(edge_type, property);
+    return it->second;
+  }
+
+  double AverageEdgeGroupSize(storage::PropertyId property) {
+    auto [it, inserted] = edge_property_group_size_.try_emplace(property, 0.0);
+    if (inserted) it->second = db_->AverageEdgeGroupSize(property);
+    return it->second;
   }
 
   std::optional<int64_t> VerticesPointCount(storage::LabelId label, storage::PropertyId property) {
@@ -237,6 +270,16 @@ class VertexCountCache {
     }
   };
 
+  using LabelPropertiesPrefixKey = std::pair<LabelPropertiesKey, std::size_t>;
+
+  struct LabelPropertiesPrefixHash {
+    size_t operator()(LabelPropertiesPrefixKey const &key) const {
+      std::size_t seed = LabelPropertiesHash{}(key.first);
+      boost::hash_combine(seed, key.second);
+      return seed;
+    }
+  };
+
   struct LabelPropertiesRangesHash {
     size_t operator()(LabelPropertiesRangesKey const &key) const noexcept {
       auto const &[label_id, property_ids, property_ranges] = key;
@@ -313,6 +356,10 @@ class VertexCountCache {
       property_bounds_edge_count_;
   std::unordered_map<storage::PropertyId, std::unordered_map<BoundsKey, int64_t, BoundsHash>>
       global_property_bounds_edge_count_;
+  std::unordered_map<LabelPropertiesPrefixKey, double, LabelPropertiesPrefixHash> label_properties_group_size_;
+  std::unordered_map<storage::PropertyId, double> vertex_property_group_size_;
+  std::unordered_map<EdgeTypePropertyKey, double, EdgeTypePropertyHash> edge_type_property_group_size_;
+  std::unordered_map<storage::PropertyId, double> edge_property_group_size_;
 };
 
 }  // namespace memgraph::query::plan
