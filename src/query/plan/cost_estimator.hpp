@@ -713,7 +713,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
         return db_accessor_->VerticesCount(property) * CardParam::kFilter;
       }
       case Type::IN: {
-        if (auto *list = range.membership_list_) {
+        if (auto *list = MembershipLiteral(range)) {
           auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
           double sum = 0.0;
           for (auto *elem : list->elements_) {
@@ -919,7 +919,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     auto const in_slots = TakeUnresolvedInSlots(expression_ranges, in_slots_view);
     double unwind_factor = 1.0;
     for (auto slot : in_slots) {
-      unwind_factor *= static_cast<double>(expression_ranges[slot].membership_list_->elements_.size());
+      unwind_factor *= static_cast<double>(MembershipLiteral(expression_ranges[slot])->elements_.size());
     }
 
     // A list with no elements matches nothing, whatever the index comes to hold.
