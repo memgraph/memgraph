@@ -29,17 +29,25 @@ constexpr std::string_view kRedaction = "****";
 // depends on the quote that opened it, and a regular expression cannot carry
 // that without a backreference.
 //
-// REPLACE is spelled loosely so that a typo still redacts the value after it,
-// which is why that alternative is anchored. Searched freely it also matches any
-// word ending in those letters, "fireplace" being the one that turns up in
-// ordinary text, and the redaction then runs to the end of the value, or to the
-// end of the whole string when no closing quote follows.
+// REPLACE is spelled loosely so that a typo still redacts the value after it.
+// Searched freely the loose spelling also matches any word ending in those
+// letters, "fireplace" being the one that turns up in ordinary text, and the
+// redaction then runs to the end of the value, or to the end of the whole string
+// when no closing quote follows.
 //
-// Anchoring loses nothing: `SET PASSWORD TO <literal> REPLACE <literal>` is the
-// only clause that spells it, and the search resumes just past the first value's
-// closing quote, so its REPLACE is always at the start of what is left.
+// Its alternative is therefore reachable only from the start of what is left and
+// only across characters that are not quotes. A REPLACE belonging to the clause
+// always is: the search resumes just past the new password's closing quote, and
+// whatever the lexer skips between the two, a comment or any spacing, carries no
+// quote. A word inside a value never is, because reaching it would mean crossing
+// the quote that opened the value. The character before the spelling has to be a
+// non-word one so that an identifier ending in those letters does not match.
+//
+// The new password is not always a quoted string. `TO null`, a number or a
+// parameter leaves the first clause unmatched, so the whole query is what is
+// left, and the old password still has to be found in it.
 constexpr auto kCredentialClause = ctre::search<
-    R"(password\s*:\s*['"]|pas+word\s+to\s*['"]|^\s*re?pl?ac?e?\s*['"]|identified\s+by\s*['"]|pas+word\s+for\s+\w+\s+to\s*['"]|['"]?aws_access_key['"]?\s*[:=]\s*['"]|['"]?aws_secret_key['"]?\s*[:=]\s*['"]|['"]?aws[._\-]?access[._\-]?key['"]?\s+to\s*['"]|['"]?aws[._\-]?secret[._\-]?key['"]?\s+to\s*['"])",
+    R"(password\s*:\s*['"]|pas+word\s+to\s*['"]|^(?:[^'"]*[^'"\w]re?pl?ac?e?|re?pl?ac?e?)\s*['"]|identified\s+by\s*['"]|pas+word\s+for\s+\w+\s+to\s*['"]|['"]?aws_access_key['"]?\s*[:=]\s*['"]|['"]?aws_secret_key['"]?\s*[:=]\s*['"]|['"]?aws[._\-]?access[._\-]?key['"]?\s+to\s*['"]|['"]?aws[._\-]?secret[._\-]?key['"]?\s+to\s*['"])",
     ctre::case_insensitive>;
 
 // Offset of the quote closing a value that `quote` opened, or npos if it is

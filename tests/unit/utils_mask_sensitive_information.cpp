@@ -119,6 +119,43 @@ TEST(MaskPasswords, ChangePasswordRedactsBothValuesWithoutSeparatingSpace) {
   EXPECT_EQ(Logged("SET PASSWORD TO 'newpassword'REPLACE 'oldpassword'"), "SET PASSWORD TO '****'REPLACE '****'");
 }
 
+TEST(MaskPasswords, WhatTheLexerSkipsBeforeReplaceIsNotOnlySpaces) {
+  // The clause's two literals are separated by whatever the lexer skips, which includes
+  // comments and spacing wider than ASCII. The old password is a credential however much
+  // of that sits in front of it.
+  EXPECT_EQ(Logged("SET PASSWORD TO 'n3w' /* rotate */ REPLACE 'curr3nt'"),
+            "SET PASSWORD TO '****' /* rotate */ REPLACE '****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO 'n3w' // note\n REPLACE 'curr3nt'"),
+            "SET PASSWORD TO '****' // note\n REPLACE '****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO 'n3w' REPLACE 'curr3nt'"), "SET PASSWORD TO '****' REPLACE '****'");
+}
+
+TEST(MaskPasswords, OldPasswordIsRedactedWhenTheNewOneIsNotAString) {
+  // The parser rejects these, and the error text names what it wanted, so a user who sees
+  // it has already sent one. Both logs record a query before it is parsed, and the first
+  // clause cannot match an unquoted new password, so the old one has to be found without
+  // it.
+  EXPECT_EQ(Logged("SET PASSWORD TO null REPLACE 'curr3nt'"), "SET PASSWORD TO null REPLACE '****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO 123 REPLACE 'curr3nt'"), "SET PASSWORD TO 123 REPLACE '****'");
+
+  EXPECT_EQ(Logged("SET PASSWORD TO $p REPLACE 'curr3nt'"), "SET PASSWORD TO $p REPLACE '****'");
+}
+
+TEST(MaskPasswords, AnIdentifierEndingInThoseLettersIsNotAClause) {
+  // Reaching the spelling must cross no quote and must start on a non-word character, so
+  // a property or a function named for it reads as what it is.
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.replace = 'x' RETURN n").has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("MATCH (n) WHERE n.myrpac = 'x' RETURN n").has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("RETURN replace('abc', 'a', 'b')").has_value());
+
+  EXPECT_FALSE(memgraph::logging::MaskSensitiveInformation("RETURN myrpac'x'").has_value());
+}
+
 TEST(MaskPasswords, ValueQuoteDoesNotEndTheRedaction) {
   EXPECT_EQ(Logged(R"(CREATE USER u IDENTIFIED BY 'pa\'ss';)"), R"(CREATE USER u IDENTIFIED BY '****';)");
 
