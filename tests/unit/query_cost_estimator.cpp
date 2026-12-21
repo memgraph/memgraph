@@ -13,6 +13,9 @@
 
 #include <gtest/gtest.h>
 #include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
 
 #include "query/db_accessor.hpp"
 #include "query/frontend/ast/ast.hpp"
@@ -20,6 +23,7 @@
 #include "query/plan/cost_estimator.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/rewrite/index_lookup.hpp"
+#include "query/plan/vertex_count_cache.hpp"
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -139,6 +143,12 @@ class QueryCostEstimator : public ::testing::Test {
     return storage_.Create<ParameterLookup>(token_position);
   }
 
+  /// A parameter holding a list of `size` integers.
+  Expression *ParamList(std::size_t size) {
+    return Parameter(
+        ms::ExternalPropertyValue(std::vector<ms::ExternalPropertyValue>(size, ms::ExternalPropertyValue(1))));
+  }
+
   auto InclusiveBound(Expression *expression) {
     return std::make_optional(memgraph::utils::MakeBoundInclusive(expression));
   };
@@ -222,8 +232,8 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesConstExpr) {
         label,
         std::vector{ms::PropertyPath{prop_a}},
         std::vector{ExpressionRange::Equal(storage_.Create<UnaryPlusOperator>(const_val))});
-    // once we make expression const-folding this test case will fail
-    EXPECT_COST(CostParam::kIndexSeekProbe + 20 * CardParam::kFilter * CostParam::kScanAllByLabelProperties);
+    // Not folded, so the value is unknown at plan time and priced by the index's average group: every key is unique.
+    EXPECT_COST(CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -862,16 +872,73 @@ TEST_F(QueryCostEstimator, UnwindNoLiteral) {
 
 namespace {
 // Helper to build the toSet(coalesce(list, [])) AST pattern produced by IN-to-Unwind lowering.
-Expression *MakeInUnwindExpression(AstStorage &storage, std::vector<Expression *> elements) {
-  auto *inner_list = storage.Create<ListLiteral>(std::move(elements));
+Expression *MakeInUnwindOf(AstStorage &storage, Expression *list) {
   auto *empty_list = storage.Create<ListLiteral>(std::vector<Expression *>{});
-  auto *coalesced = storage.Create<Coalesce>(std::vector<Expression *>{inner_list, empty_list});
+  auto *coalesced = storage.Create<Coalesce>(std::vector<Expression *>{list, empty_list});
   auto *toset = storage.Create<Function>();
   toset->function_name_ = "TOSET";
   toset->arguments_ = {coalesced};
   return toset;
 }
+
+Expression *MakeInUnwindExpression(AstStorage &storage, std::vector<Expression *> elements) {
+  return MakeInUnwindOf(storage, storage.Create<ListLiteral>(std::move(elements)));
+}
 }  // namespace
+
+// -- A list's length read at plan time: a $param list counts as the upper end of its size's bit_width bucket --
+
+TEST_F(QueryCostEstimator, UnwindOfParamListPricesItsBucket) {
+  // Five elements: bit_width 3, so 2^3 - 1 = 7 rows.
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindOf(storage_, ParamList(5)), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 7);
+}
+
+TEST_F(QueryCostEstimator, UserUnwindOfParamListPricesItsBucket) {
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, ParamList(5), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 7);
+}
+
+TEST_F(QueryCostEstimator, ServerParamNumericListPricesItsBucket) {
+  auto elements = std::vector<ms::ExternalPropertyValue>{};
+  for (auto i = 1; i <= 5; ++i) elements.emplace_back(i);
+  auto *list = Parameter(ms::ExternalPropertyValue{ms::IntListTag{}, elements});
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindOf(storage_, list), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 7);
+}
+
+// A null or empty list yields no row, but a zero would wipe out every cost after it, so it counts as one row.
+TEST_F(QueryCostEstimator, NullParamListPricesOneRow) {
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindOf(storage_, Parameter(ms::ExternalPropertyValue())), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 1);
+}
+
+TEST_F(QueryCostEstimator, EmptyParamListPricesOneRow) {
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindOf(storage_, ParamList(0)), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 1);
+}
+
+TEST_F(QueryCostEstimator, UnwindOfVariableListKeepsTen) {
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindOf(storage_, storage_.Create<Identifier>("l")), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), MiscParam::kUnwindNoLiteral);
+  last_op_ = std::make_shared<Once>();
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, storage_.Create<Identifier>("l"), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), MiscParam::kUnwindNoLiteral);
+}
+
+TEST_F(QueryCostEstimator, LiteralListWithAnUnresolvedElementKeepsItsLength) {
+  auto *x = storage_.Create<Identifier>("x");
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_,
+      storage_.Create<ListLiteral>(std::vector<Expression *>{x, storage_.Create<Identifier>("y")}),
+      NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 2);
+  last_op_ = std::make_shared<Once>();
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindExpression(storage_, {x, Literal(1)}), NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 2);
+}
 
 TEST_F(QueryCostEstimator, UnwindInLowering) {
   auto *expr = MakeInUnwindExpression(storage_, {Literal(1), Literal(2), Literal(3)});
@@ -927,9 +994,9 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNoElementResolvesAtPlan
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
-  // The index holds 20 entries. Per input row that is 20 * kFilter spread over the two elements, and the
-  // Unwind multiplies it back up.
-  auto const per_input_row = 20 * CardParam::kFilter / 2;
+  // Each unknown element is priced by the index's average group, one row of 20 unique keys: two rows over the
+  // list, spread over the two input rows the Unwind feeds in.
+  auto const per_input_row = 1.0;
   EXPECT_COST(CostParam::kUnwind +
               2 * (CostParam::kIndexSeekProbe + per_input_row * CostParam::kScanAllByLabelProperties));
 }
@@ -1224,6 +1291,30 @@ TEST_F(QueryCostEstimatorSeekProbe, EdgePropertySeekPaysAProbePerInputRow) {
   EXPECT_COST(expected);
 }
 
+// A literal IN list on an edge index is counted element by element, as on a vertex index: 1 IN [1, 3] holds one
+// entry and 3 none, so each of the two unwound rows yields (1 + 0) / 2.
+TEST_F(QueryCostEstimatorSeekProbe, EdgeLiteralInCountsEachElement) {
+  auto const in_list = [&] {
+    auto *list = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(3)});
+    auto unwind = std::make_shared<memgraph::query::plan::Unwind>(
+        std::make_shared<Once>(), MakeInUnwindOf(storage_, list), NextSymbol());
+    return std::pair{unwind, ExpressionRange::In(storage_.Create<Identifier>("anon_e"), list)};
+  };
+  auto const expected = 2 * (1.0 + 0.0) / 2;
+  {
+    auto [input, range] = in_list();
+    MakeOp<ScanAllByEdgeTypeProperty>(
+        input, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, edge_type, prop_e, range);
+    EXPECT_FLOAT_EQ(Cardinality(), expected);
+  }
+  {
+    auto [input, range] = in_list();
+    MakeOp<ScanAllByEdgeProperty>(
+        input, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, prop_e, range);
+    EXPECT_FLOAT_EQ(Cardinality(), expected);
+  }
+}
+
 TEST_F(QueryCostEstimatorSeekProbe, IndexedJoinPaysAProbePerOuterRow) {
   auto outer = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
   MakeOp<IndexedJoin>(outer, SeekOnA(std::make_shared<Once>()));
@@ -1254,6 +1345,444 @@ TEST_F(QueryCostEstimatorSeekProbe, ConditionalBranchSeekPaysAProbe) {
   auto const branch_cost = CostParam::kFilter + SeekOnACost();
   EXPECT_COST(AllVertices() * CostParam::kScanAll +
               AllVertices() * (branch_cost + CostParam::kConditionalTieBreak * branch_cost));
+}
+
+// -- An equality whose value is unknown at plan time is priced by the index's average group --
+
+/// No vertex of its own, so each index stays at most kSkipListGroupSampleNodes entries, where the group is exact.
+class QueryCostEstimatorUnknownValue : public QueryCostEstimator {
+ protected:
+  /// Labelled vertices with c = i % groups, a = i, b = i: the composite (c, a, b) holds c groups of n / groups.
+  void AddGroupedVertices(int n, int groups) {
+    for (int i = 0; i < n; ++i) {
+      // Properties before the label, so the vertex enters each index once rather than once per property set.
+      auto vertex = dba->InsertVertex();
+      ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(i % groups)).has_value());
+      ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(1000 + i)).has_value());
+      ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(1000 + i)).has_value());
+      ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  Expression *Unknown() { return storage_.Create<Identifier>("x"); }
+
+  std::shared_ptr<LogicalOperator> CompositeSeek(std::vector<ExpressionRange> ranges) {
+    return std::make_shared<ScanAllByLabelProperties>(
+        std::make_shared<Once>(),
+        NextSymbol(),
+        label,
+        std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+        std::move(ranges));
+  }
+};
+
+// Each index below holds every key once, so an unknown value matches one row.
+TEST_F(QueryCostEstimatorSeekProbe, UnknownEqualityPricesTheAverageGroup) {
+  auto *unknown = storage_.Create<Identifier>("x");
+  auto *unknown_column =
+      storage_.Create<PropertyLookup>(storage_.Create<Identifier>("row"), storage_.GetPropertyIx("id"));
+  for (auto *value : std::vector<Expression *>{unknown, unknown_column}) {
+    MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                     NextSymbol(),
+                                     label,
+                                     std::vector{ms::PropertyPath{prop_a}},
+                                     std::vector{ExpressionRange::Equal(value)});
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "label-property";
+    MakeOp<ScanParallelByLabelProperties>(std::make_shared<Once>(),
+                                          ms::View::OLD,
+                                          2,
+                                          NextSymbol(),
+                                          label,
+                                          std::vector{ms::PropertyPath{prop_a}},
+                                          std::vector{ExpressionRange::Equal(value)});
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "parallel label-property";
+    MakeOp<ScanAllByVertexProperty>(std::make_shared<Once>(), NextSymbol(), prop_v, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "vertex-property";
+    MakeOp<ScanParallelByVertexProperty>(
+        std::make_shared<Once>(), ms::View::OLD, 2, NextSymbol(), prop_v, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "parallel vertex-property";
+    MakeOp<ScanAllByEdgeTypeProperty>(std::make_shared<Once>(),
+                                      NextSymbol(),
+                                      NextSymbol(),
+                                      NextSymbol(),
+                                      EdgeAtom::Direction::OUT,
+                                      edge_type,
+                                      prop_e,
+                                      ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "edge-type-property";
+    MakeOp<ScanParallelByEdgeTypeProperty>(
+        std::make_shared<Once>(), ms::View::OLD, 2, NextSymbol(), edge_type, prop_e, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "parallel edge-type-property";
+    MakeOp<ScanAllByEdgeProperty>(std::make_shared<Once>(),
+                                  NextSymbol(),
+                                  NextSymbol(),
+                                  NextSymbol(),
+                                  EdgeAtom::Direction::OUT,
+                                  prop_e,
+                                  ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "edge-property";
+    MakeOp<ScanParallelByEdgeProperty>(
+        std::make_shared<Once>(), ms::View::OLD, 2, NextSymbol(), prop_e, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), 1) << "parallel edge-property";
+  }
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, UnknownCompositePrefixUsesThePrefixGroup) {
+  AddGroupedVertices(60, 6);
+  // R_open = 60 entries narrowed by G(1) / G(0) = 10 / 60: one c group.
+  last_op_ =
+      CompositeSeek({ExpressionRange::Equal(Unknown()), ExpressionRange::IsNotNull(), ExpressionRange::IsNotNull()});
+  EXPECT_FLOAT_EQ(Cardinality(), 10);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, KnownSlotBetweenUnknownSlotsCountsOnce) {
+  // 64 tuples, counted exactly: G(0..3) = 64, 16, 8, 4. c and b unknown, a = 101 known.
+  for (int i = 0; i < 64; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(100 + i / 16)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(100 + (i / 8) % 2)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(100 + (i / 4) % 2)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+  }
+  dba->AdvanceCommand();
+  // a = 101 opens 32; each unknown slot narrows by its own ratio: 32 * (16 / 64) * (4 / 8) = 4.
+  last_op_ = CompositeSeek({ExpressionRange::Equal(Unknown()),
+                            ExpressionRange::Equal(Literal(101)),
+                            ExpressionRange::Equal(storage_.Create<Identifier>("y"))});
+  EXPECT_FLOAT_EQ(Cardinality(), 4);
+  // The planner's cache memoises each prefix's group apart.
+  VertexCountCache cache{&*dba};
+  CostEstimator<VertexCountCache> cached(&cache, symbol_table_, parameters_, memgraph::query::plan::IndexHints());
+  last_op_->Accept(cached);
+  EXPECT_FLOAT_EQ(cached.cardinality(), 4);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, ParamListElementsUseTheAverageGroup) {
+  // IN $l over the unique a index: 5 elements count as 7, each one row.
+  AddVertices(20, 20, 20);
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindOf(storage_, ParamList(5)), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(last_op_,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), ParamList(5))});
+  EXPECT_FLOAT_EQ(Cardinality(), 7);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, ParamListIsCappedAtTheIndex) {
+  // IN $l over the unique a index: 40 elements count as 63, more than the 20 entries the index holds.
+  AddVertices(20, 20, 20);
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, MakeInUnwindOf(storage_, ParamList(40)), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_a}},
+      std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), ParamList(40))});
+  EXPECT_FLOAT_EQ(Cardinality(), 20);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, AnalyzeStatsGroupWinsWhenPresent) {
+  // ANALYZE saw groups of 10 on a; later writes make them groups of 40, and the statistic still wins.
+  (*storage_dba)
+      ->SetIndexStats(
+          label,
+          std::vector{ms::PropertyPath{prop_a}},
+          ms::LabelPropertyIndexStats{
+              .count = 60, .distinct_values_count = 6, .statistic = 0, .avg_group_size = 10, .avg_degree = 0});
+  for (int i = 0; i < 240; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(500 + i % 6)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+  }
+  dba->AdvanceCommand();
+  MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::Equal(Unknown())});
+  EXPECT_FLOAT_EQ(Cardinality(), 10);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, UnknownSlotAfterARangeOverPrices) {
+  AddGroupedVertices(60, 6);
+  // c >= 4 keeps 20 entries; a unknown narrows them by G(2) / G(1) = 1 / 10, giving 2 where one row matches: the
+  // ratio holds after a point prefix and over-prices after a range. Accepted, and pinned here.
+  last_op_ = CompositeSeek({ExpressionRange::Range(InclusiveBound(Literal(4)), std::nullopt),
+                            ExpressionRange::Equal(Unknown()),
+                            ExpressionRange::IsNotNull()});
+  EXPECT_FLOAT_EQ(Cardinality(), 2);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, RangeWithRuntimeBoundKeepsTheFilterFraction) {
+  AddVertices(20, 20, 20);
+  MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::Range(InclusiveBound(Unknown()), std::nullopt)});
+  EXPECT_FLOAT_EQ(Cardinality(), 20 * CardParam::kFilter);
+}
+
+TEST_F(QueryCostEstimator, EmptyIndexPricesNothing) {
+  MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::Equal(storage_.Create<Identifier>("x"))});
+  EXPECT_FLOAT_EQ(Cardinality(), 0);
+}
+
+// -- A value read from another matched element (a join key) is priced at kFilter of the index --
+
+namespace {
+/// An identifier bound to a fresh symbol of `type`, as the symbol generator binds a pattern variable.
+Identifier *MappedIdentifier(AstStorage &storage, SymbolTable &table, std::string const &name, Symbol::Type type) {
+  return storage.Create<Identifier>(name)->MapTo(table.CreateSymbol(name, true, type));
+}
+}  // namespace
+
+TEST_F(QueryCostEstimatorSeekProbe, MatchedElementValueKeepsTheFilterFraction) {
+  auto *b_x = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "b", Symbol::Type::VERTEX),
+                                              storage_.GetPropertyIx("x"));
+  auto *e_x = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "e", Symbol::Type::EDGE),
+                                              storage_.GetPropertyIx("x"));
+  auto *p_plus_one = storage_.Create<AdditionOperator>(
+      MappedIdentifier(storage_, symbol_table_, "p", Symbol::Type::PATH), storage_.Create<PrimitiveLiteral>(1));
+  for (auto *value : std::vector<Expression *>{b_x, e_x, p_plus_one}) {
+    MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                     NextSymbol(),
+                                     label,
+                                     std::vector{ms::PropertyPath{prop_a}},
+                                     std::vector{ExpressionRange::Equal(value)});
+    EXPECT_FLOAT_EQ(Cardinality(), 20 * CardParam::kFilter) << "label-property";
+    MakeOp<ScanParallelByLabelProperties>(std::make_shared<Once>(),
+                                          ms::View::OLD,
+                                          2,
+                                          NextSymbol(),
+                                          label,
+                                          std::vector{ms::PropertyPath{prop_a}},
+                                          std::vector{ExpressionRange::Equal(value)});
+    EXPECT_FLOAT_EQ(Cardinality(), 20 * CardParam::kFilter) << "parallel label-property";
+    MakeOp<ScanAllByVertexProperty>(std::make_shared<Once>(), NextSymbol(), prop_v, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), CardParam::kFilter) << "vertex-property";
+    MakeOp<ScanParallelByVertexProperty>(
+        std::make_shared<Once>(), ms::View::OLD, 2, NextSymbol(), prop_v, ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), CardParam::kFilter) << "parallel vertex-property";
+    MakeOp<ScanAllByEdgeTypeProperty>(std::make_shared<Once>(),
+                                      NextSymbol(),
+                                      NextSymbol(),
+                                      NextSymbol(),
+                                      EdgeAtom::Direction::OUT,
+                                      edge_type,
+                                      prop_e,
+                                      ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), CardParam::kFilter) << "edge-type-property";
+    MakeOp<ScanAllByEdgeProperty>(std::make_shared<Once>(),
+                                  NextSymbol(),
+                                  NextSymbol(),
+                                  NextSymbol(),
+                                  EdgeAtom::Direction::OUT,
+                                  prop_e,
+                                  ExpressionRange::Equal(value));
+    EXPECT_FLOAT_EQ(Cardinality(), CardParam::kFilter) << "edge-property";
+  }
+}
+
+// IN over a matched element's list: a quarter of the 20 unique keys, spread over the default 10 elements the
+// Unwind feeds in; the average group would give one row per element.
+TEST_F(QueryCostEstimatorSeekProbe, MatchedElementListKeepsTheFilterFraction) {
+  auto *b_xs = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "b", Symbol::Type::VERTEX),
+                                               storage_.GetPropertyIx("xs"));
+  MakeOp<ScanAllByLabelProperties>(std::make_shared<Once>(),
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), b_xs)});
+  EXPECT_FLOAT_EQ(Cardinality(), 20 * CardParam::kFilter / MiscParam::kUnwindNoLiteral);
+}
+
+// An unwound column is an ANY-typed value, not a join key: it keeps the average group.
+TEST_F(QueryCostEstimatorSeekProbe, UnwoundColumnKeepsTheAverageGroup) {
+  auto *row_id = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "row", Symbol::Type::ANY),
+                                                 storage_.GetPropertyIx("id"));
+  MakeOp<ScanAllByVertexProperty>(std::make_shared<Once>(), NextSymbol(), prop_v, ExpressionRange::Equal(row_id));
+  EXPECT_FLOAT_EQ(Cardinality(), 1);
+}
+
+TEST_F(QueryCostEstimatorUnknownValue, MatchedElementInACompositePrefixKeepsTheFilterFraction) {
+  AddGroupedVertices(60, 6);
+  auto *b_x = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "b", Symbol::Type::VERTEX),
+                                              storage_.GetPropertyIx("x"));
+  // The join key sits behind an unknown slot; read as a second unknown it would narrow to G(2) = 1 row.
+  last_op_ =
+      CompositeSeek({ExpressionRange::Equal(Unknown()), ExpressionRange::Equal(b_x), ExpressionRange::IsNotNull()});
+  EXPECT_FLOAT_EQ(Cardinality(), 60 * CardParam::kFilter);
+}
+
+// -- Single-property indexes holding 12 values in groups of 5, so an average group is above the one-row floor --
+
+class QueryCostEstimatorGroupedSeek : public QueryCostEstimator {
+ protected:
+  static constexpr double kEntries = 60;
+  static constexpr double kGroup = 5;
+  static constexpr double kInputRows = 4;
+  ms::PropertyId prop_v = db->NameToProperty("v");
+  ms::PropertyId prop_e = db->NameToProperty("e");
+  ms::EdgeTypeId edge_type = db->NameToEdgeType("E");
+
+  void SetUp() override {
+    auto const commit_index = [&](auto create) {
+      auto unique_acc = db->UniqueAccess();
+      ASSERT_TRUE(create(*unique_acc).has_value());
+      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    };
+    commit_index([&](auto &acc) { return acc.CreateGlobalVertexIndex(prop_v); });
+    commit_index([&](auto &acc) { return acc.CreateIndex(edge_type, prop_e); });
+    commit_index([&](auto &acc) { return acc.CreateGlobalEdgeIndex(prop_e); });
+    QueryCostEstimator::SetUp();
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < static_cast<int>(kEntries); ++i) {
+      auto vertex = dba->InsertVertex();
+      ASSERT_TRUE(vertex.SetProperty(prop_v, ms::PropertyValue(i % 12)).has_value());
+      auto edge = dba->InsertEdge(&from, &to, edge_type);
+      ASSERT_TRUE(edge.has_value());
+      ASSERT_TRUE(edge->SetProperty(prop_e, ms::PropertyValue(i % 12)).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  std::shared_ptr<LogicalOperator> UnwindOfFourRows() {
+    auto *list =
+        storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2), Literal(3), Literal(4)});
+    return std::make_shared<memgraph::query::plan::Unwind>(std::make_shared<Once>(), list, NextSymbol());
+  }
+
+  /// One seek per single-property index kind, each over `range` and fed by `input`, with its per-row cost.
+  std::vector<std::tuple<std::string, std::shared_ptr<LogicalOperator>, double>> Seeks(
+      std::shared_ptr<LogicalOperator> const &input, ExpressionRange const &range) {
+    return {
+        {"vertex-property",
+         std::make_shared<ScanAllByVertexProperty>(input, NextSymbol(), prop_v, range),
+         CostParam::kScanAllByVertexProperty},
+        {"parallel vertex-property",
+         std::make_shared<ScanParallelByVertexProperty>(input, ms::View::OLD, 2, NextSymbol(), prop_v, range),
+         CostParam::kScanAllByVertexProperty},
+        {"edge-type-property",
+         std::make_shared<ScanAllByEdgeTypeProperty>(
+             input, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, edge_type, prop_e, range),
+         CostParam::kScanAllByEdgeTypeProperty},
+        {"parallel edge-type-property",
+         std::make_shared<ScanParallelByEdgeTypeProperty>(
+             input, ms::View::OLD, 2, NextSymbol(), edge_type, prop_e, range),
+         CostParam::kScanAllByEdgeTypeProperty},
+        {"edge-property",
+         std::make_shared<ScanAllByEdgeProperty>(
+             input, NextSymbol(), NextSymbol(), NextSymbol(), EdgeAtom::Direction::OUT, prop_e, range),
+         CostParam::kScanAllByEdgeProperty},
+        {"parallel edge-property",
+         std::make_shared<ScanParallelByEdgeProperty>(input, ms::View::OLD, 2, NextSymbol(), prop_e, range),
+         CostParam::kScanAllByEdgeProperty},
+    };
+  }
+
+  /// A property of a matched vertex `b`: a join key.
+  Expression *MatchedProperty() {
+    return storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "b", Symbol::Type::VERTEX),
+                                           storage_.GetPropertyIx("x"));
+  }
+};
+
+TEST_F(QueryCostEstimatorGroupedSeek, UnknownEqualityPricesTheAverageGroup) {
+  for (auto const &[what, seek, per_row] : Seeks(std::make_shared<Once>(), ExpressionRange::Equal(Literal(3)))) {
+    last_op_ = seek;
+    ASSERT_FLOAT_EQ(Cardinality(), kGroup) << what << ": the fixture holds each value " << kGroup << " times";
+  }
+  for (auto const &[what, seek, per_row] :
+       Seeks(std::make_shared<Once>(), ExpressionRange::Equal(storage_.Create<Identifier>("x")))) {
+    last_op_ = seek;
+    EXPECT_FLOAT_EQ(Cardinality(), kGroup) << what;
+  }
+}
+
+// The probe is charged per input row before the seek multiplies the rows, so 5 rows per probe pay it once.
+TEST_F(QueryCostEstimatorGroupedSeek, SeekPaysItsProbePerInputRow) {
+  for (auto const &[what, seek, per_row] : Seeks(UnwindOfFourRows(), ExpressionRange::Equal(Literal(3)))) {
+    last_op_ = seek;
+    EXPECT_FLOAT_EQ(Cardinality(), kInputRows * kGroup) << what;
+    EXPECT_FLOAT_EQ(Cost(), CostParam::kUnwind + kInputRows * (CostParam::kIndexSeekProbe + kGroup * per_row)) << what;
+  }
+}
+
+// IN over a matched element's list keeps a quarter of the index per value: 15 rows, so the default 10 values cap at
+// the 60 entries, 6 per value. The average group would give 5.
+TEST_F(QueryCostEstimatorGroupedSeek, MatchedElementListKeepsTheFilterFraction) {
+  auto const range = ExpressionRange::In(storage_.Create<Identifier>("anon"), MatchedProperty());
+  for (auto const &[what, seek, per_row] : Seeks(std::make_shared<Once>(), range)) {
+    last_op_ = seek;
+    EXPECT_FLOAT_EQ(Cardinality(), kEntries / MiscParam::kUnwindNoLiteral) << what;
+  }
+}
+
+// Any read of a matched element in the value makes it a join key: a quarter of the index, not the average group.
+TEST_F(QueryCostEstimatorGroupedSeek, ValueReadingAMatchedElementKeepsTheFilterFraction) {
+  auto *size_of_r = storage_.Create<Function>(
+      "SIZE", std::vector<Expression *>{MappedIdentifier(storage_, symbol_table_, "r", Symbol::Type::EDGE_LIST)});
+  // The ANY-typed k is read after b, and must not clear what b set.
+  auto *b_x_plus_k = storage_.Create<AdditionOperator>(
+      MatchedProperty(), MappedIdentifier(storage_, symbol_table_, "k", Symbol::Type::ANY));
+  for (auto *value : std::vector<Expression *>{size_of_r, b_x_plus_k}) {
+    for (auto const &[what, seek, per_row] : Seeks(std::make_shared<Once>(), ExpressionRange::Equal(value))) {
+      last_op_ = seek;
+      EXPECT_FLOAT_EQ(Cardinality(), kEntries * CardParam::kFilter) << what;
+    }
+  }
+}
+
+// IN $l with 40 elements counts as 63 values of 5 rows each, capped at the 60 entries the index holds.
+TEST_F(QueryCostEstimatorGroupedSeek, ParamListIsCappedAtTheIndex) {
+  for (auto const &[what, seek, per_row] :
+       Seeks(std::make_shared<memgraph::query::plan::Unwind>(
+                 std::make_shared<Once>(), MakeInUnwindOf(storage_, ParamList(40)), NextSymbol()),
+             ExpressionRange::In(storage_.Create<Identifier>("anon"), ParamList(40)))) {
+    last_op_ = seek;
+    EXPECT_FLOAT_EQ(Cardinality(), kEntries) << what;
+  }
+}
+
+namespace {
+/// The planner's cache, counting how often the estimator asks for a vertex-property average group.
+class GroupSizeCountingCache : public VertexCountCache {
+ public:
+  using VertexCountCache::AverageVertexGroupSize;
+  using VertexCountCache::VertexCountCache;
+
+  double AverageVertexGroupSize(ms::PropertyId property) {
+    ++calls;
+    return VertexCountCache::AverageVertexGroupSize(property);
+  }
+
+  int calls{0};
+};
+}  // namespace
+
+// The average group is sampled only for a value unknown at plan time, never for a list whose elements all resolve.
+TEST_F(QueryCostEstimatorGroupedSeek, AverageGroupIsReadOnlyForAnUnknownValue) {
+  auto const calls_for = [&](ExpressionRange range) {
+    GroupSizeCountingCache cache{&*dba};
+    CostEstimator<GroupSizeCountingCache> estimator(
+        &cache, symbol_table_, parameters_, memgraph::query::plan::IndexHints());
+    ScanAllByVertexProperty(std::make_shared<Once>(), NextSymbol(), prop_v, std::move(range)).Accept(estimator);
+    return cache.calls;
+  };
+  auto const literal_in = [&](std::vector<Expression *> elements) {
+    return ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(std::move(elements)));
+  };
+  EXPECT_EQ(calls_for(ExpressionRange::Equal(Literal(3))), 0);
+  EXPECT_EQ(calls_for(literal_in({Literal(1), Literal(2)})), 0);
+  EXPECT_EQ(calls_for(literal_in({Literal(1), storage_.Create<Identifier>("x")})), 1);
 }
 
 #undef EXPECT_COST
@@ -1309,9 +1838,13 @@ TEST_F(QueryCostEstimator, ExtractListFromInUnwindNonMatching) {
 
 TEST_F(QueryCostEstimator, ExtractListFromInUnwindMatching) {
   auto *expr = MakeInUnwindExpression(storage_, {Literal(1), Literal(2)});
-  auto *extracted = ExtractListFromInUnwind(expr);
+  auto *extracted = memgraph::utils::Downcast<ListLiteral>(ExtractListFromInUnwind(expr));
   ASSERT_NE(extracted, nullptr);
   EXPECT_EQ(extracted->elements_.size(), 2);
+
+  // A parameter list is returned as written, so its length can be read from the parameters.
+  auto *param = ParamList(3);
+  EXPECT_EQ(ExtractListFromInUnwind(MakeInUnwindOf(storage_, param)), param);
 }
 
 /** A fixture for the string predicates, whose scan is narrowed to the string type rather than to a
